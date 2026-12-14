@@ -12,11 +12,22 @@ well-formed. Raw-id parity vs the serial engine is a separate live gate.
 import ctypes
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 LSP1_LIB = Path(__file__).resolve().parents[1] / "liblsp1.so"
+
+
+def _session_dir(session: str) -> Path:
+    """Mirror lsp1_session_dir exactly (lsp1.c:367): LSP1_SHM_DIR override,
+    /tmp on macOS, /dev/shm elsewhere."""
+    if sys.platform == "darwin":
+        base = os.environ.get("LSP1_SHM_DIR") or "/tmp"
+    else:
+        base = "/dev/shm"
+    return Path(base) / f"layersplice-{session}"
 
 
 def _env(name):
@@ -82,7 +93,7 @@ class Lsp1:
                 for i in range(n)]
 
 
-def test_sushi_forward_live(tmp_path):
+def test_sushi_forward_live():
     bin_ = Path(_env("LS_SUSHI_BIN"))
     src = Path(_env("SUSHI_SRC"))
     model = Path(_env("MODEL"))
@@ -98,15 +109,24 @@ def test_sushi_forward_live(tmp_path):
     assert '"engine":"sushi"' in cap.stdout, cap.stdout
     assert '"sample":"argmax"' in cap.stdout, cap.stdout
 
+    # The worker loops on lsp1_wait until its channels close, so Popen it,
+    # create its channels at the session path it resolves, drive a frame
+    # through, then terminate.
     lsp = Lsp1()
-    in_ch = lsp.create(tmp_path / "in", "in")
-    out_ch = lsp.create(tmp_path / "out", "out")
-    proc = subprocess.run(
-        [bin_, "--model", model, "--session", "sushi-live",
+    session = "sushi-live"
+    sdir = _session_dir(session)
+    sdir.mkdir(parents=True, exist_ok=True)
+    in_ch = lsp.create(sdir, "in")
+    out_ch = lsp.create(sdir, "out")
+    proc = subprocess.Popen(
+        [bin_, "--model", model, "--session", session,
          "--chan-in", "in", "--chan-out", "out"],
-        capture_output=True, check=False, timeout=120,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
-    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
-    lsp.send(in_ch, [1, 2, 3])
-    rows = lsp.recv(out_ch)
-    assert rows, "worker produced no rows"
+    try:
+        lsp.send(in_ch, [1, 2, 3])
+        rows = lsp.recv(out_ch, timeout=60.0)
+        assert rows, "worker produced no rows"
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)

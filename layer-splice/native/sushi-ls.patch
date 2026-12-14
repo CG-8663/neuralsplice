@@ -146,7 +146,7 @@ new file mode 100644
 +    const opts: kld.Options = .{ .model_dir = args.model, .no_template = true };
 +    const l = try kld.loadModel(init.io, a, opts);
 +    var ctx = l.xfm.defaultCtx();
-+    const scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
++    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
 +
 +    var dirbuf: [LSP1_PATH_MAX]u8 = undefined;
 +    _ = lsp1_session_dir(&dirbuf, args.session) orelse die("session dir", .{});
