@@ -16,40 +16,43 @@ it reads serving telemetry and entropy trajectories off the GPU to advise on
 reasoning loops, active experts, and phase handoffs, without taking cycles
 from the GPU.
 
+**Not another inference engine.** NeuralSplice sits in front of the engines
+you already run (llama.cpp, Strata, oMLX, mlx-serve) on one OpenAI port,
+`:18092`. It picks the fastest backend for your GPU on every call and speeds
+up every call losslessly: the real model checks every draft, so responses
+are identical, not approximated.
+
+```
+your app ──OpenAI API──> NeuralSplice :18092 ──fastest route──> llama.cpp / Strata / oMLX / mlx-serve
+                        │
+                        └── live counters: GET /v1/splice/stats
+```
+
+## Quickstart (3 steps)
+
+1. **Install:** `python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer`
+2. **Start an engine with your model.** `splice engines recommend` shows options; install only if approved: `splice engines install`
+3. **Put NeuralSplice in front of it.** `splice up`, then point your client at `http://127.0.0.1:18092/v1`
+
+**Do not stop after step 2.** An engine that is installed but not fronted on :18092 gives you zero speedup.
+
+## Paste this into your coding agent
+
+````text
+Set up NeuralSplice on this machine. Do all 5 steps. Never stop after installing an engine.
+1. Install this repo: python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer
+2. Run `splice engines recommend`; install one engine only with the user's approval, then start it with the user's model.
+3. Start NeuralSplice IN FRONT of that engine: `splice up` (binds http://127.0.0.1:18092).
+4. Repoint the client base URL to http://127.0.0.1:18092/v1 (model ID from GET /v1/models). Send one streaming chat completion and confirm it streams.
+5. Verify acceleration is live: GET http://127.0.0.1:18092/v1/splice/stats must show requests > 0 and spec.offered > 0. Then print a 5-line before/after summary: direct engine vs NeuralSplice (tokens/s, time to first token, identical output yes/no, stats counters, next step).
+````
+
 Start on one GPU or one laptop (Linux NVIDIA/AMD/Intel or Apple Silicon), out
 of the box. When you add a second GPU or machine, NeuralSplice translates the
 model's working memory (`xkv-bridge`) across engines automatically on
 compatible parity-gated split routes.
 
-**NeuralSplice is not another inference engine.** Instead of locking you into
-one engine and its weakest step, it sits above the engines you already run
-(llama.cpp, MLX, oMLX, vLLM, SGLang, TensorFold, BARE, and more), benchmarks
-each stage on your exact hardware, and transparently routes each step to
-whichever engine and chip wins, using them interchangeably behind one
-OpenAI-compatible port.
-
-## Try it in 60 seconds
-
-From this checkout with Python 3.11+ and Zig 0.17.1:
-
-```sh
-python3 -m venv .venv && . .venv/bin/activate
-python -m pip install -e ./composer
-splice up
-```
-
-`splice up` finds running engines, times them and starts the native Zig
-server. Point your OpenAI client at `http://127.0.0.1:18092/v1` with
-the model ID it prints.
-
-No model running? `splice engines install` recommends an engine for your
-chip and asks before installing. Start it with your model, then run
-`splice up` again. Model downloads and installation take extra time.
-
-Want Neural Reflex inside the decode loop? [Build the workers](docs/standing-service.md#serve-your-own-model)
-and run `splice up MODEL.gguf`. An existing server controls its own decoding.
-
-[Setup and live checks for coding agents](AGENTS.md)
+[Full runbook and live checks for coding agents](AGENTS.md)
 
 ## One GPU, 22% more tokens per second
 

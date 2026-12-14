@@ -3,6 +3,18 @@
 Work from the checkout root. Use a user-approved model and local endpoints only.
 Ask before installing drivers, downloading weights or replacing a running service.
 
+## MANDATORY 5-step end-to-end setup (any coding agent)
+
+**Installing or recommending an engine is not done.** NeuralSplice only helps
+when it runs IN FRONT of that engine on port 18092. Never stop after the
+engine install step.
+
+1. **Build NeuralSplice.** venv + `python -m pip install -e ./composer` (native build steps below when needed).
+2. **Pick and start an engine with the user's model.** `splice engines recommend`; install only with explicit user approval (`splice engines install`), then start the engine (Strata, llama.cpp, oMLX, mlx-serve) and wait for `/health` or `/v1/models`.
+3. **Start NeuralSplice in front of it.** `splice up` (binds `127.0.0.1:18092`). Forbidden: ending the task after step 2.
+4. **Repoint the client.** Base URL `http://127.0.0.1:18092/v1`, model ID from `GET /v1/models`. Send one streaming chat completion; confirm streamed deltas and a terminal `[DONE]`.
+5. **Verify acceleration is active, then report.** Run `splice doctor`; `curl http://127.0.0.1:18092/v1/splice/stats` must show `requests > 0` and `spec.offered > 0`. Print a 5-line before/after summary: direct engine vs via NeuralSplice (tokens/s, time to first token, output identical yes/no, stats counters, next step).
+
 ## Detect and build
 
 On Linux or macOS, use Python 3.11+, `make` and a C compiler. Start with a fresh environment:
