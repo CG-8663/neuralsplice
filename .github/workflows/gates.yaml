@@ -42,11 +42,13 @@ jobs:
         run: python3 -m pytest tools formal -q
 
       - name: lane suites
+        # *_live.py gates need real engines/models and fail closed by
+        # design; they run explicitly with their inputs exported.
         run: |
           set -e
           for lane in composer layer-splice spec-fabric xkv-bridge; do
             echo "=== $lane"
-            (cd "$lane" && python3 -m pytest tests -q)
+            (cd "$lane" && python3 -m pytest tests --ignore-glob='*_live.py' -q)
           done
 
   lean:
