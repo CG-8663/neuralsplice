@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import select
 import shutil
 import socket
@@ -1422,3 +1423,65 @@ def test_an_extended_root_keeps_its_ancestor_alive(lab):
     _acquire(router, "sA", [1, 2, 3])
     _acquire(router, "sA", [1, 2, 3, 4, 5])  # extends the first root
     assert not any(l.dead for l in router._roots.values())
+
+
+def test_splice_serve_stateful_route_uses_the_router(tmp_path):
+    """`splice serve ROUTE.json` must not exec splice-engine-door when the
+    route declares stateful endpoints: the Router owns xkv/slot/specfabric
+    modes and their parity gating. Process-level proof: the real CLI binds
+    /v1/completions through Router.complete and returns the engine's token
+    arrays - a door exec cannot answer model "composer" at all."""
+    log: list[tuple[str, str, dict[str, Any]]] = []
+    fake = FakeLlama("apple", tmp_path / "slots", log)
+    (tmp_path / "slots").mkdir()
+    (tmp_path / "ledger").mkdir()
+    (tmp_path / "plan.json").write_text(json.dumps({
+        "engines": {"apple": {"prefill_s": [0, 0.0032, 0], "decode_s": [0.044, 0]}},
+        "links": {},
+        "modes": [{"type": "single", "engine": "apple"}],
+    }))
+    with serving(fake.server()) as url:
+        config = tmp_path / "route.json"
+        config.write_text(json.dumps({
+            "plan": "plan.json",
+            "ledger": "ledger",
+            "engines": {"apple": {"url": url, "model": "fake-model",
+                                  "slot_dir": str(tmp_path / "slots")}},
+        }))
+        src = Path(router_module.__file__).resolve().parent.parent
+        env = dict(os.environ,
+                   PYTHONPATH=str(src) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "hccomposer.cli", "serve", str(config), "--port", "0"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env,
+            start_new_session=True,  # the serve loop; kill the group on exit
+        )
+        try:
+            port = None
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline and port is None:
+                if proc.poll() is not None:
+                    break
+                ready, _, _ = select.select([proc.stderr], [], [], max(0.0, deadline - time.monotonic()))
+                if not ready:
+                    break
+                line = proc.stderr.readline()
+                match = re.search(r"127\.0\.0\.1:(\d+)", line)
+                if match:
+                    port = int(match.group(1))
+            assert port is not None, "splice serve did not report its bound port"
+            status, reply = call(
+                f"http://127.0.0.1:{port}",
+                {"model": AUTO, "prompt": PROMPT, "max_tokens": 4},
+            )
+            assert status == 200
+            assert reply["model"] == "single:apple"
+            assert reply["choices"][0]["logprobs"]["tokens"] == tokens_for(fake.numerics, PROMPT, 4)
+            assert reply["choices"][0]["token_ids"] == list(range(4))
+            assert any(name == "apple" and action == "complete" for name, action, _ in log)
+        finally:
+            try:
+                os.killpg(os.getpgid(proc.pid), 15)
+            except (ProcessLookupError, PermissionError):
+                proc.kill()
+            proc.wait()
