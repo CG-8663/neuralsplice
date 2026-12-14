@@ -68,7 +68,7 @@ pub fn main() !void {
         if (flags & EXPORT_KV != 0) {
             // K then V per owned layer ascending, then one END sentinel
             _ = try session.savePrefixCheckpoint();
-            _ = lsp1_produce(ch, undefined, 0, &[_]*3, EXPORT_KV, true);
+            _ = lsp1_produce(ch, null, 0, &[_]u32{ 0, 0, 0 }, EXPORT_KV, true);
         }
         lsp1_ack(ch);
         if (flags & END_OF_SESSION != 0) break;
