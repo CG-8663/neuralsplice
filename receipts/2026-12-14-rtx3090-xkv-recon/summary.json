@@ -1,0 +1,9 @@
+{"host": "jarvis-ml", "gpu": "RTX 3090 sm_86", "date": "2026-12-14",
+ "extraction_unit": "qwen38-server.service (restored, :8091 415)",
+ "remnic_4318": "untouched (401 baseline, unchanged)",
+ "window_note": "first pause overran 20 min during toolchain bring-up; unit restarted and verified",
+ "abba_16k": "blocked: prefill OOM with :8091 live (2.7 GB free)",
+ "abba_48k": "blocked: same",
+ "split_verify_qwen4": "blocked: no Qwen4 weights on box",
+ "audit_unit_test": "6 passed",
+ "parser_fix": "version-tolerant n_rot peek, FETCH_OK on Qwen3-0.6B"}
