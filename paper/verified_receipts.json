@@ -42,6 +42,6 @@
   "XKVSAMEHOST": {
     "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from w7Z ABBA (7.16x, exact, zero ties)",
     "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
-    "sha256": "f5092d102f0462cf7bc490978ba240884731110ffdd164f64791f12e3f5bc057"
+    "sha256": "c4e5491aa425145fef9fbd75b660d6e497e29970bfa1ad885681e693de373502"
   }
 }

@@ -47,7 +47,7 @@ chunked prefill at LOCAL_STEP=512 with identical numerics.}
   not yet a headline claim. If it stays, label it secondary like
   `tab:xkv`.
 - 48K honesty: `tokens_equal=false` in the raw sweep. wAX's instrumented
-  rerun (`jw16:~/scratch/wAX-xkv/RESULT-48k.json`) showed the only
+  rerun (`jw16:RESULT-48k.json`) showed the only
   divergence is a decode step where local top-1/top-2 tied at exactly 0.0
   and remote preferred top-1 by 0.039 logits over the same top-5 set —
   borderline numerics, resync next step. Under the paper's strict

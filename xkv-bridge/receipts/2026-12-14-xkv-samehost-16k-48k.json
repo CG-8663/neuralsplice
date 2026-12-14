@@ -10,8 +10,8 @@
     ],
     "branch": "w7P/prefix-residency-16k-64k",
     "raw_artifacts": [
-      "jw16:~/scratch/wAX-xkv/RESULT-48k.json",
-      "jw16:~/scratch/wAX-xkv/RESULT-64k-remote.json",
+      "jw16:RESULT-48k.json",
+      "jw16:RESULT-64k-remote.json",
       "xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/RESULT-64k-abba.json (in-tree)"
     ],
     "note": "raw logit dumps live on the measurement host scratch, not in this repository; this JSON distills the reviewed md receipt verbatim"
