@@ -17,6 +17,7 @@
 // Trace episodes emit directly through Pillar D's zero-blocking SPSC ring (`trace.zig`)
 // using `telemetry.MetaFeatures.toTraceFeatures()` matching `docs/metacontroller-formats.md`.
 const std = @import("std");
+const builtin = @import("builtin");
 const telemetry = @import("telemetry.zig");
 const splm = @import("splm.zig");
 const trace = @import("trace.zig");
@@ -1751,6 +1752,10 @@ test "Shadow mode preserves static baseline action while logging policy decision
 }
 
 test "Metacontroller ReleaseFast decision under 5 us and SPLM load under 1 ms" {
+    // Wall-clock budgets only mean something in optimized builds — Debug
+    // codegen runs the same decision path an order of magnitude slower and
+    // flakes the median-of-5 sample, so the assertion is ReleaseFast-only.
+    if (builtin.mode == .debug) return;
     // One scheduler preemption can dominate a sub-millisecond sample in parallel builds.
     var samples: [4][5]f64 = undefined;
     for (0..5) |i| {

@@ -69,6 +69,12 @@ jobs:
 
   splice-core-zig:
     runs-on: [self-hosted]
+    env:
+      # Keep zig state beside the checkout, not inside it: actions/checkout
+      # cleans the worktree every run, while the runner workspace parent
+      # persists across jobs on the self-hosted runners.
+      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/../.cache/zig-local
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/../.cache/zig-global
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -78,14 +84,24 @@ jobs:
       - name: fetch pinned zig 0.17.1
         run: |
           python3 -m pip install numpy pytest
-          cd "$RUNNER_TEMP"
-          curl -fsSL https://ziglang.org/download/index.json -o index.json
-          release=$(jq -ce '."0.17.1"."x86_64-linux"' index.json)
-          curl -fsSL "$(jq -r .tarball <<< "$release")" -o zig.tar.xz
-          echo "$(jq -r .shasum <<< "$release")  zig.tar.xz" | sha256sum -c -
-          mkdir zig && tar -C zig --strip-components=1 -xf zig.tar.xz
-          test "$(zig/zig version)" = 0.17.1
-          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          zig_root="${{ github.workspace }}/../.cache/zig-0.17.1"
+          zig_bin="$zig_root/zig"
+          if [ ! -x "$zig_bin" ] || [ "$("$zig_bin" version)" != "0.17.1" ]; then
+            cd "$RUNNER_TEMP"
+            curl -fsSL https://ziglang.org/download/index.json -o index.json
+            release=$(jq -ce '."0.17.1"."x86_64-linux"' index.json)
+            curl -fsSL "$(jq -r .tarball <<< "$release")" -o zig.tar.xz
+            echo "$(jq -r .shasum <<< "$release")  zig.tar.xz" | sha256sum -c -
+            rm -rf "$zig_root.tmp" "$zig_root.old"
+            mkdir -p "$zig_root.tmp"
+            tar -C "$zig_root.tmp" --strip-components=1 -xf zig.tar.xz
+            "$zig_root.tmp/zig" version >/dev/null
+            [ ! -d "$zig_root" ] || mv "$zig_root" "$zig_root.old"
+            mv "$zig_root.tmp" "$zig_root"
+            rm -rf "$zig_root.old"
+          fi
+          test "$("$zig_bin" version)" = 0.17.1
+          echo "$zig_root" >> "$GITHUB_PATH"
 
       - name: check the first-run door before the full Zig build
         run: |
