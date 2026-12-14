@@ -58,5 +58,4 @@ pub fn main() !void {
         if (flags & END_OF_SESSION != 0) break;
     }
     lsp1_channel_close(ch);
-    _ = session;
 }
