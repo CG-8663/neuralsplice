@@ -45,6 +45,21 @@ pub const Stats = struct {
     survial_hist: [17]usize = @splat(0),
     rollback_us: i128 = 0,
     abort_streak: usize = 0,
+    // Per target-arm attribution for door-side per-engine telemetry
+    // (Joshua #12286): committed tokens, offered/accepted drafts and net
+    // decode time per engine arm. Arm 0 is the primary worker, arm 1 the
+    // router's alternate.
+    arm_toks: [component_router.MAX_ENGINES]u32 = @splat(0),
+    arm_offered: [component_router.MAX_ENGINES]u32 = @splat(0),
+    arm_accepted: [component_router.MAX_ENGINES]u32 = @splat(0),
+    arm_decode_us: [component_router.MAX_ENGINES]u64 = @splat(0),
+    last_arm: u8 = 0,
+    arm_switches: usize = 0,
+    // Greedy-parity probes (trace mode only): rounds where the target
+    // argmax probe confirmed the splice path is lossless vs rounds where
+    // it disagreed.
+    parity_probes: usize = 0,
+    parity_fails: usize = 0,
 
     pub fn finishReason(self: Stats) []const u8 {
         return if (self.stopped) "stop" else "length";
@@ -1376,6 +1391,7 @@ pub fn runSteeredSpecPipeline(
                 mc.stats.kv_evictions += 1;
             }
         }
+        if (use_alt != previous_alt) stats.arm_switches += 1;
         previous_alt = use_alt;
         defer if (router) |r| {
             if (r.armCount(.dense_ffn) > arm_i) r.setKvLen(.dense_ffn, arm_i, active_kv.*);
@@ -1481,9 +1497,13 @@ pub fn runSteeredSpecPipeline(
         lose_streak = stats.abort_streak;
         const emit = step_out.toks[0 .. m + 1];
         const before = tokens.items.len;
+        const acc_before = stats.accepted;
         stats.offered += draft.len;
+        stats.arm_offered[arm_i] += @intCast(draft.len);
         const rewind = try emitBatch(alloc, &hooks, &stats, &tokens, n_decode, step_out, emit.len, draft.len);
         const retained = emit[0 .. tokens.items.len -| before];
+        stats.arm_toks[arm_i] += @intCast(retained.len);
+        stats.arm_accepted[arm_i] += @intCast(stats.accepted - acc_before);
         const prior = before -| tokens.items.len;
         if (prior > 0) {
             history.shrinkRetainingCapacity(history.items.len - prior);
@@ -1508,6 +1528,8 @@ pub fn runSteeredSpecPipeline(
             const probe_start = nowUs();
             parity_ok = try probeGreedy(active_in, active_out, anchor, step_out.toks.len, emit, end, &hooks);
             probe_us = nowUs() - probe_start; // diagnostic work is not action cost
+            stats.parity_probes += 1;
+            if (!parity_ok) stats.parity_fails += 1;
         } else {
             try feed(active_in, &.{@intCast(step_out.toks.len - emit.len)}, FLAG.FLAG_COMMIT, end);
         }
@@ -1566,6 +1588,8 @@ pub fn runSteeredSpecPipeline(
         }
 
         const round_us_net = @max(@as(i128, 1), (nowUs() - round_t0) - probe_us);
+        stats.arm_decode_us[arm_i] += @intCast(round_us_net);
+        stats.last_arm = @intCast(arm_i);
         const round_ms = @as(f32, @floatFromInt(round_us_net)) / 1000.0;
         mc.recordOutcome(
             retained,
