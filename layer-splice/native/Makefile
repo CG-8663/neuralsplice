@@ -133,6 +133,11 @@ ls_ane.o: backends/ls_ane.c ls_engine.h lsp1.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 ls_tensorfold.o: backends/ls_tensorfold.zig ls_engine.h
 	zig build-obj -O ReleaseFast -I. -lc -femit-bin=$@ $<
+# refract (Qwen4 RFRT Metal 4): needs upstream CerebralCoding/refract@7ee3937b
+# built as module `refract`; REFRACT_SRC names that checkout.
+refract.o: refract/ls_worker.zig ls_engine.h
+	@echo "upstream refract module required: set REFRACT_SRC and build it first" >&2
+	zig build-obj -O ReleaseFast -I. -lc -femit-bin=$@ $<
 
 LS_BACKEND_LIBS ?= -lpthread
 
