@@ -300,14 +300,29 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_TOP2
     cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
 #endif
+    // Opt-in Qwen4 split VERIFY (llama-cuda-verify.patch, sm_120): batched rows are bit-exact,
+    // and a COMMIT inside the last VERIFY rolls back through a 3-row ring instead of snapshot replay.
+    bool q4_ring = false;
 #ifdef HAVE_LLAMA_RS_SEQ
+    {
+        const char * flag = getenv("LS_Q4_SPLIT_VERIFY");
+        char arch[32] = {};
+        llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+        auto reg = ggml_backend_reg_by_name("CUDA");
+        const int n_layer = llama_model_n_layer(model);
+        q4_ring = flag && !strcmp(flag, "1") && !strcmp(arch, "qwen4exp") && reg &&
+                  ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1") &&
+                  first && last && !hop_mode && !parts && lo <= 0 && (hi < 0 || hi == n_layer) &&
+                  n_gpu_layers > n_layer && main_gpu == 0 && chan_kv_in.empty() && n_ctx >= 259;
+    }
     // Recurrent/hybrid models (qwen35/GDN) COMMIT through the snap_state
     // snapshot+replay path — the seq_rm rollback ring is unreliable at
     // this cadence ([LIVE] 'commit seq_rm failed' on Qwen3.8-27B,
     // 2026-12-12: rollback depth outruns retained rs_max snapshots under
     // rs_replay) and the ring costs (1+n_rs_seq)x recurrent-state memory.
-    cparams.n_rs_seq = (llama_model_is_recurrent(model) ||
-                        llama_model_is_hybrid(model)) ? 0 : (uint32_t) n_rs_seq;
+    // q4_ring keeps the snapshot path as the fallback for deeper trims.
+    cparams.n_rs_seq = q4_ring ? CUDA_VERIFY_ROWS - 1 :
+                       (llama_model_is_recurrent(model) || llama_model_is_hybrid(model)) ? 0 : (uint32_t) n_rs_seq;
 #endif
     if (!last || hop_mode) cparams.embeddings = true;   // hidden-emitting stages
     if (n_threads > 0) {
@@ -606,8 +621,18 @@ int main(int argc, char ** argv) {
     int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
     // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
     if (snap_state) verify_limit = 1;
-    else if (cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
-        n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && !kv_in && !component && n_ctx >= 259) {
+    if (q4_ring) {
+        // Calibrate the exact runtime context: every logit of every width, and every ring rollback.
+        const int rows = cuda_verify_failures(ctx, batch, n_vocab, {48, 255});
+        const int rolls = rows ? 0 : cuda_rollback_failures(ctx, batch, n_vocab, {48, 255});
+        llama_memory_clear(llama_get_memory(ctx), true);
+        llama_batch_ext_clear(batch);
+        fprintf(stderr, "ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=%d rollbacks=%d (0 = exact)\n", rows, rolls);
+        if (rows || rolls) die("Qwen4 split VERIFY calibration failed; unset LS_Q4_SPLIT_VERIFY");
+        verify_limit = CUDA_VERIFY_ROWS;
+    }
+    else if (!snap_state && cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
+        n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && !kv_in && !component && n_ctx >= 259 && n_ctx <= 2048) {
         verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab, n_ctx);
     }
     fprintf(stderr, "ls-worker-llamacpp: verify_limit=%d\n", verify_limit);
@@ -631,7 +656,8 @@ int main(int argc, char ** argv) {
     std::vector<uint32_t> vtoks;
     std::vector<uint16_t> vgaps;
 #ifdef HAVE_LLAMA_TOP2
-    bool compact = verify_limit == CUDA_VERIFY_ROWS;
+    // The top-2 tie fallback rewinds a whole 4-row submit, one row deeper than the ring keeps.
+    bool compact = verify_limit == CUDA_VERIFY_ROWS && !q4_ring;
     llama_sampler * sampler = nullptr;
     auto detach = [&] {
         llama_synchronize(ctx);
@@ -761,7 +787,17 @@ int main(int argc, char ** argv) {
             if (n_trim > (uint32_t) pos) die("commit trim underflow");
             bool trimmed = false;
 #ifdef HAVE_LLAMA_STATE_SEQ
-            if (snap_state && n_trim <= history.size()) {
+            // The ring holds the rows of the last submit only; it refuses deeper trims without mutating.
+            if (q4_ring && n_trim && n_trim < CUDA_VERIFY_ROWS && n_trim <= history.size() &&
+                llama_memory_seq_rm(llama_get_memory(ctx), 0, pos - (llama_pos) n_trim, -1)) {
+                pos -= (llama_pos) n_trim;
+                history.resize(history.size() - n_trim);
+                trimmed = true;
+            } else if (q4_ring && n_trim) {
+                fprintf(stderr, "ls-worker-llamacpp: ring trim %u refused at pos %d, replaying history\n",
+                        n_trim, (int) pos);
+            }
+            if (!trimmed && snap_state && n_trim <= history.size()) {
                 const llama_pos goal = pos - (llama_pos) n_trim;
                 const size_t keep = history.size() - n_trim;
                 if (n_trim && snap_pos >= 0 && goal >= snap_pos) {
@@ -969,7 +1005,8 @@ int main(int argc, char ** argv) {
             const bool replayable = prefix && !kv_in && history.size() == (size_t) pos &&
                                     prompt_rows && history.size() > prompt_rows;
             if (!pos && !verify) prompt_rows = S;
-            else if (snap_pos < 0 && !replayable) take_snap();
+            // Ring mode trims inside the last VERIFY without a snapshot; deeper trims replay history.
+            else if (snap_pos < 0 && !replayable && !q4_ring) take_snap();
         }
 #endif
         if (!is_last) h_out.resize((size_t) S * n_resid);
