@@ -372,6 +372,107 @@ class TestSpecRoute(unittest.TestCase):
         })
         self.assertEqual(resp["choices"][0]["finish_reason"], "stop")
 
+    def test_detok_calls_stay_bounded(self):
+        """Regression: detokenize ran on the whole emitted list per batch —
+        O(T^2) per request and a full-history round-trip each time. The
+        incremental path must bound every call to GUARD + batch while the
+        text stays byte-identical to the full-detok oracle."""
+        calls = []
+
+        def recording_detok(_u, ids):
+            ids = list(ids)
+            calls.append(len(ids))
+            return "".join(chr(t) for t in ids)
+
+        door = FrontDoor(
+            FrontDoorConfig(
+                spec=LEGS, engine_tokenize=fake_tokenize,
+                engine_detokenize=recording_detok),
+        )
+        batch = [ord(c) for c in "abcd"]
+        n_batches = 12
+        it = iter(range(n_batches))
+
+        def batches(_legs, _prompt_ids, _max_tokens, on_emit=None, margins_out=None):
+            for _ in it:
+                if on_emit is not None:
+                    on_emit(batch)
+            return []
+
+        door.run_spec = batches  # type: ignore[method-assign]
+        resp, _ = door.complete({"model": "specfabric", "prompt": "x",
+                                 "max_tokens": 100})
+        oracle = "".join(chr(t) for t in batch * n_batches)
+        self.assertEqual(resp["choices"][0]["text"], oracle)
+        # every call after warmup is bounded by GUARD + one batch; a
+        # full-list detok at batch 12 would carry 48 tokens
+        self.assertTrue(calls)
+        self.assertLessEqual(max(calls), 8 + len(batch))
+
+    def test_detok_merge_boundary_is_exact(self):
+        """A multi-token UTF-8 sequence split across batches: the windowed
+        decode must splice the merge, not emit a replacement char."""
+        door = FrontDoor(
+            FrontDoorConfig(
+                spec=LEGS, engine_tokenize=fake_tokenize,
+                engine_detokenize=lambda _u, ids: bytes(ids).decode(
+                    "utf-8", errors="replace")),
+        )
+        batches_seq = [[ord(c) for c in "abcdefghij"], [0xC3], [0xA9],
+                       [ord(c) for c in "tail!"]]
+        it = iter(batches_seq)
+
+        def batches(_legs, _prompt_ids, _max_tokens, on_emit=None, margins_out=None):
+            for b in it:
+                if on_emit is not None:
+                    on_emit(b)
+            return []
+
+        door.run_spec = batches  # type: ignore[method-assign]
+        resp, _ = door.complete({"model": "specfabric", "prompt": "x",
+                                 "max_tokens": 100})
+        self.assertEqual(resp["choices"][0]["text"],
+                         "abcdefghij" + "é" + "tail!")
+
+    def test_detok_unclean_boundary_falls_back_exact(self):
+        """When the overlap window decodes differently than the stored text
+        (the window starts mid-merge), the probe must refuse the splice and
+        fall back to a full decode — still byte-identical to the oracle."""
+        calls = []
+
+        def recording_detok(_u, ids):
+            ids = list(ids)
+            calls.append(list(ids))
+            return bytes(ids).decode("utf-8", errors="replace")
+
+        door = FrontDoor(
+            FrontDoorConfig(
+                spec=LEGS, engine_tokenize=fake_tokenize,
+                engine_detokenize=recording_detok),
+        )
+        # [0xC3, 0xA9] merges to 'é'; padding pushes the pair's second byte
+        # outside any GUARD window, so the next batch's probe decodes
+        # [0xA9, ...] = '\ufffd...' which mismatches the stored 'é' tail and
+        # forces the fallback full decode
+        seq = [[0xC3], [0xA9]] + [[ord(c)] for c in "12345678"] + [[ord("!")]]
+        it = iter(seq)
+
+        def batches(_legs, _prompt_ids, _max_tokens, on_emit=None, margins_out=None):
+            for b in it:
+                if on_emit is not None:
+                    on_emit(b)
+            return []
+
+        door.run_spec = batches  # type: ignore[method-assign]
+        resp, _ = door.complete({"model": "specfabric", "prompt": "x",
+                                 "max_tokens": 100})
+        self.assertEqual(resp["choices"][0]["text"],
+                         "é" + "12345678" + "!")
+        # the boundary mismatch forced one full-list fallback (all 10
+        # tokens), which resynced the window so later batches bound again
+        self.assertIn(10, [len(c) for c in calls])
+        self.assertLessEqual(len(calls[-1]), 9)
+
     def test_unsupported_fields_refused(self):
         door = local_door()
         for body in ({"model": "specfabric", "prompt": "x", "n": 2},

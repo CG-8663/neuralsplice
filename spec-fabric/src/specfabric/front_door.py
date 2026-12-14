@@ -115,6 +115,56 @@ def _get_json(url: str, timeout: float = 30.0) -> dict[str, Any]:
         raise DoorError(502, f"{url}: {error}") from None
 
 
+class _Detok:
+    """Incremental detokenize over a stateless endpoint.
+
+    A full-list detokenize per SF1 batch is O(T^2) over a request and
+    reships the whole history every round-trip. Keep the last full text and
+    re-probe only a bounded overlap: decode the last GUARD emitted tokens,
+    and when that decode is a suffix of the stored text the window boundary
+    is merge-clean, so decode window + new tokens and splice. When it is
+    not — a multi-token sequence merged across the boundary — double the
+    overlap and retry; at the head of the list the window is the full
+    decode, so the result is always exact. An empty window decode is never
+    trusted: a zero-width run could hide a merge, so it just grows.
+    """
+
+    _GUARD = 8
+
+    def __init__(
+        self,
+        detokenize: Callable[[str, Sequence[int]], str],
+        url: str,
+    ) -> None:
+        self._detok = detokenize
+        self._url = url
+        self._n = 0
+        self._text = ""
+
+    def full(self, tokens: Sequence[int]) -> str:
+        """detokenize(tokens), computed incrementally; tokens is append-only."""
+        n = len(tokens)
+        if n == self._n:
+            return self._text
+        if n < self._n:
+            self._n = 0
+            self._text = ""
+        overlap = min(self._GUARD, self._n)
+        while True:
+            if overlap >= self._n:
+                self._text = self._detok(self._url, list(tokens))
+                break
+            k = self._n - overlap
+            head = self._detok(self._url, tokens[k : self._n])
+            if head and self._text.endswith(head):
+                tail = self._detok(self._url, tokens[k:])
+                self._text = self._text[: len(self._text) - len(head)] + tail
+                break
+            overlap *= 2
+        self._n = n
+        return self._text
+
+
 @dataclass(frozen=True)
 class SpecLegs:
     """The two engines a specfabric route runs: who drafts, who verifies."""
@@ -504,6 +554,7 @@ class FrontDoor:
         text = ""
         finish = "length"
         prompt_ids = self._cfg.engine_tokenize(legs.tok_url, prompt)
+        detok = _Detok(self._cfg.engine_detokenize, legs.tok_url)
 
         def on_tokens(ids: list[int]) -> bool:
             """Bound the raw SF1 batch before it becomes output or a delta:
@@ -521,7 +572,7 @@ class FrontDoor:
             if self._cfg.eos_token is not None and self._cfg.eos_token in piece:
                 piece = piece[: piece.index(self._cfg.eos_token) + 1]
             emitted.extend(piece)
-            full = self._cfg.engine_detokenize(legs.tok_url, emitted)
+            full = detok.full(emitted)
             cut = min((full.find(s) for s in stop if full.find(s) >= 0), default=-1)
             if cut >= 0:
                 kept = full[:cut]
@@ -550,7 +601,7 @@ class FrontDoor:
         # flush anything still withheld: a partial-stop suffix withheld when
         # the session ended (step cap, eos, or early stop) belongs in the
         # output unless a stop string now matches
-        full = self._cfg.engine_detokenize(legs.tok_url, emitted)
+        full = detok.full(emitted)
         cut = min((full.find(s) for s in stop if full.find(s) >= 0), default=-1)
         kept = full if cut < 0 else full[:cut]
         out = kept[len(text):]
