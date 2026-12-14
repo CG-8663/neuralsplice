@@ -137,6 +137,10 @@ def main(argv=None):
     p.add_argument("--lambda-reject", type=float, default=0.0)
     p.add_argument("--lambda-coherence", type=float, default=10.0)
     p.add_argument("--f16", action="store_true", help="export f16 weights")
+    p.add_argument("--no-action-mask", action="store_true",
+                   help="do not stamp the oracle-coverage mask into the blob "
+                        "(default ON: the serve argmax stays inside covered "
+                        "actions; opt out only for controlled extrapolation tests)")
     a = p.parse_args(argv)
 
     eps = load_episodes(a.episodes)
@@ -150,23 +154,35 @@ def main(argv=None):
     Xn[:, :N_FEATURES] = (Xn[:, :N_FEATURES] - mean) / np.where(std == 0, 1.0, std)
 
     W1, b1, W2, b2 = train(Xn, y, a.hidden, a.epochs, a.lr)
+    # Oracle coverage: the serve-time argmax is confined to actions the
+    # episodes actually exercised - uncovered actions are pure extrapolation
+    # (the Gap-1 learned-arm collapse). Written into the blob header.
+    covered = 0
+    for e in eps:
+        covered |= 1 << e[1]
     splm_save(
         a.out, W1, b1, W2, b2,
         raw_feat_dim=N_FEATURES, mean=mean, std=std,
         dtype=np.float16 if a.f16 else np.float32,
+        action_mask=None if a.no_action_mask else covered,
     )
 
-    # sanity: reload + argmax policy quality report
+    # sanity: reload + argmax policy quality report; picks are confined to
+    # covered actions exactly as the Zig argmax enforces at serve time.
     from metacontroller_splm import load as splm_load
     m = splm_load(a.out)
     assert m["in_dim"] == N_FEATURES + n_actions
+    assert m["action_mask"] == (None if a.no_action_mask else covered)
     picked = []
     for e in eps:
         scores = []
         for act in range(n_actions):
-            x = np.concatenate([e[0], np.eye(1, n_actions, act, dtype=np.float32).ravel()])
-            scores.append(splm_forward(m, x)[0])
-        picked.append(int(np.argmax(scores)))
+            if a.no_action_mask or (covered >> act) & 1:
+                x = np.concatenate([e[0], np.eye(1, n_actions, act, dtype=np.float32).ravel()])
+                scores.append((splm_forward(m, x)[0], act))
+        picked.append(max(scores)[1])
+    print(f"covered_actions={[a for a in range(n_actions) if (covered >> a) & 1]}"
+          f"{' (mask OFF)' if a.no_action_mask else ''}")
     print(f"episodes={len(eps)} actions={n_actions} hidden={a.hidden} "
           f"reward_mean={y.mean():.3f} train_mse={float(np.mean((np.array([splm_forward(m, np.concatenate([e[0], np.eye(1, n_actions, e[1], dtype=np.float32).ravel()]))[0] for e in eps]) - y) ** 2)):.4f}")
     print(f"wrote {a.out} (policy picks: {dict(zip(*np.unique(picked, return_counts=True)))})")

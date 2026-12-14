@@ -133,6 +133,44 @@ class TestSplmCodec(unittest.TestCase):
             Path(q).write_bytes(bytes(data))
             with self.assertRaises(ValueError):
                 splm.load(q)
+    def test_action_mask_roundtrip_and_absent(self):
+        rng = np.random.default_rng(7)
+        w1 = rng.normal(size=(6, 11)).astype(np.float32)
+        b1 = rng.normal(size=6).astype(np.float32)
+        w2 = rng.normal(size=(1, 6)).astype(np.float32)
+        b2 = rng.normal(size=1).astype(np.float32)
+        mean, std = np.zeros(8, np.float32), np.ones(8, np.float32)
+        with tempfile.TemporaryDirectory() as d:
+            masked = os.path.join(d, "masked.splm")
+            splm.save(masked, w1, b1, w2, b2, raw_feat_dim=8, mean=mean, std=std,
+                      action_mask=(1 << 0) | (1 << 3) | (1 << 13))
+            m = splm.load(masked)
+            self.assertEqual(m["action_mask"], (1 << 0) | (1 << 3) | (1 << 13))
+            # weights unchanged - the mask lives in the header, never in math
+            np.testing.assert_array_equal(m["w1"], w1)
+            plain = os.path.join(d, "plain.splm")
+            splm.save(plain, w1, b1, w2, b2, raw_feat_dim=8, mean=mean, std=std)
+            self.assertIsNone(splm.load(plain)["action_mask"])
+
+    def test_trainer_writes_coverage_mask(self):
+        # Gap-1 fix: the trainer stamps the oracle-covered action set into the
+        # blob; the serve argmax can then never extrapolate to uncovered arms.
+        import metacontroller_train as mct
+        eps_path = None
+        with tempfile.TemporaryDirectory() as d:
+            eps_path = Path(d) / "ep.jsonl"
+            out = Path(d) / "m.splm"
+            rows = []
+            for act in (0, 1, 3, 13):
+                rows.append(json.dumps({
+                    "f": [0.1, 0, .5, 0, 0, 0, 1, 0], "action_id": act,
+                    "accepted": 2, "parity_ok": 1, "coherence_ok": 1,
+                    "step_ms": 4.0 if act else 8.0}))
+            eps_path.write_text("\n".join(rows))
+            mct.main(["--episodes", str(eps_path), "--out", str(out),
+                      "--actions", "16", "--epochs", "5"])
+            m = splm.load(out)
+            self.assertEqual(m["action_mask"], (1 << 0) | (1 << 1) | (1 << 3) | (1 << 13))
 
 
 class TestZigRoundTrip(unittest.TestCase):

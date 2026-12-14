@@ -1089,6 +1089,11 @@ pub const MetaController = struct {
             break :blk @min(@as(usize, m.out_dim), N_ACTIONS);
         };
         for (out_buf[0..count], 0..) |sc, act| {
+            // Oracle coverage: an action with no training episodes is pure
+            // extrapolation - never selectable (Gap-1 measured failure mode).
+            if (m.action_mask) |mask| {
+                if (mask & (@as(u32, 1) << @intCast(act)) == 0) continue;
+            }
             if (!self.actionAllowed(act)) continue;
             // Paired labels price a real model draft, not a substitute n-gram.
             if (self.pairedPolicy() and m.out_dim == 14 and act != 0 and act != 13 and !self.cfg.has_drafter) continue;
@@ -1429,6 +1434,10 @@ pub const BenchResult = struct {
 /// Build an in-memory SPLM v1 contextual-bandit blob (`in_dim = 8 + n_actions`,
 /// `hidden_dim = hd`, `out_dim = 1`, `raw_feat_dim = 8`, normalized) for tests & benchmarks.
 pub fn buildTestSplmBlob(alloc: std.mem.Allocator, n_actions: usize, hd: usize, prefer_action: usize) ![]u8 {
+    return buildTestSplmBlobMasked(alloc, n_actions, hd, prefer_action, null);
+}
+
+pub fn buildTestSplmBlobMasked(alloc: std.mem.Allocator, n_actions: usize, hd: usize, prefer_action: usize, action_mask: ?u32) ![]u8 {
     const in_dim = trace.N_FEATURES + n_actions;
     const nw = hd * in_dim + hd + hd + 1;
     const total = splm.HEADER_SIZE + nw * 4 + 2 * trace.N_FEATURES * 4;
@@ -1442,9 +1451,9 @@ pub fn buildTestSplmBlob(alloc: std.mem.Allocator, n_actions: usize, hd: usize, 
         1, // out_dim = 1 (bandit reward score)
         0, // dtype = f32
         trace.N_FEATURES,
-        splm.FLAG_HAS_NORM,
+        if (action_mask != null) splm.FLAG_HAS_NORM | splm.FLAG_HAS_ACTION_MASK else splm.FLAG_HAS_NORM,
         splm.HEADER_SIZE,
-        0,
+        action_mask orelse 0,
     };
     for (hdr, 0..) |v, i| std.mem.writeInt(u32, buf[4 + 4 * i ..][0..4], v, .little);
 
@@ -1772,6 +1781,51 @@ test "Pillar D SPLM v1 contextual-bandit loading, action scoring, and graceful f
     defer mc_fb.deinit();
     const df = mc_fb.decide();
     try std.testing.expectEqual(PolicySource.heuristic_linear, df.source);
+}
+
+test "SPLM action mask confines scoring to oracle-covered actions" {
+    const alloc = std.testing.allocator;
+
+    // Gap-1 flip condition 1: a reward model extrapolates into actions with
+    // zero oracle episodes (measured: learned arm picked {2,5,8,14,15} and
+    // collapsed vs static heuristics). The blob's action_mask confines
+    // argmax to covered actions.
+    const mask_covered: u32 = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 13);
+    const bytes = try buildTestSplmBlobMasked(alloc, N_ACTIONS, 32, 14, mask_covered);
+    defer alloc.free(bytes);
+    var m = try splm.load(alloc, bytes);
+    defer m.deinit();
+    try std.testing.expectEqual(@as(?u32, mask_covered), m.action_mask);
+
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true, .has_alt_route = true });
+    mc.model = m;
+    defer mc.model = null;
+
+    // Action 14 scores highest but is uncovered: the mask keeps it out of
+    // argmax; tied covered actions resolve to the first (0, monolith).
+    const d = mc.decide();
+    try std.testing.expectEqual(PolicySource.splm_weights, d.source);
+    try std.testing.expect(d.action_id != 14);
+    try std.testing.expect((mask_covered >> @intCast(d.action_id)) & 1 == 1);
+
+    // A mask containing 14 lets the preferred action win again.
+    const bytes_all = try buildTestSplmBlobMasked(alloc, N_ACTIONS, 32, 14, 0xFFFF);
+    defer alloc.free(bytes_all);
+    var m_all = try splm.load(alloc, bytes_all);
+    defer m_all.deinit();
+    mc.model = m_all;
+    try std.testing.expectEqual(@as(u16, 14), mc.decide().action_id);
+
+    // Flag set with mask 0: every action skipped, decision stays the
+    // monolith default — fail-closed to the always-lossless arm.
+    const bytes_zero = try buildTestSplmBlobMasked(alloc, N_ACTIONS, 32, 14, 0);
+    defer alloc.free(bytes_zero);
+    var m_zero = try splm.load(alloc, bytes_zero);
+    defer m_zero.deinit();
+    mc.model = m_zero;
+    const dz = mc.decide();
+    try std.testing.expectEqual(@as(u16, 0), dz.action_id);
+    try std.testing.expectEqual(RouteMode.monolith_direct, dz.route_mode);
 }
 
 test "SPLM scores the previous K, live drift and parity risk together" {

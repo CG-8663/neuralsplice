@@ -15,9 +15,11 @@
 //   16      4     u32 out_dim     (1 = reward score)
 //   20      4     u32 dtype       (0=f32, 1=f16 weights on disk)
 //   24      4     u32 raw_feat_dim (leading inputs normalized; 0=none)
-//   28      4     u32 flags       (bit0: has_norm block appended)
+//   28      4     u32 flags       (bit0: has_norm block appended;
+//                              bit1: `reserved` carries the oracle-covered
+//                              action bitmask, bit a = action a covered)
 //   32      4     u32 header_size (=40)
-//   36      4     reserved (=0)
+//   36      4     reserved / action_mask (0 unless flags bit1 set)
 //   40      ...   W1 hidden*in_dim | b1 hidden | W2 out*hidden | b2 out
 //   ...           (dtype-sized, row-major)
 //   then, if flags&1: mean[raw_feat_dim] f32 | std[raw_feat_dim] f32
@@ -35,6 +37,7 @@ pub const MAGIC = "SPLM";
 pub const VERSION: u32 = 1;
 pub const HEADER_SIZE: u32 = 40;
 pub const FLAG_HAS_NORM: u32 = 1;
+pub const FLAG_HAS_ACTION_MASK: u32 = 2;
 
 pub const Error = error{ BadMagic, UnsupportedVersion, Truncated, BadHeader, Dims, OutOfMemory };
 
@@ -47,6 +50,9 @@ pub const Splm = struct {
     hidden_dim: u32,
     out_dim: u32,
     raw_feat_dim: u32,
+    /// Oracle-covered action bitmask from the header (`flags` bit1);
+    /// null on pre-mask blobs - every action stays scoreable.
+    action_mask: ?u32 = null,
     w1: []f32, // [hidden x in] row-major
     b1: []f32,
     w2: []f32, // [out x hidden]
@@ -189,6 +195,7 @@ pub fn load(alloc: std.mem.Allocator, bytes: []const u8) !Splm {
         .hidden_dim = hidden_dim,
         .out_dim = out_dim,
         .raw_feat_dim = if (has_norm) raw_feat_dim else 0,
+        .action_mask = if (flags & FLAG_HAS_ACTION_MASK != 0) rdU32(bytes, 36) else null,
         .w1 = w1,
         .b1 = b1,
         .w2 = w2,

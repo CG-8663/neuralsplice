@@ -263,9 +263,12 @@ struct SplmHeader {          /* SPLM v1 */
     uint32_t out_dim;        /* 1 = reward score */
     uint32_t dtype;          /* 0 = f32, 1 = f16 weights on disk */
     uint32_t raw_feat_dim;   /* leading inputs normalized; 0 = none */
-    uint32_t flags;          /* bit0: norm block appended */
+    uint32_t flags;          /* bit0: norm block appended;
+                               bit1: reserved carries action_mask */
     uint32_t header_size;    /* = 40 */
-    uint32_t reserved;       /* = 0 */
+    uint32_t reserved;       /* flags bit1: oracle-covered action bitmask
+                               (bit a = action a had >=1 training episode);
+                               = 0 when bit1 clear */
 };
 /* then: W1[hidden*in] | b1[hidden] | W2[out*hidden] | b2[out], row-major,
    dtype-sized. If flags&1: mean[raw_feat_dim] f32 | std[raw_feat_dim] f32. */
@@ -274,6 +277,17 @@ struct SplmHeader {          /* SPLM v1 */
 The Zig consumer (`splm.zig`) decodes to f32 at load and applies
 normalization to the first `raw_feat_dim` inputs — no sidecar data needed
 at serve time.
+
+**Action coverage mask (flags bit1).** `metacontroller_train.py` stamps the
+bitmask of actions that had at least one training episode into `reserved`.
+At serve time `decideFromSplm` confines argmax to covered actions — an
+uncovered action is pure extrapolation and never selectable (the Gap-1
+measured failure: the learned arm picked uncovered {2,5,8,14,15} and lost
+to static heuristics). Blobs without bit1 keep every action scoreable
+(back-compat). A mask of 0 skips every action and the decision stays the
+monolith default — fail-closed to the always-lossless arm. The mask check
+is one AND per action: nanoseconds inside the same argmax loop, so the
+async Tier-2 scoring cadence is unchanged.
 
 ### Paired lookup-depth training
 

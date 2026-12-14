@@ -34,7 +34,7 @@ pub fn main(init: std.process.Init) !void {
 
     var out = std.Io.Writer.Allocating.init(alloc);
     const w = &out.writer;
-    try w.print("{{\"in_dim\":{d},\"hidden_dim\":{d},\"out_dim\":{d},\"raw_feat_dim\":{d}}}", .{ m.in_dim, m.hidden_dim, m.out_dim, m.raw_feat_dim });
+    try w.print("{{\"in_dim\":{d},\"hidden_dim\":{d},\"out_dim\":{d},\"raw_feat_dim\":{d},\"action_mask\":{d}}}", .{ m.in_dim, m.hidden_dim, m.out_dim, m.raw_feat_dim, m.action_mask orelse 0 });
 
     if (args.len >= 3) {
         const x = try alloc.alloc(f32, m.in_dim);
