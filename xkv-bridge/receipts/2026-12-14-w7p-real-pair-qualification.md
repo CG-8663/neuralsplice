@@ -60,10 +60,13 @@ link: wired LAN 192.168.10.0/24 (~2.5GbE).
   wire 1.37 / import 3.09 / dfast 11.07) vs mlx-local 251.13 s
   (prefill 241.07 s) - 6.0x win. mlx local prefill scales ~quadratic on
   this card (41 s @16K -> 241 s @48K).
-- Caveat: at 48K tokens_equal=false while prompt_ids_equal, recurrent_ok
-  and clocks_consistent hold - consistent with a greedy flip on
-  accumulated numerics; strict parity gate must judge before a 1.0
-  parity claim at 48K.
+- Caveat RESOLVED (wAX instrumented rerun, same card+prompt, logit-level
+  proof): tokens_equal=false at 48K was a single greedy tie-flip at
+  decode index 4 - remote top1 76325@12.1641 vs top2 14731@12.125
+  (margin 0.039), local an exact 0.0 logit tie over the identical
+  top-5 candidate set; all other margins healthy, resync at step 5.
+  The KV transfer itself is lossless; the flip is borderline numerics.
+  Raw: jw16:~/scratch/wAX-xkv/RESULT-48k.json.
 - KV payload 5.5 GB @48K loopback: export dominates (14.3 s) over wire
   (1.4 s) - same-host transport is cheap; the win is the prefill gap.
 - 64K prompt OOMs on the 16 GB card: NCTX 66560 fails pinned-memory
