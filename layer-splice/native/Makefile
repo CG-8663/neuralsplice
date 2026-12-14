@@ -3,6 +3,7 @@ CXX     ?= c++
 CFLAGS  ?= -O2 -Wall -Wextra -std=c99
 CXXFLAGS ?= -O2 -Wall -Wextra -std=c++17
 AR      ?= ar
+PYTHON  ?= python3
 
 # Point LLAMA_BUILD at a build with llama_ls_set_layer_range for partial cuts.
 LLAMA_SRC   ?= $(HOME)/src/llama.cpp
@@ -77,7 +78,7 @@ HAVE_STRATA_LS := $(shell grep -c strata_ls_set_parts $(STRATA_SRC)/include/stra
 
 ls-worker-strata: CXXFLAGS += $(if $(filter-out 0,$(HAVE_STRATA_LS)),-DHAVE_STRATA_LS,)
 
-ls-worker-strata: ls_worker_strata.cpp lsp1.o lsp1.h
+ls-worker-strata: ls_worker_strata.cpp ls_strata_worker.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) -I$(STRATA_SRC)/include -o $@ \
 	    ls_worker_strata.cpp lsp1.o \
 	    -L$(STRATA_BUILD) $(STRATA_LIBS) \
@@ -180,17 +181,22 @@ test_draft_pick: test_draft_pick.cpp draft_pick.h
 test_reflex_price: test_reflex_price.cpp reflex_price.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-test: lsp1_echo test_draft_pick test_reflex_price
+test_strata_worker: test_strata_worker.cpp ls_strata_worker.h lsp1.o lsp1.h
+	$(CXX) $(CXXFLAGS) -o $@ test_strata_worker.cpp lsp1.o -lpthread
+
+test: lsp1_echo test_draft_pick test_reflex_price test_strata_worker
 	./test_draft_pick
 	./test_reflex_price
+	./test_strata_worker
 	./lsp1_echo selftest 1000 2560
 	$(MAKE) ls-worker-generic LS_BACKEND=ls_engine_stub.o
-	python3 test_generic_stub.py
+	$(PYTHON) test_generic_stub.py
+	$(PYTHON) test_strata_driver.py
 
 ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_draft_pick test_reflex_price ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
+	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_draft_pick test_reflex_price test_strata_worker ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
 
 .PHONY: all test clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold
