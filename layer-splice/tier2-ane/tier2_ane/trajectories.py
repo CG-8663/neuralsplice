@@ -340,12 +340,17 @@ def simulate_trajectory(seed: int, regime: str, idx: int) -> Trajectory:
         else:
             moe_lbl[t] = 1  # k=8
 
-        # Causal cost label: a speculative round loses to monolith when the
-        # drafter under test cannot beat the accept floor. accept_rate is the
-        # per-proposal hit prob the simulator commits to; the round offers
-        # draft_k proposals, and loses strictly when none match.
+        # Causal cost label: a speculative round offering `draft_k` proposals
+        # loses to monolith when ALL of them miss. accept_rate is the
+        # per-proposal hit probability; P(zero accepts) = (1-accept_rate)^k.
+        # Sample the realized round so the label reflects real variance, not
+        # just the mean rate — this is what makes losing rounds actually occur.
         offered = int(draft_k)
-        step_loses[t] = 1.0 if (offered > 0 and accept_rate < 0.30) else 0.0
+        if offered > 0:
+            matched_sim = int(rng.binomial(offered, min(0.98, max(0.0, accept_rate))))
+            step_loses[t] = 1.0 if matched_sim == 0 else 0.0
+        else:
+            step_loses[t] = 0.0
 
         if regime == "xkv_prefill" and ctx_norm >= 0.32:
             route_lbl[t] = TIER2_ROUTE_XKV_PREFILL_OFFLOAD
