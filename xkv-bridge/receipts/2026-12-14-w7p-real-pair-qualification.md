@@ -80,3 +80,11 @@ link: wired LAN (~2.5GbE).
   is unmeasurable on this host until that moves (bigger Mac or the
   100GbE pair). Raw: jw16 ~wAX-xkv/RESULT-64k-remote.json.
   Qwen4-35B-A3B 4bit (~20 GB) still fits neither card.
+- 64K RESOLVED (w7Z, same card): the decode-side bound was a single
+  >4 GiB transient inside the 2048-token prefill chunk, not the KV
+  itself — chunked prefill at LOCAL_STEP=512 keeps identical numerics
+  and clears the window. Full ABBA (R,L,L,R) + logit-level parity audit:
+  remote 47.5 s vs local 339.9 s mean = 7.16x, all 4 pairs
+  tokens_equal, zero 0.0-logit ties. Receipt + raw result:
+  `receipts/2026-12-14-w7z-64k-abba-samehost/`, harness
+  `tools/xkv_abba_diffcheck.py`.
