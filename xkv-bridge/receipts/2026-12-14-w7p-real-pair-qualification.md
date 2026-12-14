@@ -50,3 +50,23 @@ link: wired LAN 192.168.10.0/24 (~2.5GbE).
   used w95-od-venv (0.32.2); jw16 /tmp is a 3G tmpfs at 100% — state files
   must go under ~. GGUF bf16 tensors parse as uint8 views; weight_hash.py
   decodes them.
+
+## Same-host cross-engine (jw16 loopback, llama.cpp CUDA prefill -> mlx-omarchy CUDA decode, RTX 5060Ti 16GB, Qwen3-0.6B bf16)
+- 16K prompt + 24 greedy: remote 10.256 s (pfast 1.875 / export 4.208 /
+  wire 1.171 / import 1.154 / dfast 1.848) vs mlx-local 45.227 s
+  (prefill 41.124 s) - 4.4x win, lossless (tokens_equal, prompt_ids_equal,
+  recurrent_ok, clocks_consistent).
+- 48K prompt + 24 greedy: remote 41.605 s (pfast 11.72 / export 14.35 /
+  wire 1.37 / import 3.09 / dfast 11.07) vs mlx-local 251.13 s
+  (prefill 241.07 s) - 6.0x win. mlx local prefill scales ~quadratic on
+  this card (41 s @16K -> 241 s @48K).
+- Caveat: at 48K tokens_equal=false while prompt_ids_equal, recurrent_ok
+  and clocks_consistent hold - consistent with a greedy flip on
+  accumulated numerics; strict parity gate must judge before a 1.0
+  parity claim at 48K.
+- KV payload 5.5 GB @48K loopback: export dominates (14.3 s) over wire
+  (1.4 s) - same-host transport is cheap; the win is the prefill gap.
+- 64K prompt OOMs on the 16 GB card: NCTX 66560 fails pinned-memory
+  registration (KV ~7.5 GB + compute + pinned). Qwen4-35B-A3B 4bit
+  (~20 GB) fits neither this card nor the 16K remote pair - the
+  headline-band MoE win needs a 100GbE host pair or a bigger Mac.
