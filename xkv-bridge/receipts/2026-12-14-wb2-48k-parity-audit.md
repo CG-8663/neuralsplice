@@ -12,9 +12,9 @@ content hash `6d04e0dd…6543c`).
   `~/llama-cpp-ergo/build-sm120`) via `LlamaServe`, env
   `LD_LIBRARY_PATH=~/llama-cpp-ergo/build-sm120/bin XKV_NCTX=49152
   XKV_NUBATCH=1024 XKV_NGL=99 XKV_THREADS=8`, bound `127.0.0.1:47621`.
-- Decode: `MlxDecoder.load(HF_DIR, "float16")` in `~/venvs/w70-bey05`
+- Decode: `MlxDecoder.load(HF_DIR, "float16")` in the lane venv
   (mlx-lm 0.32.2, mlx gpu), `node.run_remote` then `node.run_local`,
-  `PYTHONPATH=~/src/xkv-w7p` (xkv @ `68920ea`).
+  `PYTHONPATH` at the xkv worktree (xkv @ `68920ea`).
 - Prompts: w7P's `/tmp/w7p-prompt{16k,48k}.u32` — `numpy.default_rng(7)`
   uniform ids; the 16K prompt is an exact prefix of the 48K one. n_gen=24.
 
