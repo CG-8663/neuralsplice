@@ -288,3 +288,72 @@ def test_missing_zig_hint_is_actionable(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "__file__", str(tmp_path / "composer/src/hccomposer/cli.py"))
     with pytest.raises(FileNotFoundError, match="zig 0.17.1 not found"):
         cli._engine_door()
+
+
+def test_splice_needs_router_flags_only_stateful_configs():
+    from hccomposer.cli import _splice_needs_router
+
+    plain = {"engines": {"a": {"url": "http://127.0.0.1:1", "model": "m"}}}
+    assert not _splice_needs_router(plain)
+    assert not _splice_needs_router({"engines": {"a": {"url": "u", "model": "m", "roles": ["decode"]}}})
+    for key in ("xkv", "prefill_node", "slot_dir", "relay", "prefix_tokens", "offload_proof"):
+        route = {"engines": {"a": {"url": "u", "model": "m", key: "v"}}}
+        assert _splice_needs_router(route), key
+    assert _splice_needs_router({"engines": {}, "specfabric_executor": True})
+    assert not _splice_needs_router({"engines": "nope"})
+    assert not _splice_needs_router(None)
+
+
+def _serve_args(config: Path, port: int = 0):
+    import argparse
+    return argparse.Namespace(spec_url=None, config=config, bind="127.0.0.1", port=port)
+
+
+def test_splice_serve_engine_only_route_still_execs_the_door(tmp_path, monkeypatch):
+    import hccomposer.cli as cli
+    config = tmp_path / "route.json"
+    config.write_text(json.dumps({"engines": {"a": {"url": "http://127.0.0.1:1", "model": "m"}}}))
+    calls = []
+    monkeypatch.setattr(cli.os, "execv", lambda binary, argv: calls.append((binary, argv)))
+    monkeypatch.setattr(cli, "_engine_door", lambda: "/fake/splice-engine-door")
+    assert cli._splice_serve(_serve_args(config, 9)) == 0
+    assert calls == [("/fake/splice-engine-door",
+                      ["/fake/splice-engine-door", str(config), "127.0.0.1", "9"])]
+
+
+def test_splice_serve_stateful_route_uses_router_executor(tmp_path, monkeypatch):
+    import hccomposer.cli as cli
+    (tmp_path / "plan.json").write_text(json.dumps({
+        "engines": {"a": {"prefill_s": [0, 0.001, 0], "decode_s": [0.01, 0]}},
+        "links": {},
+        "modes": [{"type": "single", "engine": "a"}],
+    }))
+    (tmp_path / "ledger").mkdir()
+    config = tmp_path / "route.json"
+    config.write_text(json.dumps({
+        "plan": "plan.json",
+        "ledger": "ledger",
+        "engines": {"a": {"url": "http://127.0.0.1:1", "model": "m",
+                          "slot_dir": str(tmp_path / "slots")}},
+    }))
+    served = []
+
+    class FakeServer:
+        server_address = ("127.0.0.1", 0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def serve_forever(self):
+            served.append(True)
+
+    monkeypatch.setattr(cli, "make_server", lambda router, bind, port: FakeServer())
+    monkeypatch.setattr(cli.os, "execv",
+                        lambda *a: pytest.fail("engine-door exec on a stateful route"))
+    monkeypatch.setattr(cli, "_engine_door",
+                        lambda: pytest.fail("engine-door build on a stateful route"))
+    assert cli._splice_serve(_serve_args(config)) == 0
+    assert served == [True]

@@ -428,6 +428,31 @@ def _engine_door() -> str:
     return str(output)
 
 
+# Endpoint keys only the Router can serve: xkv handoffs, slot-file splits,
+# relays, prefix residency and offload proofs all need the plan modes, parity
+# gating and session root leases the engine door knows nothing about.
+_ROUTER_ONLY_KEYS = frozenset(
+    {"xkv", "prefill_node", "slot_dir", "relay", "prefix_tokens", "offload_proof"}
+)
+
+
+def _splice_needs_router(route: Any) -> bool:
+    """True when a route file declares state the engine door cannot run: a
+    specfabric executor, or any endpoint carrying a stateful/xkv key. Plain
+    engine-only routes keep the door's model-ID routing, streaming and all."""
+    if not isinstance(route, dict):
+        return False
+    if route.get("specfabric_executor"):
+        return True
+    engines = route.get("engines")
+    if not isinstance(engines, dict):
+        return False
+    return any(
+        isinstance(spec, dict) and not _ROUTER_ONLY_KEYS.isdisjoint(spec)
+        for spec in engines.values()
+    )
+
+
 def _splice_serve(args: argparse.Namespace) -> int:
     if args.spec_url:
         print("splice-engine-door routes by model ID and does not support --spec-url.", file=sys.stderr)
@@ -437,6 +462,18 @@ def _splice_serve(args: argparse.Namespace) -> int:
         models = [e["model"] for e in route["engines"].values() if e.get("model") and e.get("url")]
         if not models:
             raise ValueError("No served model in the route. Start a model and run `splice up`.")
+        if _splice_needs_router(route):
+            # Stateful/XKV configs run on the Router executor, the same
+            # /v1/completions surface `splice route` serves; engine-only
+            # routes below keep the native door untouched.
+            with make_server(load_router(args.config), args.bind, args.port) as server:
+                port = server.server_address[1]
+                print(
+                    f"OpenAI base URL: http://{args.bind}:{port}/v1\nModel: {models[0]}",
+                    file=sys.stderr,
+                )
+                server.serve_forever()
+            return 0
         binary = _engine_door()
         print(f"OpenAI base URL: http://{args.bind}:{args.port}/v1\nModel: {models[0]}", file=sys.stderr)
         os.execv(binary, [binary, str(args.config), args.bind, str(args.port)])
