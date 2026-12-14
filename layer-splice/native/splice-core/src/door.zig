@@ -172,6 +172,38 @@ pub const Session = struct {
     draft_out_name: []const u8 = "w2d",
 };
 
+/// Per-engine-arm live counters surfaced on /v1/splice/stats
+/// (Joshua #12286): a request's committed tokens, draft offered/accepted
+/// and decode time are attributed to the arm that served each round; the
+/// request itself counts toward the arm that served its last round.
+/// native_equiv_us = committed tokens * cfg.native_us_per_token — the
+/// decode time the same tokens would have cost the native engine.
+const EngineTelem = struct {
+    requests: u64 = 0,
+    prompt_toks: u64 = 0,
+    completion_toks: u64 = 0,
+    offered: u64 = 0,
+    accepted: u64 = 0,
+    decode_us: u64 = 0,
+    native_equiv_us: u64 = 0,
+
+    fn acceptRate(self: *const EngineTelem) f64 {
+        if (self.offered == 0) return 0;
+        return @as(f64, @floatFromInt(self.accepted)) / @as(f64, @floatFromInt(self.offered));
+    }
+
+    fn decodeTokS(self: *const EngineTelem) f64 {
+        if (self.decode_us == 0) return 0;
+        return @as(f64, @floatFromInt(self.completion_toks)) /
+            (@as(f64, @floatFromInt(self.decode_us)) / 1e6);
+    }
+};
+
+/// Request wall-latency ring for p50/p95 on /v1/splice/stats. A rolling
+/// window keeps a slow hour from hiding the live picture (observe-only;
+/// exact over the last LAT_WIN requests).
+const LAT_WIN = 512;
+
 /// Shared door state across connection threads. `mu` serializes the
 /// SPSC mailbox (one decode at a time on the resident worker); health
 /// and /v1/models never take it, so they answer even while a
@@ -190,6 +222,14 @@ const Door = struct {
     telem_offered: u64 = 0,
     telem_accepted: u64 = 0,
     telem_decode_us: u64 = 0,
+    telem_engines: [component_router.MAX_ENGINES]EngineTelem = @splat(.{}),
+    telem_active_arm: u8 = 0,
+    telem_arm_switches: u64 = 0,
+    telem_parity_probes: u64 = 0,
+    telem_parity_fails: u64 = 0,
+    lat_win: [LAT_WIN]u64 = @splat(0),
+    lat_head: usize = 0,
+    lat_n: usize = 0,
     floor: NativeFloor = .{},
     draining: std.atomic.Value(bool) = .init(false),
     in_flight: std.atomic.Value(u32) = .init(0),
@@ -207,19 +247,51 @@ const Door = struct {
         return self.draining.load(.seq_cst) and self.in_flight.load(.seq_cst) == 0;
     }
 
-    fn recordRequest(self: *Door, n_prompt: usize, res: driver.PipeResult) void {
+    fn recordRequest(self: *Door, n_prompt: usize, res: driver.PipeResult, wall_us: u64) void {
         if (self.session.mc) |mc| {
             mc.checkpoint();
             if (mc.tracer) |tr| tr.flushOnce() catch |err| {
                 std.debug.print("trace: request drain failed: {s}\n", .{@errorName(err)});
             };
         }
+        const st = &res.stats;
         self.telem_requests += 1;
         self.telem_prompt_toks += n_prompt;
         self.telem_completion_toks += res.tokens.len;
-        self.telem_offered += res.stats.offered;
-        self.telem_accepted += res.stats.accepted;
-        self.telem_decode_us += @intFromFloat(@max(res.stats.t_decode_s, 0) * 1e6);
+        self.telem_offered += st.offered;
+        self.telem_accepted += st.accepted;
+        self.telem_decode_us += @intFromFloat(@max(st.t_decode_s, 0) * 1e6);
+        for (0..component_router.MAX_ENGINES) |i| {
+            self.telem_engines[i].completion_toks += st.arm_toks[i];
+            self.telem_engines[i].offered += st.arm_offered[i];
+            self.telem_engines[i].accepted += st.arm_accepted[i];
+            self.telem_engines[i].decode_us += st.arm_decode_us[i];
+            self.telem_engines[i].native_equiv_us += @as(u64, st.arm_toks[i]) * self.cfg.native_us_per_token;
+        }
+        const arm = @min(st.last_arm, component_router.MAX_ENGINES - 1);
+        self.telem_active_arm = arm;
+        self.telem_engines[arm].requests += 1;
+        self.telem_engines[arm].prompt_toks += n_prompt;
+        self.telem_arm_switches += st.arm_switches;
+        self.telem_parity_probes += st.parity_probes;
+        self.telem_parity_fails += st.parity_fails;
+        if (wall_us > 0) {
+            self.lat_win[self.lat_head] = wall_us;
+            self.lat_head = (self.lat_head + 1) % LAT_WIN;
+            self.lat_n = @min(self.lat_n + 1, LAT_WIN);
+        }
+    }
+
+    /// Nearest-rank percentile over the last LAT_WIN request wall times,
+    /// in milliseconds. Callers hold mu.
+    fn latPercentileMs(self: *const Door, p: f64) f64 {
+        if (self.lat_n == 0) return 0;
+        var buf: [LAT_WIN]u64 = undefined;
+        @memcpy(buf[0..self.lat_n], self.lat_win[0..self.lat_n]);
+        std.mem.sort(u64, buf[0..self.lat_n], {}, std.sort.asc(u64));
+        const rank: usize = @intFromFloat(@ceil(p * @as(f64, @floatFromInt(self.lat_n))));
+        const idx = @min(self.lat_n - 1, rank -| 1);
+        return @as(f64, @floatFromInt(buf[idx])) / 1000.0;
     }
 };
 
@@ -825,9 +897,46 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
                 (@as(f64, @floatFromInt(door.telem_decode_us)) / 1e6)
         else
             0.0;
+        const accept_rate = if (door.telem_offered > 0)
+            @as(f64, @floatFromInt(door.telem_accepted)) /
+                @as(f64, @floatFromInt(door.telem_offered))
+        else
+            0.0;
         try b.writer.print(
-            "{{\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d}}}",
-            .{ up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted },
+            "{{\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
+            .{ up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
+        );
+        // Per-engine lossless savings + active engine (Joshua #12286).
+        try b.writer.writeAll(",\"engines\":[");
+        var native_equiv_us: u64 = 0;
+        for (door.telem_engines, 0..) |e, i| {
+            native_equiv_us += e.native_equiv_us;
+            if (i != 0) try b.writer.writeAll(",");
+            try b.writer.print(
+                "{{\"arm\":{d},\"role\":\"{s}\",\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"accept_rate\":{d:.4},\"native_equiv_us\":{d},\"saved_us\":{d}}}",
+                .{ i, if (i == 0) "primary" else "alternate", e.requests, e.prompt_toks, e.completion_toks, e.decodeTokS(), e.acceptRate(), e.native_equiv_us, e.native_equiv_us -| e.decode_us },
+            );
+        }
+        try b.writer.print(
+            "],\"active_engine\":{{\"arm\":{d},\"role\":\"{s}\"}},\"engine_switches\":{d}",
+            .{ door.telem_active_arm, if (door.telem_active_arm == 0) "primary" else "alternate", door.telem_arm_switches },
+        );
+        try b.writer.print(
+            ",\"parity\":{{\"probes\":{d},\"fails\":{d}}}",
+            .{ door.telem_parity_probes, door.telem_parity_fails },
+        );
+        try b.writer.print(
+            ",\"latency\":{{\"samples\":{d},\"p50_ms\":{d:.2},\"p95_ms\":{d:.2}}}",
+            .{ door.lat_n, door.latPercentileMs(0.5), door.latPercentileMs(0.95) },
+        );
+        const saved_us = native_equiv_us -| door.telem_decode_us;
+        const savings_pct = if (native_equiv_us > 0)
+            @as(f64, @floatFromInt(saved_us)) / @as(f64, @floatFromInt(native_equiv_us)) * 100.0
+        else
+            0.0;
+        try b.writer.print(
+            ",\"savings\":{{\"native_equiv_us\":{d},\"splice_decode_us\":{d},\"saved_us\":{d},\"savings_pct\":{d:.2}}}",
+            .{ native_equiv_us, door.telem_decode_us, saved_us, savings_pct },
         );
         if (door.session.mc) |mc| {
             const st = &mc.stats;
@@ -867,7 +976,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         return writeJson(req, .bad_request, "{\"error\":\"greedy only: temperature=0, top_p=1, n=1\"}");
     const stops = parseStops(alloc, parsed.stop) catch
         return writeJson(req, .bad_request, "{\"error\":\"stop must be one to four non-empty strings\"}");
-    const started = if (cfg.native_us_per_token != 0) nowUs() else 0;
+    const started = nowUs();
     const ids = chatIds(alloc, io, client, cfg, parsed) catch
         return writeJson(req, .bad_request, "{\"error\":\"cannot resolve prompt to token ids (send prompt_token_ids or configure --tokenize-url)\"}");
     const n_max = parsed.max_tokens orelse cfg.max_tokens_default;
@@ -885,7 +994,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         error.Detokenize => return writeJson(req, .bad_gateway, "{\"error\":\"detokenize\"}"),
         else => return writeJson(req, .internal_server_error, "{\"error\":\"pipeline\"}"),
     };
-    door.recordRequest(ids.len, res);
+    door.recordRequest(ids.len, res, @intCast(nowUs() - started));
 
     if (sink.needsPieces()) try sink.finish();
     const text = if (sink.needsPieces()) sink.text.items else if (res.tokens.len > 0)
@@ -932,7 +1041,7 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
         bw.end() catch {};
         return;
     };
-    door.recordRequest(ids.len, res);
+    door.recordRequest(ids.len, res, @intCast(nowUs() - started));
     try sink.finish();
 
     sink.chunk(null, res.stats.finishReason(), Usage.init(ids.len, res.tokens.len)) catch return;
@@ -971,7 +1080,7 @@ test "completed HTTP requests drain the trace before an immediate supervisor exi
         mc.resetSession(8);
         _ = mc.decide();
         mc.recordOutcome(&.{42}, 0, 0, .monolith_direct, false, false, 1, true);
-        door.recordRequest(8, .{ .tokens = &.{}, .stats = .{} });
+        door.recordRequest(8, .{ .tokens = &.{}, .stats = .{} }, 0);
         const data = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, alloc, .limited(4096));
         defer alloc.free(data);
         try std.testing.expectEqual(request, std.mem.countScalar(u8, data, '\n'));
@@ -991,7 +1100,7 @@ test "completed requests checkpoint online state before teardown" {
     var door = Door{ .io = std.testing.io, .cfg = &.{}, .session = &session };
     for (1..3) |round| {
         mc.bandit.observe(0, 42);
-        door.recordRequest(1, .{ .tokens = &.{}, .stats = .{} });
+        door.recordRequest(1, .{ .tokens = &.{}, .stats = .{} }, 0);
         var restored = metacontroller.MetaController.init(alloc, config);
         defer restored.deinit();
         try std.testing.expectEqual(round, restored.bandit.rounds);
@@ -1129,4 +1238,73 @@ test "Config respawn defaults" {
     try std.testing.expectEqual(@as(usize, 2), c.respawn_max);
     try std.testing.expect(c.worker_cmd == null);
     try std.testing.expectEqual(@as(f64, 120), c.respawn_wait_s);
+}
+
+test "per-engine telemetry attributes rounds to the serving arm and tracks parity" {
+    const cfg = Config{ .native_us_per_token = 100 };
+    var input: Channel = undefined;
+    var output: Channel = undefined;
+    var session = Session{ .drv_in = &input, .stage_out = &output };
+    var door = Door{ .io = std.testing.io, .cfg = &cfg, .session = &session };
+    var st = driver.Stats{ .t_decode_s = 0.003 };
+    st.arm_toks[0] = 10;
+    st.arm_decode_us[0] = 500;
+    st.arm_toks[1] = 40;
+    st.arm_offered[1] = 80;
+    st.arm_accepted[1] = 60;
+    st.arm_decode_us[1] = 2500;
+    st.last_arm = 1;
+    st.arm_switches = 1;
+    st.parity_probes = 4;
+    st.parity_fails = 1;
+    var toks = [_]u32{ 42, 43 };
+    door.recordRequest(5, .{ .tokens = &toks, .stats = st }, 12_345);
+    const e0 = &door.telem_engines[0];
+    const e1 = &door.telem_engines[1];
+    try std.testing.expectEqual(@as(u64, 10), e0.completion_toks);
+    try std.testing.expectEqual(@as(u64, 500), e0.decode_us);
+    try std.testing.expectEqual(@as(u64, 40), e1.completion_toks);
+    try std.testing.expectEqual(@as(u64, 80), e1.offered);
+    try std.testing.expectEqual(@as(u64, 60), e1.accepted);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.75), e1.acceptRate(), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 16_000.0), e1.decodeTokS(), 1e-6);
+    try std.testing.expectEqual(@as(u64, 4000), e1.native_equiv_us);
+    // The request belongs to the arm that served its last round.
+    try std.testing.expectEqual(@as(u64, 1), e1.requests);
+    try std.testing.expectEqual(@as(u64, 5), e1.prompt_toks);
+    try std.testing.expectEqual(@as(u8, 1), door.telem_active_arm);
+    try std.testing.expectEqual(@as(u64, 1), door.telem_arm_switches);
+    try std.testing.expectEqual(@as(u64, 4), door.telem_parity_probes);
+    try std.testing.expectEqual(@as(u64, 1), door.telem_parity_fails);
+    try std.testing.expectEqual(@as(usize, 1), door.lat_n);
+}
+
+test "latency percentiles are nearest-rank over the rolling window" {
+    const cfg = Config{};
+    var input: Channel = undefined;
+    var output: Channel = undefined;
+    var session = Session{ .drv_in = &input, .stage_out = &output };
+    var door = Door{ .io = std.testing.io, .cfg = &cfg, .session = &session };
+    try std.testing.expectEqual(@as(f64, 0), door.latPercentileMs(0.5));
+    for (1..101) |i| {
+        door.recordRequest(1, .{ .tokens = &.{}, .stats = .{} }, @intCast(i * 1000));
+    }
+    try std.testing.expectEqual(@as(usize, 100), door.lat_n);
+    try std.testing.expectApproxEqAbs(@as(f64, 50.0), door.latPercentileMs(0.5), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f64, 95.0), door.latPercentileMs(0.95), 0.01);
+}
+
+test "latency window wraps at LAT_WIN and drops the oldest samples" {
+    const cfg = Config{};
+    var input: Channel = undefined;
+    var output: Channel = undefined;
+    var session = Session{ .drv_in = &input, .stage_out = &output };
+    var door = Door{ .io = std.testing.io, .cfg = &cfg, .session = &session };
+    for (0..LAT_WIN) |i| door.recordRequest(1, .{ .tokens = &.{}, .stats = .{} }, @intCast((i + 1) * 1000));
+    door.recordRequest(1, .{ .tokens = &.{}, .stats = .{} }, 999_000);
+    try std.testing.expectEqual(@as(usize, LAT_WIN), door.lat_n);
+    try std.testing.expectEqual(@as(usize, 1), door.lat_head);
+    try std.testing.expectEqual(@as(u64, 999_000), door.lat_win[0]);
+    try std.testing.expectApproxEqAbs(@as(f64, 2.0), door.latPercentileMs(0), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f64, 999.0), door.latPercentileMs(1.0), 0.01);
 }
