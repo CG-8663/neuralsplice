@@ -28,7 +28,7 @@ diff --git a/src/ls_worker.zig b/src/ls_worker.zig
 new file mode 100644
 --- /dev/null
 +++ b/src/ls_worker.zig
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,162 @@
 +//! LayerSplice lsp1 worker for sushi (Engine Matrix row 18). Monolith
 +//! forward via kld.loadModel + forwardPrompt; greedy argmax out the lsp1
 +//! mailbox. macOS-only: sushi's build.zig returns early on non-macOS.
@@ -131,14 +131,15 @@ new file mode 100644
 +        die("model_type {s} is not a served sushi arch (registered: qwen4_exp qwen4_moe deepseek_v41 glm5_next hy_v4_flash)", .{mt});
 +
 +    if (args.capabilities) {
++        const colon = std.mem.indexOfScalar(u8, args.layers, ':') orelse die("layers must be LO:HI", .{});
 +        std.debug.print(
-+            \\{{"engine":"sushi","model_type":"{s}","layers":{s},"capabilities":{{
++            \\{{"engine":"sushi","model_type":"{s}","layers":[{s},{s}],"capabilities":{{
 +            \\  "embed":true,"sample":"argmax","kv_export":false,"kv_import":false,
 +            \\  "draft":false,"verify":false,"trim":false,
 +            \\  "layer_range":false,"attn":false,"mlp":false,"norm":false,
 +            \\  "shared_expert":false,"routed_experts":false,"lm_head":false,"hop":false}}}}
 +            \\
-+        , .{ mt, args.layers });
++        , .{ mt, args.layers[0..colon], args.layers[colon + 1 ..] });
 +        return;
 +    }
 +    if (args.chan_in.len == 0 or args.chan_out.len == 0)
