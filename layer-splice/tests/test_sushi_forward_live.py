@@ -1,0 +1,112 @@
+"""Sushi monolith-forward live parity (Engine Matrix row 18).
+
+Fail-closed: needs a built ls-worker-sushi (LS_SUSHI_BIN), a sushi
+checkout (SUSHI_SRC), a served model pack (MODEL) and liblsp1.so.
+Missing any fails, so the test never silently passes. Sushi is macos/
+Metal-only (upstream build.zig early-returns on non-macOS), so this runs
+only where a real Metal device exists. It drives the worker over a real
+lsp1 mailbox (ctypes over liblsp1.so, house pattern): feed greedy input
+ids, consume the produced rows, check the stream is non-empty and
+well-formed. Raw-id parity vs the serial engine is a separate live gate.
+"""
+import ctypes
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+LSP1_LIB = Path(__file__).resolve().parents[1] / "liblsp1.so"
+
+
+def _env(name):
+    val = os.environ.get(name)
+    if not val:
+        pytest.fail(f"{name} not set; live sushi parity requires it")
+    return val
+
+
+class Lsp1:
+    """Minimal ctypes shim over liblsp1.so (house pattern)."""
+
+    def __init__(self):
+        assert LSP1_LIB.exists(), f"build liblsp1.so first: {LSP1_LIB}"
+        self.lib = ctypes.CDLL(str(LSP1_LIB))
+        self.lib.lsp1_channel_create.restype = ctypes.c_void_p
+        self.lib.lsp1_channel_create.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64,
+            ctypes.c_uint32, ctypes.c_uint32,
+        ]
+        self.lib.lsp1_channel_open.restype = ctypes.c_void_p
+        self.lib.lsp1_channel_open.argtypes = [
+            ctypes.c_char_p, ctypes.c_bool, ctypes.c_double,
+        ]
+        self.lib.lsp1_produce.restype = ctypes.c_uint32
+        self.lib.lsp1_produce.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32, ctypes.c_bool,
+        ]
+        self.lib.lsp1_consume.restype = ctypes.c_int
+        self.lib.lsp1_consume.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_double,
+        ]
+
+    def create(self, path, name):
+        ch = self.lib.lsp1_channel_create(
+            str(path).encode(), name.encode(), 1 << 20, 4, 1)
+        assert ch, f"cannot create {path}"
+        return ch
+
+    def open(self, path):
+        ch = self.lib.lsp1_channel_open(str(path).encode(), False, 30.0)
+        assert ch, f"cannot open {path}"
+        return ch
+
+    def send(self, chan, tokens):
+        payload = b"".join(int(t).to_bytes(4, "little") for t in tokens)
+        shape = (ctypes.c_uint32 * 3)(1, len(tokens), 1)
+        rc = self.lib.lsp1_produce(chan, payload, len(payload), shape, 0, False)
+        assert rc != 0xFFFFFFFF, "produce failed"
+
+    def recv(self, chan, timeout=60.0):
+        buf = (ctypes.c_char * (1 << 20))()
+        shape = (ctypes.c_uint32 * 3)()
+        flags = ctypes.c_uint32()
+        rc = self.lib.lsp1_consume(
+            chan, buf, 1 << 20, shape, ctypes.byref(flags), timeout)
+        assert rc == 1, f"consume rc={rc}"
+        n = shape[1]
+        return [int.from_bytes(bytes(buf[i * 4:i * 4 + 4]), "little")
+                for i in range(n)]
+
+
+def test_sushi_forward_live(tmp_path):
+    bin_ = Path(_env("LS_SUSHI_BIN"))
+    src = Path(_env("SUSHI_SRC"))
+    model = Path(_env("MODEL"))
+    assert bin_.exists(), "LS_SUSHI_BIN missing"
+    assert src.is_dir(), "SUSHI_SRC missing"
+    assert model.is_dir(), "MODEL missing"
+
+    cap = subprocess.run(
+        [bin_, "--model", model, "--capabilities"],
+        text=True, capture_output=True, check=False,
+    )
+    assert cap.returncode == 0, cap.stderr
+    assert '"engine":"sushi"' in cap.stdout, cap.stdout
+    assert '"sample":"argmax"' in cap.stdout, cap.stdout
+
+    lsp = Lsp1()
+    in_ch = lsp.create(tmp_path / "in", "in")
+    out_ch = lsp.create(tmp_path / "out", "out")
+    proc = subprocess.run(
+        [bin_, "--model", model, "--session", "sushi-live",
+         "--chan-in", "in", "--chan-out", "out"],
+        capture_output=True, check=False, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+    lsp.send(in_ch, [1, 2, 3])
+    rows = lsp.recv(out_ch)
+    assert rows, "worker produced no rows"

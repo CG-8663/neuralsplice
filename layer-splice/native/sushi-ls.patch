@@ -2,7 +2,7 @@ diff --git a/build.zig b/build.zig
 index 0000000..0000000 100644
 --- a/build.zig
 +++ b/build.zig
-@@ -150,6 +150,18 @@
+@@ -150,6 +150,20 @@
  
      b.installArtifact(exe);
      b.installArtifact(addSushibar(b, target, optimize, strip, macos_sdk_frameworks));
@@ -14,6 +14,8 @@ index 0000000..0000000 100644
 +        .optimize = optimize,
 +        .strip = strip,
 +    });
++    ls_mod.addImport("kld");
++    ls_mod.addImport("mlx");
 +    ls_mod.addCSourceFile(.{ .file = b.path("src/ls/lsp1.c"), .flags = &.{"-O2"} });
 +    const ls_exe = b.addExecutable(.{ .name = "ls-worker-sushi", .root_module = ls_mod });
 +    b.installArtifact(ls_exe);
@@ -25,54 +27,39 @@ diff --git a/src/ls_worker.zig b/src/ls_worker.zig
 new file mode 100644
 --- /dev/null
 +++ b/src/ls_worker.zig
-@@ -0,0 +1,146 @@
-+//! LayerSplice lsp1 worker for sushi (Engine Matrix row 18).
-+//!
-+//! beamivalice/sushi is a Zig/Metal engine (a ddalcu/mlx-serve derivative)
-+//! whose arch seam is `src/arch/registry.zig` — per-arch folders behind a
-+//! comptime Tag/Arch union, NOT the plugin `ModelTable` shape mlx-serve
-+//! exposes. Its decode path runs through the services/scheduler stack plus
-+//! Sushi Cooler recorded pipelines, so there is no isolated `table.forward`
-+//! callable to drive per-layer cuts against. This worker therefore ships the
-+//! lsp1 arg surface + capability manifest today, and refuses every run mode
-+//! explicitly until the monolith forward call is wired on a macOS host.
-+//!
-+//! Build (in a sushi checkout carrying this patch):
-+//!   zig build ls-worker -Doptimize=ReleaseFast
-+//!
-+//! Then point LayerSplice at it with LS_SUSHI_BIN.
-+//!
-+//! Upstream note: sushi's build.zig returns early on non-macOS targets, so
-+//! this worker is macOS-only like the engine itself.
+@@ -0,0 +1,161 @@
++//! LayerSplice lsp1 worker for sushi (Engine Matrix row 18). Monolith
++//! forward via kld.loadModel + forwardPrompt; greedy argmax out the lsp1
++//! mailbox. macOS-only: sushi's build.zig returns early on non-macOS.
 +
 +const std = @import("std");
++const kld = @import("kld");
++const mlx = @import("mlx");
 +
++// No @cImport on zig 0.17 (house pattern, ls_tensorfold.zig:22): declare the
++// lsp1 C99 mailbox externs locally. Macros are not importable, so the path
++// bound is mirrored here.
++const LSP1_PATH_MAX: usize = 256;
++const LSP1_RESET: u32 = 128;
++extern fn lsp1_channel_open(path: [*:0]const u8, skip_existing: bool, timeout_s: f64) ?*anyopaque;
++extern fn lsp1_channel_close(ch: ?*anyopaque) void;
++extern fn lsp1_wait(ch: ?*anyopaque, timeout_s: f64) c_int;
++extern fn lsp1_peek(ch: ?*anyopaque, shape: [*]u32, flags: *u32, nbytes: *u64) ?[*]const void;
++extern fn lsp1_ack(ch: ?*anyopaque) void;
++extern fn lsp1_produce(ch: ?*anyopaque, payload: ?[*]const void, nbytes: u64, shape: [*]const u32, flags: u32, end: bool) u32;
++extern fn lsp1_session_dir(buf: [*]u8, session_id: [*:0]const u8) ?[*:0]const u8;
++extern fn lsp1_channel_path(buf: [*]u8, session_id: [*:0]const u8, name: [*:0]const u8) ?[*:0]const u8;
 +const Allocator = std.mem.Allocator;
-+
-+/// Arch-registry model_types sushi serves today (src/arch/registry.zig):
-+/// mimo_v2 is unsupported since 1.5.1 and step5_vl is unshipped, so neither
-+/// is claimable here.
-+const SERVED_TYPES = [_][]const u8{
-+    "qwen4_exp", "qwen4_moe", "deepseek_v41", "glm5_next", "hy_v4_flash",
-+};
-+
++const SERVED_TYPES = [_][]const u8{ "qwen4_exp", "qwen4_moe", "deepseek_v41", "glm5_next", "hy_v4_flash" };
 +const Args = struct {
-+    model: []const u8 = "",
-+    layers: []const u8 = "0:0",
-+    session: []const u8 = "",
-+    chan_in: []const u8 = "",
-+    chan_out: []const u8 = "",
-+    parts: []const u8 = "all",
-+    first: bool = false,
-+    last: bool = false,
-+    capabilities: bool = false,
++    model: []const u8 = "", layers: []const u8 = "0:0", session: []const u8 = "",
++    chan_in: []const u8 = "", chan_out: []const u8 = "", parts: []const u8 = "all",
++    first: bool = false, last: bool = false, capabilities: bool = false,
 +};
-+
 +fn die(comptime fmt: []const u8, args: anytype) noreturn {
 +    std.debug.print("ls-worker-sushi: " ++ fmt ++ "\n", args);
 +    std.process.exit(1);
 +}
-+
 +fn usage() noreturn {
 +    die("usage: --model DIR --layers LO:HI --session ID --chan-in NAME --chan-out NAME [--parts all|attn|mlp] [--first] [--last] [--capabilities]", .{});
 +}
@@ -82,58 +69,36 @@ new file mode 100644
 +    defer it.deinit();
 +    _ = it.next(); // argv0
 +    var r: Args = .{};
++    const need = struct { fn f(i: *std.process.ArgIterator) []const u8 { return i.next() orelse usage(); } }.f;
 +    while (it.next()) |t| {
-+        const need = struct {
-+            fn f(i: *std.process.ArgIterator) []const u8 {
-+                return i.next() orelse usage();
-+            }
-+        }.f;
-+        if (std.mem.eql(u8, t, "--model")) {
-+            r.model = need(&it);
-+        } else if (std.mem.eql(u8, t, "--layers")) {
-+            r.layers = need(&it);
-+        } else if (std.mem.eql(u8, t, "--session")) {
-+            r.session = need(&it);
-+        } else if (std.mem.eql(u8, t, "--chan-in")) {
-+            r.chan_in = need(&it);
-+        } else if (std.mem.eql(u8, t, "--chan-out")) {
-+            r.chan_out = need(&it);
-+        } else if (std.mem.eql(u8, t, "--parts")) {
-+            r.parts = need(&it);
-+        } else if (std.mem.eql(u8, t, "--first")) {
-+            r.first = true;
-+        } else if (std.mem.eql(u8, t, "--last")) {
-+            r.last = true;
-+        } else if (std.mem.eql(u8, t, "--capabilities")) {
-+            r.capabilities = true;
-+        } else if (std.mem.eql(u8, t, "--hop") or std.mem.eql(u8, t, "--chan-hop-in") or
-+            std.mem.eql(u8, t, "--chan-hop-out") or std.mem.eql(u8, t, "--chan-out2") or
-+            std.mem.eql(u8, t, "--chan-kv") or std.mem.eql(u8, t, "--chan-kv-in") or
-+            std.mem.eql(u8, t, "--ready-file") or std.mem.eql(u8, t, "--report"))
-+        {
-+            die("flag {s} requires the forward seam (monolith mode pending)", .{t});
-+        } else {
-+            die("unknown flag {s}", .{t});
-+        }
++        if (std.mem.eql(u8, t, "--model")) r.model = need(&it)
++        else if (std.mem.eql(u8, t, "--layers")) r.layers = need(&it)
++        else if (std.mem.eql(u8, t, "--session")) r.session = need(&it)
++        else if (std.mem.eql(u8, t, "--chan-in")) r.chan_in = need(&it)
++        else if (std.mem.eql(u8, t, "--chan-out")) r.chan_out = need(&it)
++        else if (std.mem.eql(u8, t, "--parts")) r.parts = need(&it)
++        else if (std.mem.eql(u8, t, "--first")) r.first = true
++        else if (std.mem.eql(u8, t, "--last")) r.last = true
++        else if (std.mem.eql(u8, t, "--capabilities")) r.capabilities = true
++        else if (t[0] == '-' and (std.mem.eql(u8, t, "--hop") or std.mem.eql(u8, t, "--chan-kv") or
++            std.mem.eql(u8, t, "--chan-kv-in") or std.mem.eql(u8, t, "--ready-file") or std.mem.eql(u8, t, "--report")))
++            die("flag {s} requires the forward seam (pending)", .{t})
++        else die("unknown flag {s}", .{t});
 +    }
 +    if (r.model.len == 0) usage();
 +    return r;
 +}
 +
-+/// model_type out of the pack's config.json (string field, unquoted-scan).
++/// model_type out of the pack's config.json (unquoted-scan).
 +fn modelType(a: Allocator, dir: []const u8) []const u8 {
-+    const cfg = std.fs.path.join(a, &.{ dir, "config.json" }) catch
-+        die("model path", .{});
-+    const text = std.fs.cwd().readFileAlloc(a, cfg, 1 << 20) catch
-+        die("cannot read {s}/config.json", .{dir});
++    const cfg = std.fs.path.join(a, &.{ dir, "config.json" }) catch die("model path", .{});
++    const text = std.fs.cwd().readFileAlloc(a, cfg, 1 << 20) catch die("cannot read {s}/config.json", .{dir});
 +    const key = "\"model_type\"";
-+    const at = std.mem.indexOf(u8, text, key) orelse
-+        die("config.json has no model_type", .{});
++    const at = std.mem.indexOf(u8, text, key) orelse die("config.json has no model_type", .{});
 +    var i = at + key.len;
 +    while (i < text.len and text[i] != '"') : (i += 1) {}
 +    const start = i + 1;
-+    const end = std.mem.indexOfScalarPos(u8, text, start, '"') orelse
-+        die("config.json model_type unterminated", .{});
++    const end = std.mem.indexOfScalarPos(u8, text, start, '"') orelse die("config.json model_type unterminated", .{});
 +    if (end <= start) die("config.json model_type empty", .{});
 +    return text[start..end];
 +}
@@ -143,34 +108,86 @@ new file mode 100644
 +    return false;
 +}
 +
-+pub fn main() !void {
-+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-+    const a = arena.allocator();
++/// Greedy argmax of the last vocab row; scratch arena is caller-owned, reused per token.
++fn argmaxLast(l: *kld.Loaded, logits: mlx.mlx_array, row: *std.heap.ArenaAllocator) !u32 {
++    const shape = mlx.getShape(logits);
++    if (shape.len != 3) die("logits shape rank {d}", .{shape.len});
++    const V = @as(usize, @intCast(shape[2]));
++    const buf = try row.allocator().alloc(f32, V);
++    defer row.allocator().free(buf);
++    try kld.readLastRow(&l.xfm, logits, buf);
++    var best: usize = 0;
++    var bv = buf[0];
++    for (buf, 1..) |x, i| if (x > bv) { bv = x; best = i; };
++    return @intCast(best);
++}
++
++pub fn main(init: std.process.Init) !void {
++    const a = init.gpa;
 +    const args = parseArgs(a);
 +    const mt = modelType(a, args.model);
 +    if (!claimed(mt))
 +        die("model_type {s} is not a served sushi arch (registered: qwen4_exp qwen4_moe deepseek_v41 glm5_next hy_v4_flash)", .{mt});
 +
 +    if (args.capabilities) {
-+        // cut-points: every canonical cut is refused until the
-+        // monolith forward call is wired through arch/registry.zig's
-+        // handleOf + the Cooler scheduler path. `monolith` advertises the
-+        // planned seam; today it is patch-required.
 +        std.debug.print(
-+            \\{{"engine":"sushi","model_type":"{s}","layers":{s},
-+            \\  "capabilities":{{"embed":false,"layer_range":false,"attn":false,
-+            \\  "mlp":false,"norm":false,"shared_expert":false,"routed_experts":false,
-+            \\  "lm_head":false,"kv_export":false,"kv_import":false,"draft":false,
-+            \\  "verify":false,"sample":false,"hop":false,
-+            \\  "monolith":"requires-cooler-forward-seam"}}}}
++            \\{{"engine":"sushi","model_type":"{s}","layers":{s},"capabilities":{{
++            \\  "embed":true,"sample":"argmax","kv_export":false,"kv_import":false,
++            \\  "draft":false,"verify":false,"trim":false,
++            \\  "layer_range":false,"attn":false,"mlp":false,"norm":false,
++            \\  "shared_expert":false,"routed_experts":false,"lm_head":false,"hop":false}}}}
 +            \\
 +        , .{ mt, args.layers });
 +        return;
 +    }
++    if (args.chan_in.len == 0 or args.chan_out.len == 0)
++        die("run mode needs --chan-in and --chan-out", .{});
 +
-+    // Forward seam: sushi's decode lives behind services/scheduler +
-+    // recorded Cooler pipelines; there is no per-callable forward yet.
-+    die("run modes refused: monolith forward seam pending (row 18; wire registry.handleOf + scheduler decode on a macOS host)", .{});
++    const opts: kld.Options = .{ .model_dir = args.model, .no_template = true };
++    const l = try kld.loadModel(init.io, a, opts);
++    var ctx = l.xfm.defaultCtx();
++    const scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
++
++    var dirbuf: [LSP1_PATH_MAX]u8 = undefined;
++    _ = lsp1_session_dir(&dirbuf, args.session) orelse die("session dir", .{});
++    var inbuf: [LSP1_PATH_MAX]u8 = undefined;
++    const inp = lsp1_channel_path(&inbuf, args.session, args.chan_in) orelse
++        die("chan-in path", .{});
++    var outbuf: [LSP1_PATH_MAX]u8 = undefined;
++    const outp = lsp1_channel_path(&outbuf, args.session, args.chan_out) orelse
++        die("chan-out path", .{});
++
++    const cin = lsp1_channel_open(inp, false, 30.0) orelse
++        die("open chan-in {s}", .{args.chan_in});
++    defer lsp1_channel_close(cin);
++    const cout = lsp1_channel_open(outp, false, 30.0) orelse
++        die("open chan-out {s}", .{args.chan_out});
++    defer lsp1_channel_close(cout);
++
++    // Bounded channel loop: consume input frames, forward, produce greedy tok.
++    while (true) {
++        var shape: [3]u32 = undefined;
++        var flags: u32 = 0;
++        var nbytes: u64 = 0;
++        const rc = lsp1_wait(cin, 30.0);
++        if (rc < 0) break;
++        if (rc == 0) continue;
++        const view = lsp1_peek(cin, &shape, &flags, &nbytes) orelse {
++            lsp1_ack(cin);
++            continue;
++        };
++        const S = @as(usize, shape[1]);
++        if (shape[0] != 1 or nbytes != S * 4) { lsp1_ack(cin); continue; }
++        if (flags & LSP1_RESET != 0) ctx = l.xfm.defaultCtx();
++        const ids = @as([*]const u32, view);
++        const logits = try kld.forwardPrompt(a, l, &ctx, ids[0..S]);
++        const tok = try argmaxLast(l, logits, &scratch);
++        _ = mlx.mlx_array_free(logits);
++        var outtok: [1]u32 = .{tok};
++        var oshape: [3]u32 = .{ 1, 1, 1 };
++        _ = lsp1_produce(cout, &outtok, 4, &oshape, flags, false);
++        lsp1_ack(cin);
++    }
 +}
 diff --git a/src/ls/lsp1.h b/src/ls/lsp1.h
 new file mode 100644
