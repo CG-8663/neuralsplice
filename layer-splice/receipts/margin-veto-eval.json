@@ -1,0 +1,26 @@
+{
+  "harness": "tools/eval_margin_veto.py",
+  "source": "layer-splice/receipts/margin-live-qwen3.jsonl",
+  "pair": "Qwen3-0.6B-4bit draft -> Qwen3-4B-4bit target (strictly lossless)",
+  "rounds": {
+    "train": 394,
+    "val": 281,
+    "val_lose_rate": 0.402
+  },
+  "margin_sep": {
+    "p1_lose": 0.438,
+    "p1_win": 0.576,
+    "gap_lose": 0.287,
+    "gap_win": 0.449
+  },
+  "calibrated_thr": 0.54,
+  "avoided_losing_rounds": 57,
+  "wrong_veto_winners": 34,
+  "net_bypass": 23,
+  "verdict": "positive round-level bypass on live margins",
+  "caveats": [
+    "small plain-KV pair stands in for the 27B/Qwen4 target (hybrid ArraysCache non-trimmable; 0.32.1.dev spec path broken)",
+    "round-level bypass is directional, not a wall-clock ABBA win"
+  ],
+  "elapsed_s": 0.1
+}
