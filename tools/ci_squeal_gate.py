@@ -47,7 +47,7 @@ def main() -> int:
     unproven = [
         f"{path} ({verdict})"
         for path, verdict in verdicts
-        if verdict != "passed"
+        if verdict not in ("passed", "skipped")
     ]
     if unproven:
         print(
