@@ -9,6 +9,13 @@ Arms (same prompts, same models, strict greedy everywhere):
 
 Losslessness: spec/veto emit only target greedy argmax tokens -> identical
 output to mono is asserted per prompt before timings count.
+
+MEASURED caveat (2026-12-14, Owner C root cause): on a QUANTIZED target the
+batched verify forward's logits rows differ from sequential-decode rows by
+~0.09-0.19 (4-bit quant + different GEMM shapes) -> argmax flips on near-tie
+positions over a full generation, so 'identical_to_mono' fails on some
+prompts. This is a model property, not a harness bug: strict bit-lossless
+requires a bf16 target or accepting a documented drift bound.
 Emits JSON receipt rows: {prompt, arm, elapsed_s, rounds, skipped_verifies,
 accepted, tokens_out, identical_to_mono}.
 """
