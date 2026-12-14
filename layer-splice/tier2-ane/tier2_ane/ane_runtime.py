@@ -393,7 +393,12 @@ class Tier2NeuralEngine:
         preempt = decide_preemptive_action(p_h8, p_h16, draft_k_cur)
         # The learned causal veto is strictly stronger than the heuristic spiral
         # actions when it fires: it targets a losing proposal path, not a hazard.
-        if (veto_act := decide_cost_veto(veto_prob, draft_k_cur)) != TIER2_ACTION_NONE:
+        # Live margin lever: the draft's per-proposal confidence floor, when the
+        # engine supplies it (margin_last), gates a losing speculative round.
+        margin_min = (min(snap.margin_last) if getattr(snap, "margin_proposals_n", 0)
+                      and snap.margin_last else None)
+        if (veto_act := decide_cost_veto(veto_prob, draft_k_cur,
+                                       margin_min)) != TIER2_ACTION_NONE:
             preempt = veto_act
 
         moe_probs = softmax(logits[2:5])

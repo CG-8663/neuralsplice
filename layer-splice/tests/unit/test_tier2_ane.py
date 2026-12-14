@@ -636,6 +636,19 @@ def test_cost_veto_only_bypasses_losing_speculative_proposals():
     assert decide_cost_veto(0.0, 4) == TIER2_ACTION_NONE           # untrained
 
 
+def test_cost_veto_margin_gate():
+    """Live-margin floor: the draft's weakest proposal under the calibrated
+    tripwire vetoes the spec round (margin-live-qwen3 receipt, net +11 bypass).
+    Absent margins leave the learned-head rule untouched."""
+    from tier2_ane.shm_bridge import TIER2_ACTION_DISABLE_SPEC, TIER2_ACTION_NONE
+    from tier2_ane.trajectories import decide_cost_veto, VETO_MARGIN_MIN_FLOOR
+
+    assert decide_cost_veto(0.0, 4, VETO_MARGIN_MIN_FLOOR - 0.01) == TIER2_ACTION_DISABLE_SPEC
+    assert decide_cost_veto(0.0, 4, VETO_MARGIN_MIN_FLOOR + 0.01) == TIER2_ACTION_NONE
+    assert decide_cost_veto(0.0, 0, 0.0) == TIER2_ACTION_NONE  # monolith: no veto ever
+    assert decide_cost_veto(0.79, 4, None) == TIER2_ACTION_NONE  # margins absent: head rule only
+
+
 def test_missing_veto_head_never_fires():
     """A pre-veto package (veto_weight None) must be indistinguishable from the
     baseline conductor: veto_logit returns None and the advisory falls back to

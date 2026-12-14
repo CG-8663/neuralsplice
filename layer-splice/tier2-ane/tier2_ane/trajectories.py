@@ -511,15 +511,33 @@ def outcome_features(tr: Trajectory) -> np.ndarray:
     return out
 
 
-def decide_cost_veto(veto_prob: float, draft_k_cur: int) -> int:
+VETO_MARGIN_MIN_FLOOR = 0.20  # live-margin tripwire (margin-live-qwen3 receipt:
+                              # p1_min<=0.20 -> net +11 bypass; the fuller
+                              # margin-logistic at thr .54 nets +23, see
+                              # tools/eval_margin_veto.py receipt)
+
+
+def decide_cost_veto(veto_prob: float, draft_k_cur: int,
+                     margin_min: float | None = None) -> int:
     """Causal short-horizon cost veto: bypass a proposed speculative path the
     learned head predicts will lose to monolith on the next step.
 
     Only ever fires on a speculative proposal (draft_k>0) and only ever emits
     DISABLE_SPEC — never guesses tokens, never touches weights or the sampler.
     High threshold keeps false vetoes (wrongly blocking a winning draft) rare;
-    a blocked winner shows up as a brief stall, not an error."""
-    if veto_prob >= 0.80 and draft_k_cur > 0:
+    a blocked winner shows up as a brief stall, not an error.
+
+    Live margin lever (Owner C, margin-live-qwen3 receipt): when the engine
+    supplies the draft's per-proposal confidence, a round whose weakest
+    proposal sits under VETO_MARGIN_MIN_FLOOR loses net +11 bypass on the
+    captured data (the fuller margin logistic nets +23 — eval_margin_veto
+    receipt). Missing margins (engine can't emit them) leave the learned
+    head's threshold rule untouched."""
+    if draft_k_cur <= 0:
+        return TIER2_ACTION_NONE
+    if margin_min is not None and margin_min < VETO_MARGIN_MIN_FLOOR:
+        return TIER2_ACTION_DISABLE_SPEC
+    if veto_prob >= 0.80:
         return TIER2_ACTION_DISABLE_SPEC
     return TIER2_ACTION_NONE
 

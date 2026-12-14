@@ -64,47 +64,39 @@ def main():
             pids = t_tok.encode(prompt)
             t_cache = make_prompt_cache(t_model)
             d_cache = make_prompt_cache(d_model)
-            step(t_model, t_cache, pids)
-            step(d_model, d_cache, pids)
+            t_row = step(t_model, t_cache, pids)[-1]   # logits after ids[-1]
+            d_row = step(d_model, d_cache, pids)[-1]
             ids = list(pids)
             rounds = []
             gen = 0
             while gen < args.max_new and len(rounds) < args.max_rounds:
-                # 1. draft proposes k tokens
+                # 1. draft proposes k tokens from its own cache
                 props, margs = [], []
-                d_row = last_step(d_model, d_cache, [ids[-1]])
                 for _ in range(args.k):
                     am, p1, m12 = margins_of(d_row)
                     props.append(am); margs.append([p1, m12])
                     d_row = last_step(d_model, d_cache, [am])
-                # 2. target verifies: feed last committed + proposals
-                vrows = np.asarray(step(t_model, t_cache, [ids[-1]] + props).tolist())  # (k+1, vocab)
-                # vrows[i] = logits predicting token after position i
+                # 2. target verifies proposals in one cached forward;
+                #    the row after ids[-1] is the carried t_row
+                vrows = np.asarray(step(t_model, t_cache, props).tolist())  # (k, vocab)
+                allrows = np.vstack([np.asarray(t_row.tolist())[None, :], vrows])
                 matched = 0
-                for i in range(len(props)):
-                    if i == 0:
-                        # first proposal must equal target argmax after last
-                        tgt_am = int(np.argmax(vrows[0]))
-                    else:
-                        tgt_am = int(np.argmax(vrows[i]))
-                    if tgt_am == props[i]:
-                        matched += 1
-                    else:
-                        break
+                while matched < len(props) and int(np.argmax(allrows[matched])) == props[matched]:
+                    matched += 1
                 # accepted = matched proposals + target's own next token
-                nxt = int(np.argmax(vrows[matched]))
+                nxt = int(np.argmax(allrows[matched]))
                 committed = props[:matched] + [nxt]
                 ids.extend(committed)
                 gen += len(committed)
-                # 3. trim target cache's rejected tail: fed k+1, kept matched+1
+                # 3. trim target cache's rejected tail: fed k, kept matched
                 if len(props) - matched > 0:
                     trim_prompt_cache(t_cache, len(props) - matched)
-                # 4. draft cache: it already consumed all k proposals;
-                #    rewind rejected, then feed the committed suffix
+                # 4. draft cache: it consumed all k proposals; rewind rejected
                 if len(props) - matched > 0:
                     trim_prompt_cache(d_cache, len(props) - matched)
-                # only the target's correction token is new to the draft cache
-                step(d_model, d_cache, [nxt])
+                # advance both caches on the correction token, carrying the row
+                t_row = last_step(t_model, t_cache, [nxt])
+                d_row = last_step(d_model, d_cache, [nxt])
 
                 hist = [r["matched"] / max(1, r["offered"]) for r in rounds[-8:]]
                 hist.append(matched / args.k)
