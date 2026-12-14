@@ -69,7 +69,14 @@ link: wired LAN 192.168.10.0/24 (~2.5GbE).
   Raw: jw16:~/scratch/wAX-xkv/RESULT-48k.json.
 - KV payload 5.5 GB @48K loopback: export dominates (14.3 s) over wire
   (1.4 s) - same-host transport is cheap; the win is the prefill gap.
-- 64K prompt OOMs on the 16 GB card: NCTX 66560 fails pinned-memory
-  registration (KV ~7.5 GB + compute + pinned). Qwen4-35B-A3B 4bit
-  (~20 GB) fits neither this card nor the 16K remote pair - the
-  headline-band MoE win needs a 100GbE host pair or a bigger Mac.
+- 64K (wAX, same card): the remote bridge path completes end-to-end at
+  65536 tokens - fetch + export + wire + MLX import + 24-token decode in
+  45.9 s remote_total, logit margins healthy throughout (min 0.336, no
+  ties). The earlier NCTX=66560 "OOM" was host-side pinned-memory
+  registration only: GGML_CUDA_NO_PINNED=1 serves resident at 9298 MiB.
+  The remaining bound is decode-side, not the bridge: the local MLX
+  reference for 64K KV needs a >4GB device BO and hits an Asahi driver
+  window limit (VK_ERROR_OUT_OF_DEVICE_MEMORY), so tokens_equal at 64K
+  is unmeasurable on this host until that moves (bigger Mac or the
+  100GbE pair). Raw: jw16:~/scratch/wAX-xkv/RESULT-64k-remote.json.
+  Qwen4-35B-A3B 4bit (~20 GB) still fits neither card.
