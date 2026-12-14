@@ -3,3 +3,7 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 build/
+.venv/
+squeal-parts/
+squeal-results-*.json.gz
+squeal-run.json
