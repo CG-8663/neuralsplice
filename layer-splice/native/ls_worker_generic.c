@@ -319,6 +319,13 @@ int main(int argc, char ** argv) {
         int rc = lsp1_consume(chan_now, buf, buf_cap, shape, &flags, 600.0);
         if (rc <= 0) die(eng, "consume timeout");
         pending_end |= !!(flags & LSP1_END_OF_SESSION);
+        if (flags & LSP1_NEXT_COMPANION) {
+            /* A companion frame is a second input for the same request. The
+             * generic worker has no MoE seam, so it would otherwise run the
+             * leftover half as a new request. Refuse by name, before the
+             * request mutates any cursor or reaches the engine. */
+            die(eng, "LSP1_NEXT_COMPANION unsupported");
+        }
         if (flags & (LSP1_COMMIT | LSP1_RESET)) {
             /* ABI.md: COMMIT(UINT32_MAX) is the legacy request reset. */
             uint64_t nb = lsp1_channel_dtype_size(chan_now);
@@ -381,6 +388,8 @@ int main(int argc, char ** argv) {
             if (pending_end) break;
             continue;
         }
+        if ((flags & LSP1_EXPORT_KV) && !kv_out)
+            die(eng, "kv export channel absent");
         if (flags & LSP1_DRAFT) {
             /* Exact {anchor, K}. Checks run before the backend so a
              * successful draft cannot advance a hop stage or a short reply. */

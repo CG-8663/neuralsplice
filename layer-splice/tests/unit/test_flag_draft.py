@@ -197,6 +197,89 @@ def test_import_reset_then_draft_trim_keeps_rows():
 
 
 @pytest.mark.skipif(shutil.which("cc") is None, reason="needs cc")
+def test_export_kv_without_channel_is_refused():
+    with tempfile.TemporaryDirectory() as tmp:
+        sess = f"kvmiss{os.getpid()}"
+        cin = mb.ChannelWriter.create(sess, "cin", (1, 8), "u32")
+        mb.ChannelWriter.create(sess, "cout", (1, 8), "u32")
+        ready = os.path.join(tmp, "ready")
+        p = subprocess.Popen(
+            [_compile(tmp), "--model", "trace", "--layers", "0:2",
+             "--first", "--last", "--session", sess,
+             "--chan-in", "cin", "--chan-out", "cout", "--ready-file", ready],
+            stderr=subprocess.PIPE, text=True)
+        try:
+            _wait_ready(p, ready)
+            cin.send_frame(np.array([[7]], dtype=np.uint32).tobytes(),
+                           (1, 1), mb.FLAG_EXPORT_KV)
+            _, err = p.communicate(timeout=30)
+            assert p.returncode != 0
+            assert "kv export channel absent" in err
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+
+@pytest.mark.skipif(shutil.which("cc") is None, reason="needs cc")
+def test_companion_frame_is_refused_before_use():
+    with tempfile.TemporaryDirectory() as tmp:
+        sess = f"companion{os.getpid()}"
+        cin = mb.ChannelWriter.create(sess, "cin", (1, 8), "u32")
+        mb.ChannelWriter.create(sess, "cout", (1, 8), "u32")
+        ready = os.path.join(tmp, "ready")
+        p = subprocess.Popen(
+            [_compile(tmp), "--model", "trace", "--layers", "0:2",
+             "--first", "--last", "--session", sess,
+             "--chan-in", "cin", "--chan-out", "cout", "--ready-file", ready],
+            stderr=subprocess.PIPE, text=True)
+        try:
+            _wait_ready(p, ready)
+            cin.send_frame(np.array([[7]], dtype=np.uint32).tobytes(),
+                           (1, 1), 64)  # LSP1_NEXT_COMPANION, no python alias yet
+            _, err = p.communicate(timeout=30)
+            assert p.returncode != 0
+            assert "LSP1_NEXT_COMPANION unsupported" in err
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+
+def test_trim_reimports_retained_baseline():
+    with tempfile.TemporaryDirectory() as tmp:
+        sess = f"kvreimp{os.getpid()}"
+        cin = mb.ChannelWriter.create(sess, "cin", (1, 8), "u32")
+        mb.ChannelWriter.create(sess, "cout", (1, 8), "u32")
+        kv = mb.ChannelWriter.create(sess, "kvin", (1, 2, 2), "bf16")
+        ready = os.path.join(tmp, "ready")
+        p = subprocess.Popen(
+            [_compile(tmp), "--model", "trace", "--layers", "0:2",
+             "--first", "--last", "--n-ctx", "32", "--session", sess,
+             "--chan-in", "cin", "--chan-out", "cout",
+             "--chan-kv-in", "kvin", "--ready-file", ready],
+            stderr=subprocess.PIPE, text=True)
+        try:
+            frame = b"\x00" * 8
+            for _ in range(4):
+                kv.send_frame(frame, (1, 2, 2), 0)
+            kv.send_frame(b"\x00\x00", (1, 1, 1), mb.FLAG_END_OF_SESSION)
+            _wait_ready(p, ready)
+            cin.send_frame(np.array([[9]], dtype=np.uint32).tobytes(), (1, 1), 0)
+            cin.send_frame(np.array([[11]], dtype=np.uint32).tobytes(), (1, 1), 0)
+            out = mb.ChannelReader.open(sess, "cout", timeout_s=30)
+            out.recv_frame(int(30e9))
+            out.recv_frame(int(30e9))
+            cin.send_frame(np.array([[1]], dtype=np.uint32).tobytes(),
+                           (1, 1), mb.FLAG_COMMIT)
+            cin.send_frame(np.array([[13]], dtype=np.uint32).tobytes(), (1, 1), 0)
+            tok = int(np.frombuffer(out.recv_frame(int(30e9))[0], dtype=np.uint32)[0])
+            # reopen checksum 36, re-import sets 1, replay retains 9, then 13.
+            assert tok == (1 + 9 + 13) % 128
+            assert p.poll() is None
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+
 def test_draft_first_partial_trim_then_token():
     with tempfile.TemporaryDirectory() as tmp:
         sess = f"drafttrim{os.getpid()}"

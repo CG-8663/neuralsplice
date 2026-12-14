@@ -1,0 +1,361 @@
+Applies AFTER mlx-serve-ls.patch (GAP-2D KV export/restore + DRAFT):
+   git apply --index mlx-serve-ls.patch && git apply mlx-serve-ls-kv-draft.patch
+Touches src/ls_worker.zig only. Requires the mlx-serve ffi's
+mlx_array_data_bfloat16 / mlx_array_new_data / mlx_array_ndim / mlx_array_dim
+present at ddalcu/mlx-serve 1b323d5fa4ae8ea9a5262562bb5ee09a58807dc3.
+--- a/src/ls_worker.zig	2026-12-14 07:21:56.131860471 -0600
++++ b/src/ls_worker.zig	2026-12-14 08:04:38.047216147 -0600
+@@ -1,4 +1,3 @@
+-@@
+ //! LayerSplice lsp1.h split worker over the mlx-serve plugin path (Engine Matrix row 4).
+ //!
+ //! A standalone exe: loads a pack through its family plugin table, then either drives
+@@ -81,6 +80,8 @@
+     chan_out: []const u8 = "",
+     chan_tok: []const u8 = "",
+     chan_out2: []const u8 = "",
++    chan_kv: []const u8 = "",
++    chan_kv_in: []const u8 = "",
+     first: bool = false,
+     last: bool = false,
+     hop: bool = false,
+@@ -89,6 +90,7 @@
+     report: []const u8 = "",
+     capabilities: bool = false,
+     dbg: bool = false,
++    draft: bool = false,
+ };
+ 
+ fn parseArgs(argv: []const []const u8) !Args {
+@@ -110,6 +112,10 @@
+             args.chan_tok = argVal(argv, &i);
+         } else if (std.mem.eql(u8, t, "--chan-out2")) {
+             args.chan_out2 = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--chan-kv")) {
++            args.chan_kv = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--chan-kv-in")) {
++            args.chan_kv_in = argVal(argv, &i);
+         } else if (std.mem.eql(u8, t, "--ready-file")) {
+             args.ready_file = argVal(argv, &i);
+         } else if (std.mem.eql(u8, t, "--report")) {
+@@ -126,6 +132,8 @@
+             args.capabilities = true;
+         } else if (std.mem.eql(u8, t, "--dbg")) {
+             args.dbg = true;
++        } else if (std.mem.eql(u8, t, "--draft")) {
++            args.draft = true;
+         } else die("unknown arg {s}", .{t});
+     }
+     return args;
+@@ -262,6 +270,9 @@
+     kv: KVCache,
+     ssm: []SSMCacheEntry,
+     slot: cache_ops.Slot = undefined,
++    /// The DRAFT handler retains its K proposals (and the post-anchor cursor)
++    /// here so a later COMMIT trim can walk them back exactly.
++    draft_proposals: ?[]const u32 = null,
+ 
+     fn init(a: Allocator, n: u32) !*Lane {
+         const l = try a.create(Lane);
+@@ -459,7 +470,7 @@
+     if (args.capabilities) {
+         var wbuf: [4096]u8 = undefined;
+         var w = std.Io.File.stdout().writerStreaming(io, &wbuf);
+-        writeManifest(&w.interface, &m) catch {};
++        writeManifest(&w.interface, &m, args) catch {};
+         w.interface.writeAll("}\n") catch {};
+         w.interface.flush() catch {};
+         return;
+@@ -473,6 +484,10 @@
+     var out2: ?*Lsp1 = null;
+     if (args.chan_tok.len > 0) in_tok = try chanOpen(args.session, args.chan_tok);
+     if (args.chan_out2.len > 0) out2 = try chanOpen(args.session, args.chan_out2);
++    var kv_out: ?*Lsp1 = null;
++    var kv_in: ?*Lsp1 = null;
++    if (args.chan_kv.len > 0) kv_out = try chanOpen(args.session, args.chan_kv);
++    if (args.chan_kv_in.len > 0) kv_in = try chanOpen(args.session, args.chan_kv_in);
+ 
+     const cap = @max(lsp1_channel_capacity(in), lsp1_channel_capacity(out));
+     const buf = try a.alloc(u8, cap);
+@@ -487,7 +502,15 @@
+ 
+     const shared: *const block.Shared = if (m.body == .mono) undefined else m.shared();
+     const lane = Lane.init(a, m.n_layers) catch die("lane init", .{});
++    if (kv_in) |kin| {
++        // Fresh consumer: restore the exported KV before the first suffix so
++        // the continuation runs with the producer's state at lane.pos.
++        const lane0 = try Lane.init(a, m.n_layers);
++        try importKv(lane0, a, a, kin, buf);
++        lane.* = lane0.*;
++    }
+ 
++
+     const t0 = std.Io.Timestamp.now(io, .awake);
+     var records: u64 = 0;
+     var tokens: u64 = 0;
+@@ -496,14 +519,14 @@
+     if (args.hop) {
+         try hopLoop(&m, a, lane, shared, args, lo, hi, in, out, in_tok, out2, buf, &records, &tokens, &pending_end);
+     } else {
+-        try spanLoop(&m, a, lane, shared, args, lo, hi, in, out, buf, &records, &tokens, &pending_end);
++        try spanLoop(&m, a, lane, shared, args, lo, hi, in, out, buf, &records, &tokens, &pending_end, kv_out);
+     }
+ 
+     if (args.report.len > 0) {
+         const wall = @as(f64, @floatFromInt(@max(0, t0.untilNow(io, .awake).nanoseconds))) / 1e9;
+         var out_j: std.Io.Writer.Allocating = .init(a);
+         defer out_j.deinit();
+-        writeManifest(&out_j.writer, &m) catch {};
++        writeManifest(&out_j.writer, &m, args) catch {};
+         out_j.writer.print(",\"records\":{d},\"tokens\":{d},\"wall_s\":{d:.3},\"layers\":[{d},{d}],\"hop\":{s}}}", .{ records, tokens, wall, lo, hi, if (args.hop) "true" else "false" }) catch {};
+         if (std.Io.Dir.openDirAbsolute(io, std.fs.path.dirname(args.report) orelse "/", .{})) |*d| {
+             defer d.close(io);
+@@ -515,18 +538,61 @@
+ /// Manifest body up through "capabilities" — the outer brace stays open for callers
+ /// to append run stats; `--capabilities` closes it. Cut-point caps are honest per
+ /// body: a monolith trunk reports every split arm false and `monolith` true.
+-fn writeManifest(w: *std.Io.Writer, m: *const Model) !void {
++fn writeManifest(w: *std.Io.Writer, m: *const Model, args: Args) !void {
+     const seam = m.body != .mono;
+     const verify = canVerify(m.body);
++    const kv_export_ok = args.chan_kv.len > 0 and verify and !args.hop;
++    const kv_import_ok = args.chan_kv_in.len > 0 and verify and !args.hop;
++    const draft_ok = args.draft and verify and !args.hop;
+     try w.print(
+         \\{{"engine":"mlx-serve","worker":"ls-worker-mlxserve","abi":"lsp1.v1",
+         \\"model_type":"{s}","family":"{s}","layers":{d},"hidden":{d},"act_dtype":"{s}","moe":{s},
+         \\"capabilities":{{"embed":{s},"layer_range":{s},"attn":{s},"mlp":{s},"norm":false,
+         \\"shared_expert":false,"routed_experts":{s},"lm_head":{s},"hop":{s},"monolith":true,
+-        \\"kv_export":false,"kv_import":false,"draft":false,"verify":{},"commit":{},"sample":"greedy"}}
+-    , .{ m.parsed.shell.model_type.slice(), m.table.name.slice(), m.n_layers, m.hidden, @tagName(m.act_dt), if (m.is_moe) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", if (m.is_moe) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", verify, verify });
++        \\"kv_export":{},"kv_import":{},"draft":{},"verify":{},"commit":{},"sample":"greedy"}}
++    , .{ m.parsed.shell.model_type.slice(), m.table.name.slice(), m.n_layers, m.hidden, @tagName(m.act_dt), if (m.is_moe) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", if (m.is_moe) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", verify, verify, kv_export_ok, kv_import_ok, draft_ok });
+ }
+ 
++// ---- GAP-2D: KV export / restore + DRAFT helpers ---------------------------
++
++fn exportKv(m: *const Model, lane: *Lane, a: Allocator, out: *Lsp1) !void {
++    _ = a;
++    var hdr: [32]u8 = undefined;
++    for (lane.kv.entries, 0..) |*e, li| {
++        if (!e.initialized) continue;
++        if (lane.kv.config.scheme != .off)
++            die("kv export: quantized scheme refused (no narrowing)", .{});
++        var which: u32 = 0;
++        for ([_]*mlx.mlx_array{ &e.keys, &e.values }) |arr| {
++            var cont = mlx.mlx_array_new();
++            defer _ = mlx.mlx_array_free(cont);
++            try mlx.check(mlx.mlx_contiguous(&cont, arr.*, false, m.stream));
++            try mlx.check(mlx.mlx_array_eval(cont));
++            if (mlx.mlx_array_dtype(cont) != .bfloat16)
++                die("kv export: non-bf16 KV refused (no narrowing)", .{});
++            const p = mlx.mlx_array_data_bfloat16(cont) orelse return error.NoData;
++            const bytes = mlx.mlx_array_nbytes(cont);
++            const nd = mlx.mlx_array_ndim(cont);
++            std.mem.writeInt(u32, hdr[0..4], @intCast(li), .little);
++            std.mem.writeInt(u32, hdr[4..8], which, .little);
++            std.mem.writeInt(u32, hdr[8..12], @intCast(nd), .little);
++            std.mem.writeInt(u32, hdr[12..16], @intCast(bytes), .little);
++            var d: u32 = 0;
++            while (d < 4) : (d += 1) {
++                const dim: i32 = if (d < nd) @intCast(mlx.mlx_array_dim(cont, d)) else 0;
++                std.mem.writeInt(u32, hdr[16 + d * 4 ..][0..4], @bitCast(dim), .little);
++            }
++            if (lsp1_produce(out, &hdr, hdr.len, &.{ 1, 1, 8 }, 0, false) == 0)
++                return error.OutputTooSmall;
++            if (lsp1_produce(out, @ptrCast(p), bytes, &.{ 1, 1, 1 }, 0, false) == 0)
++                return error.OutputTooSmall;
++            which += 1;
++        }
++    }
++    var zero: u32 = 0;
++    if (lsp1_produce(out, &zero, 0, &.{ 1, 1, 1 }, 0, true) == 0) return error.OutputTooSmall;
++}
++
+ // ---- span mode: one contiguous layer range per record ----
+ 
+ fn canVerify(body: Body) bool {
+@@ -588,13 +654,20 @@
+     if (lsp1_produce(out, buf.ptr, count * 2, &dims, 0, false) == 0) return error.OutputTooSmall;
+ }
+ 
+-fn spanLoop(m: *const Model, a: Allocator, lane: *Lane, shared: *const block.Shared, args: Args, lo: u32, hi: u32, in: *Lsp1, out: *Lsp1, buf: []u8, records: *u64, tokens: *u64, pending_end: *bool) !void {
++fn spanLoop(m: *const Model, a: Allocator, lane: *Lane, shared: *const block.Shared, args: Args, lo: u32, hi: u32, in: *Lsp1, out: *Lsp1, buf: []u8, records: *u64, tokens: *u64, pending_end: *bool, kv_out: ?*Lsp1) !void {
+     while (true) {
+         var shape: [3]u32 = .{ 0, 0, 0 };
+         var flags: u32 = 0;
+         const rc = lsp1_consume(in, buf.ptr, buf.len, &shape, &flags, 600.0);
+         if (rc <= 0) die("consume: {d}", .{rc});
+-        if (flags & UNSUPPORTED != 0) die("unsupported cut flags 0x{x}", .{flags});
++        if (flags & F_EXPORT_KV != 0 and (args.chan_kv.len == 0 or !args.last or
++            !canVerify(m.body) or args.hop))
++            die("EXPORT_KV needs a verifying --last worker with --chan-kv and no hop", .{});
++        if (flags & F_DRAFT != 0 and (!args.draft or !args.first or !args.last or
++            !canVerify(m.body) or args.hop))
++            die("DRAFT needs a verifying --first --last --draft drafter and no hop", .{});
++        if (flags & F_EXPORT_KV != 0 and flags & F_DRAFT != 0)
++            die("EXPORT_KV and DRAFT are separate operations", .{});
+         if (flags & (F_COMMIT | F_RESET) != 0) {
+             if (buf.len < 4 or shape[0] != 1 or shape[1] != 1) return error.BadCommit;
+             const keep = try keptRows(m.body, lane.pos, std.mem.readInt(u32, buf[0..4], .little), flags);
+@@ -610,6 +683,46 @@
+         if (flags & F_END != 0) pending_end.* = true;
+         const S: u32 = if (shape[1] != 0) shape[1] else shape[0];
+ 
++        if (flags & F_DRAFT != 0) {
++            // {anchor, K} ride the payload as two little-endian u32 words.
++            if (buf.len < 8 or shape[0] * shape[1] * shape[2] != 2)
++                return error.BadDraftFrame;
++            const anchor = std.mem.readInt(u32, buf[0..4], .little);
++            const K = std.mem.readInt(u32, buf[4..8], .little);
++            if (K == 0) return error.BadDraft;
++            const draft_args = Args{ .first = true, .last = true, .layers = args.layers };
++            const reply = try a.alloc(u32, K);
++            var tok = anchor;
++            var step: u32 = 0;
++            while (step < K) : (step += 1) {
++                std.mem.writeInt(u32, buf[0..4], tok, .little);
++                var pos_arr = [1]u32{lane.pos};
++                var hdl = [1]abi.Handle{lane.slot.handle()};
++                var f: Fwd = .{};
++                f.init(a, m.stream, shared, .decode, 1, &pos_arr, &hdl);
++                defer f.g.deinit();
++                const logits = switch (m.body) {
++                    .q3_dense => try spanStep(DenseO, &m.q3().body.dense.base.weights, &f, m, draft_args, lo, hi, 1, buf),
++                    .q3_moe => try spanStep(MoeO, &m.q3().body.moe.base.weights, &f, m, draft_args, lo, hi, 1, buf),
++                    .q35_dense => try spanStep(Q35DenseO, &m.q35().body.dense.base.weights, &f, m, draft_args, lo, hi, 1, buf),
++                    .q35_moe => try spanStep(Q35MoeO, &m.q35().body.moe.base.weights, &f, m, draft_args, lo, hi, 1, buf),
++                    .mono => try monoLogits(m, lane, a, 1, buf),
++                    .q4_exp => return error.UnsupportedDraft,
++                };
++                tok = try lastToken(m, &f.g, logits);
++                reply[step] = tok;
++                lane.pos += 1;
++            }
++            // Retain the proposals for trim: the drafter's KV has advanced
++            // past the anchor by exactly K rows; a later COMMIT(u32) walks
++            // lane.pos/KV back through keptRows.
++            lane.draft_proposals = reply;
++            const dshape = [3]u32{ 1, K, 1 };
++            if (lsp1_produce(out, reply.ptr, K * 4, &dshape, flags & 0xffff, flags & F_END != 0) == 0)
++                return error.OutputTooSmall;
++            records.* += 1;
++            continue;
++        }
+         if (flags & F_VERIFY != 0 and !canVerify(m.body)) return error.UnsupportedVerify;
+         if (m.body == .mono) {
+             try monoStep(m, lane, a, S, buf, out, flags);
+@@ -634,6 +747,7 @@
+                 if (lsp1_produce(out, buf.ptr, size, &.{ 1, S, m.hidden }, flags, pending_end.*) == 0) return error.OutputTooSmall;
+             }
+         }
++        if (flags & F_EXPORT_KV != 0 and args.last) try exportKv(m, lane, a, kv_out.?);
+         if (args.last) tokens.* += if (flags & F_VERIFY != 0) S else 1;
+         records.* += 1;
+         lane.pos += S;
+@@ -658,6 +772,105 @@
+ /// seam (qwen4_exp's hyper-connection trunk, qwen3_5's prism arm). Slot 0
+ /// is the lane's one slot; positions/caches follow the same CacheOps the
+ /// block path uses.
++const PendingKv = struct {
++    layer: u32,
++    which: u32,
++    nd: u32,
++    dims: [4]u32,
++    array: mlx.mlx_array,
++    raw: []u8,
++};
++
++fn importKv(lane: *Lane, a: Allocator, alloc: Allocator, in: *Lsp1, buf: []u8) !void {
++    var pending: std.ArrayListUnmanaged(PendingKv) = .empty;
++    defer {
++        for (pending.items) |*p| {
++            _ = mlx.mlx_array_free(p.array);
++            a.free(p.raw);
++        }
++        pending.deinit(alloc);
++    }
++    var shape: [3]u32 = .{ 0, 0, 0 };
++    var flags: u32 = 0;
++    var layer: u32 = 0;
++    var which: u32 = 0;
++    var nd: u32 = 0;
++    var bytes: u32 = 0;
++    var dims: [4]u32 = .{ 0, 0, 0, 0 };
++    var state: enum { meta, tensor } = .meta;
++    while (true) {
++        const rc = lsp1_consume(in, buf.ptr, buf.len, &shape, &flags, 600.0);
++        if (rc <= 0) return error.KvImportTruncated;
++        if (flags & F_END != 0) {
++            // Atomic install only after the END sentinel: every staged
++            // tensor is validated, then committed layer-ascending. Prior
++            // state stays intact on corrupt/short/stale streams.
++            for (pending.items) |*p| {
++                if (p.layer >= lane.kv.entries.len or p.which > 1 or p.nd == 0 or p.nd > 4)
++                    return error.KvImportLayer;
++                const e = &lane.kv.entries[p.layer];
++                if (mlx.mlx_array_dtype(e.keys) != .bfloat16) return error.KvImportNonBf16;
++                const dst = if (p.which == 0) &e.keys else &e.values;
++                _ = mlx.mlx_array_free(dst.*);
++                dst.* = .{ .ctx = p.array.ctx };
++                p.array = .{ .ctx = null };
++                e.initialized = true;
++                e.base = 0;
++                e.offset = p.dims[1];
++            }
++            lane.kv.step = dims[1];
++            lane.pos = dims[1];
++            return;
++        }
++        if (state == .meta) {
++            // The meta header is exactly 8 u32 words = 32 bytes.
++            const words = shape[0] * shape[1] * shape[2];
++            if (words != 8 or buf.len < 32) return error.KvImportHeader;
++            layer = std.mem.readInt(u32, buf[0..4], .little);
++            which = std.mem.readInt(u32, buf[4..8], .little);
++            nd = std.mem.readInt(u32, buf[8..12], .little);
++            bytes = std.mem.readInt(u32, buf[12..16], .little);
++            for (0..4) |d| dims[d] = std.mem.readInt(u32, buf[16 + d * 4 ..][0..4], .little);
++            if (nd == 0 or nd > 4) return error.KvImportHeader;
++            state = .tensor;
++            continue;
++        }
++        if (layer >= lane.kv.entries.len) return error.KvImportLayer;
++        if (which > 1) return error.KvImportLayer;
++        if (bytes == 0 or buf.len < bytes) return error.KvImportShort;
++        const cshape = [_]i32{ @intCast(dims[0]), @intCast(dims[1]), @intCast(dims[2]) };
++        var fresh = mlx.mlx_array_new();
++        try mlx.check(mlx.mlx_array_new_data(&fresh, @ptrCast(buf.ptr), &cshape, @intCast(nd), .bfloat16));
++        const copy = try alloc.dupe(u8, buf[0..bytes]);
++        try pending.append(alloc, .{ .layer = layer, .which = which, .dims = dims, .nd = nd,
++            .array = fresh, .raw = copy });
++        state = .meta;
++    }
++}
++
++fn monoLogits(m: *const Model, lane: *Lane, a: Allocator, S: u32, buf: []u8) !Array {
++    const ids: []const u32 = @ptrCast(@alignCast(buf[0 .. S * 4]));
++    var slot_arr = [1]u32{0};
++    var pos_arr = [1]u32{lane.pos};
++    var hdl = [1]abi.Handle{lane.slot.handle()};
++    var fwd: abi.Forward = .{
++        .mode = if (S > 1) .prefill else .decode,
++        .rows = S,
++        .tokens = .of(ids),
++        .slots = .of(&slot_arr),
++        .positions = .of(&pos_arr),
++        .caches = .of(&hdl),
++        .cache_ops = &cache_ops.ops,
++        .logits = .last_row,
++    };
++    var fout: abi.ForwardOut = .{};
++    const v = m.table.forward(m.loaded, &fwd, &fout);
++    if (!v.isOk()) die("forward: {s}", .{v.why.slice()});
++    var g = Graph.init(a, m.stream);
++    const vocab: c_int = @intCast(mlx.mlx_array_size(.{ .ctx = fout.logits.ctx }));
++    return try g.reshape(try g.adopt(.{ .ctx = fout.logits.ctx }), &.{ 1, 1, vocab });
++}
++
+ fn monoStep(m: *const Model, lane: *Lane, a: Allocator, S: u32, buf: []u8, out: *Lsp1, flags: u32) !void {
+     const ids: []const u32 = @ptrCast(@alignCast(buf[0 .. S * 4]));
+     var slot_arr = [1]u32{0};

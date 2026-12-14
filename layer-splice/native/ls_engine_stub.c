@@ -144,7 +144,7 @@ int ls_engine_kv_import(ls_engine *e, const ls_kv_desc *desc,
         return -1;
     }
     e->remaining -= desc->t_live;
-    e->dirty = true;
+    e->checksum = 1;
     return 0;
 }
 
