@@ -104,7 +104,9 @@ class SpecFabricRoute:
         while len(out) < max_tokens:
             step = self._draft.propose(context, self._depth, step_id=step_id)
             verdict = make_verdict(step, self._verify, self._mode, rng, context)
-            emitted = emitted_tokens(step.tokens, verdict)
+            # A step can emit depth+1 tokens (full accept plus bonus); the
+            # max_tokens cap still holds — committed prefix only.
+            emitted = emitted_tokens(step.tokens, verdict)[: max_tokens - len(out)]
             context.extend(emitted)
             out.extend(emitted)
             accepted += verdict.n_accept
