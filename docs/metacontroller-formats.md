@@ -138,16 +138,17 @@ arm count and arm ids; any mismatch leaves that component cold rather than
 trusting a foreign route's priors. The file is written after each completed
 request and on shutdown alongside the online bandit.
 
-The Neural Conductor worker (`tier2-ane` `worker.py`) persists its runtime
-margin-calibration window (`TemporalContext.frames` + `last_step`), alert
-hysteresis streak and worker epoch to `conductor-<finger>.json` in the same
-state root — fingerprinted by machine identity plus the compiled package
-contents, so a retrained package never inherits another model's
-calibration. It checkpoints every 32 processed windows and on `close()`;
-`--state PATH` overrides the location and `--no-persist-state` /
-`SPLICE_NO_PERSIST=1` opts out. A missing, truncated or foreign-shaped file
-cold-starts; `TemporalContext.update` additionally self-heals whenever the
-step gap invalidates the window.
+The Neural Conductor worker (`tier2-ane` `worker.py`) persists only its
+advisory epoch to `conductor-<finger>.json` in the same state root —
+fingerprinted by machine identity plus the compiled package contents, so
+a retrained package never inherits another worker's epoch. The temporal
+context frames, window step and hysteresis streak are deliberately *not*
+persisted: they are per-request evidence (`TemporalContext` never spans
+requests, and the streak re-arms on the first disjoint window), so a
+restart cold-starts them exactly like a fresh process. It checkpoints
+every 32 processed windows and on `close()`; `--state PATH` overrides
+the location and `--no-persist-state` / `SPLICE_NO_PERSIST=1` opts out.
+A missing, truncated or foreign-shaped file cold-starts.
 
 ## 3. Hardware component profile (`splice-core profile` -> JSON)
 

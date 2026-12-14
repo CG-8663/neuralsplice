@@ -774,7 +774,7 @@ pub const ComponentRouter = struct {
     };
 
     pub fn saveState(self: *const ComponentRouter, io: std.Io, path: []const u8) !void {
-        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true, .make_path = true });
         defer file.deinit(io);
         var fbuf: [4096]u8 = undefined;
         var fw = file.file.writer(io, &fbuf);
@@ -1298,4 +1298,22 @@ test "bandit state round-trips across restart; foreign shapes stay cold" {
     try testing.expectEqual(@as(u64, 0), r3.bandit[ci].total_pulls);
     try testing.expectEqual(@as(u64, 0), r3.arms[ci][0].pulls);
     try testing.expectEqual(@as(f32, 0), r3.arms[ci][0].reward_ema);
+}
+
+test "bandit saveState creates a missing state directory" {
+    const alloc = std.testing.allocator;
+    const dir = try std.fmt.allocPrint(alloc, "/tmp/router-state-missing-{d}", .{std.c.getpid()});
+    defer alloc.free(dir);
+    defer std.Io.Dir.cwd().deleteTree(std.testing.io, dir) catch {};
+    const path = try std.fmt.allocPrint(alloc, "{s}/nested/router.json", .{dir});
+    defer alloc.free(path);
+
+    var r = ComponentRouter.init();
+    reg2(&r, .dense_ffn);
+    _ = try r.pick(.dense_ffn);
+    // The state root does not exist yet: persistence must still land.
+    try r.saveState(std.testing.io, path);
+    const data = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, alloc, .limited(4096));
+    defer alloc.free(data);
+    try testing.expect(data.len > 0);
 }

@@ -1265,7 +1265,7 @@ pub const MetaController = struct {
 
     pub fn saveOnlineState(self: *const MetaController, path: []const u8) !void {
         const io = self.cfg.io orelse return error.MissingIo;
-        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true, .make_path = true });
         defer file.deinit(io);
         var buf: [2048]u8 = undefined;
         var writer = file.file.writer(io, &buf);

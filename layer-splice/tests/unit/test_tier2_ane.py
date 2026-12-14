@@ -471,8 +471,9 @@ def test_advisory_file_is_owner_only_on_reuse(tmp_path):
 
 
 def test_worker_state_round_trips_across_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Margin-calibration window, hysteresis streak and epoch survive a
-    process restart via the per-box checkpoint."""
+    """Only the advisory epoch crosses a restart: TemporalContext frames,
+    last_step and the hysteresis streak are per-request evidence and must
+    cold-start exactly like a fresh process."""
     monkeypatch.delenv("SPLICE_NO_PERSIST", raising=False)
     shm = tmp_path / "persist.shm"
     state = tmp_path / "conductor.json"
@@ -489,14 +490,16 @@ def test_worker_state_round_trips_across_restart(tmp_path: Path, monkeypatch: py
         finally:
             w1.close()
         assert state.is_file()
+        doc = json.loads(state.read_text())
+        assert "frames" not in doc and "streak" not in doc and "last_step" not in doc
 
         w2 = Tier2Worker(shm, ARTIFACTS_H13, backend="cpu", state_path=state)
         try:
-            np.testing.assert_allclose(w2.engine.history.frames, hist.frames, atol=1e-6)
-            assert w2.engine.history.last_step == 41
-            assert w2.last_step == 41
-            assert w2.hyst.streak == 1
             assert w2.epoch == 7
+            assert not w2.engine.history.frames.any()
+            assert w2.engine.history.last_step == 0
+            assert w2.last_step == 0
+            assert w2.hyst.streak == 0
         finally:
             w2.close()
 

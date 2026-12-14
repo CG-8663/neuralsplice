@@ -16,7 +16,7 @@ from .ane_runtime import Tier2NeuralEngine
 from .shm_bridge import TIER2_BACKEND_CPU_REF, Tier2Advisory, Tier2ShmClient
 from .trajectories import AlertHysteresis
 
-_STATE_VERSION = 1
+_STATE_VERSION = 2
 _PERSIST_ENV = "SPLICE_NO_PERSIST"
 _SAVE_EVERY = 32
 
@@ -104,29 +104,19 @@ class Tier2Worker:
         )
 
     def _load_state(self) -> None:
-        """Restore the temporal context (margin/entropy calibration
-        window), hysteresis streak and epoch. A missing, truncated or
-        foreign-shaped file cold-starts; never partially restore."""
+        """Restore the advisory epoch only. TemporalContext frames and
+        last_step, and the hysteresis streak, are per-request evidence —
+        TemporalContext is specified "never across requests" and the
+        streak is re-armed by the first disjoint window after a restart,
+        so persisting them either no-ops or leaks stale evidence into a
+        fresh request. A missing, truncated or foreign-shaped file
+        cold-starts; never partially restore."""
         try:
             doc = json.loads(self.state_path.read_text())
         except (OSError, ValueError):
             return
         if doc.get("version") != _STATE_VERSION:
             return
-        frames = doc.get("frames")
-        hist = self.engine.history
-        if (isinstance(frames, list) and len(frames) == hist.frames.shape[0]
-                and all(isinstance(row, list) and len(row) == hist.frames.shape[1]
-                        for row in frames)):
-            import numpy as np
-            hist.frames = np.asarray(frames, dtype=np.float32)
-        last_step = doc.get("last_step")
-        if isinstance(last_step, int) and last_step >= 0:
-            hist.last_step = last_step
-            self.last_step = last_step
-        streak = doc.get("streak")
-        if isinstance(streak, int) and streak >= 0:
-            self.hyst.streak = streak
         epoch = doc.get("epoch")
         if isinstance(epoch, int) and epoch >= 1:
             self.epoch = epoch
@@ -136,9 +126,6 @@ class Tier2Worker:
             return
         doc = {
             "version": _STATE_VERSION,
-            "frames": self.engine.history.frames.tolist(),
-            "last_step": int(self.engine.history.last_step),
-            "streak": int(self.hyst.streak),
             "epoch": int(self.epoch),
         }
         try:
