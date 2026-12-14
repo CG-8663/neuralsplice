@@ -3,7 +3,7 @@
   "wall_proxy_units": "avoided losing spec rounds",
   "calibrated_threshold": 0.5,
   "note": "DEV replay wall proxy; live ABBA still needs a drafting-wins host",
-  "elapsed_s": 10.5,
+  "elapsed_s": 3.6,
   "by_regime": {
     "normal": {
       "spec_steps": 224,
