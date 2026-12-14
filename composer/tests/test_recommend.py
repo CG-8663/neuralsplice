@@ -67,6 +67,25 @@ def test_amd_intel_generations(vendor, name, cls):
     assert hw.cls == cls
 
 
+def rdna_host(name):
+    return host(os="linux", machine="x86_64", cpu="Ryzen AI Max+ 395",
+                accels=(gpu("amd", name),))
+
+
+@pytest.mark.parametrize("name,gen", [
+    ("AMD Radeon RX 9070 XT", "rdna4"),
+    ("gfx1201", "rdna4"),
+    ("AMD Strix Halo", "rdna3.5"),
+    ("gfx1151", "rdna3.5"),
+    ("AMD Radeon RX 7900 XTX", "rdna3"),
+    ("AMD Radeon Pro W7900", "amd"),
+])
+def test_amd_generations_classify_rdna(name, gen):
+    hw = recommend.classify_host(rdna_host(name))
+    assert hw.cls == "amd-vulkan"
+    assert hw.gen == gen
+
+
 def test_discrete_beats_integrated():
     hw = recommend.classify_host(host(
         os="linux", machine="x86_64",
@@ -155,6 +174,44 @@ def test_tqllm_registered_and_detectable():
     assert "http://127.0.0.1:8500" in urls
     assert discovery.detect_family(
         "http://127.0.0.1:8500", {"served_by": "tqllm"}, get=lambda *a, **k: {}) == "tqllm"
+
+
+def test_plasm_registered_and_detectable():
+    assert "plasm" in discovery.ENGINE_PORTS
+    urls = discovery.default_endpoint_urls()
+    assert "http://127.0.0.1:18563" in urls
+    assert discovery.detect_family(
+        "http://127.0.0.1:18563", {"served_by": "plasm"}, get=lambda *a, **k: {}) == "plasm"
+
+
+def test_plasm_recommended_on_rdna4_and_rdna35():
+    for name in ("AMD Radeon RX 9070 XT", "AMD Strix Halo"):
+        recs = recommend.recommendations(rdna_host(name), ["llamacpp"], "qwen4")
+        assert "plasm" in [r.engine for r in recs]
+
+
+def test_plasm_skipped_for_unsupported_families():
+    recs = recommend.recommendations(
+        rdna_host("AMD Radeon RX 9070 XT"), ["llamacpp"], "qwen38")
+    assert "plasm" not in [r.engine for r in recs]
+
+
+def test_unknown_amd_stays_on_llamacpp():
+    recs = recommend.recommendations(rdna_host("AMD Radeon Pro W7900"), [], "*")
+    assert [r.engine for r in recs] == ["llamacpp"]
+
+
+def test_plasm_hint_silent_without_quantified_gain():
+    recs = recommend.recommendations(
+        rdna_host("AMD Radeon RX 9070 XT"), ["llamacpp"], "qwen4")
+    assert recommend.hint_line(recs) is None
+
+
+def test_plan_install_plasm_manual():
+    plan = recommend.plan_install("plasm")
+    assert plan["kind"] == "manual"
+    assert plan["verify_port"] == 18563
+    assert any("powderluv/plasm" in s for s in plan["manual_steps"])
 
 
 # ----------------------------------------------------------------- install --
