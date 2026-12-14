@@ -1,6 +1,7 @@
 import itertools
 import math
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -208,6 +209,16 @@ def test_fast_prefill_target_needs_long_prompts_on_10gbe_and_short_on_100gbe():
     assert first["1GbE"] is None
     assert 4096 <= first["10GbE"] <= 32768
     assert first["100GbE"] < 4096
+
+
+def test_xkv_ttft_counts_the_handoff_the_estimate_charges():
+    # xkv measures ttft as the descriptor's arrival: session handoff, the hop out
+    # and back, and the prefill (the prefill node samples token 1 itself).
+    xkv = XKVBridge(SPARK_70B, MAC_70B, GBE_10, LLAMA_70B, layer_pipelined=True, handoff_s=0.5)
+    est = estimate(xkv, Request(4096, 64))
+    assert est.ttft_s == pytest.approx(0.5 + GBE_10.rtt_s + SPARK_70B.prefill(4096))
+    free = estimate(replace(xkv, handoff_s=0.0), Request(4096, 64))
+    assert free.ttft_s == pytest.approx(GBE_10.rtt_s + SPARK_70B.prefill(4096))
 
 
 def test_choose_never_activates_a_split_mode_without_parity():
