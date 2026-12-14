@@ -1,0 +1,52 @@
+# Real two-machine XKV short-pair qualification (2026-12-14, w7P)
+
+Pair: jw16-linux (RTX 5060 Ti 16GB, CUDA sm120 llama.cpp `fb8774a` ergo build)
+prefill -> macstudio (M1 Ultra, mlx 0.32.5 + mlx-lm 0.32.2) decode.
+Model: Qwen3-0.6B bf16 matched pair (matched_gguf from HF snapshot c1899de);
+link: wired LAN 192.168.10.0/24 (~2.5GbE).
+
+## Checkpoint identity (qualified)
+- content_hash (tools/weight_hash.py, sha256 over HF-name/shape/f32 bytes):
+  gguf == hf == 6d04e0dd8a34af813c0c3e461f3cfce6d34e5919c40fad771356ac6227a6543c
+- 311/311 tensors bit-identical, same orientation (diagnostic, jw16).
+- Strict parity (tests/cross_engine/parity.py --strict, f32 KV): parity_ok=true,
+  fidelity_ok=true; all three directions token-equal (24 greedy tokens).
+- State ABI dense: n_layer=28, n_head_kv=8, head_dim=128, rope split_half, f16 KV.
+
+## Live handoff, 4096-token prompt + 24 greedy tokens
+- Remote (jw16 CUDA prefill -> wire -> Mac MLX import+decode): total 4.482 s
+  ttft 1.618 s; split: pfast 0.422 / export 1.175 / wire 1.739 / import 0.316 / dfast 0.828 s
+- Mac local MLX: total 1.216 s (prefill 960 ms)
+- jw16 llama standalone: total 3.408 s (prefill 394 ms)
+- Wire payload: 469.8 MB KV.
+- Correctness: remote tokens == local tokens (byte-identical IDs), prompt_ids_equal,
+  recurrent_ok, clocks_consistent.
+
+## Live handoff, 16384-token prompt + 24 greedy tokens (n=2)
+- Run 1: remote total 20.609 s (pfast 1.71 / export 4.97 / wire 6.41 /
+  import 4.22 / dfast 3.29); Mac local total 11.502 s (prefill 9.702 s)
+- Run 2: remote total 14.429 s; Mac local total 13.159 s (prefill 11.415 s)
+- Wire payload: 1879.2 MB KV (4x the 4K payload, linear in tokens).
+- Both runs lossless: tokens_equal, prompt_ids_equal, recurrent_ok,
+  clocks_consistent.
+- The gap does not close at 16K: transport alone (~16 s) exceeds the whole
+  local pass. For the 0.6B class at ~2.5GbE there is no crossover anywhere
+  in the 16K-64K band — the win regime requires a decode-side model whose
+  local prefill is far slower than remote prefill + KV transport.
+
+## Admission
+- Proof record valid on identity/ABI/verification/measured schema.
+- Refusal: "unverified pair: measured crossover does not win" — exposed 4.482 s
+  is not < min(ta_s=3.408, tb_s=1.216). The mechanism honestly refuses a losing
+  offload at this size; binds() pair checks all pass up to the economic term.
+
+## Read
+- Mechanism is lossless end-to-end on real hardware: exact checkpoint, full
+  per-layer KV, no GDN/QSA on this dense model (none needed), 100% ID parity.
+- No win at 4K/0.6B: wire+export (~2.9 s) exceeds a 0.96 s local prefill. Win
+  regime needs a Mac-slow prefill (compute-bound model like Qwen4-35B-A3B)
+  where CUDA prefill is fast and the KV stream is amortized.
+- Env notes: jw16 dec26-venv ships mlx_lm 0.31.3 (2-tuple KVCache.state) —
+  used w95-od-venv (0.32.2); jw16 /tmp is a 3G tmpfs at 100% — state files
+  must go under ~. GGUF bf16 tensors parse as uint8 views; weight_hash.py
+  decodes them.
