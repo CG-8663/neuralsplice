@@ -1,0 +1,373 @@
+"""Splice auto-topology: zero-config engine discovery, health and failover.
+
+One pass answers three questions without a hand-edited plan file: which
+inference engines answer OpenAI-compatible probes on this host and on the
+LAN, which accelerators and links the host can offer them, and which
+engines are healthy right now. The result is a `TopologySnapshot`, the
+read model the unified front door (splice_server.py) and the planner
+consume. `splice discover` writes one, `splice status` refreshes health
+in place, and `splice bench` upgrades an engine's cost basis from
+"advertised" to measured.
+
+No manual JSON editing: endpoints default to the watched engine families'
+well-known loopback ports, and any reachable URL is probed the same way.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff, post_json
+from hccomposer.hardware import Accelerator, HostInventory, probe_host
+from hccomposer.linkprobe import (
+    DEFAULT_PORT,
+    InterfaceInfo,
+    LinkMeasurement,
+    TcpPeer,
+    probe_link,
+    resolve_ip,
+    route_interface,
+)
+from hccomposer.planner import EngineCost
+from hccomposer.system import Clock, run_command
+
+GetJson = Callable[[str, float], Mapping[str, Any]]
+
+HEALTH_TIMEOUT_S = 2.0
+MODELS_TIMEOUT_S = 3.0
+
+# The 18-engine bus: every watched family, its loopback port list and the
+# shape of a healthy answer. Families share ports; probing is per-URL, so
+# one entry per (family, port) pair covers the whole bus. "family" is a
+# hint — a URL's identity comes from what it answers, not from the table.
+ENGINE_PORTS: dict[str, tuple[int, ...]] = {
+    "llamacpp": (8080, 8081, 8090, 8091, 18080),
+    "omlx": (8080, 8002, 8234),
+    "omarchy-mlx": (8080, 8085),
+    "vllm": (8000, 8001),
+    "sglang": (8000,),
+    "mlx-serve": (8080,),
+    "ollama": (11434,),
+    "lmstudio": (1234,),
+    "omarchy-ane": (8100,),
+    "strata": (8200,),
+    "merlin": (8300,),
+    "tensorfold": (8400,),
+    "tqllm": (8500,),
+}
+
+
+def default_endpoint_urls(host: str = "127.0.0.1") -> tuple[str, ...]:
+    """Loopback URLs for every watched engine port; the probe decides which are live."""
+    seen: set[str] = set()
+    urls = []
+    for ports in ENGINE_PORTS.values():
+        for port in ports:
+            url = f"http://{host}:{port}"
+            if url not in seen:
+                seen.add(url)
+                urls.append(url)
+    return tuple(urls)
+
+
+def _get_json(url: str, timeout_s: float) -> Mapping[str, Any]:
+    request = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(request, timeout=timeout_s) as response:
+        body = json.loads(response.read())
+    if not isinstance(body, Mapping):
+        raise ValueError(f"{url} answered JSON that is not an object")
+    return body
+
+
+def _model_ids(models_reply: Mapping[str, Any]) -> tuple[str, ...]:
+    data = models_reply.get("data")
+    if not isinstance(data, list):
+        return ()
+    return tuple(
+        m["id"]
+        for m in data
+        if isinstance(m, Mapping) and isinstance(m.get("id"), str) and m["id"].strip()
+    )
+
+
+def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _get_json,
+                  timeout_s: float = HEALTH_TIMEOUT_S) -> str:
+    """Name the engine family from what the endpoint exposes, not its port.
+
+    llama.cpp answers /props with `default_generation_settings`; vLLM and
+    oMLX keep a pure OpenAI surface; anything that only answers /v1/models
+    is a generic OpenAI engine. A family guess that cannot be confirmed
+    stays "openai" rather than guessed wrong.
+    """
+    root = url.rstrip("/").removesuffix("/v1")
+    try:
+        props = get(f"{root}/props", timeout_s)
+        if isinstance(props.get("default_generation_settings"), Mapping):
+            return "llamacpp"
+        if props.get("role") == "omarchy-ane" or "ane" in str(props.get("device", "")).lower():
+            return "omarchy-ane"
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    served_by = str(models_reply.get("served_by", "")).lower()
+    for family in ENGINE_PORTS:
+        if family.replace("-", "") in served_by.replace("-", ""):
+            return family
+    return "openai"
+
+
+@dataclass(frozen=True)
+class DiscoveredEngine:
+    """One OpenAI-compatible endpoint as last probed."""
+
+    url: str
+    family: str
+    models: tuple[str, ...]
+    healthy: bool
+    latency_s: float | None
+    probed_at: str
+    error: str | None = None
+    cost: EngineCost | None = None
+    # (n_vocab, tokenizer fingerprint): n_vocab 0 means the engine did not
+    # report it, the fingerprint is the sha256 of a fixed probe's token ids
+    # — tokenizer identity, so spec-decode pairing compares vocab, not
+    # model files. None when the engine has no /tokenize to fingerprint.
+    vocab: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class TopologySnapshot:
+    """The live topology read model: host accelerators, engines, links, costs.
+
+    splice_server.py consumes this directly; `to_plan_dict()` emits the
+    engines/links sections a plan file carries, so a snapshot can seed a
+    plan without hand-editing.
+    """
+
+    probed_at: str
+    host: HostInventory
+    engines: tuple[DiscoveredEngine, ...]
+    links: tuple[LinkMeasurement, ...]
+
+    def healthy_engines(self) -> tuple[DiscoveredEngine, ...]:
+        return tuple(e for e in self.engines if e.healthy)
+
+    def engine_health(self) -> dict[str, bool]:
+        return {e.url: e.healthy for e in self.engines}
+
+    def to_plan_dict(self) -> dict[str, Any]:
+        """engines/links in plan-file shape; measured costs where bench ran, advertised placeholders nowhere —
+        an unmeasured engine is omitted rather than guessed."""
+        engines = {
+            e.url: {"engine": asdict(e.cost)}
+            for e in self.engines
+            if e.healthy and e.cost is not None
+        }
+        links = {
+            link.peer: {"link": {"rtt_s": link.rtt_min_us / 1e6, "Bps": min(link.up_Bps, link.down_Bps)}}
+            for link in self.links
+        }
+        return {"engines": engines, "links": links}
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "probed_at": self.probed_at,
+            "host": asdict(self.host),
+            "engines": [
+                {k: v for k, v in asdict(e).items() if k != "cost"}
+                | ({"cost": asdict(e.cost)} if e.cost is not None else {})
+                for e in self.engines
+            ],
+            "links": [asdict(link) for link in self.links],
+        }
+
+
+VOCAB_PROBE = "splice tokenizer probe 0123456789 Αθήνα"
+
+
+def _probe_vocab(base: str, *, get: GetJson = _get_json,
+                 timeout_s: float = HEALTH_TIMEOUT_S) -> tuple[int, int] | None:
+    """(n_vocab, fingerprint) for spec-decode pairing, or None when the
+    engine cannot be fingerprinted. The fingerprint hashes the token ids
+    a fixed probe produces — the same tokenizer returns the same ids on
+    any host, which is the compatibility a draft/target pair needs.
+    n_vocab comes from llama.cpp's /props when it reports one."""
+    try:
+        reply = post_json(
+            f"{base}/tokenize", {"content": VOCAB_PROBE}, timeout_s)
+    except (OSError, ValueError):
+        return None
+    tokens = reply.get("tokens")
+    if not isinstance(tokens, list) or any(
+            not isinstance(t, int) or isinstance(t, bool) for t in tokens):
+        return None
+    fingerprint = int.from_bytes(
+        hashlib.sha256(json.dumps(tokens).encode()).digest()[:8], "little")
+    n_vocab = 0
+    try:
+        props = get(f"{base}/props", timeout_s)
+        n_vocab = int(props.get("n_vocab", 0) or 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return n_vocab, fingerprint
+
+
+def probe_endpoint(url: str, *, get: GetJson = _get_json, clock: Clock,
+                   now: Callable[[], datetime], timeout_s: float = MODELS_TIMEOUT_S) -> DiscoveredEngine:
+    """One endpoint's health and model list. Health means /v1/models answers with a data list inside timeout."""
+    base = url.rstrip("/")
+    start = clock()
+    try:
+        reply = get(f"{base}/v1/models", timeout_s)
+        latency = clock() - start
+        family = detect_family(base, reply, get=get)
+        if not isinstance(reply.get("data"), list):
+            return DiscoveredEngine(
+                base, family, (), False, latency, now().isoformat(),
+                "malformed /v1/models reply: data is not a list")
+        models = _model_ids(reply)
+        if not models:
+            return DiscoveredEngine(
+                base, family, (), False, latency, now().isoformat(),
+                "/v1/models lists no models")
+        return DiscoveredEngine(base, family, models, True, latency, now().isoformat(),
+                                vocab=_probe_vocab(base, get=get))
+    except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
+        return DiscoveredEngine(
+            base, "unknown", (), False, None, now().isoformat(), f"{type(error).__name__}: {error}"
+        )
+
+
+def discover(
+    endpoints: Sequence[str] | None = None,
+    *,
+    peers: Sequence[str] = (),
+    peer_port: int = DEFAULT_PORT,
+    link_target_s: float = 0.5,
+    get: GetJson = _get_json,
+    clock: Clock,
+    nonce: Callable[[], str],
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    host: HostInventory | None = None,
+    families: Mapping[str, str] | None = None,
+) -> TopologySnapshot:
+    """Full sweep: local accelerator inventory, endpoint health sweep, link probes to serving peers.
+
+    `families` is an operator-declared family per endpoint URL: engines that expose no
+    family marker in /v1/models or /props (mlx-lm and other generic OpenAI servers) stay
+    correctly named instead of collapsing into "openai" or "unknown"."""
+    inventory = host or probe_host()
+    urls = tuple(endpoints) if endpoints else default_endpoint_urls()
+    hints = {url.rstrip("/"): family for url, family in (families or {}).items()}
+    engines = tuple(
+        replace(engine, family=hints[engine.url]) if engine.url in hints else engine
+        for engine in (probe_endpoint(url, get=get, clock=clock, now=now) for url in urls)
+    )
+    links = []
+    for peer in peers:
+        try:
+            ip = resolve_ip(peer, peer_port)
+            interface = route_interface(ip, system=platform.system().lower(), run=run_command)
+            with TcpPeer(ip, peer_port) as handle:
+                links.append(
+                    probe_link(handle, peer, interface, clock=clock,
+                               measured_at=now().isoformat(), target_s=link_target_s)
+                )
+        except (OSError, ValueError, ConnectionError):
+            # A dead peer is a finding, not a crash: the snapshot keeps the
+            # engines that did answer; the link simply stays unlisted.
+            continue
+    return TopologySnapshot(now().isoformat(), inventory, engines, tuple(links))
+
+
+def refresh_health(snapshot: TopologySnapshot, *, get: GetJson = _get_json, clock: Clock,
+                   now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> TopologySnapshot:
+    """Re-probe every engine's health; costs and links carry over unchanged. A newly dead engine stays listed
+    (family/models kept, healthy=False) so the failover surface is visible."""
+    engines = []
+    for engine in snapshot.engines:
+        fresh = probe_endpoint(engine.url, get=get, clock=clock, now=now)
+        engines.append(replace(fresh, family=fresh.family if fresh.healthy else engine.family,
+                               models=fresh.models if fresh.healthy else engine.models,
+                               cost=engine.cost))
+    return replace(snapshot, probed_at=now().isoformat(), engines=tuple(engines))
+
+
+def bench_engine(engine: DiscoveredEngine, lengths: Sequence[int], *, decode_tokens: int = 64,
+                 clock: Clock, nonce: Callable[[], str], kv_file: str | None = None,
+                 kv_tokens: int = 4096) -> DiscoveredEngine:
+    """Upgrade a healthy engine to a measured cost basis through the shared bench harness."""
+    if not engine.healthy:
+        raise ValueError(f"cannot bench unhealthy engine {engine.url}")
+    if not engine.models:
+        raise ValueError(f"{engine.url} advertises no models to bench")
+    api = OpenAICompletions(engine.url, engine.models[0])
+    points = bench(api, lengths, decode_tokens=decode_tokens, clock=clock, nonce=nonce)
+    kv = None
+    if kv_file:
+        kv = kv_handoff(api, kv_tokens, kv_file, clock=clock, nonce=nonce)
+    return replace(engine, cost=cost_from_bench(engine.url, points, kv))
+
+
+class TopologyStore:
+    """File-backed snapshot store: `load` for readers, `refresh` for the status command."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def load(self) -> TopologySnapshot:
+        data = json.loads(self.path.read_text())
+        host = data["host"]
+        return TopologySnapshot(
+            probed_at=data["probed_at"],
+            host=HostInventory(
+                hostname=host["hostname"], os=host["os"], os_release=host["os_release"],
+                machine=host["machine"], cpu_model=host["cpu_model"], cpu_count=host["cpu_count"],
+                ram_bytes=host["ram_bytes"],
+                accelerators=tuple(
+                    Accelerator(**{**a, "sources": tuple(a.get("sources", ()))})
+                    for a in host["accelerators"]
+                ),
+                notes=tuple(host["notes"]), probed_at=host["probed_at"],
+            ),
+            engines=tuple(
+                DiscoveredEngine(
+                    url=e["url"], family=e["family"], models=tuple(e["models"]),
+                    healthy=e["healthy"], latency_s=e["latency_s"], probed_at=e["probed_at"],
+                    error=e.get("error"),
+                    cost=EngineCost(
+                        name=e["cost"]["name"],
+                        prefill_s=tuple(e["cost"]["prefill_s"]),
+                        decode_s=tuple(e["cost"]["decode_s"]),
+                        basis=e["cost"]["basis"],
+                        kv_export_Bps=e["cost"].get("kv_export_Bps"),
+                        kv_import_Bps=e["cost"].get("kv_import_Bps"),
+                    ) if e.get("cost") else None,
+                    vocab=tuple(e["vocab"]) if e.get("vocab") else None,
+                )
+                for e in data["engines"]
+            ),
+            links=tuple(
+                LinkMeasurement(
+                    **{k: (InterfaceInfo(**v) if k == "interface" and isinstance(v, Mapping) else v)
+                       for k, v in link.items()}
+                )
+                for link in data["links"]
+            ),
+        )
+
+    def save(self, snapshot: TopologySnapshot) -> Path:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(snapshot.as_dict(), indent=2) + "\n")
+        return self.path
+
+
+DEFAULT_STATE = Path.home() / ".local/state/splice/topology.json"

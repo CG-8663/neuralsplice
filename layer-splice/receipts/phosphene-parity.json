@@ -1,0 +1,33 @@
+{
+  "engine": "phosphene",
+  "host": "Apple host (M1 Ultra, macOS 26.6.2, arm64)",
+  "build": "MLX environment (uv venv, python 3.11) with the panel's pins: mlx==0.31.1, mlx-lm==0.31.1, mlx-metal==0.31.1; worker = layersplice/worker_phosphene.py + layersplice/mailbox.py",
+  "model": "Qwen3-4B-4bit (mlx_lm checkpoint), n_layer=36, n_embd=2560",
+  "note": "panel's Pinokio Gemma-3 stack not on this host; the worker's _core() path drives any mlx_lm stack, verified here on Qwen3-4B-4bit",
+  "prompt_ids": [785, 6722, 315, 9625, 374],
+  "mono_ref_tokens": [12095, 13, 576, 6722, 315, 32961, 374, 37169],
+  "mono_ref": "single worker layers 0:36 --first --last (same-backend full-model reference, R3 convention)",
+  "arms": {
+    "layer_split_k18": {
+      "cmd": "A: worker --layers 0:18 --first; B: worker --layers 18:36 --last; fp32 post-residual stream over LSP1 SHM",
+      "tokens": [12095, 13, 576, 6722, 315, 32961, 374, 37169],
+      "result": "PASS (8/8 vs mono ref)"
+    },
+    "component_attn_mlp_ring": {
+      "cmd": "A: --layers 0:36 --first --hop --parts attn (tok->a2b, b2a hop-in); B: --layers 0:36 --last --hop --parts mlp (a2b->b2a, argmax->b_out)",
+      "tokens": [12095, 13, 576, 6722, 315, 32961, 374, 37169],
+      "result": "PASS (8/8 vs mono ref)"
+    }
+  },
+  "capabilities_report": {
+    "engine": "phosphene", "layers": [0, 36], "parts": "all",
+    "capabilities": {
+      "layer_range": true, "embed": true, "attn": true, "mlp": true,
+      "norm": true,
+      "shared_expert": false, "routed_experts": false,
+      "lm_head": true, "kv_export": true, "kv_import": true,
+      "draft": false, "verify": false, "commit": false, "sample": true
+    }
+  },
+  "unverified_cut_points": "kv_export/kv_import (--chan-kv/--chan-kv-in repatriation path) wired but not exercised in this receipt; norm tail shares emit_tail with --last"
+}

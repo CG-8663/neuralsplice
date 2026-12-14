@@ -1,0 +1,10 @@
+xkv decode service: mlx qwen38-27b-4bit on :47650
+127.0.0.1 - - [09/Dec/2026 03:18:33] "GET /v1/health HTTP/1.1" 200 -
+127.0.0.1 - - [09/Dec/2026 03:18:35] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [09/Dec/2026 03:18:38] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [09/Dec/2026 03:19:09] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [09/Dec/2026 03:19:35] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [09/Dec/2026 03:20:02] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [09/Dec/2026 03:20:31] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [09/Dec/2026 03:21:01] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [09/Dec/2026 03:21:29] "POST /v1/decode HTTP/1.1" 200 -

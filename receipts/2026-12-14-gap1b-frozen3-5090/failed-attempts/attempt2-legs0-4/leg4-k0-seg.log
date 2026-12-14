@@ -1,0 +1,11 @@
+[splice] stage0 pid=8088: NSBENCH/runtime/bin/ls-worker-llamacpp --model NSBENCH/models/qwen4-35b-a3b-iq3xxs-00001-of-00002.gguf --layers 0:41 --session spl
+
+  splice serve
+  model:      qwen4exp MoE 34.3B total / 2.3B active
+  route:      monolith on llamacpp
+  session:    splice8048
+  door:       http://127.0.0.1:42469  (OpenAI-compatible /v1/chat/completions, /v1/models, /health)
+  tokenizer:  llama-server on :42470
+  control:    watchdog+intervene, metacontroller=on, respawn armed (max 2x, settle 30s)
+  splm:       NSBENCH/oracle/force-k0.bin
+

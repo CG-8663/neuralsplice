@@ -1,0 +1,11 @@
+NeuralSplice
+Copyright 2026 Joshua Warren
+
+The repository license covers the project's own contributions. Engine
+patches in layer-splice/native/ contain context from their respective
+upstreams: llama.cpp, ik_llama.cpp, mlx-serve, Nano, Ollama, Sandrune,
+Splash, Strata, Sushi and TensorFold. Upstream code, model weights and
+runtimes retain their respective licenses. The patches are not grants
+to redistribute the underlying engines. Verify the upstream license and
+revision before bundling any engine; TensorFold redistribution is not
+verified here.

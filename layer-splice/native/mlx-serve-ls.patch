@@ -1,0 +1,1361 @@
+diff --git a/build.zig b/build.zig
+index 57ef3103..4e02414c 100644
+--- a/build.zig
++++ b/build.zig
+@@ -63,6 +63,8 @@ pub fn build(b: *std.Build) void {
+     const graph: macos.Graph = .init(b, target, optimize, host, units);
+     // `install`, `units`, `units-check`, `run`.
+     macos.addServer(&graph, plugin_names);
++    // `ls-worker`: the LayerSplice lsp1 split worker.
++    macos.addLsWorker(&graph);
+     // `test-build`, `test`.
+     const tests = macos.addUnitTests(&graph, plugin_names);
+     // `kit`, and the kit's example plugins built from it as dylibs the unit tests load; its closure's tests join `test`.
+diff --git a/build/macos.zig b/build/macos.zig
+index fd3058c4..84411776 100644
+--- a/build/macos.zig
++++ b/build/macos.zig
+@@ -20,6 +20,8 @@ pub const Graph = struct {
+     test_llm_mod: *std.Build.Module,
+     test_media_mod: *std.Build.Module,
+     test_contracts_mod: *std.Build.Module,
++    /// LayerSplice lsp1 split worker (src/ls_worker.zig over src/ls/lsp1.c).
++    ls_mod: *std.Build.Module,
+ 
+     pub fn init(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, host: config.Host, units: bool) Graph {
+         // App version. Release builds pass it explicitly (app/build.sh computes the
+@@ -85,6 +87,9 @@ pub const Graph = struct {
+         const test_llm_mod = shared.engineModule(b, target, optimize, host, "src/tests_llm.zig", .{ .ds4 = false, .llama = false, .mesh = false });
+         const test_media_mod = shared.engineModule(b, target, optimize, host, "src/tests_media.zig", .{ .ds4 = false, .llama = false, .ane = false });
+         const test_contracts_mod = shared.engineModule(b, target, optimize, host, "src/tests_contracts.zig", .{ .ds4 = false, .llama = false, .ane = false, .mesh = false });
++        const ls_mod = shared.engineModule(b, target, optimize, host, "src/ls_worker.zig", .{ .ds4 = false, .llama = false, .ane = false, .mesh = false });
++        ls_mod.addIncludePath(b.path("src/ls"));
++        ls_mod.addCSourceFile(.{ .file = b.path("src/ls/lsp1.c"), .flags = &.{"-O2"} });
+         // CI and release strip mlx-serve because ReleaseFast debug info can exceed the macOS runner's 7 GB.
+         // Tests keep Zig frames in failure traces unless the caller opts into stripping.
+         exe_mod.strip = strip;
+@@ -106,6 +111,7 @@ pub const Graph = struct {
+             .test_llm_mod = test_llm_mod,
+             .test_media_mod = test_media_mod,
+             .test_contracts_mod = test_contracts_mod,
++            .ls_mod = ls_mod,
+         };
+     }
+ };
+@@ -279,6 +285,15 @@ pub fn addServer(g: *const Graph, plugin_names: []const []const u8) void {
+     run_step.dependOn(&run_cmd.step);
+ }
+ 
++/// `zig build ls-worker`: the LayerSplice lsp1 split worker (src/ls_worker.zig).
++pub fn addLsWorker(g: *const Graph) void {
++    const b = g.b;
++    const exe = b.addExecutable(.{ .name = "ls-worker-mlxserve", .root_module = g.ls_mod });
++    b.installArtifact(exe);
++    const step = b.step("ls-worker", "Build the LayerSplice lsp1 split worker (zig-out/bin/ls-worker-mlxserve)");
++    step.dependOn(&b.addInstallArtifact(exe, .{}).step);
++}
++
+ /// A `-Dunits` object's module rooted at `root`: the exe module's imports and include dirs, and no C sources (the exe
+ /// links those once).
+ fn unitModule(g: *const Graph, includes: []const std.Build.Module.IncludeDir, root: []const u8) *std.Build.Module {
+@@ -539,6 +554,7 @@ pub fn addCheck(g: *const Graph, plugin_names: []const []const u8) void {
+     const b = g.b;
+     const check = b.step("check", "Type-check everything, emitting no binary");
+     check.dependOn(&b.addExecutable(.{ .name = "mlx-serve", .root_module = g.exe_mod }).step);
++    check.dependOn(&b.addExecutable(.{ .name = "ls-worker-mlxserve", .root_module = g.ls_mod }).step);
+     if (g.units) {
+         const pure_media = plugins.pureMediaNames(b, plugin_names);
+         check.dependOn(&b.addTest(.{ .name = "test-core", .root_module = g.test_core_mod, .filters = coreTestFilters() }).step);
+diff --git a/src/ls_worker.zig b/src/ls_worker.zig
+new file mode 100644
+index 0000000..3a46bb3
+index 0000000..fcc9807
++++ b/src/ls_worker.zig
+@@ -0,0 +1,776 @@
++//! LayerSplice lsp1.h split worker over the mlx-serve plugin path (Engine Matrix row 4).
++//!
++//! A standalone exe: loads a pack through its family plugin table, then either drives
++//! the decoder's own blocks (Embed, Norm, Mixer, Mlp, Seam, Head) over the frozen
++//! lsp1.h mailbox ABI — the same seam cluster/distributed.zig splits on — or, on a
++//! body with no block seam, runs the whole record through the table's own forward
++//! (monolith). Wire tensors are fp32; inbound hidden state is cast back to the
++//! pack's act_dtype before the residual add.
++//!
++//! Bodies (zero-flag routing claims every model_type a table claims):
++//!   qwen3:      dense + moe block seams (span + hop)
++//!   qwen3_5 /   dense + moe block seams over Either(Gdn, GatedAttention);
++//!   qwen3_next  the prism arm is monolith-only
++//!   qwen4_exp:  monolith-only (4-stream hyper-connection trunk — no bases.Model
++//!               seam to cut); `table.forward` carries it
++//!
++//! Modes (matching native/ls_worker_llamacpp.cpp's contract):
++//!   span mode      --layers lo:hi [--first] [--last]  per-record contiguous layer span
++//!   hop mode       --hop --parts attn|mlp             per-layer component ring
++//!   monolith       --layers 0:N --first --last        any claimed pack, table.forward
++//! cut-points (--capabilities manifest): embed, layer_range, attn, mlp,
++//! routed_experts (MoE bodies), lm_head, hop, monolith, sample=greedy. Refused on
++//! this seam: norm (folded into parts), shared_expert, kv_export/import,
++//! draft. Only Qwen3 attention spans support VERIFY and partial COMMIT.
++
++const std = @import("std");
++const abi = @import("abi/plugin.zig");
++const mlx = @import("mlx/ffi.zig");
++const ops = @import("mlx/ops.zig");
++const block = @import("sdk/bases/block.zig");
++const bases = @import("sdk/bases/bases.zig");
++const model_cfg = @import("sdk/config/model.zig");
++const pack_dir = @import("sdk/util/pack_dir.zig");
++const resident_mod = @import("sdk/weights/resident.zig");
++const cache_ops = @import("engines/mlx/kv/cache_ops.zig");
++const KVCache = @import("engines/mlx/kv/cache.zig").KVCache;
++const SSMCacheEntry = @import("engines/mlx/ssm/entry.zig").SSMCacheEntry;
++const qwen3 = @import("plugins/qwen3/plugin.zig");
++const qwen3_5 = @import("plugins/qwen3_5/plugin.zig");
++const qwen3_next = @import("plugins/qwen3_next/plugin.zig");
++const qwen4_exp = @import("plugins/qwen4_exp/plugin.zig");
++
++const Allocator = std.mem.Allocator;
++const Array = ops.Array;
++const Graph = ops.Graph;
++const Ctx = block.Ctx;
++const b = bases.blocks;
++
++// ---- lsp1.h mailbox ABI (vendored C source: src/ls/lsp1.c) ----
++
++const Lsp1 = opaque {};
++extern fn lsp1_channel_open(path: [*:0]const u8, skip_existing: bool, timeout_s: f64) ?*Lsp1;
++extern fn lsp1_channel_close(ch: ?*Lsp1) void;
++extern fn lsp1_channel_capacity(ch: *const Lsp1) u64;
++extern fn lsp1_produce(ch: *Lsp1, payload: ?*const anyopaque, nbytes: u64, shape: *const [3]u32, flags: u32, end: bool) u32;
++extern fn lsp1_consume(ch: *Lsp1, dst: ?*anyopaque, dst_cap: u64, shape: *[3]u32, flags: *u32, timeout_s: f64) c_int;
++extern fn lsp1_channel_path(buf: [*]u8, session_id: [*:0]const u8, name: [*:0]const u8) ?[*]u8;
++
++const F_END: u32 = 1; // END_OF_SESSION
++const F_LOGITS: u32 = 2;
++const F_RESET: u32 = 128;
++const F_EXPORT_KV: u32 = 4;
++const F_VERIFY: u32 = 8;
++const F_COMMIT: u32 = 16;
++const F_DRAFT: u32 = 32;
++const UNSUPPORTED = F_EXPORT_KV | F_DRAFT;
++
++fn die(comptime fmt: []const u8, args: anytype) noreturn {
++    std.debug.print("ls-worker-mlxserve: " ++ fmt ++ "\n", args);
++    std.process.exit(2);
++}
++
++const Part = enum { all, attn, mlp };
++
++const Args = struct {
++    model_dir: []const u8 = "",
++    layers: []const u8 = "",
++    session: []const u8 = "",
++    chan_in: []const u8 = "",
++    chan_out: []const u8 = "",
++    chan_tok: []const u8 = "",
++    chan_out2: []const u8 = "",
++    first: bool = false,
++    last: bool = false,
++    hop: bool = false,
++    part: Part = .all,
++    ready_file: []const u8 = "",
++    report: []const u8 = "",
++    capabilities: bool = false,
++    dbg: bool = false,
++};
++
++fn parseArgs(argv: []const []const u8) !Args {
++    var args: Args = .{};
++    var i: usize = 1;
++    while (i < argv.len) : (i += 1) {
++        const t = argv[i];
++        if (std.mem.eql(u8, t, "--model")) {
++            args.model_dir = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--layers")) {
++            args.layers = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--session")) {
++            args.session = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--chan-in")) {
++            args.chan_in = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--chan-out")) {
++            args.chan_out = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--chan-tok")) {
++            args.chan_tok = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--chan-out2")) {
++            args.chan_out2 = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--ready-file")) {
++            args.ready_file = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--report")) {
++            args.report = argVal(argv, &i);
++        } else if (std.mem.eql(u8, t, "--parts")) {
++            args.part = std.meta.stringToEnum(Part, argVal(argv, &i)) orelse die("bad --parts (all|attn|mlp)", .{});
++        } else if (std.mem.eql(u8, t, "--first")) {
++            args.first = true;
++        } else if (std.mem.eql(u8, t, "--last")) {
++            args.last = true;
++        } else if (std.mem.eql(u8, t, "--hop")) {
++            args.hop = true;
++        } else if (std.mem.eql(u8, t, "--capabilities")) {
++            args.capabilities = true;
++        } else if (std.mem.eql(u8, t, "--dbg")) {
++            args.dbg = true;
++        } else die("unknown arg {s}", .{t});
++    }
++    return args;
++}
++
++fn argVal(argv: []const []const u8, i: *usize) []const u8 {
++    i.* += 1;
++    if (i.* >= argv.len) die("missing value for {s}", .{argv[i.* - 1]});
++    return argv[i.*];
++}
++
++// ---- model load through the family plugin tables ----
++
++/// The plugin tables this worker can dispatch: first parse to accept the
++/// pack's config.json wins. Every claimed model_type routes natively.
++const FAMILY_TABLES = [_]*const abi.ModelTable{
++    &qwen3.table,
++    &qwen3_5.table,
++    &qwen3_next.table,
++    &qwen4_exp.table,
++};
++
++/// Which seam the loaded pack can be cut on; `.mono` packs run whole-model
++/// through `table.forward` only.
++const Body = enum { q3_dense, q3_moe, q35_dense, q35_moe, mono };
++
++const Model = struct {
++    table: *const abi.ModelTable,
++    loaded: *anyopaque,
++    body: Body = .mono,
++    parsed: abi.Parsed = .{},
++    res: resident_mod.Resident = undefined,
++    fsd: pack_dir.FsPackDir = undefined,
++    stream: ops.Stream,
++    n_layers: u32 = 0,
++    hidden: u32 = 0,
++    act_dt: ops.Dtype = .bfloat16,
++    is_moe: bool = false,
++
++    fn q3(m: *const Model) *qwen3.Loaded {
++        return @ptrCast(@alignCast(m.loaded));
++    }
++    /// qwen3_next's table shares qwen3_5's load — the pointer is the same type.
++    fn q35(m: *const Model) *qwen3_5.Loaded {
++        return @ptrCast(@alignCast(m.loaded));
++    }
++    /// The decoder's shared context — only block-seam bodies have one.
++    fn shared(m: *const Model) *const block.Shared {
++        return switch (m.body) {
++            .q3_dense => &m.q3().body.dense.base.shared,
++            .q3_moe => &m.q3().body.moe.base.shared,
++            .q35_dense => &m.q35().body.dense.base.shared,
++            .q35_moe => &m.q35().body.moe.base.shared,
++            .mono => unreachable,
++        };
++    }
++};
++
++fn actDt(d: abi.DType) ops.Dtype {
++    return switch (d) {
++        .f16 => .float16,
++        .f32 => .float32,
++        .bf16, .unset => .bfloat16,
++    };
++}
++
++fn classify(t: *const abi.ModelTable, mp: *anyopaque) Body {
++    // debug: run a seam body through the monolith path instead (exercises
++    // table.forward + the lane's CacheOps on any pack, no qwen4 needed)
++    if (std.c.getenv("LS_WORKER_FORCE_MONO") != null) return .mono;
++    if (t == &qwen3.table) {
++        const l: *qwen3.Loaded = @ptrCast(@alignCast(mp));
++        return switch (l.body) {
++            .dense => .q3_dense,
++            .moe => .q3_moe,
++        };
++    }
++    if (t == &qwen3_5.table or t == &qwen3_next.table) {
++        const l: *qwen3_5.Loaded = @ptrCast(@alignCast(mp));
++        return switch (l.body) {
++            .dense => .q35_dense,
++            .moe => .q35_moe,
++            // the prism arm's RotNorm/RotAddNorm seam is not ported here
++            else => .mono,
++        };
++    }
++    // qwen4_exp's 4-stream hyper-connection trunk has no bases.Model seam
++    return .mono;
++}
++
++fn loadModel(a: Allocator, io: std.Io, dir_abs: []const u8) !Model {
++    var dir = std.Io.Dir.openDirAbsolute(io, dir_abs, .{}) catch return error.ModelDir;
++    defer dir.close(io);
++    const cfg_json = dir.readFileAllocOptions(io, "config.json", a, .limited(64 << 20), .of(u8), 0) catch return error.ConfigJson;
++    defer a.free(cfg_json);
++    var cfg = model_cfg.parseConfigFromJson(a, cfg_json) catch return error.ConfigJson;
++    defer cfg.deinit(a);
++    var m: Model = .{ .table = undefined, .loaded = undefined, .stream = mlx.gpuStream() };
++    m.res = resident_mod.Resident.adopt(model_cfg.loadModelWeights(io, a, dir_abs, &cfg, false) catch return error.Weights);
++    errdefer m.res.deinit();
++    m.fsd = pack_dir.FsPackDir.open(io, dir_abs) catch return error.PackDir;
++    errdefer m.fsd.close();
++    const pd = m.fsd.packDir();
++    var table: ?*const abi.ModelTable = null;
++    var why: abi.Verdict = .{};
++    for (FAMILY_TABLES) |t| {
++        m.parsed = .{}; // a refused parse may dirty fields; reset between tries
++        const v = t.parse(&pd, abi.Str.of(cfg_json), .{}, null, false, &m.parsed);
++        if (v.isOk()) {
++            table = t;
++            break;
++        }
++        why = v;
++    }
++    m.table = table orelse die("no family table claims this pack: {s}", .{why.why.slice()});
++    const src = m.res.source();
++    const mp = m.table.load(&.{ .model_dir = .of(dir_abs), .dir = &pd, .parsed = &m.parsed, .stream = .{ .ctx = m.stream.ctx }, .weights = &src }, &why) orelse
++        die("load: {s}", .{why.why.slice()});
++    m.loaded = mp;
++    m.body = classify(m.table, mp);
++    // the pack's own declaration — a mono body (qwen4_exp, prism arm) can be
++    // MoE even though it has no routed_experts seam to cut
++    m.is_moe = m.parsed.caps.moe;
++    m.n_layers = m.parsed.shell.num_hidden_layers;
++    m.hidden = m.parsed.shell.hidden_size;
++    m.act_dt = actDt(m.parsed.shell.act_dtype);
++    return m;
++}
++
++// ---- per-request state (twin_test.zig's Lane) ----
++
++const Lane = struct {
++    pos: u32 = 0,
++    kv: KVCache,
++    ssm: []SSMCacheEntry,
++    slot: cache_ops.Slot = undefined,
++
++    fn init(a: Allocator, n: u32) !*Lane {
++        const l = try a.create(Lane);
++        l.* = .{ .kv = try KVCache.init(a, n), .ssm = try a.alloc(SSMCacheEntry, n) };
++        for (l.ssm) |*e| e.* = .{ .conv_state = mlx.mlx_array_new(), .ssm_state = mlx.mlx_array_new(), .initialized = false };
++        l.slot = .{ .kv = &l.kv, .ssm = l.ssm };
++        return l;
++    }
++};
++
++// ---- the decoder's forward, cut at [lo, hi) or into per-layer parts ----
++
++fn blockOut(comptime B: type, w: *const B.Weights, c: *Ctx, x: Array) !struct { x: Array, norm: Array } {
++    if (@hasDecl(B, "Inner")) return .{ .x = try B.Inner.forward(&w.inner, c, x), .norm = w.norm };
++    return .{ .x = try B.forward(w, c, x), .norm = .{} };
++}
++
++/// One record's graph + block ctx. Fill in place: c.g and memo point at this struct's fields.
++const Fwd = struct {
++    g: Graph = undefined,
++    memo: block.Memo = undefined,
++    c: Ctx = undefined,
++
++    fn init(f: *Fwd, a: Allocator, s: ops.Stream, shared: *const block.Shared, mode: abi.Mode, rows: c_int, pos_arr: *const [1]u32, hdl: *const [1]abi.Handle) void {
++        f.g = Graph.init(a, s);
++        f.memo = .{ .g = &f.g };
++        f.c = .{
++            .g = &f.g,
++            .mode = mode,
++            .rows = rows,
++            .positions = pos_arr,
++            .caches = hdl,
++            .cache_ops = &cache_ops.ops,
++            .shared = shared,
++            .memo = &f.memo,
++        };
++    }
++};
++
++/// The decoder's own block set for one body (each plugin's spec literals).
++fn Ops(comptime Embed: type, comptime Norm: type, comptime Mixer: type, comptime Mlp: type, comptime Seam: type, comptime Head: type) type {
++    return struct {
++        /// ids [slots, rows] int32 -> h [slots, rows, H] in act dtype.
++        fn embed(f: *Fwd, w: anytype, ids: Array) !Array {
++            return Embed.forward(&w.embed, &f.c, ids);
++        }
++
++        /// layers[lo..hi) of decoder.forward's loop; `is_last` fuses the final norm's slot
++        /// into the seam (next = &w.final_norm) — exactly the decoder's own tail.
++        fn span(f: *Fwd, w: anytype, lo: u32, hi: u32, is_last: bool, h_in: Array) !Array {
++            const g = &f.g;
++            var h = h_in;
++            var carried: ?Array = null;
++            for (w.layers[lo..hi], lo..) |*L, i| {
++                var lg = g.scope();
++                defer lg.deinit();
++                f.c.g = &lg;
++                f.c.layer = @intCast(i);
++                const normed = carried orelse try Norm.forward(&L.input_norm, &f.c, h);
++                const mixed = try blockOut(Mixer, &L.mixer, &f.c, normed);
++                const mid = try Seam.mid(&f.c, h, mixed.x, mixed.norm, Norm, &L.post_norm);
++                const m = try blockOut(Mlp, &L.mlp, &f.c, mid.normed);
++                const next: ?*const Norm.Weights = if (i + 1 < hi) &w.layers[i + 1].input_norm else if (is_last) &w.final_norm else null;
++                const end = try Seam.end(&f.c, mid.h, m.x, m.norm, Norm, next);
++                f.c.g = g;
++                const old_h = h;
++                h = try g.keep(end.h);
++                g.drop(old_h);
++                if (carried) |old| g.drop(old);
++                carried = if (end.normed) |n| try g.keep(n) else null;
++            }
++            f.c.g = g;
++            if (is_last) {
++                const final = carried orelse try Norm.forward(&w.final_norm, &f.c, h);
++                return try Head.forward(&w.head, &f.c, final);
++            }
++            return h;
++        }
++
++        /// Attention part of layer `i` (hop A): normed -> mixer -> seam mid; ships mid.h.
++        fn attn(f: *Fwd, w: anytype, i: u32, h: Array) !Array {
++            const g = &f.g;
++            const L = &w.layers[i];
++            var lg = g.scope();
++            defer lg.deinit();
++            f.c.g = &lg;
++            f.c.layer = i;
++            const normed = try Norm.forward(&L.input_norm, &f.c, h);
++            const mixed = try blockOut(Mixer, &L.mixer, &f.c, normed);
++            const mid = try Seam.mid(&f.c, h, mixed.x, mixed.norm, Norm, &L.post_norm);
++            f.c.g = g;
++            return try g.keep(mid.h);
++        }
++
++        /// MLP part of layer `i` (hop B): post_norm -> mlp -> seam end; ships end.h. The
++        /// downstream side redoes the next norm itself, so the seam carries next=null.
++        fn mlp(f: *Fwd, w: anytype, i: u32, h: Array) !Array {
++            const g = &f.g;
++            const L = &w.layers[i];
++            var lg = g.scope();
++            defer lg.deinit();
++            f.c.g = &lg;
++            f.c.layer = i;
++            const normed = try Norm.forward(&L.post_norm, &f.c, h);
++            const m = try blockOut(Mlp, &L.mlp, &f.c, normed);
++            const end = try Seam.end(&f.c, h, m.x, m.norm, Norm, null);
++            f.c.g = g;
++            return try g.keep(end.h);
++        }
++
++        /// final norm + head -> logits [1, rows, V].
++        fn head(f: *Fwd, w: anytype, h: Array) !Array {
++            const final = try Norm.forward(&w.final_norm, &f.c, h);
++            return try Head.forward(&w.head, &f.c, final);
++        }
++    };
++}
++
++const DenseO = Ops(b.embed.TableEmbed, b.norm.RmsNorm, b.attention.Attention, b.mlp.SwiGlu, b.seam.ResidualTail, b.head.LmHead);
++const MoeO = Ops(b.embed.TableEmbed, b.norm.RmsNorm, b.gated_attention.GatedAttention, b.moe.Moe, b.seam.AddNorm, b.head.LmHead);
++const Q35DenseO = Ops(b.embed.TableEmbed, b.norm.RmsNorm, qwen3_5.Mixer, b.mlp.GatedMlp, b.seam.AddNorm, b.head.LmHead);
++const Q35MoeO = Ops(b.embed.TableEmbed, b.norm.RmsNorm, qwen3_5.Mixer, b.moe.Moe, b.seam.AddNorm, b.head.LmHead);
++
++// ---- mailbox I/O ----
++
++fn chanOpen(session: []const u8, name: []const u8) !*Lsp1 {
++    var zsession: [128]u8 = undefined;
++    var zname: [128]u8 = undefined;
++    if (session.len >= zsession.len or name.len >= zname.len) return error.NameTooLong;
++    @memcpy(zsession[0..session.len], session);
++    zsession[session.len] = 0;
++    @memcpy(zname[0..name.len], name);
++    zname[name.len] = 0;
++    var buf: [512]u8 = undefined;
++    if (lsp1_channel_path(&buf, @ptrCast(&zsession), @ptrCast(&zname)) == null) return error.ChanPath;
++    const ch = lsp1_channel_open(@ptrCast(&buf), false, 120.0) orelse return error.ChanOpen;
++    return ch;
++}
++
++/// f32 hidden [1, S, H] out of a graph array (astype + contiguous + eval + readback).
++fn hiddenOut(g: *Graph, h: Array, buf: []u8) !usize {
++    const f32a = try g.astype(h, .float32);
++    const ct = try g.contiguous(f32a);
++    try ops.eval(ct);
++    const p = mlx.mlx_array_data_float32(ct) orelse return error.NoData;
++    const n = mlx.mlx_array_size(ct);
++    @memcpy(buf[0 .. n * 4], @as([*]const u8, @ptrCast(p))[0 .. n * 4]);
++    return n * 4;
++}
++
++/// Greedy argmax over the last row's logits -> one u32 token id.
++fn lastToken(g: *Graph, logits: Array, s_rows: usize) !u32 {
++    const am = try g.argmax(logits, 2, false); // [1, S]
++    const ct = try g.contiguous(am);
++    try ops.eval(ct);
++    if (mlx.mlx_array_data_uint32(ct)) |p| return p[s_rows - 1];
++    const p = mlx.mlx_array_data_int32(ct) orelse return error.NoData;
++    return @intCast(p[s_rows - 1]);
++}
++
++pub fn main(init: std.process.Init) !void {
++    const a = init.gpa;
++    const io = init.io;
++    var args_iter = try std.process.Args.Iterator.initAllocator(init.minimal.args, a);
++    defer args_iter.deinit();
++    var argv: std.ArrayList([]const u8) = .empty;
++    defer argv.deinit(a);
++    while (args_iter.next()) |arg| try argv.append(a, try a.dupe(u8, arg));
++    const args = try parseArgs(argv.items);
++    if (args.model_dir.len == 0) die("usage: --model DIR --session S --chan-in N --chan-out N [--layers lo:hi] [--first|--last] [--hop --parts P]", .{});
++    var model_dir_open = std.Io.Dir.cwd().openDir(io, args.model_dir, .{}) catch die("bad --model dir {s}", .{args.model_dir});
++    defer model_dir_open.close(io);
++    var rp: [std.fs.max_path_bytes]u8 = undefined;
++    const dir_abs = try a.dupe(u8, rp[0 .. model_dir_open.realPath(io, &rp) catch die("bad --model dir {s}", .{args.model_dir})]);
++    var m = try loadModel(a, io, dir_abs);
++
++    var lo: u32 = 0;
++    var hi: u32 = m.n_layers;
++    if (args.layers.len > 0) {
++        const c = std.mem.indexOfScalar(u8, args.layers, ':') orelse die("--layers wants lo:hi", .{});
++        lo = std.fmt.parseInt(u32, args.layers[0..c], 10) catch die("bad --layers", .{});
++        hi = std.fmt.parseInt(u32, args.layers[c + 1 ..], 10) catch die("bad --layers", .{});
++    }
++    if (hi > m.n_layers or lo >= hi) die("bad layer range {d}:{d} of {d}", .{ lo, hi, m.n_layers });
++    if (args.part != .all and !args.hop) die("--parts requires --hop (component ring); span mode always runs the whole part set", .{});
++    if (args.hop and args.part == .all) die("--hop requires --parts attn|mlp", .{});
++    if (args.hop and (lo != 0 or hi != m.n_layers)) die("--hop owns every layer: use --layers 0:{d}", .{m.n_layers});
++    if (args.hop and args.first and args.chan_tok.len == 0) die("hop --first needs --chan-tok (token ingest)", .{});
++    if (args.hop and args.last and !args.first and args.chan_out2.len == 0) die("hop tail worker needs --chan-out2 (final token out)", .{});
++    if (args.hop and m.body == .mono) die("--hop needs a block-seam body; this pack's trunk serves monolith only", .{});
++    // a mono body has no embed/head seam to cut: it is always the whole model
++    if (m.body == .mono and (!args.first or !args.last or lo != 0 or hi != m.n_layers))
++        die("this pack's trunk serves monolith only: --layers 0:{d} --first --last", .{m.n_layers});
++
++    if (args.capabilities) {
++        var wbuf: [4096]u8 = undefined;
++        var w = std.Io.File.stdout().writerStreaming(io, &wbuf);
++        writeManifest(&w.interface, &m) catch {};
++        w.interface.writeAll("}\n") catch {};
++        w.interface.flush() catch {};
++        return;
++    }
++    if (args.session.len == 0 or args.chan_in.len == 0 or args.chan_out.len == 0)
++        die("need --session/--chan-in/--chan-out", .{});
++
++    const in = try chanOpen(args.session, args.chan_in);
++    const out = try chanOpen(args.session, args.chan_out);
++    var in_tok: ?*Lsp1 = null;
++    var out2: ?*Lsp1 = null;
++    if (args.chan_tok.len > 0) in_tok = try chanOpen(args.session, args.chan_tok);
++    if (args.chan_out2.len > 0) out2 = try chanOpen(args.session, args.chan_out2);
++
++    const cap = @max(lsp1_channel_capacity(in), lsp1_channel_capacity(out));
++    const buf = try a.alloc(u8, cap);
++
++    if (args.ready_file.len > 0) {
++        var d = std.Io.Dir.openDirAbsolute(io, std.fs.path.dirname(args.ready_file) orelse "/", .{}) catch null;
++        if (d) |*dd| {
++            defer dd.close(io);
++            dd.writeFile(io, .{ .sub_path = std.fs.path.basename(args.ready_file), .data = "ready\n" }) catch {};
++        }
++    }
++
++    const shared: *const block.Shared = if (m.body == .mono) undefined else m.shared();
++    const lane = Lane.init(a, m.n_layers) catch die("lane init", .{});
++
++    const t0 = std.Io.Timestamp.now(io, .awake);
++    var records: u64 = 0;
++    var tokens: u64 = 0;
++    var pending_end = false;
++
++    if (args.hop) {
++        try hopLoop(&m, a, lane, shared, args, lo, hi, in, out, in_tok, out2, buf, &records, &tokens, &pending_end);
++    } else {
++        try spanLoop(&m, a, lane, shared, args, lo, hi, in, out, buf, &records, &tokens, &pending_end);
++    }
++
++    if (args.report.len > 0) {
++        const wall = @as(f64, @floatFromInt(@max(0, t0.untilNow(io, .awake).nanoseconds))) / 1e9;
++        var out_j: std.Io.Writer.Allocating = .init(a);
++        defer out_j.deinit();
++        writeManifest(&out_j.writer, &m) catch {};
++        out_j.writer.print(",\"records\":{d},\"tokens\":{d},\"wall_s\":{d:.3},\"layers\":[{d},{d}],\"hop\":{s}}}", .{ records, tokens, wall, lo, hi, if (args.hop) "true" else "false" }) catch {};
++        if (std.Io.Dir.openDirAbsolute(io, std.fs.path.dirname(args.report) orelse "/", .{})) |*d| {
++            defer d.close(io);
++            d.writeFile(io, .{ .sub_path = std.fs.path.basename(args.report), .data = out_j.written() }) catch {};
++        } else |_| {}
++    }
++}
++
++/// Manifest body up through "capabilities" — the outer brace stays open for callers
++/// to append run stats; `--capabilities` closes it. Cut-point caps are honest per
++/// body: a monolith trunk reports every split arm false and `monolith` true.
++fn writeManifest(w: *std.Io.Writer, m: *const Model) !void {
++    const seam = m.body != .mono;
++    const verify = canVerify(m.body);
++    try w.print(
++        \\{{"engine":"mlx-serve","worker":"ls-worker-mlxserve","abi":"lsp1.v1",
++        \\"model_type":"{s}","family":"{s}","layers":{d},"hidden":{d},"act_dtype":"{s}","moe":{s},
++        \\"capabilities":{{"embed":{s},"layer_range":{s},"attn":{s},"mlp":{s},"norm":false,
++        \\"shared_expert":false,"routed_experts":{s},"lm_head":{s},"hop":{s},"monolith":true,
++        \\"kv_export":false,"kv_import":false,"draft":false,"verify":{},"commit":{},"sample":"greedy"}}
++    , .{ m.parsed.shell.model_type.slice(), m.table.name.slice(), m.n_layers, m.hidden, @tagName(m.act_dt), if (m.is_moe) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", if (m.is_moe) "true" else "false", if (seam) "true" else "false", if (seam) "true" else "false", verify, verify });
++}
++
++// ---- span mode: one contiguous layer range per record ----
++
++fn canVerify(body: Body) bool {
++    return body == .q3_dense or body == .q3_moe;
++}
++
++fn keptRows(body: Body, pos: u32, trim: u32, flags: u32) !u32 {
++    if (flags & F_RESET != 0 or trim == 0xffffffff) return 0;
++    if (trim > pos) return error.TrimUnderflow;
++    // A KV-only rewind cannot undo a hybrid body's recurrent updates.
++    if (trim != 0 and trim < pos and !canVerify(body)) return error.UnsupportedTrim;
++    return pos - trim;
++}
++
++fn gap(row: []const f32, best: usize) f16 {
++    var second = -std.math.inf(f32);
++    for (row, 0..) |v, i| {
++        if (i != best) second = @max(second, v);
++    }
++    return @floatCast(row[best] - second);
++}
++
++fn eogFlags(ids: []const u32, eos: []const u32) !u32 {
++    for (ids, 1..) |id, index| {
++        if (std.mem.indexOfScalar(u32, eos, id) == null) continue;
++        if (index > 0xffff) return error.EogPositionOverflow;
++        return @as(u32, @intCast(index)) << 16;
++    }
++    return 0;
++}
++
++fn sendTail(m: *const Model, g: *Graph, logits: Array, rows: u32, out: *Lsp1, flags: u32, buf: []u8) !void {
++    const verify = flags & F_VERIFY != 0;
++    const n = if (verify) rows else 1;
++    const shape = [3]u32{ 1, n, 1 };
++    const am = try g.contiguous(try g.argmax(logits, 2, false));
++    try ops.eval(am);
++    if (mlx.mlx_array_size(am) != rows) return error.BadLogitRows;
++    const ids: [*]const u32 = mlx.mlx_array_data_uint32(am) orelse
++        @ptrCast(mlx.mlx_array_data_int32(am) orelse return error.NoData);
++    const reply = ids[rows - n .. rows];
++    const reply_flags = (flags & 0xffff) | try eogFlags(reply, m.parsed.shell.eos[0..m.parsed.shell.eos_count]);
++    if (lsp1_produce(out, reply.ptr, n * 4, &shape, reply_flags, flags & F_END != 0) == 0) return error.OutputTooSmall;
++    if (flags & F_LOGITS == 0) return;
++
++    const ct = try g.contiguous(try g.astype(logits, .float32));
++    try ops.eval(ct);
++    const p = mlx.mlx_array_data_float32(ct) orelse return error.NoData;
++    const vocab = mlx.mlx_array_size(ct) / rows;
++    const count = if (verify) rows else vocab;
++    if (count > buf.len / 2) return error.OutputTooSmall;
++    const scores: [*]align(1) f16 = @ptrCast(buf.ptr);
++    if (verify) {
++        for (0..rows) |i| scores[i] = gap(p[i * vocab ..][0..vocab], ids[i]);
++    } else {
++        for (0..vocab) |i| scores[i] = @floatCast(p[(rows - 1) * vocab + i]);
++    }
++    const dims = if (verify) shape else [3]u32{ 1, 1, @intCast(vocab) };
++    if (lsp1_produce(out, buf.ptr, count * 2, &dims, 0, false) == 0) return error.OutputTooSmall;
++}
++
++fn spanLoop(m: *const Model, a: Allocator, lane: *Lane, shared: *const block.Shared, args: Args, lo: u32, hi: u32, in: *Lsp1, out: *Lsp1, buf: []u8, records: *u64, tokens: *u64, pending_end: *bool) !void {
++    while (true) {
++        var shape: [3]u32 = .{ 0, 0, 0 };
++        var flags: u32 = 0;
++        const rc = lsp1_consume(in, buf.ptr, buf.len, &shape, &flags, 600.0);
++        if (rc <= 0) die("consume: {d}", .{rc});
++        if (flags & UNSUPPORTED != 0) die("unsupported cut flags 0x{x}", .{flags});
++        if (flags & (F_COMMIT | F_RESET) != 0) {
++            if (buf.len < 4 or shape[0] != 1 or shape[1] != 1) return error.BadCommit;
++            const keep = try keptRows(m.body, lane.pos, std.mem.readInt(u32, buf[0..4], .little), flags);
++            if (keep != lane.pos) {
++                try lane.kv.truncate(keep, m.stream);
++                if (keep == 0 and !canVerify(m.body)) @import("engines/mlx/cache/prefix_cache.zig").HotPrefixCache.resetSsmEntries(lane.ssm);
++            }
++            lane.pos = keep;
++            if (!args.last and lsp1_produce(out, buf.ptr, 4, &shape, flags, flags & F_END != 0) == 0) return error.OutputTooSmall;
++            if (flags & F_END != 0) break;
++            continue;
++        }
++        if (flags & F_END != 0) pending_end.* = true;
++        const S: u32 = if (shape[1] != 0) shape[1] else shape[0];
++
++        if (flags & F_VERIFY != 0 and !canVerify(m.body)) return error.UnsupportedVerify;
++        if (m.body == .mono) {
++            try monoStep(m, lane, a, S, buf, out, flags);
++        } else {
++            const mode: abi.Mode = if (S > 1) .prefill else .decode;
++            var pos_arr = [1]u32{lane.pos};
++            var hdl = [1]abi.Handle{lane.slot.handle()};
++            var f: Fwd = .{};
++            f.init(a, m.stream, shared, mode, @intCast(S), &pos_arr, &hdl);
++            defer f.g.deinit();
++            const res = switch (m.body) {
++                .q3_dense => try spanStep(DenseO, &m.q3().body.dense.base.weights, &f, m, args, lo, hi, S, buf),
++                .q3_moe => try spanStep(MoeO, &m.q3().body.moe.base.weights, &f, m, args, lo, hi, S, buf),
++                .q35_dense => try spanStep(Q35DenseO, &m.q35().body.dense.base.weights, &f, m, args, lo, hi, S, buf),
++                .q35_moe => try spanStep(Q35MoeO, &m.q35().body.moe.base.weights, &f, m, args, lo, hi, S, buf),
++                .mono => unreachable,
++            };
++            if (args.last) {
++                try sendTail(m, &f.g, res, S, out, flags, buf);
++            } else {
++                const size = try hiddenOut(&f.g, res, buf);
++                if (lsp1_produce(out, buf.ptr, size, &.{ 1, S, m.hidden }, flags, pending_end.*) == 0) return error.OutputTooSmall;
++            }
++        }
++        if (args.last) tokens.* += if (flags & F_VERIFY != 0) S else 1;
++        records.* += 1;
++        lane.pos += S;
++        if (pending_end.*) break;
++    }
++}
++
++fn spanStep(comptime O: type, w: anytype, f: *Fwd, m: *const Model, args: Args, lo: u32, hi: u32, S: u32, buf: []u8) !Array {
++    var h: Array = undefined;
++    if (args.first) {
++        const ids = try f.g.fromSlice(u32, @ptrCast(@alignCast(buf[0 .. S * 4])), &.{ 1, @intCast(S) });
++        h = try O.embed(f, w, try f.g.astype(ids, .int32));
++    } else {
++        const h_f32 = try f.g.fromSlice(f32, @ptrCast(@alignCast(buf[0 .. S * m.hidden * 4])), &.{ 1, @intCast(S), @intCast(m.hidden) });
++        h = try f.g.astype(h_f32, m.act_dt);
++    }
++    return try O.span(f, w, lo, hi, args.last, h);
++}
++
++/// A monolith record through the family table's own forward: any pack a
++/// table claims runs natively — embed..head in one shot — without a block
++/// seam (qwen4_exp's hyper-connection trunk, qwen3_5's prism arm). Slot 0
++/// is the lane's one slot; positions/caches follow the same CacheOps the
++/// block path uses.
++fn monoStep(m: *const Model, lane: *Lane, a: Allocator, S: u32, buf: []u8, out: *Lsp1, flags: u32) !void {
++    const ids: []const u32 = @ptrCast(@alignCast(buf[0 .. S * 4]));
++    var slot_arr = [1]u32{0};
++    var pos_arr = [1]u32{lane.pos};
++    var hdl = [1]abi.Handle{lane.slot.handle()};
++    var fwd: abi.Forward = .{
++        .mode = if (S > 1) .prefill else .decode,
++        .rows = S,
++        .tokens = .of(ids),
++        .slots = .of(&slot_arr),
++        .positions = .of(&pos_arr),
++        .caches = .of(&hdl),
++        .cache_ops = &cache_ops.ops,
++        .logits = .last_row,
++    };
++    var fout: abi.ForwardOut = .{};
++    const v = m.table.forward(m.loaded, &fwd, &fout);
++    if (!v.isOk()) die("forward: {s}", .{v.why.slice()});
++    var g = Graph.init(a, m.stream);
++    defer g.deinit();
++    // .last_row logits come back 2-D [1, vocab]; sendTail argmaxes axis 2 of a
++    // [1, rows, V] tensor — reshape first. adopt consumes fout.logits.
++    const vocab: c_int = @intCast(mlx.mlx_array_size(.{ .ctx = fout.logits.ctx }));
++    const logits = try g.reshape(try g.adopt(.{ .ctx = fout.logits.ctx }), &.{ 1, 1, vocab });
++    try sendTail(m, &g, logits, 1, out, flags, buf);
++}
++
++// ---- hop mode: per-layer attn/mlp ring ----
++
++fn hopLoop(m: *const Model, a: Allocator, lane: *Lane, shared: *const block.Shared, args: Args, lo: u32, hi: u32, in: *Lsp1, out: *Lsp1, in_tok: ?*Lsp1, out2: ?*Lsp1, buf: []u8, records: *u64, tokens: *u64, pending_end: *bool) !void {
++    const n_owned = hi - lo;
++    var cursor: u32 = 0;
++    var cycle_rows: u32 = 0;
++    while (true) {
++        // A (--first, parts=attn): ids on in_tok at cursor 0, hidden on `in` otherwise.
++        // B (parts=mlp): hidden on `in` every hop.
++        const ch: *Lsp1 = if (args.first and cursor == 0) in_tok.? else in;
++        var shape: [3]u32 = .{ 0, 0, 0 };
++        var flags: u32 = 0;
++        const rc = lsp1_consume(ch, buf.ptr, buf.len, &shape, &flags, 600.0);
++        if (rc <= 0) die("consume: {d}", .{rc});
++        if (flags & (UNSUPPORTED | F_VERIFY | F_COMMIT | F_RESET) != 0) die("unsupported hop flags 0x{x}", .{flags});
++        if (flags & F_END != 0) pending_end.* = true;
++        const S: u32 = if (shape[1] != 0) shape[1] else shape[0];
++        const mode: abi.Mode = if (S > 1) .prefill else .decode;
++        var pos_arr = [1]u32{lane.pos};
++        var hdl = [1]abi.Handle{lane.slot.handle()};
++        var f: Fwd = .{};
++        f.init(a, m.stream, shared, mode, @intCast(S), &pos_arr, &hdl);
++
++        var out_shape = [3]u32{ 1, S, m.hidden };
++        var out_now: *Lsp1 = out;
++        const nbytes = switch (m.body) {
++            .q3_dense => try hopStep(DenseO, &m.q3().body.dense.base.weights, &f, m, args, lo + cursor, S, buf, &out_shape, out, out2, &out_now, tokens),
++            .q3_moe => try hopStep(MoeO, &m.q3().body.moe.base.weights, &f, m, args, lo + cursor, S, buf, &out_shape, out, out2, &out_now, tokens),
++            .q35_dense => try hopStep(Q35DenseO, &m.q35().body.dense.base.weights, &f, m, args, lo + cursor, S, buf, &out_shape, out, out2, &out_now, tokens),
++            .q35_moe => try hopStep(Q35MoeO, &m.q35().body.moe.base.weights, &f, m, args, lo + cursor, S, buf, &out_shape, out, out2, &out_now, tokens),
++            .mono => unreachable, // refused at startup: --hop needs a block seam
++        };
++        _ = lsp1_produce(out_now, buf.ptr, nbytes, &out_shape, flags & ~(F_VERIFY | F_COMMIT | F_DRAFT), pending_end.*);
++        records.* += 1;
++        f.g.deinit();
++        if (cursor == 0) cycle_rows = S;
++        cursor += 1;
++        if (cursor == n_owned) {
++            cursor = 0;
++            lane.pos += cycle_rows;
++        }
++        if (pending_end.*) break;
++    }
++}
++
++fn hopStep(comptime O: type, w: anytype, f: *Fwd, m: *const Model, args: Args, i: u32, S: u32, buf: []u8, out_shape: *[3]u32, out: *Lsp1, out2: ?*Lsp1, out_now: **Lsp1, tokens: *u64) !usize {
++    var h: Array = undefined;
++    if (args.first and i == 0) {
++        const ids = try f.g.fromSlice(u32, @ptrCast(@alignCast(buf[0 .. S * 4])), &.{ 1, @intCast(S) });
++        h = try O.embed(f, w, try f.g.astype(ids, .int32));
++    } else {
++        const h_f32 = try f.g.fromSlice(f32, @ptrCast(@alignCast(buf[0 .. S * m.hidden * 4])), &.{ 1, @intCast(S), @intCast(m.hidden) });
++        h = try f.g.astype(h_f32, m.act_dt);
++    }
++    const part = switch (args.part) {
++        .attn => try O.attn(f, w, i, h),
++        .mlp => try O.mlp(f, w, i, h),
++        .all => unreachable,
++    };
++    if (args.last and i == m.n_layers - 1) {
++        const logits = try O.head(f, w, part);
++        const tok = try lastToken(&f.g, logits, S);
++        @memcpy(buf[0..4], std.mem.asBytes(&tok));
++        out_shape.* = .{ 1, 1, 1 };
++        out_now.* = if (out2) |o2| o2 else out;
++        tokens.* += 1;
++        return 4;
++    }
++    out_now.* = out;
++    out_shape.* = .{ 1, S, m.hidden };
++    return try hiddenOut(&f.g, part, buf);
++}
++
++test "span verify: real negative margins, ties and partial rollback" {
++    try std.testing.expectEqual(@as(u32, 2 << 16), try eogFlags(&.{ 9, 5, 7 }, &.{ 7, 5 }));
++    try std.testing.expectEqual(@as(u32, 0), try eogFlags(&.{9}, &.{ 7, 5 }));
++    try std.testing.expectEqual(@as(f16, 2.5), gap(&.{ -4, -1.5, -6 }, 1));
++    try std.testing.expectEqual(@as(f16, 0), gap(&.{ 1, 1 }, 0));
++    try std.testing.expectEqual(@as(u32, 7), try keptRows(.q3_dense, 10, 3, F_COMMIT));
++    try std.testing.expectEqual(@as(u32, 0), try keptRows(.q35_moe, 10, 0xffffffff, F_COMMIT));
++    try std.testing.expectError(error.TrimUnderflow, keptRows(.q3_moe, 2, 3, F_COMMIT));
++}
++
++test "span verify: recurrent and monolith bodies require a full reset" {
++    for ([_]Body{ .q35_dense, .q35_moe, .mono }) |body| {
++        try std.testing.expect(!canVerify(body));
++        try std.testing.expectError(error.UnsupportedTrim, keptRows(body, 10, 3, F_COMMIT));
++        try std.testing.expectEqual(@as(u32, 0), try keptRows(body, 10, 0, F_RESET));
++    }
++}
+diff --git a/src/ls/lsp1.h b/src/ls/lsp1.h
+new file mode 100644
+index 00000000..2ddba6f3
+--- /dev/null
++++ b/src/ls/lsp1.h
+@@ -0,0 +1,108 @@
++/* LSP1 - LayerSplice ABI v1 SPSC shared-memory mailbox.
++ *
++ * Header-clean C99: linkable from C, C++, Zig (@cImport) with no deps beyond
++ * libc + Linux futex. Implements the frozen ABI in layer-splice/ABI.md:
++ * one producer writes payloads, one consumer reads; seq words are
++ * release/acquire ordered; bounded spin then futex wait.
++ *
++ * Memory layout (little-endian):
++ *   0    u32  magic 0x4C535031 ("LSP1")
++ *   4    u32  abi_version = 1
++ *   8    u32  dtype: 1=fp16, 2=bf16, 3=fp32, 4=u32
++ *   12   u32  ndim (2 or 3)
++ *   16   u64  capacity (payload bytes)
++ *   24   u8[24] channel name (NUL-padded)
++ *   48   16B  reserved
++ *   64   u32  write_seq (producer futex word, own cache line)
++ *   128  u32  read_seq  (consumer futex word, own cache line)
++ *   192  u32  shape[0..2]
++ *   204  u32  flags (bit0 = END_OF_SESSION, bit1 = SEND_LOGITS, bit2 = EXPORT_KV, bit4 = COMMIT)
++ *   4096 payload, contiguous row-major
++ */
++#ifndef LSP1_H
++#define LSP1_H
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define LSP1_MAGIC       0x4C535031u
++#define LSP1_ABI_VERSION 1u
++#define LSP1_HEADER_SIZE 4096u
++
++#define LSP1_DTYPE_FP16 1u
++#define LSP1_DTYPE_BF16 2u
++#define LSP1_DTYPE_FP32 3u
++#define LSP1_DTYPE_U32  4u
++
++#define LSP1_END_OF_SESSION 1u
++#define LSP1_SEND_LOGITS    2u
++#define LSP1_EXPORT_KV      4u
++#define LSP1_VERIFY          8u
++#define LSP1_COMMIT         16u
++#define LSP1_DRAFT          32u
++
++/* Bounded spin before futex wait, per ABI section 3. */
++#define LSP1_SPIN_NS 20000u
++
++typedef struct lsp1_channel lsp1_channel;
++
++/* Create a new channel file (producer side): truncates/creates `path`,
++ * writes the header, maps capacity+header bytes. Returns NULL on error. */
++lsp1_channel *lsp1_channel_create(const char *path, const char *name,
++                                  uint64_t capacity, uint32_t dtype,
++                                  uint32_t ndim);
++
++/* Open an existing channel (consumer side): waits up to timeout_s for the
++ * file to appear and be ftruncated past the header. If skip_existing, only
++ * records produced AFTER this open are visible to consume (repatriation
++ * mid-stream attach). Returns NULL on timeout/error. */
++lsp1_channel *lsp1_channel_open(const char *path, bool skip_existing,
++                                double timeout_s);
++
++void lsp1_channel_close(lsp1_channel *ch);
++
++uint64_t lsp1_channel_capacity(const lsp1_channel *ch);
++uint32_t lsp1_channel_dtype(const lsp1_channel *ch);   /* LSP1_DTYPE_* */
++size_t   lsp1_channel_dtype_size(const lsp1_channel *ch);
++
++/* Publish one payload. Blocks (single-slot backpressure) until the consumer
++ * acked the previous write. shape has up to 3 dims (extra dims must be 0).
++ * flags OR-ed with END_OF_SESSION when end=true. Returns the write_seq. */
++uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
++                      const uint32_t shape[3], uint32_t flags, bool end);
++
++/* Wait for the next record. Returns:
++ *   1  record ready (peek/ack now valid)
++ *   0  timeout
++ *  -1  error
++ * After this returns 1, call lsp1_peek() for a zero-copy view, then
++ * lsp1_ack() when done reading. The view is valid until ack. */
++int lsp1_wait(lsp1_channel *ch, double timeout_s);
++
++/* Zero-copy view of the current record (valid between lsp1_wait()==1 and
++ * lsp1_ack()). Fills shape[3], flags, and returns a pointer into the shm. */
++const void *lsp1_peek(lsp1_channel *ch, uint32_t shape[3], uint32_t *flags,
++                      uint64_t *nbytes);
++
++/* Copy the current record into dst (capacity dst_cap) then ack in one step.
++ * Convenience = lsp1_peek + memcpy + lsp1_ack; safe default. */
++int lsp1_consume(lsp1_channel *ch, void *dst, uint64_t dst_cap,
++                 uint32_t shape[3], uint32_t *flags, double timeout_s);
++
++/* Release the current slot; producer may reuse it after this. */
++void lsp1_ack(lsp1_channel *ch);
++
++/* Session helpers. buf must hold LSP1_PATH_MAX bytes. Returns buf or NULL. */
++#define LSP1_PATH_MAX 256
++char *lsp1_session_dir(char *buf, const char *session_id);
++char *lsp1_channel_path(char *buf, const char *session_id, const char *name);
++
++#ifdef __cplusplus
++}
++#endif
++#endif /* LSP1_H */
+diff --git a/src/ls/lsp1.c b/src/ls/lsp1.c
+new file mode 100644
+index 00000000..e5702743
+--- /dev/null
++++ b/src/ls/lsp1.c
+@@ -0,0 +1,391 @@
++/* LSP1 - LayerSplice ABI v1 SPSC shared-memory mailbox. See lsp1.h.
++ *
++ * Ordering contract (matches layersplice/mailbox.py):
++ * seq words are 32-bit acquire/release accesses (ldar/stlr on aarch64,
++ * plain mov on x86_64 TSO). The producer releases write_seq AFTER the
++ * payload is fully stored; the consumer acquire-loads write_seq before
++ * touching the payload, then release-stores read_seq to ack. Futex sleeps
++ * use the last OBSERVED stale seq as the expected value - never a fresh
++ * re-read, or an interleaved wake is lost and both sides park.
++ * FUTEX_PRIVATE is never set: the key must resolve to the shared page.
++ */
++#ifndef __APPLE__
++#define _GNU_SOURCE
++#endif
++#include "lsp1.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#ifdef __APPLE__
++#include <sys/syslimits.h>
++#else
++#include <linux/futex.h>
++#endif
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <time.h>
++#include <unistd.h>
++
++#ifdef __APPLE__
++/* macOS futex equivalent: xnu __ulock_wait/__ulock_wake with the
++ * UL_COMPARE_AND_WAIT_SHARED opcode keys on the SHARED page, so it works
++ * across processes on MAP_SHARED memory. The private opcode
++ * (UL_COMPARE_AND_WAIT, 1) keys on the calling task's address space and
++ * cannot cross-process wake (probe on M1 Ultra/Darwin 25.6: wake returns
++ * -2 with a live waiter on the shared page). Declared extern:
++ * sys/ulock.h is not in the public SDK. Credit: lsp1-tensorfold
++ * branch - the SHARED opcode was verified there at 2.00us RTT. */
++extern int __ulock_wait(uint32_t operation, void *addr, uint64_t value,
++                        uint32_t timeout_us);
++extern int __ulock_wake(uint32_t operation, void *addr,
++                        uint64_t wake_value);
++#define LSP1_UL_WAIT_SHARED 3u           /* UL_COMPARE_AND_WAIT_SHARED  */
++#define LSP1_UL_WAKE_ALL    0x00000100u  /* ULF_WAKE_ALL                */
++#define FUTEX_WAIT 0 /* local op selector, translated in futex_op */
++#define FUTEX_WAKE 1
++#endif
++
++/* Header field offsets */
++#define OFF_MAGIC   0
++#define OFF_ABI     4
++#define OFF_DTYPE   8
++#define OFF_NDIM    12
++#define OFF_CAP     16
++#define OFF_NAME    24
++#define OFF_WSEQ    64
++#define OFF_RSEQ    128
++#define OFF_SHAPE   192
++#define OFF_FLAGS  204
++
++struct lsp1_channel {
++    uint8_t *mm;
++    size_t   size;
++    uint64_t capacity;
++    uint32_t seen; /* consumer's last-acked write_seq */
++    char     name[25];
++};
++
++static uint32_t rd32(const lsp1_channel *ch, size_t off) {
++    uint32_t v;
++    memcpy(&v, ch->mm + off, sizeof v);
++    return v;
++}
++
++static void wr32(lsp1_channel *ch, size_t off, uint32_t v) {
++    memcpy(ch->mm + off, &v, sizeof v);
++}
++
++/* Acquire/release on the seq words. GCC/Clang builtins emit ldar/stlr on
++ * aarch64, plain mov on x86_64 - the userspace spin path stays correctly
++ * ordered without a syscall. */
++static uint32_t load_acq(const lsp1_channel *ch, size_t off) {
++    return __atomic_load_n((const uint32_t *)(ch->mm + off),
++                           __ATOMIC_ACQUIRE);
++}
++
++static void store_rel(lsp1_channel *ch, size_t off, uint32_t v) {
++    __atomic_store_n((volatile uint32_t *)(ch->mm + off), v,
++                     __ATOMIC_RELEASE);
++}
++
++/* Wait/wake primitives. On macOS these map to shared-ulock; on Linux to
++ * futex. Both take the STALE observed seq as the expected value. */
++static int futex_op(volatile uint32_t *uaddr, int op, uint32_t val,
++                    const struct timespec *timeout) {
++#ifdef __APPLE__
++    int rc;
++    if (op == FUTEX_WAKE) {
++        rc = __ulock_wake(LSP1_UL_WAIT_SHARED | LSP1_UL_WAKE_ALL,
++                          (void *)uaddr, 0);
++    } else {
++        uint32_t us = 0; /* 0 = wait forever */
++        if (timeout) {
++            uint64_t u = (uint64_t) timeout->tv_sec * 1000000ull +
++                         (uint64_t) timeout->tv_nsec / 1000ull;
++            us = u > UINT32_MAX ? UINT32_MAX
++                 : u == 0 ? 1u : (uint32_t) u; /* 0 = forever: clamp floor 1us */
++        }
++        rc = __ulock_wait(LSP1_UL_WAIT_SHARED, (void *)uaddr,
++                          (uint64_t) val, us);
++    }
++    if (rc < 0)
++        return -errno;
++    return rc;
++#else
++    int rc = (int) syscall(SYS_futex, uaddr, op, val, timeout, NULL, 0);
++    if (rc < 0) {
++        if (errno == EAGAIN || errno == ETIMEDOUT)
++            return -errno;
++        return -errno;
++    }
++    return rc;
++#endif
++}
++
++static double now_s(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (double) ts.tv_sec + (double) ts.tv_nsec * 1e-9;
++}
++
++static uint64_t now_ns(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
++}
++
++/* Spin up to LSP1_SPIN_NS for the seq word at `off` to differ from
++ * `still_eq`; then futex-sleep on the STALE observed value until deadline
++ * (deadline<0 = forever). Returns true if the word moved. */
++static bool spin_or_park(lsp1_channel *ch, size_t off, uint32_t still_eq,
++                         double deadline) {
++    uint64_t t0 = now_ns();
++    while (load_acq(ch, off) == still_eq) {
++        if (now_ns() - t0 > LSP1_SPIN_NS)
++            break;
++    }
++    if (load_acq(ch, off) != still_eq)
++        return true;
++    volatile uint32_t *addr = (volatile uint32_t *)(ch->mm + off);
++    for (;;) {
++        struct timespec ts, *tsp = NULL;
++        if (deadline >= 0) {
++            double left = deadline - now_s();
++            if (left <= 0)
++                return load_acq(ch, off) != still_eq;
++            ts.tv_sec = (time_t) left;
++            ts.tv_nsec = (long) ((left - (double) ts.tv_sec) * 1e9);
++            tsp = &ts;
++        }
++        futex_op(addr, FUTEX_WAIT, still_eq, tsp);
++        if (load_acq(ch, off) != still_eq)
++            return true;
++        if (deadline >= 0 && now_s() >= deadline)
++            return false;
++    }
++}
++
++static lsp1_channel *map_file(const char *path, const char *name,
++                              uint64_t capacity, bool create) {
++    lsp1_channel *ch = calloc(1, sizeof *ch);
++    if (!ch)
++        return NULL;
++    int fd;
++    if (create) {
++        size_t size = LSP1_HEADER_SIZE + (capacity ? capacity : 1);
++        fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
++        if (fd < 0 || ftruncate(fd, (off_t) size) < 0)
++            goto fail;
++        ch->size = size;
++        ch->capacity = capacity;
++    } else {
++        fd = open(path, O_RDWR);
++        if (fd < 0)
++            goto fail;
++        struct stat st;
++        if (fstat(fd, &st) < 0)
++            goto fail;
++        ch->size = (size_t) st.st_size;
++        ch->capacity = ch->size - LSP1_HEADER_SIZE;
++    }
++    ch->mm = mmap(NULL, ch->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    close(fd);
++    if (ch->mm == MAP_FAILED)
++        goto fail;
++    snprintf(ch->name, sizeof ch->name, "%s", name ? name : "");
++    if (create)
++        memset(ch->mm, 0, LSP1_HEADER_SIZE);
++    else if (load_acq(ch, OFF_MAGIC) != LSP1_MAGIC) {
++        errno = EINVAL;
++        goto fail;
++    }
++    return ch;
++fail:
++    free(ch);
++    return NULL;
++}
++
++lsp1_channel *lsp1_channel_create(const char *path, const char *name,
++                                  uint64_t capacity, uint32_t dtype,
++                                  uint32_t ndim) {
++    lsp1_channel *ch = map_file(path, name, capacity, true);
++    if (!ch)
++        return NULL;
++    /* dtype/cap/name before MAGIC so a racing opener never sees a
++     * half-initialised header. */
++    wr32(ch, OFF_DTYPE, dtype);
++    wr32(ch, OFF_NDIM, ndim);
++    memset(ch->mm + OFF_NAME, 0, 24);
++    if (name)
++        memcpy(ch->mm + OFF_NAME, name, strlen(name) < 23 ? strlen(name) : 23);
++    memcpy(ch->mm + OFF_CAP, &capacity, sizeof capacity);
++    wr32(ch, OFF_ABI, LSP1_ABI_VERSION);
++    store_rel(ch, OFF_MAGIC, LSP1_MAGIC); /* last: signals header complete */
++    msync(ch->mm, LSP1_HEADER_SIZE, MS_SYNC);
++    return ch;
++}
++
++lsp1_channel *lsp1_channel_open(const char *path, bool skip_existing,
++                                double timeout_s) {
++    double deadline = now_s() + timeout_s;
++    struct stat st;
++    for (;;) {
++        if (stat(path, &st) == 0 && st.st_size > (off_t) LSP1_HEADER_SIZE)
++            break;
++        if (now_s() > deadline) {
++            errno = ETIMEDOUT;
++            return NULL;
++        }
++        usleep(1000);
++    }
++    lsp1_channel *ch;
++    /* MAGIC is written last by the creator; EINVAL while it is still 0
++     * means we raced the create - retry until deadline. */
++    for (;;) {
++        ch = map_file(path, NULL, 0, false);
++        if (ch || errno != EINVAL || now_s() > deadline)
++            break;
++        usleep(1000);
++    }
++    if (!ch)
++        return NULL;
++    if (skip_existing)
++        ch->seen = load_acq(ch, OFF_WSEQ);
++    return ch;
++}
++
++void lsp1_channel_close(lsp1_channel *ch) {
++    if (!ch)
++        return;
++    munmap(ch->mm, ch->size);
++    free(ch);
++}
++
++uint64_t lsp1_channel_capacity(const lsp1_channel *ch) { return ch->capacity; }
++
++uint32_t lsp1_channel_dtype(const lsp1_channel *ch) {
++    return rd32(ch, OFF_DTYPE);
++}
++
++size_t lsp1_channel_dtype_size(const lsp1_channel *ch) {
++    switch (rd32(ch, OFF_DTYPE)) {
++    case LSP1_DTYPE_FP16:
++    case LSP1_DTYPE_BF16: return 2;
++    case LSP1_DTYPE_FP32:
++    case LSP1_DTYPE_U32:  return 4;
++    default:              return 0;
++    }
++}
++
++uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
++                      const uint32_t shape[3], uint32_t flags, bool end) {
++    if (nbytes > ch->capacity) {
++        errno = E2BIG;
++        return 0;
++    }
++    /* Wait for consumer ack of the previous slot. Sleep on the stale
++     * observed read_seq, never a fresh re-read (lost wake). */
++    for (;;) {
++        uint32_t w = load_acq(ch, OFF_WSEQ);
++        uint32_t r = load_acq(ch, OFF_RSEQ);
++        if (r == w)
++            break;
++        spin_or_park(ch, OFF_RSEQ, r, -1.0);
++    }
++    uint32_t seq = load_acq(ch, OFF_WSEQ) + 1;
++    uint32_t s0 = shape ? shape[0] : 0, s1 = shape ? shape[1] : 0,
++             s2 = shape ? shape[2] : 0;
++    wr32(ch, OFF_SHAPE + 0, s0);
++    wr32(ch, OFF_SHAPE + 4, s1);
++    wr32(ch, OFF_SHAPE + 8, s2);
++    /* per-record rank: index of last nonzero dim + 1 (rank <= 3) */
++    wr32(ch, OFF_NDIM, s2 ? 3 : s1 ? 2 : s0 ? 1 : 0);
++    wr32(ch, OFF_FLAGS, flags | (end ? LSP1_END_OF_SESSION : 0));
++    memcpy(ch->mm + LSP1_HEADER_SIZE, payload, (size_t) nbytes);
++    store_rel(ch, OFF_WSEQ, seq); /* release: payload visible before seq */
++    futex_op((volatile uint32_t *)(ch->mm + OFF_WSEQ), FUTEX_WAKE, 1, NULL);
++    return seq;
++}
++
++int lsp1_wait(lsp1_channel *ch, double timeout_s) {
++    double deadline = now_s() + timeout_s;
++    if (!spin_or_park(ch, OFF_WSEQ, ch->seen, deadline))
++        return 0;
++    uint32_t seq = load_acq(ch, OFF_WSEQ);
++    ch->seen = seq;
++    return 1;
++}
++
++const void *lsp1_peek(lsp1_channel *ch, uint32_t shape[3], uint32_t *flags,
++                      uint64_t *nbytes) {
++    if (shape) {
++        shape[0] = rd32(ch, OFF_SHAPE + 0);
++        shape[1] = rd32(ch, OFF_SHAPE + 4);
++        shape[2] = rd32(ch, OFF_SHAPE + 8);
++    }
++    if (flags)
++        *flags = rd32(ch, OFF_FLAGS);
++    if (nbytes) {
++        uint64_t n = 1;
++        for (int i = 0; i < 3; i++) {
++            uint32_t d = rd32(ch, OFF_SHAPE + 4 * i);
++            if (d)
++                n *= d;
++        }
++        uint64_t nb = n * lsp1_channel_dtype_size(ch);
++        *nbytes = nb > ch->capacity ? ch->capacity : nb;
++    }
++    return ch->mm + LSP1_HEADER_SIZE;
++}
++
++int lsp1_consume(lsp1_channel *ch, void *dst, uint64_t dst_cap,
++                 uint32_t shape[3], uint32_t *flags, double timeout_s) {
++    int rc = lsp1_wait(ch, timeout_s);
++    if (rc <= 0)
++        return rc;
++    uint64_t n;
++    const void *src = lsp1_peek(ch, shape, flags, &n);
++    if (n > dst_cap) {
++        errno = E2BIG;
++        return -1;
++    }
++    memcpy(dst, src, (size_t) n);
++    lsp1_ack(ch);
++    return 1;
++}
++
++void lsp1_ack(lsp1_channel *ch) {
++    store_rel(ch, OFF_RSEQ, ch->seen); /* release: producer may reuse slot */
++    futex_op((volatile uint32_t *)(ch->mm + OFF_RSEQ), FUTEX_WAKE, 1, NULL);
++}
++
++char *lsp1_session_dir(char *buf, const char *session_id) {
++#ifdef __APPLE__
++    /* macOS has no /dev/shm; /tmp is a real shared dir on every macOS and
++     * the mailbox is already a plain file, not shm_open. mailbox.py uses
++     * the same mapping (its session_dir consults LSP1_SHM_DIR first). */
++    const char *base = getenv("LSP1_SHM_DIR");
++    if (snprintf(buf, LSP1_PATH_MAX, "%s/layersplice-%s",
++                 base ? base : "/tmp", session_id) >= LSP1_PATH_MAX)
++        return NULL;
++#else
++    if (snprintf(buf, LSP1_PATH_MAX, "/dev/shm/layersplice-%s", session_id) >=
++        LSP1_PATH_MAX)
++        return NULL;
++#endif
++    mkdir(buf, 0700);
++    return buf;
++}
++
++char *lsp1_channel_path(char *buf, const char *session_id, const char *name) {
++    char d[LSP1_PATH_MAX];
++    if (!lsp1_session_dir(d, session_id))
++        return NULL;
++    if (snprintf(buf, LSP1_PATH_MAX, "%s/%s.shm", d, name) >= LSP1_PATH_MAX)
++        return NULL;
++    return buf;
++}

@@ -1,0 +1,30 @@
+{
+ "status": "measured, honest negative on the spec arm",
+ "date_utc": "2026-12-14",
+ "harness": "native/test_cuda_verify --widths 1..4 (full-logit rows vs CPU reference)",
+ "model": "Qwen3-4B-Instruct Q4_K_M (36 layers, n_ctx 512, all layers on GPU)",
+ "results": {
+  "sm_80 (a100, Ampere)": {
+   "verify_rows_bit_identical": "36/36",
+   "verify_limit": 4,
+   "stock_control_rows": "4/36"
+  },
+  "sm_89 (l40s, Ada)": {
+   "verify_rows_bit_identical": "36/36",
+   "verify_limit": 4,
+   "stock_control_rows": "0/36"
+  },
+  "sm_90 (h200, Hopper)": {
+   "verify_rows_bit_identical": "36/36",
+   "verify_limit": 4,
+   "stock_control_rows": "0/36"
+  }
+ },
+ "qwen4_decline": {
+  "model": "Qwen4-35B-A3B hybrid linear-attention MoE (GSQ-RCO Q4_K_M)",
+  "rows_identical": "0/36 at widths 2/3/4 on sm_80 and sm_90",
+  "note": "outside the guarded dense-F16 shape; admission declines honestly, matching an independent measurement on the IQ3_XXS package"
+ },
+ "gate": "ggml_cuda_splice_verify_v1 admits cc >= GGML_CUDA_CC_AMPERE; verification partitions rows at the top-level flash-attn entry so each row takes the arch's natural single-row kernel (MMA_F16 on Ampere, vec on Ada+)",
+ "outer_gate": "worker admits verify only at --n-ctx <= 2048 and --n-gpu-layers > n_layers; the verify_limit line logs before channel attach"
+}

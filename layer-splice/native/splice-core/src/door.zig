@@ -1,0 +1,1132 @@
+// door.zig — OpenAI-compatible door over the splice pipeline.
+//
+//   GET  /health                liveness
+//   GET  /v1/splice/ready       readiness for splice doctor
+//   GET  /v1/models             model list (single-entry)
+//   GET  /v1/splice/stats       live counters: requests, tokens, spec accept, SPLM
+//   POST /v1/chat/completions   "stream":true -> SSE chunks, else buffered
+//   POST /v1/completions        same, plain prompt
+//
+// Token boundary stays engine-side, mirroring spec-fabric's front_door:
+// requests may carry "prompt_token_ids" directly; otherwise --tokenize-url
+// (and --template-url for chat) point at the owning engine's HTTP surface
+// (llamacpp /tokenize, /apply-template, /detokenize).
+//
+// Requests carry an optional wall-clock deadline (cfg.timeout_s) enforced
+// inside the decode loop; buffered timeouts fail 504, streaming timeouts
+// close the SSE with an error frame and [DONE].
+const std = @import("std");
+const builtin = @import("builtin");
+const mailbox = @import("mailbox.zig");
+const driver = @import("driver.zig");
+const coherence = @import("coherence.zig");
+const metacontroller = @import("metacontroller.zig");
+const component_router = @import("component_router.zig");
+const NativeFloor = @import("component_profiler.zig").NativeFloor;
+const Channel = mailbox.Channel;
+
+pub const Config = struct {
+    listen: []const u8 = "127.0.0.1",
+    port: u16 = 8000,
+    tokenize_url: ?[]const u8 = null, // POST {"content":str} -> {"tokens":[..]}
+    template_url: ?[]const u8 = null, // POST {"messages":[..]} -> {"prompt":str}
+    detokenize_url: ?[]const u8 = null, // POST {"tokens":[..]} -> {"content":str}
+    spec_k: usize = 0, // 0 = plain decode
+    want_logits: bool = false,
+    max_tokens_default: usize = 256,
+    model_name: []const u8 = "splice",
+    /// Wall-clock cap per generation request; 0 = no limit.
+    timeout_s: f64 = 300,
+    /// Enable the coherence watchdog.
+    watchdog: bool = false,
+    /// Let the watchdog apply COMMIT-trim rollbacks on buffered requests.
+    intervene: bool = false,
+    /// Session name the door's channels live under (for respawn re-attach).
+    session_name: []const u8 = "splice-core",
+    /// The --chans spec used to create the session's channels; the door
+    /// recreates them when it respawns a crashed worker.
+    chans: ?[]const u8 = null,
+    /// Shell-quoted argv used to respawn the resident worker after a
+    /// crash (e.g. the same command plan/launch scripts start it with;
+    /// include --ready-file <path> for load-aware readiness).
+    worker_cmd: ?[]const u8 = null,
+    /// Max seconds to wait for a respawned worker's ready file.
+    respawn_wait_s: f64 = 120,
+    /// Respawn+retry attempts per request before failing it.
+    respawn_max: usize = 2,
+    native_us_per_token: u64 = 0,
+};
+
+const ChatReq = struct {
+    model: ?[]const u8 = null,
+    messages: ?[]const Msg = null,
+    prompt: ?std.json.Value = null, // string or [int]
+    prompt_token_ids: ?[]const u32 = null,
+    return_tokens: bool = false,
+    max_tokens: ?usize = null,
+    stream: bool = false,
+    temperature: f64 = 0,
+    top_p: f64 = 1,
+    n: usize = 1,
+    stop: ?std.json.Value = null,
+};
+const Msg = struct { role: []const u8 = "user", content: []const u8 = "" };
+
+fn nowUs() i128 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
+}
+
+/// POST `url` with JSON `payload`, return the response body (arena-owned).
+fn postJson(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, url: []const u8, payload: []const u8) ![]u8 {
+    _ = io;
+    var body = std.Io.Writer.Allocating.init(alloc);
+    const r = try client.fetch(.{
+        .location = .{ .url = url },
+        .payload = payload,
+        .response_writer = &body.writer,
+        .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
+    });
+    if (@backingInt(r.status) >= 300) return error.HttpStatus;
+    return body.written();
+}
+
+fn tokenize(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, text: []const u8) ![]u32 {
+    const url = cfg.tokenize_url orelse return error.NoTokenizer;
+    const payload = try std.fmt.allocPrint(alloc, "{{\"content\":{f}}}", .{std.json.fmt(text, .{})});
+    const body = try postJson(alloc, io, client, url, payload);
+    const parsed = try std.json.parseFromSliceLeaky(struct { tokens: []const u32 }, alloc, body, .{ .ignore_unknown_fields = true });
+    return @constCast(parsed.tokens);
+}
+
+fn applyTemplate(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, msgs: []const Msg) ![]const u8 {
+    if (cfg.template_url) |url| {
+        var payload = std.Io.Writer.Allocating.init(alloc);
+        try payload.writer.writeAll("{\"messages\":[");
+        for (msgs, 0..) |m, i| {
+            if (i > 0) try payload.writer.writeAll(",");
+            try payload.writer.print("{{\"role\":{f},\"content\":{f}}}", .{ std.json.fmt(m.role, .{}), std.json.fmt(m.content, .{}) });
+        }
+        try payload.writer.writeAll("]}");
+        const body = try postJson(alloc, io, client, url, payload.written());
+        const parsed = try std.json.parseFromSliceLeaky(struct { prompt: []const u8 }, alloc, body, .{ .ignore_unknown_fields = true });
+        return parsed.prompt;
+    }
+    // no template endpoint: naive concat (documented fallback)
+    var b = std.Io.Writer.Allocating.init(alloc);
+    for (msgs) |m| try b.writer.print("{s}: {s}\n", .{ m.role, m.content });
+    try b.writer.writeAll("assistant:");
+    return b.written();
+}
+
+fn detokenize(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, toks: []const u32) ![]const u8 {
+    const url = cfg.detokenize_url orelse return error.NoDetokenizer;
+    var payload = std.Io.Writer.Allocating.init(alloc);
+    try payload.writer.writeAll("{\"tokens\":[");
+    for (toks, 0..) |t, i| {
+        if (i > 0) try payload.writer.writeAll(",");
+        try payload.writer.print("{d}", .{t});
+    }
+    try payload.writer.writeAll("]}");
+    const body = try postJson(alloc, io, client, url, payload.written());
+    const parsed = try std.json.parseFromSliceLeaky(struct { content: []const u8 }, alloc, body, .{ .ignore_unknown_fields = true });
+    return parsed.content;
+}
+
+fn chatIds(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, req: ChatReq) ![]u32 {
+    if (req.prompt_token_ids) |ids| return @constCast(ids);
+    if (req.prompt) |p| {
+        switch (p) {
+            .string => |s| return tokenize(alloc, io, client, cfg, s),
+            .array => |a| {
+                var ids = try alloc.alloc(u32, a.items.len);
+                for (a.items, 0..) |v, i| {
+                    if (v != .integer) return error.BadPrompt;
+                    ids[i] = std.math.cast(u32, v.integer) orelse return error.BadPrompt;
+                }
+                return ids;
+            },
+            else => return error.BadPrompt,
+        }
+    }
+    if (req.messages) |msgs| {
+        const text = try applyTemplate(alloc, io, client, cfg, msgs);
+        return tokenize(alloc, io, client, cfg, text);
+    }
+    return error.BadPrompt;
+}
+
+pub const Session = struct {
+    drv_in: *Channel,
+    stage_out: *Channel,
+    drafter: ?*driver.Drafter = null,
+    alt_target: ?driver.TargetChannels = null,
+    mc: ?*metacontroller.MetaController = null,
+    comp_router: ?*component_router.ComponentRouter = null,
+    disconnected: std.atomic.Value(bool) = .init(false),
+    /// Channel names for respawn re-attach.
+    in_name: []const u8 = "drv2a",
+    out_name: []const u8 = "b2drv",
+    draft_in_name: []const u8 = "d2w",
+    draft_out_name: []const u8 = "w2d",
+};
+
+/// Shared door state across connection threads. `mu` serializes the
+/// SPSC mailbox (one decode at a time on the resident worker); health
+/// and /v1/models never take it, so they answer even while a
+/// generation request is in flight or wedged on a dead worker.
+const Door = struct {
+    io: std.Io,
+    cfg: *const Config,
+    session: *Session,
+    mu: std.Io.Mutex = std.Io.Mutex.init,
+    respawn_fails: std.atomic.Value(u32) = .init(0),
+    connections: std.atomic.Value(u32) = .init(0),
+    started_us: i128 = 0,
+    telem_requests: u64 = 0,
+    telem_prompt_toks: u64 = 0,
+    telem_completion_toks: u64 = 0,
+    telem_offered: u64 = 0,
+    telem_accepted: u64 = 0,
+    telem_decode_us: u64 = 0,
+    floor: NativeFloor = .{},
+    draining: std.atomic.Value(bool) = .init(false),
+    in_flight: std.atomic.Value(u32) = .init(0),
+
+    // Under mu, after the final HTTP frame, including tokenization and queue time.
+    fn checkFloor(self: *Door, start: i128, tokens: usize) void {
+        if (self.cfg.native_us_per_token == 0) return;
+        self.floor.us_per_token = self.cfg.native_us_per_token;
+        if (self.floor.observe(@intCast(nowUs() - start), tokens)) {
+            self.draining.store(true, .seq_cst);
+        }
+    }
+
+    fn canHandoff(self: *const Door) bool {
+        return self.draining.load(.seq_cst) and self.in_flight.load(.seq_cst) == 0;
+    }
+
+    fn recordRequest(self: *Door, n_prompt: usize, res: driver.PipeResult) void {
+        if (self.session.mc) |mc| {
+            mc.checkpoint();
+            if (mc.tracer) |tr| tr.flushOnce() catch |err| {
+                std.debug.print("trace: request drain failed: {s}\n", .{@errorName(err)});
+            };
+        }
+        self.telem_requests += 1;
+        self.telem_prompt_toks += n_prompt;
+        self.telem_completion_toks += res.tokens.len;
+        self.telem_offered += res.stats.offered;
+        self.telem_accepted += res.stats.accepted;
+        self.telem_decode_us += @intFromFloat(@max(res.stats.t_decode_s, 0) * 1e6);
+    }
+};
+
+fn sleepNs(ns: u64) void {
+    var ts: std.c.timespec = .{ .sec = @intCast(ns / std.time.ns_per_s), .nsec = @intCast(ns % std.time.ns_per_s) };
+    _ = std.c.nanosleep(&ts, null);
+}
+
+var terminating = std.atomic.Value(bool).init(false);
+
+fn requestShutdown(_: std.posix.SIG) callconv(.c) void {
+    terminating.store(true, .release);
+}
+
+/// Serve forever: one thread per accepted connection. The mailbox is
+/// SPSC so pipeline work serializes on Door.mu; liveness endpoints stay
+/// concurrent and never block behind an in-flight or wedged request.
+pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Session) !void {
+    const addr = try std.Io.net.IpAddress.parseIp4(cfg.listen, cfg.port);
+    var server = try addr.listen(io, .{ .reuse_address = true });
+    var door = Door{ .io = io, .cfg = cfg, .session = session, .started_us = nowUs() };
+    const persist = session.mc != null and session.mc.?.cfg.mc_state_path != null;
+    if (persist) {
+        try session.mc.?.saveOnlineState(session.mc.?.cfg.mc_state_path.?);
+        std.posix.sigaction(.TERM, &.{
+            .handler = .{ .handler = requestShutdown },
+            .mask = std.posix.sigemptyset(),
+            .flags = std.posix.SA.RESTART,
+        }, null);
+    }
+    std.debug.print("splice-core door on {s}:{d}\n", .{ cfg.listen, cfg.port });
+    while (true) {
+        if (persist or cfg.native_us_per_token != 0) {
+            // Only the accept thread handles shutdown. Never do I/O in a
+            // signal handler or race an in-flight decode's bandit updates.
+            if (persist and terminating.load(.acquire)) {
+                if (door.mu.tryLock()) session.mc.?.checkpoint();
+                std.process.exit(0);
+            }
+            // The supervisor releases the model before exec'ing the measured server.
+            if (door.canHandoff()) std.process.exit(75);
+            var fds = [_]std.posix.pollfd{.{ .fd = server.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+            if (std.posix.poll(&fds, 250) catch continue == 0) continue;
+        }
+        const stream = server.accept(io) catch continue;
+        if (door.connections.fetchAdd(1, .monotonic) >= 32) {
+            _ = door.connections.fetchSub(1, .monotonic);
+            stream.close(io);
+            continue;
+        }
+        const t = std.Thread.spawn(.{}, connThread, .{ &door, stream }) catch {
+            _ = door.connections.fetchSub(1, .monotonic);
+            stream.close(io);
+            continue;
+        };
+        t.detach();
+    }
+}
+
+fn connThread(door: *Door, stream: std.Io.net.Stream) void {
+    defer _ = door.connections.fetchSub(1, .monotonic);
+    handleConn(std.heap.page_allocator, door.io, door.cfg, door, stream);
+}
+
+pub fn targetRouter(input: *Channel, output: *Channel, alt: driver.TargetChannels) !component_router.ComponentRouter {
+    var r = component_router.ComponentRouter.init();
+    for ([_]component_router.Component{ .prefill, .dense_ffn }) |comp| {
+        _ = try r.registerSpec(comp, 0, input, output, envSpecHash("SPLICE_SPECHASH_PRIMARY"));
+        _ = try r.registerSpec(comp, 1, alt.in_ch, alt.out_ch, envSpecHash("SPLICE_SPECHASH_ALT"));
+    }
+    return r;
+}
+
+fn envSpecHash(name: [*:0]const u8) u64 {
+    const v = std.c.getenv(name) orelse return 0;
+    const t = std.mem.trim(u8, std.mem.span(v), " \t\n");
+    const bare = if (std.mem.startsWith(u8, t, "0x")) t[2..] else t;
+    return std.fmt.parseInt(u64, bare, 16) catch 0;
+}
+
+fn epochSec() i64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.REALTIME, &ts);
+    return @intCast(ts.sec);
+}
+
+fn handleConn(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, stream: std.Io.net.Stream) void {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rbuf: [32 * 1024]u8 = undefined;
+    var wbuf: [16 * 1024]u8 = undefined;
+    var reader = stream.reader(io, &rbuf);
+    var writer = stream.writer(io, &wbuf);
+    defer stream.close(io);
+    const idle: std.c.timeval = .{ .sec = 30, .usec = 0 };
+    inline for (.{ std.posix.SO.RCVTIMEO, std.posix.SO.SNDTIMEO }) |option| {
+        std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, option, std.mem.asBytes(&idle)) catch return;
+    }
+    var hs = std.http.Server.init(&reader.interface, &writer.interface);
+    while (true) {
+        const req = hs.receiveHead() catch return;
+        if (cfg.native_us_per_token != 0) _ = door.in_flight.fetchAdd(1, .seq_cst);
+        defer if (cfg.native_us_per_token != 0) {
+            _ = door.in_flight.fetchSub(1, .seq_cst);
+        };
+        if (door.draining.load(.seq_cst)) {
+            writeJson(@constCast(&req), .service_unavailable, "{\"error\":\"switching to native; retry\"}") catch {};
+            return;
+        }
+        // Reuse tokenizer connections during this generation, not across idle clients.
+        var client: std.http.Client = .{ .io = io, .allocator = alloc };
+        defer client.deinit();
+        route(a, io, cfg, door, &client, @constCast(&req)) catch return;
+        _ = arena.reset(.free_all);
+        if (!req.head.keep_alive) return;
+    }
+}
+
+fn writeJson(req: *std.http.Server.Request, status: std.http.Status, body: []const u8) !void {
+    try req.respond(body, .{ .status = status, .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }} });
+}
+
+fn parseStops(alloc: std.mem.Allocator, value: ?std.json.Value) ![]const []const u8 {
+    const v = value orelse return &.{};
+    const items = switch (v) {
+        .string => @as([]const std.json.Value, &.{v}),
+        .array => v.array.items,
+        else => return error.InvalidStop,
+    };
+    if (items.len == 0 or items.len > 4) return error.InvalidStop;
+    const stops = try alloc.alloc([]const u8, items.len);
+    for (items, stops) |item, *stop| {
+        if (item != .string or item.string.len == 0) return error.InvalidStop;
+        stop.* = item.string;
+    }
+    return stops;
+}
+
+/// Never flush a suffix which could be the beginning of a stop string.
+fn boundary(text: []const u8, stops: []const []const u8) struct { len: usize, stop: bool } {
+    var match = text.len;
+    var safe = text.len;
+    for (stops) |stop| {
+        if (std.mem.find(u8, text, stop)) |at| match = @min(match, at);
+        var n = @min(text.len, stop.len - 1);
+        while (n > 0) : (n -= 1) {
+            if (std.mem.endsWith(u8, text, stop[0..n])) {
+                safe = @min(safe, text.len - n);
+                break;
+            }
+        }
+    }
+    return if (match < text.len) .{ .len = match, .stop = true } else .{ .len = safe, .stop = false };
+}
+
+const Usage = struct {
+    prompt_tokens: usize,
+    completion_tokens: usize,
+    total_tokens: usize,
+
+    fn init(prompt: usize, completion: usize) Usage {
+        return .{ .prompt_tokens = prompt, .completion_tokens = completion, .total_tokens = prompt + completion };
+    }
+};
+
+const TextSink = struct {
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    client: *std.http.Client,
+    cfg: *const Config,
+    stops: []const []const u8,
+    bw: ?*std.http.BodyWriter = null,
+    is_chat: bool = false,
+    id: i64,
+    text: std.ArrayList(u8) = .empty,
+    ends: std.ArrayList(usize) = .empty,
+    sent: usize = 0,
+    streamed: bool = false,
+    pending: [4]u32 = undefined,
+    pending_len: usize = 0,
+    piece_start: usize = 0,
+    from_worker: bool = true,
+
+    fn needsPieces(self: *const TextSink) bool {
+        return self.bw != null or self.stops.len != 0 or self.cfg.detokenize_url == null;
+    }
+
+    fn emit(ctx: *anyopaque, tok: u32, piece: ?[]const u8) anyerror!bool {
+        const self: *TextSink = @ptrCast(@alignCast(ctx));
+        if (self.pending_len == 0) {
+            self.piece_start = self.text.items.len;
+            self.from_worker = true;
+        }
+        self.pending[self.pending_len] = tok;
+        self.pending_len += 1;
+        self.from_worker = self.from_worker and piece != null;
+        if (self.from_worker) {
+            try self.text.appendSlice(self.alloc, piece.?);
+            if (!std.unicode.utf8ValidateSlice(self.text.items[self.piece_start..])) {
+                if (self.pending_len < self.pending.len) return true;
+                self.from_worker = false;
+            }
+        }
+        if (!self.from_worker) {
+            self.text.shrinkRetainingCapacity(self.piece_start);
+            if (self.cfg.detokenize_url == null) {
+                if (self.stops.len != 0) return error.Detokenize;
+                self.pending_len = 0;
+                return true;
+            }
+            // Legacy workers and oversized pieces use the request's pooled HTTP client.
+            const delta = detokenize(self.alloc, self.io, self.client, self.cfg, self.pending[0..self.pending_len]) catch return error.Detokenize;
+            try self.text.appendSlice(self.alloc, delta);
+            if (self.pending_len < self.pending.len and std.mem.endsWith(u8, delta, "\u{fffd}")) return true;
+        }
+        if (self.bw == null and self.stops.len != 0) try self.ends.appendNTimes(self.alloc, self.text.items.len, self.pending_len);
+        self.pending_len = 0;
+        const b = boundary(self.text.items[self.sent..], self.stops);
+        const end = self.sent + b.len;
+        if (b.stop) {
+            self.text.shrinkRetainingCapacity(end);
+            while (self.ends.getLastOrNull()) |offset| {
+                if (offset <= end) break;
+                _ = self.ends.pop();
+            }
+        }
+        try self.flush(end);
+        if (self.bw != null and end == self.text.items.len) {
+            self.text.clearRetainingCapacity();
+            self.sent = 0;
+        }
+        return !b.stop;
+    }
+
+    fn finish(self: *TextSink) !void {
+        if (self.pending_len != 0 and self.from_worker) {
+            self.text.shrinkRetainingCapacity(self.piece_start);
+            try self.text.appendSlice(self.alloc, "\u{fffd}");
+        }
+        try self.flush(self.text.items.len);
+    }
+
+    fn flush(self: *TextSink, end: usize) !void {
+        const delta = self.text.items[self.sent..end];
+        self.sent = end;
+        if (self.bw == null or delta.len == 0) return;
+        self.streamed = true;
+        self.chunk(delta, null, null) catch return error.Stop;
+    }
+
+    fn beginChoice(self: *const TextSink, w: *std.Io.Writer) !void {
+        const object = if (!self.is_chat) "text_completion" else if (self.bw != null) "chat.completion.chunk" else "chat.completion";
+        try w.print("{{\"id\":\"splice-{d}\",\"object\":\"{s}\",\"created\":{d},\"model\":{f},\"choices\":[{{\"index\":0,", .{
+            self.id, object, self.id, std.json.fmt(self.cfg.model_name, .{}),
+        });
+    }
+
+    fn chunk(self: *TextSink, delta: ?[]const u8, reason: ?[]const u8, usage: ?Usage) !void {
+        const bw = self.bw.?;
+        const w = &bw.writer;
+        try w.writeAll("data: ");
+        try self.beginChoice(w);
+        if (!self.is_chat) {
+            try w.print("\"text\":{f}", .{std.json.fmt(delta orelse "", .{})});
+        } else if (delta) |content| {
+            try w.print("\"delta\":{{\"content\":{f}}}", .{std.json.fmt(content, .{})});
+        } else {
+            try w.writeAll(if (reason == null) "\"delta\":{\"role\":\"assistant\"}" else "\"delta\":{}");
+        }
+        try w.print(",\"finish_reason\":{f}}}]", .{std.json.fmt(reason, .{})});
+        if (usage) |u| try w.print(",\"usage\":{f}", .{std.json.fmt(u, .{})});
+        try w.writeAll("}\n\n");
+        try bw.flush();
+    }
+};
+
+fn runPipelineHooked(
+    alloc: std.mem.Allocator,
+    cfg: *const Config,
+    session: *Session,
+    ids: []const u32,
+    n_max: usize,
+    sink: ?*const driver.StepSink,
+    deadline_us: i128,
+) !driver.PipeResult {
+    var chunks = [_][]const u32{ids};
+    const spec_k = if (cfg.spec_k > 0) cfg.spec_k else 4;
+    var wd: ?coherence.Watchdog = null;
+    if (cfg.watchdog) {
+        wd = try coherence.Watchdog.init(alloc, .{});
+    }
+    if (session.disconnected.load(.acquire)) return error.NoHealthyEngine;
+    var suffix: ?*component_router.ComponentRouter = null;
+    var draft_arm: ?usize = null;
+    if (session.comp_router) |r| {
+        r.beginRequest();
+        if (r.armCount(.sampler) != 0) suffix = r;
+        // Draft KV stays on one arm until the next request's reset.
+        if (r.armCount(.draft) != 0) {
+            const ix = try r.pick(.draft);
+            if (!r.canServe(.draft, ix, 0)) return error.NoHealthyEngine;
+            const arm = r.currentArm(.draft).?;
+            const d = session.drafter.?;
+            d.inp = arm.in_ch.?;
+            d.out = arm.out_ch.?;
+            d.draft_us = 0;
+            d.proposed = 0;
+            draft_arm = ix;
+        }
+    }
+    const hooks = driver.Hooks{
+        .suffix = suffix,
+        .sink = sink,
+        .stop_on_eog = true,
+        .watch = if (wd) |*w| w else null,
+        .intervene = cfg.intervene,
+        .deadline_us = if (cfg.timeout_s > 0) deadline_us else null,
+    };
+    // Bound every produce on this attempt's deadline: a dead consumer
+    // leaves the slot un-acked, and an unbounded produce would park
+    // forever here instead of erroring into driveWithRecovery's respawn.
+    const deadline = hooks.deadline_us orelse nowUs() + 600 * std.time.us_per_s;
+    session.drv_in.produce_deadline_us = deadline;
+    if (session.drafter) |d| {
+        d.inp.produce_deadline_us = deadline;
+        d.alloc = alloc;
+    }
+    if (session.alt_target) |at| at.in_ch.produce_deadline_us = deadline;
+    // Request boundary: resident workers keep KV across requests, so each
+    // request must reset every channel it may decode on — otherwise the
+    // prompt lands mid-sequence and output depends on request history.
+    try driver.resetWorkerKv(session.drv_in);
+    if (session.drafter) |d| try driver.resetWorkerKv(d.inp);
+    if (session.alt_target) |at| try driver.resetWorkerKv(at.in_ch);
+    if (session.mc != null and session.mc.?.cfg.mode != .off) {
+        const result = try driver.runSteeredSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, session.drafter, session.alt_target, session.comp_router, session.mc.?, false, hooks);
+        if (draft_arm) |ix| {
+            const d = session.drafter.?;
+            if (d.proposed != 0) session.comp_router.?.record(.draft, ix, d.draft_us, d.proposed);
+        }
+        return result;
+    }
+    if (cfg.spec_k > 0) {
+        return driver.runSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, spec_k, session.drafter, cfg.want_logits, false, hooks);
+    }
+    // end_last=false: the worker must stay resident for later requests
+    return driver.runPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, cfg.want_logits, false, hooks);
+}
+
+/// Retry a pipeline run around worker crashes. The caller holds Door.mu.
+/// On a pipeline error the door respawns the resident worker (recreating
+/// the channel files so a zombie can't hold the shared memory), sleeps a
+/// bounded exponential backoff, and retries — up to cfg.respawn_max.
+/// Only retry before any stream bytes have been sent.
+fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, ids: []const u32, n_max: usize, text: *TextSink) !driver.PipeResult {
+    const sink = driver.StepSink{ .ctx = text, .emit = TextSink.emit };
+    const use_sink = text.needsPieces();
+    var attempt: usize = 0;
+    while (true) {
+        // each attempt gets the full request budget: a respawned worker's
+        // model reload must not be charged against the failed attempt's
+        // deadline
+        const deadline = nowUs() + @as(i128, @intFromFloat(cfg.timeout_s * 1e6));
+        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, deadline) catch |e| {
+            if (e == error.Stop or e == error.Detokenize) return e;
+            // A late component reply cannot cross requests. Sink errors above consumed the reply.
+            if (door.session.comp_router) |r| {
+                if (r.armCount(.sampler) != 0 or r.armCount(.draft) != 0) {
+                    door.session.disconnected.store(true, .release);
+                    return e;
+                }
+            }
+            const retryable = !text.streamed;
+            if (!retryable or cfg.worker_cmd == null or attempt >= cfg.respawn_max) return e;
+            text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat };
+            while (attempt < cfg.respawn_max) {
+                attempt += 1;
+                const backoff_ns = @min(
+                    @as(u64, 500_000_000) << @intCast(@min(attempt - 1, 6)),
+                    30 * std.time.ns_per_s,
+                );
+                sleepNs(backoff_ns);
+                respawnWorker(door, alloc, io) catch |err| {
+                    _ = door.respawn_fails.fetchAdd(1, .monotonic);
+                    if (attempt == cfg.respawn_max) return err;
+                    continue;
+                };
+                break;
+            }
+            continue;
+        };
+    }
+}
+
+const WorkerCmd = struct {
+    argv: []const []const u8,
+    ready_file: ?[]const u8,
+    chan_in: ?[]const u8,
+};
+
+/// Parse shlex.join output without running a shell or expanding variables.
+pub fn workerArgs(alloc: std.mem.Allocator, cmd: []const u8) ![]const []const u8 {
+    var argv = std.ArrayList([]const u8).empty;
+    const text = try alloc.alloc(u8, cmd.len);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < cmd.len) : (i += 1) {
+        if (std.ascii.isWhitespace(cmd[i])) continue;
+        const start = n;
+        var quote: u8 = 0;
+        while (i < cmd.len) : (i += 1) {
+            const c = cmd[i];
+            if (quote == 0 and std.ascii.isWhitespace(c)) break;
+            if (quote == 0 and (c == '\'' or c == '"')) {
+                quote = c;
+                continue;
+            }
+            if (quote != 0 and c == quote) {
+                quote = 0;
+                continue;
+            }
+            if (c == '\\' and quote != '\'') {
+                if (i + 1 == cmd.len) return error.BadWorkerCmd;
+                if (quote == 0 or cmd[i + 1] == '"' or cmd[i + 1] == '\\') i += 1;
+            }
+            text[n] = cmd[i];
+            n += 1;
+        }
+        if (quote != 0) return error.BadWorkerCmd;
+        try argv.append(alloc, text[start..n]);
+    }
+    if (argv.items.len == 0 or argv.items[0].len == 0) return error.BadWorkerCmd;
+    return argv.items;
+}
+
+fn splitWorkerCmd(alloc: std.mem.Allocator, cmd: []const u8) !WorkerCmd {
+    const argv = try workerArgs(alloc, cmd);
+    var wc = WorkerCmd{ .argv = argv, .ready_file = null, .chan_in = null };
+    var i: usize = 1;
+    while (i < argv.len) : (i += 1) {
+        const ready = std.mem.eql(u8, argv[i], "--ready-file");
+        if (!ready and !std.mem.eql(u8, argv[i], "--chan-in")) continue;
+        i += 1;
+        if (i == argv.len or argv[i].len == 0) return error.BadWorkerCmd;
+        if (ready) wc.ready_file = argv[i] else wc.chan_in = argv[i];
+    }
+    return wc;
+}
+
+fn matchesWorker(argv: []const u8, session: []const u8, channel: []const u8) bool {
+    var session_hit = false;
+    var chan_hit = false;
+    var it = std.mem.splitScalar(u8, argv, 0);
+    _ = it.next();
+    while (it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--session")) {
+            session_hit = std.mem.eql(u8, it.next() orelse return false, session);
+        } else if (std.mem.eql(u8, arg, "--chan-in")) {
+            chan_hit = std.mem.eql(u8, it.next() orelse return false, channel);
+        }
+    }
+    return session_hit and chan_hit;
+}
+
+/// KERN_PROCARGS2: argc, executable path, padding, argv, then environment.
+fn darwinArgv(data: []const u8) ?[]const u8 {
+    if (data.len < 4) return null;
+    const argc = std.mem.readInt(u32, data[0..4], .little);
+    if (argc == 0 or argc > data.len) return null;
+    const path_end = std.mem.indexOfScalarPos(u8, data, 4, 0) orelse return null;
+    const start = std.mem.indexOfNonePos(u8, data, path_end, "\x00") orelse return null;
+    var end = start;
+    for (0..argc) |_| end = (std.mem.indexOfScalarPos(u8, data, end, 0) orelse return null) + 1;
+    return data[start..end];
+}
+
+extern "c" fn proc_listallpids(buffer: ?*anyopaque, buffersize: c_int) c_int;
+
+/// A surviving consumer would race the replacement on the SPSC mailbox.
+/// Never match a supervisor or a draft/alternate with the same session.
+fn reapSessionWorkers(alloc: std.mem.Allocator, session_name: []const u8, chan_in: []const u8) !void {
+    const self_pid = std.c.getpid();
+    const ppid = std.c.getppid();
+    const cbuf = try alloc.alloc(u8, 256 * 1024);
+    if (builtin.os.tag == .macos) {
+        const count = proc_listallpids(null, 0);
+        if (count <= 0) return error.ProcessList;
+        const pids = try alloc.alloc(std.c.pid_t, @as(usize, @intCast(count)) + 128);
+        const n = proc_listallpids(pids.ptr, @intCast(std.mem.sliceAsBytes(pids).len));
+        if (n <= 0 or n >= pids.len) return error.ProcessList;
+        for (pids[0..@intCast(n)]) |pid| {
+            if (pid <= 1 or pid == self_pid or pid == ppid) continue;
+            const mib = [_]c_int{ 1, 49, pid }; // CTL_KERN, KERN_PROCARGS2
+            var len = cbuf.len;
+            if (std.c.sysctl(&mib, mib.len, cbuf.ptr, &len, null, 0) != 0) continue;
+            const argv = darwinArgv(cbuf[0..len]) orelse continue;
+            if (matchesWorker(argv, session_name, chan_in)) _ = std.c.kill(pid, std.c.SIG.KILL);
+        }
+        return;
+    }
+    if (builtin.os.tag != .linux) return;
+    const dp = std.c.opendir("/proc") orelse return error.ProcessList;
+    defer _ = std.c.closedir(dp);
+    var pbuf: [280]u8 = undefined;
+    while (std.c.readdir(dp)) |ent| {
+        const name = std.mem.sliceTo(&ent.name, 0);
+        const pid = std.fmt.parseInt(std.c.pid_t, name, 10) catch continue;
+        if (pid <= 1 or pid == self_pid or pid == ppid) continue;
+        const path = std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}/cmdline", .{pid}, 0) catch continue;
+        const fd = std.c.open(path, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
+        if (fd < 0) continue;
+        const n = std.c.read(fd, cbuf.ptr, cbuf.len);
+        _ = std.c.close(fd);
+        if (n <= 0 or n >= cbuf.len) continue;
+        if (matchesWorker(cbuf[0..@intCast(n)], session_name, chan_in)) _ = std.c.kill(pid, std.c.SIG.KILL);
+    }
+}
+
+/// Collect exited children. respawnWorker's kill leaves corpses behind;
+/// without waitpid they linger as zombies across repeated
+/// crash-respawn cycles.
+fn reapDeadChildren() void {
+    switch (builtin.os.tag) {
+        .windows, .wasi => return,
+        else => {},
+    }
+    while (true) {
+        var status: c_int = 0;
+        if (std.c.waitpid(-1, &status, std.c.W.NOHANG) <= 0) break;
+    }
+}
+
+/// Recreate the session's channel files, re-attach the door's handles,
+/// spawn the resident worker, and wait for its ready file (or a fixed
+/// settle delay when the argv carries no --ready-file).
+fn respawnWorker(door: *Door, alloc: std.mem.Allocator, io: std.Io) !void {
+    const cfg = door.cfg;
+    const cmd = cfg.worker_cmd orelse return error.NoWorkerCmd;
+    const session = door.session;
+    const wc = try splitWorkerCmd(alloc, cmd);
+    try reapSessionWorkers(alloc, cfg.session_name, wc.chan_in orelse session.in_name);
+    reapDeadChildren();
+    // Unlinking a channel leaves the old mapping valid until we commit both replacements.
+    if (cfg.chans) |spec| {
+        const pair = [_][]const u8{ session.in_name, session.out_name };
+        try mailbox.createChannelsNamed(alloc, cfg.session_name, spec, &pair);
+    }
+    // Session handles must outlive this request's arena, including on retry.
+    const input = try mailbox.attachNamed(alloc, cfg.session_name, session.in_name, 30);
+    errdefer input.close();
+    const output = try mailbox.attachNamed(alloc, cfg.session_name, session.out_name, 30);
+    errdefer output.close();
+    const ready = if (wc.ready_file) |p| try alloc.dupeSentinel(u8, p, 0) else null;
+    if (ready) |p| {
+        if (std.c.unlink(p) != 0 and mailbox.pathExists(p)) return error.StaleReadyFile;
+    }
+    var child = try std.process.spawn(io, .{ .argv = wc.argv });
+    errdefer child.kill(io);
+    try mailbox.waitReady(&child, ready, cfg.respawn_wait_s);
+    session.drv_in.close();
+    session.stage_out.close();
+    session.drv_in.* = input.*;
+    session.stage_out.* = output.*;
+}
+
+fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, client: *std.http.Client, req: *std.http.Server.Request) !void {
+    const path = req.head.target;
+    const ready = std.mem.eql(u8, path, "/v1/splice/ready");
+    if (req.head.method == .GET and (ready or std.mem.eql(u8, path, "/health"))) {
+        var b = std.Io.Writer.Allocating.init(alloc);
+        if (door.session.disconnected.load(.acquire))
+            return writeJson(req, .service_unavailable, "{\"ready\":false,\"status\":\"component unavailable\"}");
+        if (ready) {
+            if (cfg.worker_cmd) |cmd| {
+                const wc = try splitWorkerCmd(alloc, cmd);
+                if (wc.ready_file) |file| {
+                    if (!mailbox.pathExists(try alloc.dupeSentinel(u8, file, 0)))
+                        return writeJson(req, .service_unavailable, "{\"ready\":false,\"status\":\"worker loading\"}");
+                }
+            }
+            try b.writer.print("{{\"ready\":true,\"model\":{f}}}", .{std.json.fmt(cfg.model_name, .{})});
+            return writeJson(req, .ok, b.written());
+        }
+        try b.writer.print("{{\"status\":\"ok\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+        return writeJson(req, .ok, b.written());
+    }
+    if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/models")) {
+        var b = std.Io.Writer.Allocating.init(alloc);
+        try b.writer.print(
+            "{{\"object\":\"list\",\"data\":[{{\"id\":{f},\"object\":\"model\",\"created\":{d},\"owned_by\":\"splice-core\"}}]}}",
+            .{ std.json.fmt(cfg.model_name, .{}), epochSec() },
+        );
+        return writeJson(req, .ok, b.written());
+    }
+    if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/splice/stats")) {
+        var b = std.Io.Writer.Allocating.init(alloc);
+        door.mu.lockUncancelable(io);
+        defer door.mu.unlock(io);
+        const up_s = @as(f64, @floatFromInt(nowUs() - door.started_us)) / 1e6;
+        const decode_tok_s = if (door.telem_decode_us > 0)
+            @as(f64, @floatFromInt(door.telem_completion_toks)) /
+                (@as(f64, @floatFromInt(door.telem_decode_us)) / 1e6)
+        else
+            0.0;
+        try b.writer.print(
+            "{{\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d}}}",
+            .{ up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted },
+        );
+        if (door.session.mc) |mc| {
+            const st = &mc.stats;
+            try b.writer.print(
+                ",\"metacontroller\":{{\"mode\":\"{s}\",\"steps\":{d},\"mean_k\":{d:.2},\"k_range\":[{d},{d}],\"mean_decide_us\":{d:.1},\"monolith_steps\":{d},\"route_switches\":{d}",
+                .{ mc.cfg.mode.name(), st.steps, st.meanK(), st.k_min, st.k_max, st.meanDecideUs(), st.monolith_steps, st.route_switches },
+            );
+            try b.writer.print(",\"probes_issued\":{d}", .{st.probes_issued});
+            try b.writer.print(",\"kv_host_steps\":{d},\"kv_evictions\":{d}", .{ st.kv_host_steps, st.kv_evictions });
+            if (mc.cfg.hot_slots != 0) try b.writer.print(
+                ",\"heat_updates\":{d},\"heat_plans\":{d},\"expert_prefetches\":{d},\"hot_hit_ema\":{d:.4}",
+                .{ st.heat_updates, st.heat_plans_emitted, st.expert_prefetches, st.hot_hit_ema },
+            );
+            if (mc.last_decision) |d| try b.writer.print(",\"last_action_id\":{d}", .{d.action_id});
+            if (mc.cfg.tier2_bridge) |bridge| try b.writer.print(
+                ",\"tier2_polls\":{d},\"tier2_stale\":{d},\"tier2_overrides\":{d}",
+                .{ bridge.local_polls, bridge.local_stale, st.tier2_overrides },
+            );
+            try b.writer.writeAll("}");
+        }
+        try b.writer.print(",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+        return writeJson(req, .ok, b.written());
+    }
+    const is_chat = std.mem.eql(u8, path, "/v1/chat/completions");
+    const is_comp = std.mem.eql(u8, path, "/v1/completions");
+    if (!(is_chat or is_comp)) return writeJson(req, .not_found, "{\"error\":\"not found\"}");
+    if (req.head.method != .POST) return writeJson(req, .method_not_allowed, "{\"error\":\"post only\"}");
+
+    const body_buf = try alloc.alloc(u8, 1024 * 1024);
+    const rd = req.readerExpectNone(body_buf);
+    const body = rd.readAllocShort(alloc, body_buf.len) catch return writeJson(req, .bad_request, "{\"error\":\"body read\"}");
+
+    const parsed = std.json.parseFromSliceLeaky(ChatReq, alloc, body, .{ .ignore_unknown_fields = true }) catch
+        return writeJson(req, .bad_request, "{\"error\":\"bad json\"}");
+
+    if (parsed.temperature != 0 or parsed.top_p != 1 or parsed.n != 1)
+        return writeJson(req, .bad_request, "{\"error\":\"greedy only: temperature=0, top_p=1, n=1\"}");
+    const stops = parseStops(alloc, parsed.stop) catch
+        return writeJson(req, .bad_request, "{\"error\":\"stop must be one to four non-empty strings\"}");
+    const started = if (cfg.native_us_per_token != 0) nowUs() else 0;
+    const ids = chatIds(alloc, io, client, cfg, parsed) catch
+        return writeJson(req, .bad_request, "{\"error\":\"cannot resolve prompt to token ids (send prompt_token_ids or configure --tokenize-url)\"}");
+    const n_max = parsed.max_tokens orelse cfg.max_tokens_default;
+    const req_id = epochSec();
+
+    if (n_max == 0 or ids.len == 0)
+        return writeJson(req, .bad_request, "{\"error\":\"empty prompt or zero max_tokens\"}");
+    var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat };
+    if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started);
+
+    door.mu.lockUncancelable(io);
+    defer door.mu.unlock(io);
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, &sink) catch |e| switch (e) {
+        error.Timeout, error.Deadline => return writeJson(req, .gateway_timeout, "{\"error\":\"deadline\"}"),
+        error.Detokenize => return writeJson(req, .bad_gateway, "{\"error\":\"detokenize\"}"),
+        else => return writeJson(req, .internal_server_error, "{\"error\":\"pipeline\"}"),
+    };
+    door.recordRequest(ids.len, res);
+
+    if (sink.needsPieces()) try sink.finish();
+    const text = if (sink.needsPieces()) sink.text.items else if (res.tokens.len > 0)
+        detokenize(alloc, io, client, cfg, res.tokens) catch return writeJson(req, .bad_gateway, "{\"error\":\"detokenize\"}")
+    else
+        "";
+    const visible = if (stops.len > 0) res.tokens[0..sink.ends.items.len] else res.tokens;
+    // Native raw-token comparisons include the verified stop token, not its text.
+    const returned = if (parsed.return_tokens and res.stats.terminal_id != null)
+        try std.mem.concat(alloc, u32, &.{ visible, &.{res.stats.terminal_id.?} })
+    else
+        visible;
+    var out = std.Io.Writer.Allocating.init(alloc);
+    try sink.beginChoice(&out.writer);
+    if (is_chat)
+        try out.writer.print("\"message\":{{\"role\":\"assistant\",\"content\":{f}}}", .{std.json.fmt(text, .{})})
+    else
+        try out.writer.print("\"text\":{f}", .{std.json.fmt(text, .{})});
+    try out.writer.print(",\"finish_reason\":\"{s}\",\"token_ids\":{f}}}],\"usage\":{f}}}", .{
+        res.stats.finishReason(), std.json.fmt(returned, .{}), std.json.fmt(Usage.init(ids.len, res.tokens.len), .{}),
+    });
+    try writeJson(req, .ok, out.written());
+    door.checkFloor(started, res.tokens.len);
+}
+
+fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, sink: *TextSink, req: *std.http.Server.Request, ids: []const u32, n_max: usize, started: i128) !void {
+    var sbuf: [8 * 1024]u8 = undefined;
+    var bw = req.respondStreaming(&sbuf, .{ .respond_options = .{
+        .extra_headers = &.{
+            .{ .name = "content-type", .value = "text/event-stream" },
+            .{ .name = "cache-control", .value = "no-cache" },
+        },
+    } }) catch return;
+
+    sink.bw = &bw;
+    if (sink.is_chat) sink.chunk(null, null, null) catch return;
+
+    door.mu.lockUncancelable(io);
+    defer door.mu.unlock(io);
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink) catch {
+        // mid-stream failure: terminal error frame, then DONE
+        bw.writer.writeAll("data: {\"error\":{\"message\":\"pipeline\",\"type\":\"server_error\"}}\n\n") catch {};
+        bw.writer.writeAll("data: [DONE]\n\n") catch {};
+        bw.end() catch {};
+        return;
+    };
+    door.recordRequest(ids.len, res);
+    try sink.finish();
+
+    sink.chunk(null, res.stats.finishReason(), Usage.init(ids.len, res.tokens.len)) catch return;
+    try bw.writer.writeAll("data: [DONE]\n\n");
+    try bw.end();
+    door.checkFloor(started, res.tokens.len);
+}
+
+test "handoff cannot cut off an admitted response" {
+    const cfg = Config{ .native_us_per_token = 100 };
+    var input: Channel = undefined;
+    var output: Channel = undefined;
+    var session = Session{ .drv_in = &input, .stage_out = &output };
+    var door = Door{ .io = std.testing.io, .cfg = &cfg, .session = &session };
+    try std.testing.expect(!door.canHandoff());
+    _ = door.in_flight.fetchAdd(1, .seq_cst);
+    door.checkFloor(nowUs() - 100000, 16);
+    try std.testing.expect(door.draining.load(.seq_cst));
+    try std.testing.expect(!door.canHandoff());
+    _ = door.in_flight.fetchSub(1, .seq_cst);
+    try std.testing.expect(door.canHandoff());
+}
+
+test "completed HTTP requests drain the trace before an immediate supervisor exit" {
+    const alloc = std.testing.allocator;
+    const path = try std.fmt.allocPrint(alloc, "/tmp/door-trace-{d}.jsonl", .{std.c.getpid()});
+    defer alloc.free(path);
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+    var mc = metacontroller.MetaController.init(alloc, .{ .mode = .on });
+    defer mc.deinit();
+    mc.tracer = try @import("trace.zig").Trace.init(alloc, path, .{ .spawn_flusher = false });
+    var ch: Channel = undefined;
+    var session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = &mc };
+    var door = Door{ .io = std.testing.io, .cfg = &.{}, .session = &session };
+    for (1..3) |request| {
+        mc.resetSession(8);
+        _ = mc.decide();
+        mc.recordOutcome(&.{42}, 0, 0, .monolith_direct, false, false, 1, true);
+        door.recordRequest(8, .{ .tokens = &.{}, .stats = .{} });
+        const data = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, alloc, .limited(4096));
+        defer alloc.free(data);
+        try std.testing.expectEqual(request, std.mem.countScalar(u8, data, '\n'));
+    }
+}
+
+test "completed requests checkpoint online state before teardown" {
+    const alloc = std.testing.allocator;
+    const path = try std.fmt.allocPrint(alloc, "/tmp/door-state-{d}.json", .{std.c.getpid()});
+    defer alloc.free(path);
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+    const config = metacontroller.Config{ .mode = .online, .mc_state_path = path, .io = std.testing.io };
+    var mc = metacontroller.MetaController.init(alloc, config);
+    defer mc.deinit();
+    var ch: Channel = undefined;
+    var session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = &mc };
+    var door = Door{ .io = std.testing.io, .cfg = &.{}, .session = &session };
+    for (1..3) |round| {
+        mc.bandit.observe(0, 42);
+        door.recordRequest(1, .{ .tokens = &.{}, .stats = .{} });
+        var restored = metacontroller.MetaController.init(alloc, config);
+        defer restored.deinit();
+        try std.testing.expectEqual(round, restored.bandit.rounds);
+    }
+}
+
+test "buffered native pieces need no HTTP; legacy IDs cannot silently bypass a stop" {
+    const alloc = std.testing.allocator;
+    var client: std.http.Client = .{ .allocator = alloc, .io = std.testing.io };
+    defer client.deinit();
+    var sink = TextSink{ .alloc = alloc, .io = std.testing.io, .client = &client, .cfg = &.{}, .id = 0, .stops = &.{} };
+    defer sink.text.deinit(alloc);
+    defer sink.ends.deinit(alloc);
+    try std.testing.expect(sink.needsPieces());
+    try std.testing.expect(try TextSink.emit(&sink, 1, "hello"));
+    try std.testing.expect(try TextSink.emit(&sink, 2, " world"));
+    try sink.finish();
+    try std.testing.expectEqualStrings("hello world", sink.text.items);
+    sink.stops = &.{"!"};
+    try std.testing.expectError(error.Detokenize, TextSink.emit(&sink, 3, null));
+}
+
+test "native pieces join split UTF-8 before matching a stop, without HTTP" {
+    const alloc = std.testing.allocator;
+    var client: std.http.Client = .{ .io = std.testing.io, .allocator = alloc };
+    defer client.deinit();
+    var sink = TextSink{ .alloc = alloc, .io = std.testing.io, .client = &client, .cfg = &.{}, .id = 0, .stops = &.{"é!"} };
+    defer sink.text.deinit(alloc);
+    defer sink.ends.deinit(alloc);
+    try std.testing.expect(try TextSink.emit(&sink, 1, "hi"));
+    try std.testing.expect(try TextSink.emit(&sink, 2, "\xc3"));
+    try std.testing.expect(try TextSink.emit(&sink, 3, "\xa9"));
+    try std.testing.expect(!try TextSink.emit(&sink, 4, "!tail"));
+    try sink.finish();
+    try std.testing.expectEqualStrings("hi", sink.text.items);
+    try std.testing.expectEqual(@as(usize, 1), sink.ends.items.len);
+}
+
+test "stop strings: earliest complete match, hold partial suffixes, release false prefixes" {
+    const stops = [_][]const u8{ "END", "ND", "exit" };
+    const held = boundary("abcEN", &stops);
+    try std.testing.expect(!held.stop and held.len == 3);
+    const match = boundary("END exit", &stops);
+    try std.testing.expect(match.stop and match.len == 0);
+    const miss = boundary("ENx", &stops);
+    try std.testing.expect(!miss.stop and miss.len == 3);
+}
+
+test "splitWorkerCmd parses argv and ready file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const wc = try splitWorkerCmd(alloc, "ls-worker-llamacpp --model m.gguf --ready-file /tmp/r --layers 0:28");
+    try std.testing.expectEqualStrings("ls-worker-llamacpp", wc.argv[0]);
+    try std.testing.expectEqual(@as(usize, 7), wc.argv.len);
+    try std.testing.expectEqualStrings("/tmp/r", wc.ready_file.?);
+    // flag value preserved in argv so the respawned worker writes it
+    try std.testing.expectEqualStrings("/tmp/r", wc.argv[4]);
+    try std.testing.expect(wc.chan_in == null);
+
+    const spec = try splitWorkerCmd(alloc, "w --model t.gguf --chan-in drv2a --chan-out b2drv --session s1");
+    try std.testing.expectEqualStrings("drv2a", spec.chan_in.?);
+
+    const bare = try splitWorkerCmd(alloc, "w --flag");
+    try std.testing.expect(bare.ready_file == null);
+    try std.testing.expect(bare.chan_in == null);
+    try std.testing.expectEqual(@as(usize, 2), bare.argv.len);
+}
+
+test "worker argv round trips shell quoting without shell expansion" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const wc = try splitWorkerCmd(a, "'/bin/a worker' --model 'Qwen'\"'\"'s model' --ready-file \"/tmp/$x r\" a\\ b ''");
+    try std.testing.expectEqualStrings("/bin/a worker", wc.argv[0]);
+    try std.testing.expectEqualStrings("Qwen's model", wc.argv[2]);
+    try std.testing.expectEqualStrings("/tmp/$x r", wc.ready_file.?);
+    try std.testing.expectEqualStrings("a b", wc.argv[5]);
+    try std.testing.expectEqualStrings("", wc.argv[6]);
+    try std.testing.expectError(error.BadWorkerCmd, splitWorkerCmd(a, "worker 'bad"));
+    try std.testing.expectError(error.BadWorkerCmd, splitWorkerCmd(a, "worker --chan-in"));
+}
+
+test "failed respawn leaves resident mailbox mappings usable" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const name = try std.fmt.allocPrint(a, "respawn-{d}-{d}", .{ std.c.getpid(), nowUs() });
+    var buf: [mailbox.lsp1.LSP1_PATH_MAX]u8 = undefined;
+    const dir = try mailbox.sessionDir(&buf, name);
+    defer std.Io.Dir.cwd().deleteTree(std.testing.io, dir) catch {};
+    const spec = "drv2a:u32:1x8;b2drv:u32:1x8";
+    try mailbox.createChannelsSpec(a, name, spec);
+    const input = try mailbox.attachNamed(a, name, "drv2a", 1);
+    defer input.close();
+    const output = try mailbox.attachNamed(a, name, "b2drv", 1);
+    defer output.close();
+    var session = Session{ .drv_in = input, .stage_out = output };
+    var cfg = Config{
+        .session_name = name,
+        .worker_cmd = try std.fmt.allocPrint(a, "/usr/bin/false --chan-in drv2a --ready-file {s}/ready", .{dir}),
+        .chans = "drv2a:bad:1x1",
+        .respawn_wait_s = 1,
+    };
+    var door = Door{ .io = std.testing.io, .cfg = &cfg, .session = &session };
+    const old_in = input.mm;
+    const old_out = output.mm;
+    try std.testing.expectError(error.BadDtype, respawnWorker(&door, a, std.testing.io));
+    try std.testing.expect(input.mm.len > 0 and output.mm.len > 0);
+    cfg.chans = spec;
+    try std.testing.expectError(error.WorkerExited, respawnWorker(&door, a, std.testing.io));
+    try std.testing.expect(old_in.ptr == input.mm.ptr and old_out.ptr == output.mm.ptr);
+    for ([_]*Channel{ input, output }) |ch| {
+        _ = try ch.produce("test", .{ 1, 1, 0 }, 0, false);
+        var data: [4]u8 = undefined;
+        var shape: [3]u32 = undefined;
+        var flags: u32 = 0;
+        try ch.consume(&data, &shape, &flags, 1);
+        try std.testing.expectEqualStrings("test", &data);
+    }
+}
+
+test "Darwin worker matching excludes environment and sibling channels" {
+    const data = "\x05\x00\x00\x00/bin/w\x00\x00w\x00--session\x00s 1\x00--chan-in\x00a\x00--chan-in\x00b\x00";
+    const argv = darwinArgv(data).?;
+    try std.testing.expect(matchesWorker(argv, "s 1", "a"));
+    try std.testing.expect(!matchesWorker(argv, "s 1", "b"));
+    try std.testing.expect(!matchesWorker(argv, "s", "a"));
+    try std.testing.expect(darwinArgv(data[0..30]) == null);
+    try std.testing.expect(darwinArgv(data[0..3]) == null);
+}
+
+test "Config respawn defaults" {
+    const c = Config{};
+    try std.testing.expectEqual(@as(usize, 2), c.respawn_max);
+    try std.testing.expect(c.worker_cmd == null);
+    try std.testing.expectEqual(@as(f64, 120), c.respawn_wait_s);
+}

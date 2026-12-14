@@ -1,0 +1,988 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Sequence
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from hccomposer import discovery, linkprobe, recommend, service
+from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff
+from hccomposer.hardware import probe_host
+from hccomposer.parity import ParityLedger, run_parity_gate
+from hccomposer.planfile import identity_fingerprint, load_modes
+from hccomposer.planner import LinkCost, Request, Single, choose, crossover_segments
+from hccomposer.relay import make_relay
+from hccomposer.router import load_router, make_server
+from hccomposer.system import run_command
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _emit(value: Any) -> None:
+    print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def _probe_host(args: argparse.Namespace) -> int:
+    _emit(asdict(probe_host()))
+    return 0
+
+
+def _serve(args: argparse.Namespace) -> int:
+    linkprobe.serve(args.bind, args.port, args.lifetime_s, allow=args.allow)
+    return 0
+
+
+def _probe_link(args: argparse.Namespace) -> int:
+    label = args.label or args.host
+    ip = linkprobe.resolve_ip(args.host, args.port)
+    interface = linkprobe.route_interface(ip, system=platform.system().lower(), run=run_command)
+    with linkprobe.TcpPeer(ip, args.port) as peer:
+        measurement = linkprobe.probe_link(
+            peer, label, interface, clock=time.perf_counter, measured_at=_now(), target_s=args.target_s
+        )
+    _emit({"measurement": asdict(measurement), "link": asdict(LinkCost.from_measurement(label, measurement))})
+    return 0
+
+
+def _nonce() -> str:
+    return secrets.token_hex(8)
+
+
+def _bench(args: argparse.Namespace) -> int:
+    engine = OpenAICompletions(args.url, args.model)
+    points = bench(engine, args.lengths, decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
+    receipt: dict[str, Any] = {"points": [asdict(p) for p in points]}
+    kv = None
+    if args.kv_file:
+        # The curve above is already measured; a server that cannot save or restore its KV is a finding to record.
+        try:
+            kv = kv_handoff(engine, args.kv_tokens, args.kv_file, clock=time.perf_counter, nonce=_nonce)
+            receipt["kv"] = asdict(kv)
+        except (OSError, ValueError) as error:
+            receipt["kv_error"] = f"{type(error).__name__}: {error}"
+    _emit({"engine": asdict(cost_from_bench(args.name, points, kv)), **receipt})
+    return 0
+
+
+def _plan(args: argparse.Namespace) -> int:
+    modes = load_modes(args.config)
+    passed = ParityLedger(args.ledger).active_fingerprints() if args.ledger else set()
+    allowed = [m for m, fp in modes if isinstance(m, Single) or args.assume_active or fp in passed]
+    report: dict[str, Any] = {
+        "gated": [m.label for m, _ in modes if m not in allowed],
+        "segments": [
+            asdict(s)
+            for s in crossover_segments(
+                allowed,
+                args.output,
+                min_prompt=args.min_prompt,
+                max_prompt=args.max_prompt,
+                objective=args.objective,
+            )
+        ],
+    }
+    if args.prompt is not None:
+        plan = choose(
+            [m for m, _ in modes],
+            Request(args.prompt, args.output),
+            active=lambda m: m in allowed,
+            objective=args.objective,
+        )
+        report["plan"] = asdict(plan)
+    _emit(report)
+    return 0
+
+
+def _parity(args: argparse.Namespace) -> int:
+    receipt = run_parity_gate(
+        OpenAICompletions(args.reference, args.reference_model),
+        OpenAICompletions(args.candidate, args.candidate_model),
+        mode=args.mode,
+        fingerprint=identity_fingerprint(args.identity),
+        created_at=_now(),
+        max_new_tokens=args.max_new_tokens,
+        repeats=args.repeats,
+        max_logprob_delta=args.max_logprob_delta,
+        tie_margin=args.tie_margin,
+    )
+    path = ParityLedger(args.ledger).record(receipt)
+    _emit({"receipt": str(path), **asdict(receipt)})
+    return 0 if receipt.passed else 1
+
+
+def _route(args: argparse.Namespace) -> int:
+    with make_server(load_router(args.config), args.bind, args.port) as server:
+        print(f"routing on http://{args.bind}:{server.server_address[1]}", flush=True)
+        server.serve_forever()
+    return 0
+
+
+def _slot_relay(args: argparse.Namespace) -> int:
+    try:
+        server = make_relay(args.slot_dir, args.bind, args.port, args.allow)
+    except ValueError as error:
+        print(f"splice slot-relay: {error} (--allow ADDRESS)", file=sys.stderr)
+        return 2
+    with server:
+        print(f"relaying {args.slot_dir} on http://{args.bind}:{server.server_address[1]}", flush=True)
+        server.serve_forever()
+    return 0
+
+
+def _urls(text: str | None) -> list[str] | None:
+    return [part.strip() for part in text.split(",") if part.strip()] if text else None
+
+
+def _endpoints(text: str | None) -> tuple[list[str] | None, dict[str, str]]:
+    """`url` or `url@family` per comma token; a family hint overrides detection for that endpoint."""
+    tokens = _urls(text)
+    if not tokens:
+        return None, {}
+    urls: list[str] = []
+    families: dict[str, str] = {}
+    for token in tokens:
+        url, at, family = token.rpartition("@")
+        if at and "/" not in family:
+            family = family.strip().lower()
+            known = set(discovery.ENGINE_PORTS) | {"openai"}
+            if family not in known:
+                raise ValueError(
+                    f"unknown family {family!r} in --endpoints {token!r}; "
+                    f"known: {', '.join(sorted(known))}"
+                )
+            url = url.strip()
+            families[url.rstrip("/")] = family
+        else:
+            url = token
+        urls.append(url)
+    return urls, families
+
+
+def _discover(args: argparse.Namespace) -> int:
+    try:
+        urls, families = _endpoints(args.endpoints)
+    except ValueError as error:
+        print(f"splice discover: {error}", file=sys.stderr)
+        return 2
+    snapshot = discovery.discover(
+        urls,
+        families=families,
+        peers=_urls(args.peers) or (),
+        peer_port=args.peer_port,
+        link_target_s=args.target_s,
+        clock=time.perf_counter,
+        nonce=_nonce,
+    )
+    if args.bench:
+        measured = []
+        for engine in snapshot.engines:
+            if engine.healthy:
+                try:
+                    engine = discovery.bench_engine(
+                        engine, args.lengths, decode_tokens=args.decode_tokens,
+                        clock=time.perf_counter, nonce=_nonce,
+                    )
+                except (OSError, ValueError) as error:
+                    engine = replace(engine, error=f"bench: {type(error).__name__}: {error}")
+            measured.append(engine)
+        snapshot = replace(snapshot, engines=tuple(measured))
+    if args.state:
+        discovery.TopologyStore(args.state).save(snapshot)
+    _emit(snapshot.as_dict())
+    return 0
+
+
+def _status(args: argparse.Namespace) -> int:
+    store = discovery.TopologyStore(args.state)
+    snapshot = store.load()
+    if args.refresh:
+        snapshot = discovery.refresh_health(snapshot, clock=time.perf_counter)
+        store.save(snapshot)
+    _emit(snapshot.as_dict())
+    up = snapshot.healthy_engines()
+    print(f"{len(up)}/{len(snapshot.engines)} engines healthy, "
+          f"{len(snapshot.links)} links, probed {snapshot.probed_at}", file=sys.stderr)
+    return 0 if up or args.allow_empty else 1
+
+
+def _load_extra(path: Path | None, key: str) -> Any:
+    """A hand-authored modes/engines JSON file, or empty. Route-side
+    additions (split modes, slot_dir/relay endpoints) stay hand-authored
+    — they carry parity identities the snapshot cannot invent."""
+    if path is None:
+        return [] if key == "modes" else {}
+    data = json.loads(path.read_text())
+    if isinstance(data, list) or key not in data:
+        return data
+    return data[key]
+
+
+def _render(args: argparse.Namespace) -> int:
+    snapshot = discovery.TopologyStore(args.state).load()
+    extra_modes = _load_extra(args.modes, "modes")
+    extra_engines = _load_extra(args.engines, "engines")
+    written = service.write_service_files(
+        args.out,
+        snapshot,
+        extra_modes=extra_modes,
+        extra_engines=extra_engines,
+        model=json.loads(args.model.read_text()) if args.model else None,
+        specfabric_executor=args.specfabric_executor,
+        spec_pairs=not args.no_spec_pairs,
+        include_local=args.spec_local,
+        spec_acceptance=args.spec_acceptance,
+        spec_overhead=args.spec_overhead,
+        spec_url=args.spec_url,
+    )
+    report = {
+        "route": str(written["route"]),
+        "plan": str(written["plan"]),
+        "ledger": str(written["ledger"]),
+        "modes": written["modes"],
+        "spec_candidates": written["spec_candidates"],
+        "skipped_unmeasured": written["skipped"],
+    }
+    _emit(report)
+    return _report_routes(args, written)
+
+
+def _report_routes(args: argparse.Namespace, written: dict[str, Any]) -> int:
+    if written["spec_candidates"] and not args.specfabric_executor and not args.spec_url:
+        print("Speculative candidates require a separate executor and parity checks. "
+              "The native door routes by served model ID.", file=sys.stderr)
+    if written["skipped"]:
+        print("unmeasured engines skipped (bench them to add single modes): "
+              + ", ".join(written["skipped"]), file=sys.stderr)
+    if not written["modes"]:
+        print("No measured route. Check the engine's completions endpoint and run `splice up`.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _dominant_family(snapshot: discovery.TopologySnapshot) -> str:
+    """The model family the healthy engines actually serve — the
+    recommendation ranks against this, not an abstract 'best engine'."""
+    for engine in snapshot.healthy_engines():
+        for model in engine.models:
+            family = recommend.classify_model(model)
+            if family != "*":
+                return family
+    return "*"
+
+
+def _engine_hint(state: Path) -> None:
+    """One crisp line to stderr when a materially faster engine is
+    missing. Advisory only: reads the stored snapshot, probes nothing,
+    and can never block or break the command it rides on."""
+    try:
+        snapshot = discovery.TopologyStore(state).load()
+        recs = recommend.recommendations(
+            snapshot.host,
+            [e.family for e in snapshot.healthy_engines()],
+            _dominant_family(snapshot),
+        )
+        line = recommend.hint_line(recs)
+        if line:
+            print(line, file=sys.stderr)
+    except Exception:
+        pass
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    ok, body = service.readiness(args.url)
+    _emit(body)
+    _engine_hint(args.state)
+    return 0 if ok else 1
+
+
+def _prepare(args: argparse.Namespace, *, prior_route=None, prior_plan=None) -> tuple[dict[str, Any] | None, int]:
+    """The discover + render half of `up` and `install`. Returns (written,
+    exit code) — written is service.write_service_files's report; None on
+    a hard failure. A stored cost is carried onto a still-live engine, so
+    only genuinely new engines bench (a re-run stays cheap)."""
+    try:
+        urls, families = _endpoints(args.endpoints)
+        if not urls and getattr(args, "port", None):
+            # never probe the port this run's own door will bind
+            default_urls = discovery.default_endpoint_urls()
+            if any(u.endswith(f":{args.port}") for u in default_urls):
+                urls = [u for u in default_urls
+                        if not u.endswith(f":{args.port}")]
+    except ValueError as error:
+        print(f"splice: {error}", file=sys.stderr)
+        return None, 2
+    store = discovery.TopologyStore(args.state)
+    try:
+        stored = store.load()
+    except (OSError, ValueError):
+        stored = None
+    snapshot = discovery.discover(
+        urls, families=families, peers=_urls(args.peers) or (),
+        peer_port=args.peer_port, link_target_s=args.target_s,
+        clock=time.perf_counter, nonce=_nonce)
+    if getattr(args, "run", None) is _up and not (snapshot.healthy_engines() or args.engines or args.modes):
+        choice = _install_choice(recommend.recommendations(snapshot.host, []))
+        print(f"No local model is serving. Recommended: {choice.title}. "
+              "Run `splice engines install`, start a model, then run `splice up`.", file=sys.stderr)
+        return None, 1
+    costs = {(e.url, e.models): e.cost for e in stored.engines if e.cost} if stored else {}
+    engines = []
+    for engine in snapshot.engines:
+        if engine.healthy and engine.cost is None:
+            carried = costs.get((engine.url, engine.models))
+            if carried is not None and not args.rediscover:
+                engine = replace(engine, cost=carried)
+            elif not args.no_bench:
+                try:
+                    engine = discovery.bench_engine(
+                        engine, args.lengths, decode_tokens=args.decode_tokens,
+                        clock=time.perf_counter, nonce=_nonce)
+                    print(f"measured {engine.url}", file=sys.stderr)
+                except (OSError, ValueError) as error:
+                    engine = replace(
+                        engine, error=f"bench: {type(error).__name__}: {error}")
+        engines.append(engine)
+    snapshot = replace(snapshot, engines=tuple(engines))
+    prior_route = prior_route or {}
+    prior_plan = prior_plan or {}
+    written = service.write_service_files(
+        args.out, snapshot,
+        extra_modes=_load_extra(args.modes, "modes"),
+        extra_engines=prior_route.get("engines") or _load_extra(args.engines, "engines"),
+        model=json.loads(args.model.read_text()) if args.model else prior_plan.get("model"),
+        specfabric_executor=args.specfabric_executor,
+        spec_pairs=not args.no_spec_pairs,
+        include_local=args.spec_local,
+        spec_acceptance=args.spec_acceptance,
+        spec_overhead=args.spec_overhead,
+        spec_url=args.spec_url,
+    )
+    if written["modes"] or not getattr(args, "reprofiling", False):
+        store.save(snapshot)
+    if _report_routes(args, written):
+        return None, 1
+    return written, 0
+
+
+def _install_choice(choices):
+    return next((choice for choice in choices if choice.installable), choices[0])
+
+
+def _zig_from_common_locations() -> str | None:
+    """Find zig where fresh Linux GPU hosts actually install it."""
+    candidates = [Path.home() / ".local/bin/zig", Path("/usr/local/bin/zig")]
+    for prefix in sorted(Path("/opt").glob("zig*/zig"), reverse=True):
+        candidates.append(prefix)
+    for prefix in sorted(Path.home().glob(".local/opt/zig*/zig"), reverse=True):
+        candidates.append(prefix)
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _engine_door() -> str:
+    name = "splice-engine-door"
+    if binary := shutil.which(name):
+        return binary
+    # Resolve the checkout relative to this installation, never the working directory.
+    core = Path(__file__).resolve().parents[3] / "layer-splice/native/splice-core"
+    source = core / "src/engine_door.zig"
+    output = core / "zig-out/bin" / name
+    if output.is_file() and (not source.exists() or output.stat().st_mtime_ns >= source.stat().st_mtime_ns):
+        return str(output)
+    if not source.is_file():
+        raise FileNotFoundError("Install splice-engine-door on PATH or use `pip install -e ./composer`.")
+    zig = shutil.which("zig")
+    if not zig:
+        zig = _zig_from_common_locations()
+    if not zig:
+        raise FileNotFoundError(
+            "zig 0.17.1 not found: install it (https://ziglang.org/download) "
+            "into ~/.local/bin or /usr/local/bin, or `pip install -e ./composer` "
+            "with a prebuilt splice-engine-door")
+    # Compile just the standalone door, not the build runner and worker toolchain.
+    print("Building splice-engine-door...", file=sys.stderr)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as stage:
+        candidate = Path(stage) / name
+        cmd = [zig, "build-exe", str(source), "-lc", "-O", "ReleaseSmall", f"-femit-bin={candidate}"]
+        # Skip LLVM's cold startup on the host where we test Zig's native backend.
+        if sys.platform == "linux" and platform.machine() == "x86_64":
+            cmd.append("-fno-llvm")
+        subprocess.run(cmd, check=True)
+        candidate.replace(output)
+    return str(output)
+
+
+def _splice_serve(args: argparse.Namespace) -> int:
+    if args.spec_url:
+        print("splice-engine-door routes by model ID and does not support --spec-url.", file=sys.stderr)
+        return 2
+    try:
+        route = json.loads(args.config.read_text())
+        models = [e["model"] for e in route["engines"].values() if e.get("model") and e.get("url")]
+        if not models:
+            raise ValueError("No served model in the route. Start a model and run `splice up`.")
+        binary = _engine_door()
+        print(f"OpenAI base URL: http://{args.bind}:{args.port}/v1\nModel: {models[0]}", file=sys.stderr)
+        os.execv(binary, [binary, str(args.config), args.bind, str(args.port)])
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.CalledProcessError) as error:
+        print(f"splice: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _up_model(argv: Sequence[str]) -> int:
+    """A model path gives us the decode loop; existing servers keep their own."""
+    parser = argparse.ArgumentParser(prog="splice up")
+    parser.add_argument("weights", type=Path, metavar="MODEL")
+    parser.add_argument("--port", type=int, default=18092)
+    parser.add_argument("--meta-weights", help="Neural Reflex SPLM weights instead of online adaptation")
+    parser.add_argument("--tier2-shm", help="fresh advisory page for a separate Neural Conductor worker")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    if not (args.weights.is_file() or args.weights.is_dir()):
+        parser.error(f"model not found: {args.weights}")
+    binary = shutil.which("splice-door")
+    if not binary:
+        print("Install the model supervisor with `python -m pip install -e ./layer-splice` "
+              "and build the native workers (see AGENTS.md).", file=sys.stderr)
+        return 1
+    cmd = [binary, "serve", "--model", str(args.weights.resolve()), "--port", str(args.port),
+           "--metacontroller", "on" if args.meta_weights else "online"]
+    if args.meta_weights:
+        cmd.extend(["--splice-only", "--meta-weights", args.meta_weights])
+    if args.tier2_shm:
+        cmd.extend(["--tier2-shm", args.tier2_shm])
+    if args.dry_run:
+        cmd.append("--dry-run")
+    try:
+        os.execv(binary, cmd)
+    except OSError as error:
+        print(f"splice: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _up(args: argparse.Namespace) -> int:
+    """One command: discover engines and links, bench what is new, render
+    the route file, and serve the front door. --dry-run stops after the
+    render report."""
+    written, rc = _prepare(args)
+    if rc != 0:
+        return rc
+    report = {"route": str(args.out / service.ROUTE_NAME), "modes": written["modes"],
+              "spec_candidates": written["spec_candidates"]}
+    if args.dry_run:
+        _emit(report)
+        return 0
+    _engine_hint(args.state)
+    args.config = written["route"]
+    return _splice_serve(args)
+
+
+def _install(args: argparse.Namespace) -> int:
+    """The same prepare, then the platform service files: systemd user
+    units on Linux, launchd agents on macOS. --dry-run prints the plan."""
+    deploy = service.deploy_dir(args.deploy)
+    if deploy is None:
+        print("splice install: deploy/ not found — pass --deploy pointing at the "
+              "service-template directory", file=sys.stderr)
+        return 2
+    written, rc = _prepare(args)
+    if rc != 0:
+        return rc
+    result = service.install(deploy, dry_run=args.dry_run)
+    result["modes"] = written["modes"]
+    result["spec_candidates"] = written["spec_candidates"]
+    _emit(result)
+    return 0 if not result["errors"] else 1
+
+
+def _engines_recommend(args: argparse.Namespace) -> int:
+    host = probe_host()
+    try:
+        snapshot = discovery.TopologyStore(getattr(args, "state", discovery.DEFAULT_STATE)).load()
+        present = [e.family for e in snapshot.healthy_engines()]
+        family = _dominant_family(snapshot)
+    except (OSError, ValueError):
+        present, family = [], getattr(args, "model_family", "")
+    family = getattr(args, "model_family", "") or family or "*"
+    recs = recommend.recommendations(host, present, family)
+    hw = recommend.classify_host(host)
+    _emit({
+        "hardware": {"class": hw.cls, "chip": hw.chip, "accel": hw.accel_note},
+        "installed_engines": sorted(set(present)),
+        "model_family": family,
+        "recommendations": [
+            {
+                "engine": r.engine, "title": r.title, "reason": r.reason,
+                "evidence": r.evidence, "expected_gain": r.gain,
+                "gain_scope": r.gain_scope, "auto_installable": r.installable,
+                "install": r.install_command,
+            }
+            for r in recs
+        ],
+        "hint": recommend.hint_line(recs),
+    })
+    line = recommend.hint_line(recs)
+    if line:
+        print(line, file=sys.stderr)
+    if getattr(args, "auto_install", False) and recs:
+        args.engine = _install_choice(recs).engine
+        args.dry_run = False
+        args.no_reprofile = False
+        args.wait = 20.0
+        args.out = service.DEFAULT_SERVICE_STATE
+        return _engines_install(args)
+    return 0
+
+
+def _reprofile_engine(args: argparse.Namespace, port: int) -> int:
+    """Re-run discovery+bench+render so Neural Reflex and the planner
+    price the new engine. Never destroys a working setup: probes the
+    port first and requires the answering server to be the installed
+    family (vLLM and SGLang share :8000 — a cohabitant must not count
+    as the new engine); sweeps the union of stored endpoints + the new
+    port so prior engines and links stay listed; restores the stored
+    snapshot and service files byte-for-byte when the re-render
+    produces no runnable mode."""
+    url = f"http://127.0.0.1:{port}"
+    store = discovery.TopologyStore(args.state)
+    try:
+        stored = store.load()
+    except (OSError, ValueError):
+        stored = None
+    probe = discovery.probe_endpoint(url, clock=time.perf_counter, now=lambda: datetime.now(UTC))
+    if not probe.healthy or not probe.models:
+        print(f"splice: {args.engine} answers no models on :{port} — "
+              f"topology and routes left untouched", file=sys.stderr)
+        return 1
+    if probe.family == args.engine:
+        family = probe.family
+    elif probe.family in ("openai", "unknown"):
+        family = args.engine
+    else:
+        print(f"splice: :{port} serves {probe.family}, not {args.engine} — "
+              f"refusing to re-profile over a cohabitant", file=sys.stderr)
+        return 1
+    urls = sorted({e.url for e in stored.engines} | {url}) if stored else [url]
+    families = (
+        {e.url: e.family for e in stored.engines if e.family not in ("openai", "unknown")}
+        if stored else {}
+    )
+    families[url] = family
+    peers = sorted({link.peer for link in stored.links}) if stored else []
+    def read_prior(name):
+        path = args.out / name
+        return json.loads(path.read_text()) if path.is_file() else {}
+
+    route = read_prior(service.ROUTE_NAME)
+    plan = read_prior(service.PLAN_NAME)
+    ns = argparse.Namespace(
+        state=args.state, out=args.out,
+        endpoints=",".join(
+            f"{u}@{families[u]}" if u in families else u for u in urls
+        ),
+        peers=",".join(peers) or None, peer_port=linkprobe.DEFAULT_PORT,
+        target_s=0.5, lengths=[512, 2048, 8192], decode_tokens=64,
+        no_bench=False, rediscover=False,
+        modes=None, engines=None, model=None,
+        reprofiling=True, specfabric_executor=route.get("specfabric_executor", False),
+        no_spec_pairs=False, spec_local=False,
+        spec_acceptance=service.AUTO_SPEC_ACCEPTANCE,
+        spec_overhead=service.AUTO_SPEC_ROUND_OVERHEAD_S, spec_url=route.get("spec_url"),
+    )
+    # Stage identity deletions too: an empty render must never alter the live service.
+    args.out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.out) as staging:
+        ns.out = Path(staging)
+        written, rc = _prepare(ns, prior_route=route, prior_plan=plan)
+        if written is None or rc != 0 or not written.get("modes"):
+            print("splice: re-profile produced no runnable mode — prior topology and routes unchanged", file=sys.stderr)
+            return 1
+        (args.out / service.LEDGER_NAME).mkdir(exist_ok=True)
+        identities = args.out / service.IDENTITIES_NAME
+        identities.mkdir(exist_ok=True)
+        for item in (ns.out / service.IDENTITIES_NAME).glob("*.json"):
+            item.replace(identities / item.name)
+        for name in (service.PLAN_NAME, service.ROUTE_NAME):
+            (ns.out / name).replace(args.out / name)
+    _emit({"reprofiled": [str(args.out / service.ROUTE_NAME)],
+           "modes": written["modes"]})
+    return 0
+
+
+def _engines_install(args: argparse.Namespace) -> int:
+    if not args.engine:
+        args.engine = _install_choice(recommend.recommendations(probe_host(), [])).engine
+    try:
+        plan, rc = recommend.run_install(
+            args.engine, auto=args.auto_install, dry_run=args.dry_run,
+        )
+    except RuntimeError as error:
+        print(f"splice engines install: {error}", file=sys.stderr)
+        return 1
+    _emit(plan or {"engine": args.engine, "installed": False})
+    if plan is None or rc != 0 or args.dry_run:
+        return rc
+    port = plan.get("verify_port")
+    if not port or args.no_reprofile:
+        return rc
+    if not recommend.wait_healthy(port, args.wait):
+        launch = f"`{plan['launch']}`" if plan.get("launch") else "the printed upstream steps"
+        print(f"splice: {args.engine} installed — start it with "
+              f"{launch} then `splice up` to bench and wire it",
+              file=sys.stderr)
+        return 0
+    print(f"splice: {args.engine} is serving on :{port} — re-profiling",
+          file=sys.stderr)
+    return _reprofile_engine(args, port)
+
+
+def _lengths(text: str) -> list[int]:
+    return [int(part) for part in text.split(",")]
+
+
+def _bisect(args: argparse.Namespace) -> int:
+    """Run xkv/bisect.py through admit.py. Composer does not import xkv."""
+    from hccomposer.router import RouteError, _xkv_admit_cli
+
+    try:
+        cli = _xkv_admit_cli()
+    except RouteError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    try:
+        body: dict[str, Any] = {
+            "left": json.loads(args.left.read_text()),
+            "right": json.loads(args.right.read_text()),
+        }
+        if args.proof is not None:
+            body["proof"] = json.loads(args.proof.read_text())
+    except (OSError, ValueError) as exc:
+        print(f"splice bisect: {exc}", file=sys.stderr)
+        return 2
+    proc = subprocess.run(
+        [sys.executable, str(cli), "bisect"],
+        input=json.dumps(body),
+        capture_output=True,
+        text=True,
+    )
+    if proc.stdout:
+        sys.stdout.write(proc.stdout if proc.stdout.endswith("\n") else proc.stdout + "\n")
+    if proc.returncode not in (0, 1):
+        sys.stderr.write(proc.stderr)
+        return proc.returncode or 2
+    return proc.returncode
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="splice",
+        description="NeuralSplice: discover, plan and parity-gate split inference across heterogeneous silicon.",
+    )
+    commands = parser.add_subparsers(required=True)
+
+    command = commands.add_parser("probe-host", help="list this host's GPUs and NPUs as JSON")
+    command.set_defaults(run=_probe_host)
+
+    command = commands.add_parser("probe-serve", help="answer link probes from peers")
+    command.add_argument("--bind", default="127.0.0.1")
+    command.add_argument("--allow", action="append", default=[], metavar="PEER_IP")
+    command.add_argument("--port", type=int, default=linkprobe.DEFAULT_PORT)
+    command.add_argument("--lifetime-s", type=float, default=600.0)
+    command.set_defaults(run=_serve)
+
+    command = commands.add_parser("probe-link", help="measure RTT and goodput to a peer running `probe-serve`")
+    command.add_argument("host")
+    command.add_argument("--port", type=int, default=linkprobe.DEFAULT_PORT)
+    command.add_argument("--label")
+    command.add_argument("--target-s", type=float, default=0.5)
+    command.set_defaults(run=_probe_link)
+
+    command = commands.add_parser("bench", help="fit an engine's prefill and decode cost model")
+    command.add_argument("url")
+    command.add_argument("model")
+    command.add_argument("--name", required=True)
+    command.add_argument("--lengths", type=_lengths, default=[512, 2048, 8192, 16384])
+    command.add_argument("--decode-tokens", type=int, default=64)
+    command.add_argument(
+        "--kv-file",
+        help="also time KV export and import through llama.cpp slot save and restore of this file; the server "
+        "needs --slot-save-path and must serve only this bench, because the checks compare sizes, not prompts",
+    )
+    command.add_argument("--kv-tokens", type=int, default=4096, help="prompt length whose KV state --kv-file moves")
+    command.set_defaults(run=_bench)
+
+    command = commands.add_parser("plan", help="crossover segments and the chosen mode from a plan file")
+    command.add_argument("config", type=Path)
+    command.add_argument("--ledger", type=Path)
+    command.add_argument("--assume-active", action="store_true", help="ignore the parity ledger")
+    command.add_argument("--prompt", type=int)
+    command.add_argument("--output", type=int, default=256)
+    command.add_argument("--min-prompt", type=int, default=16)
+    command.add_argument("--max-prompt", type=int, default=131072)
+    command.add_argument("--objective", choices=("total", "ttft"), default="total")
+    command.set_defaults(run=_plan)
+
+    command = commands.add_parser(
+        "bisect",
+        help="name the first diverging bitexact.trace.v1 stage; optional Certunda proof annotates borderline layers",
+    )
+    command.add_argument("left", type=Path, help="causal residual trace JSON")
+    command.add_argument("right", type=Path, help="causal residual trace JSON")
+    command.add_argument(
+        "--proof", type=Path,
+        help="offload proof; Certunda metadata must certify every borderline layer",
+    )
+    command.set_defaults(run=_bisect)
+
+    command = commands.add_parser("parity", help="gate a split mode against its single-engine reference")
+    command.add_argument("--reference", required=True)
+    command.add_argument("--reference-model", required=True)
+    command.add_argument("--candidate", required=True)
+    command.add_argument("--candidate-model", required=True)
+    command.add_argument("--mode", required=True)
+    command.add_argument("--identity", type=Path, required=True)
+    command.add_argument("--ledger", type=Path, required=True)
+    command.add_argument("--max-new-tokens", type=int, default=64)
+    command.add_argument("--repeats", type=int, default=2)
+    command.add_argument("--max-logprob-delta", type=float)
+    command.add_argument(
+        "--tie-margin", type=float, default=0.1,
+        help="backend argmax tie bound: a divergence where both engines share the same top-2 and "
+        "each margin stays under this value is calibrated, not failed (0 = strict token-exact, "
+        "opt in to a wider nats bound deliberately)",
+    )
+    command.set_defaults(run=_parity)
+
+    command = commands.add_parser("route", help="serve OpenAI completions and run each request in its planned mode")
+    command.add_argument("config", type=Path, help="route file: the plan, the parity ledger and each engine's server")
+    command.add_argument("--bind", default="127.0.0.1")
+    command.add_argument("--port", type=int, default=18090)
+    command.set_defaults(run=_route)
+
+    commands.add_parser("verify-pr", help="run the contributor checks from a NeuralSplice checkout")
+    serve = commands.add_parser(
+        "serve", help="start the native OpenAI endpoint from a saved route"
+    )
+    serve.add_argument("config", type=Path, help="route file: the plan, the parity ledger and each engine's server")
+    serve.add_argument("--bind", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=18092)
+    serve.add_argument(
+        "--spec-url",
+        help=argparse.SUPPRESS,
+    )
+    serve.set_defaults(run=_splice_serve)
+    # Older installed service units still invoke `splice splice serve`.
+    legacy = commands.add_parser("splice", help="compatibility alias for older service units")
+    legacy.add_subparsers(required=True).add_parser("serve", parents=[serve], add_help=False)
+
+    command = commands.add_parser(
+        "discover", help="auto-probe engines, accelerators and links into a topology snapshot"
+    )
+    command.add_argument(
+        "--endpoints",
+        help="comma-separated engine base URLs, each optionally url@family to override "
+             "detection; default probes every watched port on loopback",
+    )
+    command.add_argument("--peers", help="comma-separated hosts running `splice probe-serve` to link-probe")
+    command.add_argument("--peer-port", type=int, default=linkprobe.DEFAULT_PORT)
+    command.add_argument("--target-s", type=float, default=0.5, help="goodput measurement seconds per direction")
+    command.add_argument("--bench", action="store_true", help="also fit a measured cost curve per healthy engine")
+    command.add_argument("--lengths", type=_lengths, default=[512, 2048, 8192])
+    command.add_argument("--decode-tokens", type=int, default=64)
+    command.add_argument(
+        "--state", type=Path, default=discovery.DEFAULT_STATE,
+        help="write the snapshot here for `splice status` and the front door",
+    )
+    command.set_defaults(run=_discover)
+
+    command = commands.add_parser("status", help="show the stored topology snapshot, optionally re-probing health")
+    command.add_argument("--state", type=Path, default=discovery.DEFAULT_STATE)
+    command.add_argument("--refresh", action="store_true", help="re-probe every engine's health first")
+    command.add_argument("--allow-empty", action="store_true", help="exit 0 even when no engine is healthy")
+    command.set_defaults(run=_status)
+
+    command = commands.add_parser(
+        "render", help="turn the stored topology snapshot into the route.json/plan.json `splice serve` runs on"
+    )
+    command.add_argument("--state", type=Path, default=discovery.DEFAULT_STATE)
+    command.add_argument("--out", type=Path, default=service.DEFAULT_SERVICE_STATE,
+                         help="service state dir the unit ExecStarts on")
+    command.add_argument("--modes", type=Path,
+                         help="hand-authored extra modes JSON (xkv/specfabric stay parity-gated)")
+    command.add_argument("--engines", type=Path,
+                         help="hand-authored extra route engines JSON (slot_dir/relay endpoints)")
+    command.add_argument("--model", type=Path, help="ModelShape JSON for plan modes that need it (xkv)")
+    command.add_argument("--specfabric-executor", action="store_true",
+                         help="declare a spec-fabric front door runs specfabric modes")
+    command.add_argument("--no-spec-pairs", action="store_true",
+                         help="do not auto-emit specfabric modes for vocab-matched draft/target pairs")
+    command.add_argument("--spec-local", action="store_true",
+                         help="also emit same-host specfabric pairs on a loopback link "
+                         "(engines sharing one accelerator contend — opt in deliberately)")
+    command.add_argument("--spec-acceptance", type=float, default=service.AUTO_SPEC_ACCEPTANCE,
+                         help="assumed draft acceptance for auto-emitted specfabric modes "
+                         f"(default {service.AUTO_SPEC_ACCEPTANCE})")
+    command.add_argument("--spec-overhead", type=float, default=service.AUTO_SPEC_ROUND_OVERHEAD_S,
+                         help="per-round door+rollback seconds priced into auto-emitted "
+                         "specfabric modes (measured ~0.2 on in-process hybrid verify)")
+    command.add_argument("--spec-url",
+                         help="spec-fabric executor service, baked into route.json so a "
+                         "service-managed door wires it on ExecStart")
+    command.set_defaults(run=_render)
+
+    command = commands.add_parser(
+        "doctor", help="probe a running front door's /v1/splice/ready; exit 1 when not ready"
+    )
+    command.add_argument("--url", default="http://127.0.0.1:18092")
+    command.add_argument("--state", type=Path, default=discovery.DEFAULT_STATE,
+                         help="topology snapshot the missing-engine hint reads")
+    command.set_defaults(run=_doctor)
+
+    def _prepare_args(command: argparse.ArgumentParser) -> None:
+        command.add_argument(
+            "--state", type=Path, default=discovery.DEFAULT_STATE,
+            help="topology snapshot; stored costs carry onto live engines")
+        command.add_argument(
+            "--out", type=Path, default=service.DEFAULT_SERVICE_STATE,
+            help="service state dir the rendered route.json/plan.json land in")
+        command.add_argument(
+            "--endpoints",
+            help="comma-separated engine base URLs, each optionally url@family; "
+                 "default probes every watched port on loopback")
+        command.add_argument("--peers", help="comma-separated hosts running `splice probe-serve` to link-probe")
+        command.add_argument("--peer-port", type=int, default=linkprobe.DEFAULT_PORT)
+        command.add_argument("--target-s", type=float, default=0.5)
+        command.add_argument("--lengths", type=_lengths, default=[512, 2048, 8192])
+        command.add_argument("--decode-tokens", type=int, default=64)
+        command.add_argument(
+            "--no-bench", action="store_true",
+            help="never measure: healthy engines without a carried cost get no mode")
+        command.add_argument(
+            "--rediscover", action="store_true",
+            help="re-bench every healthy engine instead of carrying stored costs")
+        command.add_argument("--modes", type=Path,
+                             help="hand-authored extra modes JSON (xkv/specfabric stay parity-gated)")
+        command.add_argument("--engines", type=Path,
+                             help="hand-authored extra route engines JSON (slot_dir/relay endpoints)")
+        command.add_argument("--model", type=Path, help="ModelShape JSON for plan modes that need it")
+        command.add_argument("--specfabric-executor", action="store_true",
+                             help="declare a spec-fabric front door runs specfabric modes")
+        command.add_argument("--no-spec-pairs", action="store_true",
+                             help="do not auto-emit specfabric modes for vocab-matched draft/target pairs")
+        command.add_argument("--spec-local", action="store_true",
+                             help="also emit same-host specfabric pairs on a loopback link "
+                             "(engines sharing one accelerator contend — opt in deliberately)")
+        command.add_argument("--spec-acceptance", type=float, default=service.AUTO_SPEC_ACCEPTANCE,
+                             help="assumed draft acceptance for auto-emitted specfabric modes "
+                             f"(default {service.AUTO_SPEC_ACCEPTANCE})")
+        command.add_argument("--spec-overhead", type=float, default=service.AUTO_SPEC_ROUND_OVERHEAD_S,
+                             help="per-round door+rollback seconds priced into auto-emitted "
+                             "specfabric modes (measured ~0.2 on in-process hybrid verify)")
+        command.add_argument("--spec-url",
+                             help="spec-fabric executor service, baked into route.json so a "
+                             "service-managed door wires it on ExecStart")
+        command.add_argument("--dry-run", action="store_true",
+                             help="discover and render, then print the plan without changing anything else")
+
+    command = commands.add_parser(
+        "up", help="discover running engines or serve a local model with `splice up MODEL`",
+        epilog="To control decoding, use splice up MODEL [--meta-weights FILE] [--tier2-shm PATH].",
+    )
+    command.add_argument("--bind", default="127.0.0.1")
+    command.add_argument("--port", type=int, default=18092)
+    _prepare_args(command)
+    command.set_defaults(run=_up, lengths=[32, 64, 128], decode_tokens=8)
+
+    command = commands.add_parser(
+        "install",
+        help="the same prepare, then the platform service: systemd user units on Linux, launchd on macOS",
+    )
+    command.add_argument("--deploy", type=Path,
+                         help="the service-template dir; default is the packaged hccomposer/deploy")
+    _prepare_args(command)
+    command.set_defaults(run=_install)
+
+    command = commands.add_parser(
+        "slot-relay", help="serve a llama-server's slot directory to a router on another host"
+    )
+    command.add_argument("slot_dir", type=Path, help="the server's --slot-save-path")
+    command.add_argument("--bind", default="127.0.0.1")
+    command.add_argument(
+        "--allow", action="append", default=[], metavar="ADDRESS",
+        help="a peer address the relay serves besides loopback, such as the router's host; repeat for more",
+    )
+    command.add_argument("--port", type=int, default=18091)
+    command.set_defaults(run=_slot_relay)
+
+    engines = commands.add_parser(
+        "engines", help="hardware-aware engine recommendations and opt-in installs"
+    )
+    engine_cmds = engines.add_subparsers(required=False)
+    engines.set_defaults(run=_engines_recommend, state=discovery.DEFAULT_STATE,
+                         model_family="", auto_install=False)
+
+    command = engine_cmds.add_parser(
+        "recommend",
+        help="rank engines this hardware is missing against the verified per-family matrix",
+    )
+    command.add_argument("--model-family", default="",
+                         help="rank for this model family (default: what the healthy engines serve)")
+    command.add_argument("--state", type=Path, default=discovery.DEFAULT_STATE,
+                         help="topology snapshot naming the installed engines")
+    command.add_argument("--auto-install", action="store_true",
+                         help="install the top recommendation without asking")
+    command.set_defaults(run=_engines_recommend)
+
+    command = engine_cmds.add_parser(
+        "install", help="install one engine — explicit opt-in, never silent"
+    )
+    command.add_argument("engine", nargs="?", choices=sorted(recommend.ENGINE_CATALOG),
+                         help="default: recommended installer for this hardware")
+    command.add_argument("--auto-install", action="store_true",
+                         help="run the install without the confirm prompt")
+    command.add_argument("--dry-run", action="store_true",
+                         help="print the install plan, change nothing")
+    command.add_argument("--no-reprofile", action="store_true",
+                         help="skip discovery+bench+render after the install")
+    command.add_argument("--wait", type=float, default=20.0,
+                         help="seconds to wait for the new engine to answer before re-profiling")
+    command.add_argument("--state", type=Path, default=discovery.DEFAULT_STATE)
+    command.add_argument("--out", type=Path, default=service.DEFAULT_SERVICE_STATE)
+    command.set_defaults(run=_engines_install)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) > 1 and argv[0] == "up" and not argv[1].startswith("-"):
+        return _up_model(argv[1:])
+    if argv and argv[0] == "verify-pr":
+        tool = Path(__file__).resolve().parents[3] / "tools" / "splice_verify_pr.py"
+        if tool.is_file():
+            return subprocess.call([sys.executable, "-I", str(tool), *argv[1:]])
+        print("splice verify-pr requires a NeuralSplice checkout", file=sys.stderr)
+        return 2
+    args = _parser().parse_args(argv)
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

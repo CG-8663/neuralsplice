@@ -1,0 +1,1082 @@
+"""Live routing: the planner picks a mode for each request, and the router runs it on llama.cpp servers.
+
+A split (`xkv`) mode has two transports. Cross-engine splits run over xkv-bridge: when the decode endpoint
+declares `"xkv": true` its url must be an `xkv.service` (python -m xkv.service) and the prefill endpoint must
+declare `"prefill_node": "host:port"` naming an `xkv_disagg.py prefill-node`; the router POSTs the token-ized
+prompt to `/v1/decode` with `prefill` set, the service fetches the prefill node's KV over the canonical XKV
+wire (xkv.node -> transport.receive -> wire frames -> codecs) and decodes it, and the router validates the
+returned descriptor through xkv-bridge's canonical `xkv/desc.py describe` subprocess (the lane boundary
+forbids importing xkv here) so a service that did not really move XKV state fails the request. A cross-engine
+offload is admitted only when `xkv/admit.py` says the pair is exact and the live client sum beats both
+endpoints alone; an unverified pair is not selected. Homogeneous
+llama.cpp splits keep the slot handoff fast path: the prefill server fills slot
+KV_SLOT and saves it, the decode server
+restores the file into the same slot and decodes with the restored prompt cache, and the router then erases that
+slot, so no later request reuses KV state that another engine computed. Both servers either share one
+--slot-save-path directory on the router's host, or the prefill server runs on another host and an
+`hc-composer slot-relay` there serves its directory, from which the router copies the file into the decode
+server's directory. The decode must report that it reused all but the last token of its prompt from the restored
+slot: a decoder that recomputed the prompt would pass parity without testing the handoff. An engine whose erase
+failed or timed out is quarantined, out of every mode, until a background erase succeeds. Each engine runs only
+the roles that the route file gives it (prefill, decode or both). Every SpecFabric mode has no executor here and
+never routes. The servers must serve only this router: llama.cpp's slot replies carry counts, not prompts, so the
+router checks sizes and holds each engine's lock for the whole request.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import uuid
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from .http_limits import LimitedHandler, LimitedServer
+from pathlib import Path
+from typing import Any, TypeVar, assert_never
+
+from hccomposer.engine import KV_SLOT, complete_json, complete_native_json, json_object, positive_count, post_json
+from hccomposer.parity import ParityLedger
+from hccomposer.planfile import load_modes
+from hccomposer.planner import Estimate, Mode, Request, Single, SpecFabric, XKVBridge, choose, estimate
+
+AUTO = "composer"
+TIMEOUT_S = 600.0  # one engine call
+HEALTH_TIMEOUT_S = 1.0
+ERASE_TIMEOUT_S = 5.0  # an erase moves no data, so a slower one counts as failed
+
+
+@dataclass
+class _RootLease:
+    """A session-owned causal-prefix root retained on one engine.
+
+    generation: stamped at creation; stale generations are dead evidence.
+    refcount: in-flight requests holding the root; it cannot be evicted.
+    dead: orphaned by a context rewrite/compaction (a later root of the same
+          session does not extend it) - evicted before any live root.
+    last_revisit: global request counter at the last hit; the eviction gap is
+          measured in interleaved requests, never wall time.
+    """
+    session: str
+    engine: str
+    generation: int
+    refcount: int
+    expires_at: float
+    root_ids: tuple[int, ...]
+    last_revisit: int
+    dead: bool = False
+ROLES = frozenset({"prefill", "decode"})
+_ROUTER_KEYS = frozenset({"session", "root_prefix", "decide_only", "parity"})
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    """A serving endpoint: its base URL, the model id it serves, its --slot-save-path as the router's host sees it
+    or the URL of the slot relay that serves that directory from another host, and the roles it may run. `xkv` marks the
+    url as an xkv-bridge decode service (python -m xkv.service) instead of a llama-server; `prefill_node` names the
+    endpoint's xkv-bridge prefill node ("host:port", an `xkv_disagg.py prefill-node`) for xkv handoffs."""
+
+    url: str
+    model: str
+    slot_dir: Path | None = None
+    relay: str | None = None
+    roles: frozenset[str] = ROLES
+    xkv: bool = False
+    prefill_node: str | None = None
+    prefix_tokens: int = 0
+    offload_proof: Mapping[str, Any] | None = None
+
+
+class RouteError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def _xkv_desc_cli() -> Path:
+    """xkv-bridge's canonical descriptor validator: `$HCC_XKV_BRIDGE`, a sibling `xkv-bridge/` checkout of
+    this repo, or an installed `xkv` package (located, never imported — the lane boundary forbids importing
+    xkv into the composer process, so the canonical parser runs as a subprocess, the same pattern
+    layer-splice uses for xkv.wshare)."""
+    override = os.environ.get("HCC_XKV_BRIDGE")
+    roots = [Path(override)] if override else []
+    roots += [parent / "xkv-bridge" for parent in Path(__file__).resolve().parents]
+    spec = importlib.util.find_spec("xkv")
+    if spec is not None and spec.origin:
+        roots.append(Path(spec.origin).parent.parent)
+    for root in roots:
+        cli = root / "xkv" / "desc.py"
+        if cli.is_file():
+            return cli
+    raise RouteError(503, "xkv-bridge is not on this host; the router cannot run a cross-engine xkv handoff")
+
+
+def _xkv_admit_cli() -> Path:
+    cli = _xkv_desc_cli().with_name("admit.py")
+    if not cli.is_file():
+        raise RouteError(503, "xkv-bridge is not on this host; the router cannot admit a cross-engine handoff")
+    return cli
+
+
+def _xkv_refusal(
+    proof: Mapping[str, Any] | None, prompt_tokens: int, *, live: Mapping[str, Any] | None = None,
+    complete: bool = False, timing: bool = True, observed: Mapping[str, Any] | None = None,
+) -> str | None:
+    """None means the canonical admit CLI admitted the pair. The decision stays in xkv/admit.py."""
+    payload = json.dumps({
+        "proof": proof, "prompt_tokens": prompt_tokens, "live": live, "complete": complete,
+        "timing": timing, "observed": observed,
+    })
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(_xkv_admit_cli()), "check"],
+            input=payload, capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RouteError(502, "the xkv admit CLI timed out") from e
+    if proc.returncode not in (0, 1):
+        raise RouteError(502, f"the xkv admit CLI failed: {proc.stderr.strip()!r}")
+    try:
+        out = json.loads(proc.stdout)
+    except ValueError as e:
+        raise RouteError(502, f"the xkv admit CLI returned unparseable JSON: {e}") from e
+    if out.get("admitted") is True and proc.returncode == 0 and out.get("reason") is None:
+        return None
+    reason = out.get("reason")
+    if not isinstance(reason, str) or not reason:
+        raise RouteError(502, "the xkv admit CLI refused without a reason")
+    return reason
+
+
+def _offload_observed(desc: Mapping[str, Any], decode_model: str, live: Mapping[str, Any]) -> dict[str, Any]:
+    extra = desc.get("extra") if isinstance(desc.get("extra"), dict) else {}
+    prec = extra.get("weight_precision") if isinstance(extra.get("weight_precision"), dict) else {}
+    shapes = desc.get("state_shapes") if isinstance(desc.get("state_shapes"), dict) else {}
+    k = desc.get("k") if isinstance(desc.get("k"), dict) else {}
+    v = desc.get("v") if isinstance(desc.get("v"), dict) else {}
+    return {
+        "model_id": desc.get("model_id"),
+        "decode_model_id": decode_model,
+        "n_layer": desc.get("n_layer"),
+        "n_head_kv": desc.get("n_head_kv"),
+        "head_dim": desc.get("head_dim"),
+        "head_dim_v": desc.get("head_dim_v"),
+        "rope_style": desc.get("rope_style"),
+        "k_encoding": k.get("encoding"),
+        "v_encoding": v.get("encoding"),
+        "layer_formats": bool(desc.get("layer_formats")),
+        "state_shapes": shapes,
+        "weight_hash": prec.get("content_hash"),
+        "decode_weight_hash": live.get("decode_weight_hash"),
+        "tokens_equal": live.get("prompt_ids_equal") is True,
+        "recurrent_ok": not shapes or live.get("recurrent_ok") is True,
+        "clocks_consistent": live.get("clocks_consistent") is True,
+    }
+
+
+def _xkv_desc(reply: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The decode service must echo the wire descriptor of the state it actually received; the router parses
+    it with xkv-bridge's canonical descriptor CLI (`xkv/desc.py describe`, a stdlib-only subprocess), so a
+    reply that did not cross the canonical XKV path fails here."""
+    raw = reply.get("desc")
+    if not isinstance(raw, str):
+        raise RouteError(502, f"the xkv service returned no wire descriptor: {reply!r}")
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(_xkv_desc_cli()), "describe"],
+            input=raw, capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RouteError(502, "the xkv descriptor CLI timed out") from e
+    if proc.returncode != 0:
+        raise RouteError(
+            502, f"the xkv service returned a descriptor that is not canonical XKV: {proc.stderr.strip()!r}"
+        )
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as e:
+        raise RouteError(502, f"the xkv descriptor CLI returned unparseable JSON: {e}") from e
+
+
+@dataclass(frozen=True)
+class Decision:
+    mode: str
+    forced: bool
+    estimate: Estimate
+    prompt_tokens: int
+    gated: tuple[str, ...]
+    unavailable: tuple[str, ...]
+
+
+def needs(mode: Mode) -> tuple[tuple[str, str], ...]:
+    """The (engine, role) pairs that a mode runs."""
+    match mode:
+        case Single(engine):
+            return ((engine.name, "prefill"), (engine.name, "decode"))
+        case XKVBridge():
+            return ((mode.prefill.name, "prefill"), (mode.decode.name, "decode"))
+        case SpecFabric():
+            return ((mode.draft.name, "decode"), (mode.target.name, "prefill"), (mode.target.name, "decode"))
+        case _:
+            assert_never(mode)
+
+
+def engines_of(mode: Mode) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(name for name, _ in needs(mode)))
+
+
+def _fetch(url: str, path: Path, size: int) -> None:
+    """Downloads a slot file into path and refuses any length but size. The copy stops one byte past size, so a
+    wrong relay cannot fill the decode host's slot directory before the fallback starts."""
+    left = size
+    try:
+        with urllib.request.urlopen(url, timeout=TIMEOUT_S) as response, path.open("wb") as out:
+            while chunk := response.read(min(1 << 22, left + 1)):
+                if len(chunk) > left:
+                    raise OSError(f"the slot relay {url} sent more than the {size} bytes saved")
+                out.write(chunk)
+                left -= len(chunk)
+    except http.client.HTTPException as error:  # a non-HTTP peer raises these; they are not OSErrors
+        raise OSError(f"the slot relay transfer from {url} failed: {error!r}") from error
+    if left:
+        raise OSError(f"the slot relay {url} sent {size - left} of the {size} bytes saved")
+
+
+def _healthy(endpoint: Endpoint, timeout_s: float) -> bool:
+    if "://" not in endpoint.url:
+        # an in-process engine (e.g. an mlx verify model directory): healthy iff the model exists
+        return Path(endpoint.url).exists()
+    try:
+        if endpoint.xkv:
+            with urllib.request.urlopen(f"{endpoint.url}/v1/health", timeout=timeout_s) as response:
+                health = json_object(json.loads(response.read()))
+                return response.status == 200 and bool(health.get("engine") and health.get("model"))
+        # the same health contract discovery uses — /v1/models answering a data list —
+        # because not every OpenAI surface serves /health (Ollama 404s it)
+        with urllib.request.urlopen(f"{endpoint.url}/v1/models", timeout=timeout_s) as response:
+            return response.status == 200 and isinstance(json.loads(response.read()).get("data"), list)
+    except (OSError, ValueError):
+        return False
+
+
+class Router:
+    def __init__(
+        self,
+        modes: Sequence[tuple[Mode, str | None]],
+        endpoints: Mapping[str, Endpoint],
+        ledger: ParityLedger,
+        specfabric_executor: bool = False,
+    ):
+        self.modes = {mode.label: (mode, fingerprint) for mode, fingerprint in modes}
+        missing = {name for mode, _ in modes for name in engines_of(mode)} - set(endpoints)
+        if missing:
+            raise ValueError(f"the plan names engines with no endpoint: {sorted(missing)}")
+        self.endpoints = dict(endpoints)
+        self.ledger = ledger
+        # The route file sets this when a spec-fabric front door runs the
+        # mode: the router then plans it instead of gating it out.
+        self._specfabric_executor = specfabric_executor
+        self._locks = {name: threading.Lock() for name in self.endpoints}
+        # Engines whose slot may still hold KV state that another engine computed, because its erase failed.
+        self._quarantined: set[str] = set()
+        self._retries: dict[str, threading.Thread] = {}
+        self._retry_lock = threading.Lock()
+        # Astra M2 (#12405): session-owned root leases retained across waves,
+        # outside the disposable transfer slots. Key: (session, root digest).
+        # Generation is a monotonic counter: a dropped or expired lease never
+        # validates again - the next request re-fills under a new generation.
+        self._roots: dict[tuple[str, str], _RootLease] = {}
+        self._root_generation = 0
+        self._root_ttl_s = 3600.0
+        # Eviction budget and ranking counter (#12454 CoRE/APP): the gap a
+        # root went unreferenced is counted in interleaved requests, so
+        # ranking survives bursty wall-clock traffic. A session can pin
+        # several roots; the budget bounds the total across sessions.
+        self._max_roots = 64
+        self._root_counter = 0
+        # PARK (#12457): a session idle near its mean inter-arrival is closest
+        # to returning - raw LRU evicts exactly the wrong root. Track each
+        # session's inter-arrival EWMA in request count and evict by overdue
+        # ratio (gap / mu), not absolute gap.
+        self._session_last: dict[str, int] = {}
+        self._session_mu: dict[str, float] = {}
+
+    def _engine_gap(self, mode: Mode, healthy: set[str]) -> str | None:
+        with self._retry_lock:
+            quarantined = self._quarantined.copy()
+        reasons = [
+            f"{name} not healthy" if name not in healthy else f"{name} quarantined: an erase of its slot failed"
+            for name in engines_of(mode)
+            if name not in healthy or name in quarantined
+        ]
+        return "; ".join(reasons) or None
+
+    def _role_gap(self, mode: Mode) -> str | None:
+        reasons = [f"{name} has no {role} role" for name, role in needs(mode) if role not in self.endpoints[name].roles]
+        return "; ".join(reasons) or None
+
+    def _xkv_pair(self, name: str) -> XKVBridge | None:
+        # xkv.service accepts IDs only. Its paired prefill HTTP endpoint owns the tokenizer.
+        return next((m for m, _ in self.modes.values()
+                     if isinstance(m, XKVBridge) and m.decode.name == name
+                     and not self.endpoints[m.prefill.name].xkv), None)
+
+    def _executor_gap(self, mode: Mode) -> str | None:
+        match mode:
+            case Single(engine):
+                if self.endpoints[engine.name].xkv and self._xkv_pair(engine.name) is None:
+                    return "no paired tokenizer for the xkv service"
+                return None
+            case XKVBridge():
+                prefill, decode = self.endpoints[mode.prefill.name], self.endpoints[mode.decode.name]
+                if decode.xkv:
+                    return self._offload_gap(mode)
+                if decode.slot_dir is None or (prefill.slot_dir != decode.slot_dir and prefill.relay is None):
+                    return "no shared slot directory or slot relay joins its engines"
+                return None
+            case SpecFabric():
+                return None if self._specfabric_executor else "SpecFabric has no executor"
+            case _:
+                assert_never(mode)
+
+    def _offload_gap(self, mode: XKVBridge) -> str | None:
+        prefill, decode = self.endpoints[mode.prefill.name], self.endpoints[mode.decode.name]
+        if prefill.prefill_node is None:
+            return f"{mode.prefill.name} has no prefill_node"
+        proof = decode.offload_proof
+        pair = proof.get("pair") if isinstance(proof, dict) else None
+        if (
+            not isinstance(pair, dict)
+            or pair.get("prefill_model_id") != prefill.model
+            or pair.get("decode_model_id") != decode.model
+        ):
+            return "unverified pair"
+        try:
+            return _xkv_refusal(proof, 1, timing=False)
+        except RouteError as exc:
+            return str(exc)
+
+    def _serves(self, mode: Mode, model_id: str) -> bool:
+        """Whether a mode can answer a request for a served model id: the
+        single engine, or the output-owning side of a split — a specfabric
+        draft only proposes tokens, so its own model id may differ."""
+        match mode:
+            case Single(engine):
+                return self.endpoints[engine.name].model == model_id
+            case SpecFabric():
+                return self.endpoints[mode.target.name].model == model_id
+            case XKVBridge():
+                return self.endpoints[mode.decode.name].model == model_id
+            case _:
+                assert_never(mode)
+
+    def decide(self, prompt_tokens: int, max_tokens: int, model: str, healthy: set[str]) -> Decision:
+        request = Request(prompt_tokens, max_tokens)
+        runnable: list[Mode] = []
+        unavailable: list[str] = []
+        for label, (mode, _) in self.modes.items():
+            gap = self._engine_gap(mode, healthy) or self._role_gap(mode) or self._executor_gap(mode)
+            if gap:
+                unavailable.append(f"{label}: {gap}")
+            else:
+                runnable.append(mode)
+        if model != AUTO:
+            if model in self.modes:
+                mode = self.modes[model][0]
+                if mode not in runnable:
+                    raise RouteError(
+                        503, next(reason for reason in unavailable if reason.startswith(f"{model}: ")))
+                return Decision(model, True, estimate(mode, request), prompt_tokens, (), tuple(unavailable))
+            serving = {id(mode) for mode, _ in self.modes.values() if self._serves(mode, model)}
+            if not serving:
+                raise RouteError(
+                    404, f"unknown model {model!r}; use {AUTO!r}, a mode label, or a served model id")
+            runnable = [mode for mode in runnable if id(mode) in serving]
+            if not runnable:
+                raise RouteError(503, f"no runnable mode serves {model!r}: {'; '.join(unavailable)}")
+        if not any(isinstance(mode, Single) for mode in runnable):
+            raise RouteError(503, f"no single engine can run: {'; '.join(unavailable)}")
+        passed = self.ledger.active_fingerprints()
+        plan = choose(
+            runnable,
+            request,
+            active=lambda mode: isinstance(mode, Single) or self.modes[mode.label][1] in passed,
+        )
+        return Decision(plan.chosen.label, False, plan.chosen, prompt_tokens, plan.gated, tuple(unavailable))
+
+    def drop_root(self, session: str) -> int:
+        """Drop every root lease a session holds; the next sibling re-fills
+        under a new generation. Dropped generations never validate again."""
+        with self._retry_lock:
+            keys = [key for key, lease in self._roots.items() if lease.session == session]
+            for key in keys:
+                del self._roots[key]
+            return len(keys)
+
+    def _root_lease(self, session: str, root_ids: Sequence[int], engine: str) -> tuple[_RootLease | None, int]:
+        """Acquire the session's root lease on `engine`; returns (lease, lease_new).
+
+        lease_new is 1 when this call creates or re-creates the lease, 0 when
+        it lands on a retained one (lease admission, NOT a measured physical
+        refill). lease is None when admission is refused: every live lease
+        held in-flight, or the retained copy migrating while still held - the
+        request then runs leaseless rather than evict an in-flight hold.
+        A changed prefix digest is a different lease; an expired or dropped
+        lease re-fills with a new generation.
+        """
+        digest = hashlib.sha256(bytes().join(i.to_bytes(4, "little") for i in root_ids)).hexdigest()[:16]
+        key = (session, digest)
+        now = time.monotonic()
+        with self._retry_lock:
+            self._root_counter += 1
+            ids = tuple(root_ids)
+            # Dead-suffix marking (#12454 rule 1): another root of the same
+            # session that the new root does not extend is an orphaned
+            # branch - the context was rewritten or compacted past it. An
+            # extension keeps its ancestors alive; only forks/shrinks kill.
+            for k, l in self._roots.items():
+                if k[0] == session and k != key and l.root_ids != ids[:len(l.root_ids)]:
+                    l.dead = True
+            # Session inter-arrival for the PARK overdue ratio.
+            prev_visit = self._session_last.get(session)
+            if prev_visit is not None and self._root_counter > prev_visit:
+                gap = float(self._root_counter - prev_visit)
+                mu = self._session_mu.get(session, gap)
+                self._session_mu[session] = 0.8 * mu + 0.2 * gap
+            self._session_last[session] = self._root_counter
+            stale = [k for k, lease in self._roots.items()
+                     if lease.expires_at <= now and lease.refcount == 0]
+            for k in stale:
+                del self._roots[k]
+            lease = self._roots.get(key)
+            if lease is not None and lease.engine != engine:
+                # Engine migration: the copy on the old engine is orphaned.
+                # Same digest, new owner - dead evidence, never reuse. A
+                # held lease migrates only after its request releases it;
+                # this call runs leaseless instead of evicting in-flight.
+                if lease.refcount > 0:
+                    return None, 1
+                del self._roots[key]
+                lease = None
+            if lease is None:
+                while len(self._roots) >= self._max_roots and self._evict_one_root():
+                    pass
+                if len(self._roots) >= self._max_roots:
+                    # Admission refusal (#260 review): every live lease is
+                    # held in-flight - the request runs leaseless. Never
+                    # evict a lease a request is extending.
+                    return None, 1
+                self._root_generation += 1
+                lease = _RootLease(session, engine, self._root_generation, 1,
+                                   now + self._root_ttl_s, ids, self._root_counter)
+                self._roots[key] = lease
+                return lease, 1
+            # A live hit: refresh the lease and clear a conservative dead mark.
+            lease.refcount += 1
+            lease.expires_at = now + self._root_ttl_s
+            lease.last_revisit = self._root_counter
+            lease.dead = False
+            return lease, 0
+
+    def _release_root(self, lease: _RootLease) -> None:
+        """End an in-flight hold so the lease becomes evictable again."""
+        with self._retry_lock:
+            lease.refcount -= 1
+
+    def _evict_one_root(self) -> bool:
+        """Evict one root lease under budget pressure; False when nothing is
+        evictable (every live lease is held in-flight - never evict those).
+
+        Order (#12454, CoRE/APP): dead suffixes orphaned by a context rewrite
+        first; then extra copies of a digest several sessions share (the
+        freshest copy stays); then the largest revisit gap in interleaved
+        requests. In-flight leases (refcount > 0) are never evicted.
+        """
+        now = self._root_counter
+        key: tuple[str, str] | None = None
+        dead = [(k, l) for k, l in self._roots.items() if l.dead and l.refcount == 0]
+        if dead:
+            key = max(dead, key=lambda kv: now - kv[1].last_revisit)[0]
+        else:
+            digests: dict[str, list[tuple[tuple[str, str], _RootLease]]] = {}
+            for k, l in self._roots.items():
+                digests.setdefault(k[1], []).append((k, l))
+            dupes = [(k, l) for ls in digests.values() if len(ls) > 1
+                     for k, l in sorted(ls, key=lambda kv: kv[1].last_revisit)[:-1]
+                     if l.refcount == 0]
+            if dupes:
+                key = max(dupes, key=lambda kv: now - kv[1].last_revisit)[0]
+            else:
+                live = [(k, l) for k, l in self._roots.items() if l.refcount == 0]
+                if live:
+                    # Overdue ratio: requests idle / the session's mean gap.
+                    key = max(live, key=lambda kv: (now - kv[1].last_revisit)
+                              / max(self._session_mu.get(kv[1].session, 1.0), 1.0))[0]
+        if key is None:
+            return False
+        del self._roots[key]
+        return True
+
+    def _root_engine(self, mode: Mode) -> str | None:
+        """The engine whose seq state a root lease retains: the single engine,
+        or the decode side of a split. SpecFabric has no seq here."""
+        match mode:
+            case Single(engine):
+                return engine.name
+            case XKVBridge():
+                return mode.decode.name
+            case _:
+                return None
+
+    def _root_owner(self, session: str, root_ids: Sequence[int]) -> str | None:
+        digest = hashlib.sha256(bytes().join(i.to_bytes(4, "little") for i in root_ids)).hexdigest()[:16]
+        with self._retry_lock:
+            lease = self._roots.get((session, digest))
+        return lease.engine if lease and lease.expires_at > time.monotonic() else None
+
+    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        received = time.perf_counter()
+        prompt, max_tokens, model = body.get("prompt"), body.get("max_tokens", 16), body.get("model", AUTO)
+        prompt_ids: list[int] | None = None
+        if isinstance(prompt, str):
+            pass
+        elif isinstance(prompt, list) and prompt and all(
+            isinstance(t, int) and not isinstance(t, bool) and 0 <= t < 2**32 for t in prompt
+        ):
+            prompt_ids = list(prompt)
+        else:
+            raise RouteError(400, "prompt must be one string or a non-empty array of token ids")
+        if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 1:
+            raise RouteError(400, "max_tokens must be a positive integer")
+        if not isinstance(model, str):
+            raise RouteError(400, "model must be a string")
+        if "n_predict" in body:
+            raise RouteError(400, "set the output length with max_tokens; the plan does not read n_predict")
+        if body.get("stream"):
+            raise RouteError(400, "streaming is not supported")
+        session = body.get("session")
+        root_prefix = body.get("root_prefix")
+        if session is not None or root_prefix is not None:
+            if prompt_ids is None:
+                raise RouteError(400, "root leases need a token-id array prompt")
+            if not isinstance(session, str) or not session:
+                raise RouteError(400, "session must be a non-empty string")
+            if not isinstance(root_prefix, int) or isinstance(root_prefix, bool) or not 0 < root_prefix <= len(prompt_ids):
+                raise RouteError(400, "root_prefix must be a positive integer within the prompt")
+        healthy = self._healthy_engines()
+        if not healthy:
+            raise RouteError(503, "no engine is healthy")
+        if prompt_ids is not None:
+            # IDs are exact already: the plan cost is their length, and the
+            # array forwards verbatim - never detok/retok a cache boundary.
+            prompt_tokens = len(prompt_ids)
+        else:
+            prompt_tokens = self._prompt_tokens(prompt, self._tokenizers(model, healthy))
+        decision = self.decide(prompt_tokens, max_tokens, model, healthy)
+        if session and prompt_ids is not None:
+            # Send suffix work to the engine that owns the retained root.
+            owner = self._root_owner(session, prompt_ids[:root_prefix])
+            if owner and not decision.forced and f"single:{owner}" in self.modes and owner in healthy \
+                    and owner not in self._quarantined:
+                # A live lease is a routing bias toward the engine that holds the
+                # root, not a user pin: keep forced=False so a failed call still
+                # falls back, and let the fallback's new engine take the lease
+                # over (migration re-fills under a new generation).
+                decision = Decision(f"single:{owner}", False, decision.estimate, prompt_tokens, decision.gated,
+                                    decision.unavailable)
+        if body.get("decide_only"):
+            # Decision-only query for an external executor (the spec-fabric
+            # front door): report the chosen mode and the endpoints the
+            # caller needs to run it; the router holds no engine lock here.
+            mode = self.modes[decision.mode][0]
+            out: dict[str, Any] = {
+                "mode": decision.mode,
+                "forced": decision.forced,
+                "prompt_tokens": decision.prompt_tokens,
+                "estimate_s": {"ttft": decision.estimate.ttft_s, "total": decision.estimate.total_s},
+                "gated": list(decision.gated),
+                "unavailable": list(decision.unavailable),
+                "endpoints": {
+                    name: self.endpoints[name].url for name in engines_of(mode)
+                },
+            }
+            if isinstance(mode, SpecFabric):
+                out["specfabric"] = {
+                    "draft": {"engine": mode.draft.name, "url": self.endpoints[mode.draft.name].url},
+                    "target": {"engine": mode.target.name, "url": self.endpoints[mode.target.name].url},
+                }
+            return out
+        start, stages = time.perf_counter(), {}
+        body = {**body, "max_tokens": max_tokens}
+        used, fallback = decision.mode, None
+        # The lease is taken before the engine call: its refcount marks it
+        # in-flight for the whole request so eviction under a concurrent
+        # insert can never reclaim state this call is extending. A fallback
+        # re-acquires on the new engine (migration re-fills).
+        lease: _RootLease | None = None
+        fills = 1
+        if session and prompt_ids is not None:
+            eng = self._root_engine(self.modes[used][0])
+            if eng is not None:
+                lease, fills = self._root_lease(session, prompt_ids[:root_prefix], eng)
+        # A held lease means the engine should cache the root: set
+        # cache_prompt unless the caller pinned it (a cold arm with an
+        # explicit false stays cold - the lease fields stay honest either
+        # way, fills just reports the re-evaluation).
+        run_overrides = {"cache_prompt": True} if lease is not None and "cache_prompt" not in body else {}
+        try:
+            try:
+                reply = self._run(self.modes[used][0], body, stages, **run_overrides)
+            except (OSError, ValueError, RouteError) as error:
+                if isinstance(error, RouteError) and error.status != 502:
+                    raise
+                if decision.forced:
+                    raise RouteError(502, f"{used} failed: {type(error).__name__}: {error}") from error
+                fallback = {"from": used, "error": f"{type(error).__name__}: {error}", "stages": stages}
+                if lease is not None:
+                    self._release_root(lease)
+                    lease = None
+                used, stages = self._best_single(Request(decision.prompt_tokens, max_tokens), model, used), {}
+                if session and prompt_ids is not None:
+                    eng = self._root_engine(self.modes[used][0])
+                    if eng is not None:
+                        lease, fills = self._root_lease(session, prompt_ids[:root_prefix], eng)
+                run_overrides = {"cache_prompt": True} if lease is not None and "cache_prompt" not in body else {}
+                try:
+                    reply = self._run(self.modes[used][0], body, stages, **run_overrides)
+                except (OSError, ValueError) as error2:
+                    raise RouteError(502, f"{used} failed after {fallback['from']} failed: {error2}") from error2
+        finally:
+            if lease is not None:
+                self._release_root(lease)
+        composer = {
+            "mode": used,
+            "planned": decision.mode,
+            "forced": decision.forced,
+            "prompt_tokens": decision.prompt_tokens,
+            "estimate_s": {"ttft": decision.estimate.ttft_s, "total": decision.estimate.total_s},
+            "routing_s": start - received,
+            "elapsed_s": time.perf_counter() - start,
+            "stages": stages,
+            "gated": list(decision.gated),
+            "unavailable": list(decision.unavailable),
+        }
+        if fallback:
+            composer["fallback"] = fallback
+        # Native /completion replies carry content/tokens but no choices -
+        # normalize into the OpenAI envelope the public door answers with.
+        if "choices" not in reply and isinstance(reply.get("content"), str):
+            # Native llama.cpp: `stop` is true at every end incl. a token
+            # limit - `stop_type` carries the real reason (limit|eos|word).
+            stop_type = reply.get("stop_type")
+            reply["choices"] = [{
+                "index": 0, "text": reply["content"],
+                "finish_reason": ("length" if stop_type == "limit"
+                                  else "stop" if stop_type in ("eos", "word") or reply.get("stop")
+                                  else "length"),
+            }]
+        # wF0 denominator contract (#12405): raw ids in choices AND at top
+        # level, plus the timings block carrying root-lease evidence. Engines
+        # emit them as `tokens` (llama-server return_tokens), the xkv surface
+        # already as `token_ids`.
+        if not isinstance(reply.get("token_ids"), list) and isinstance(reply.get("tokens"), list):
+            reply["token_ids"] = list(reply["tokens"])
+        if isinstance(reply.get("token_ids"), list):
+            choices = reply.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict) \
+                    and "token_ids" not in choices[0]:
+                choices[0]["token_ids"] = list(reply["token_ids"])
+        timings = dict(reply.get("timings") or {})
+        # cache_n/prompt_n are emitted only when the engine measured them;
+        # a default would fabricate evidence (HC#260 review).
+        # 2609.15030: the deserialized prefix can cover at most input_n-1 -
+        # the boundary token must always be re-evaluated, never re-applied.
+        cache_n = timings.get("cache_n")
+        if isinstance(cache_n, int) and prompt_ids is not None and cache_n > len(prompt_ids) - 1:
+            raise RouteError(502, f"engine reported cache_n={cache_n} beyond input_n-1")
+        # fills is a MEASURED physical refill: the engine evaluated rows
+        # beyond the declared suffix this call (prompt_n > input-root).
+        # lease_new is the separate admission flag (lease created or not).
+        # Both stay absent when the engine reports no prompt_n.
+        suffix_n = len(prompt_ids) - root_prefix if prompt_ids is not None and root_prefix else None
+        prompt_n = timings.get("prompt_n")
+        if suffix_n is not None and isinstance(prompt_n, int):
+            timings["fills"] = 1 if prompt_n > suffix_n else 0
+        # restored_n stays ABSENT here: cache_n is slot accounting, not an
+        # independent deserializer cursor - only the worker path can emit it.
+        if lease is not None:
+            timings["root_epoch"] = lease.generation
+            timings["lease_new"] = fills
+            timings["root_n"] = root_prefix
+            # root_restore_ms stays ABSENT until the worker measures it;
+            # a fabricated 0 is worse than no field.
+        elif session and prompt_ids is not None:
+            timings["root_n"] = root_prefix  # requested boundary, no retention
+        return {**reply, "model": used, "timings": timings, "composer": composer}
+
+    def _healthy_engines(self) -> set[str]:
+        """Healthy engines. A healthy quarantined engine gets one erase retry at a time, in the background, so a
+        stuck engine never delays a request; a retry that succeeds ends the quarantine."""
+        healthy = {name for name, endpoint in self.endpoints.items() if _healthy(endpoint, HEALTH_TIMEOUT_S)}
+        with self._retry_lock:
+            for name in sorted(self._quarantined & healthy):
+                retry = self._retries.get(name)
+                if retry is None or not retry.is_alive():
+                    self._retries[name] = threading.Thread(target=self._retry_erase, args=(name,), daemon=True)
+                    self._retries[name].start()
+        return healthy
+
+    def _retry_erase(self, name: str) -> None:
+        with self._locks[name]:
+            self._erase(name)
+
+    def _best_single(self, request: Request, model: str, failed: str) -> str:
+        """The fallback after a split fails: health is probed again, because the failure may be an engine going down."""
+        ready = self._healthy_engines()
+        with self._retry_lock:
+            ready -= self._quarantined
+        singles = [
+            m
+            for m, _ in self.modes.values()
+            if isinstance(m, Single) and m.engine.name in ready and m.label != failed
+            and (model == AUTO or self._serves(m, model)) and not (self._role_gap(m) or self._executor_gap(m))
+        ]
+        if not singles:
+            raise RouteError(503, "the split failed and no single engine can run")
+        return choose(singles, request, active=lambda _: True).chosen.label
+
+    def _tokenizers(self, model: str, healthy: set[str]) -> list[str]:
+        """Every healthy engine, a forced mode's own engines first; all of them serve the same model."""
+        own = [name for name in engines_of(self.modes[model][0]) if name in healthy] if model in self.modes else []
+        return [name for name in [*own, *sorted(healthy - set(own))] if not self.endpoints[name].xkv]
+
+    def _prompt_tokens(self, prompt: str, tokenizers: list[str]) -> int:
+        for name in tokenizers:
+            try:
+                reply = json_object(post_json(f"{self.endpoints[name].url}/tokenize", {"content": prompt}, TIMEOUT_S))
+            except (OSError, ValueError):
+                continue
+            if isinstance(reply.get("tokens"), list):
+                return len(reply["tokens"])
+        # OpenAI-only engines (Ollama, MLX-only surfaces) never answer /tokenize;
+        # the planner needs only a cost estimate, so fall back to a chars/4 guess.
+        return max(1, len(prompt) // 4)
+
+    @contextmanager
+    def _holding(self, *names: str) -> Generator[None, None, None]:
+        with ExitStack() as stack:
+            for name in sorted(set(names)):
+                stack.enter_context(self._locks[name])
+            # A request planned before an erase failed on one of its engines must not use that engine.
+            with self._retry_lock:
+                quarantined = sorted(self._quarantined.intersection(names))
+            if quarantined:
+                raise ValueError(f"{', '.join(quarantined)} quarantined: an erase of its slot failed")
+            yield
+
+    def _timed(self, stages: dict[str, Any], name: str, call: Callable[[], T]) -> T:
+        start = time.perf_counter()
+        result = call()
+        stages[f"{name}_s"] = time.perf_counter() - start
+        return result
+
+    def _erase(self, name: str) -> bool:
+        """Erases KV_SLOT on `name`. A failed erase quarantines the engine and a successful one releases it."""
+        try:
+            self._slot(self.endpoints[name], "erase", timeout_s=ERASE_TIMEOUT_S)
+        except (OSError, ValueError):
+            with self._retry_lock:
+                self._quarantined.add(name)
+            return False
+        with self._retry_lock:
+            self._quarantined.discard(name)
+        return True
+
+    def _complete(self, endpoint: Endpoint, body: Mapping[str, Any], **overrides: Any) -> Mapping[str, Any]:
+        # Router-internal keys never reach the engine: session/root leases are
+        # a composer concept, decide_only/parity steer the public door only.
+        forward = {k: v for k, v in {**body, **overrides}.items() if k not in _ROUTER_KEYS}
+        if forward.get("return_tokens") or isinstance(forward.get("prompt"), list):
+            # llama.cpp native /completion: token-id prompts, return_tokens
+            # (raw ids incl EOS), cache_prompt and native cache_n/prompt_n.
+            try:
+                return complete_native_json(endpoint.url, forward, TIMEOUT_S)
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+        return complete_json(endpoint.url, endpoint.model, forward, TIMEOUT_S)
+
+    def _slot(self, endpoint: Endpoint, action: str, timeout_s: float = TIMEOUT_S, **body: Any) -> Mapping[str, Any]:
+        url = f"{endpoint.url}/slots/{KV_SLOT}?action={action}"
+        return json_object(post_json(url, body, timeout_s))
+
+    def _run(self, mode: Mode, body: Mapping[str, Any], stages: dict[str, Any], **overrides: Any) -> Mapping[str, Any]:
+        match mode:
+            case Single(engine):
+                if self.endpoints[engine.name].xkv:
+                    pair = self._xkv_pair(engine.name)
+                    if pair is None:
+                        raise RouteError(503, "no paired tokenizer for the xkv service")
+                    return self._xkv_handoff(pair, body, stages, local=True)
+                with self._holding(engine.name):
+                    return self._timed(stages, "complete", lambda: self._complete(self.endpoints[engine.name], body, **overrides))
+            case XKVBridge():
+                return self._handoff(mode, body, stages)
+            case SpecFabric():
+                raise RouteError(502, "SpecFabric requires the front-door executor")
+            case _:
+                assert_never(mode)
+
+    def _handoff(self, mode: XKVBridge, body: Mapping[str, Any], stages: dict[str, Any]) -> Mapping[str, Any]:
+        if self.endpoints[mode.decode.name].xkv:
+            return self._xkv_handoff(mode, body, stages)
+        return self._slot_handoff(mode, body, stages)
+
+    def _xkv_handoff(
+        self, mode: XKVBridge, body: Mapping[str, Any], stages: dict[str, Any], *, local: bool = False
+    ) -> Mapping[str, Any]:
+        """Cross-engine split over the canonical xkv-bridge: the prefill endpoint's `prefill_node` is an
+        xkv_disagg prefill node and the decode endpoint's url is an `xkv.service`; the service runs
+        xkv.node.fetch (transport.receive -> wire frames -> codecs) and feeds the stream to its engine."""
+        prefill, decode = self.endpoints[mode.prefill.name], self.endpoints[mode.decode.name]
+        if not local and prefill.prefill_node is None:
+            raise RouteError(503, f"{mode.prefill.name} declares no prefill_node for the xkv handoff")
+        held = time.perf_counter()
+        with self._holding(mode.prefill.name, mode.decode.name):
+            queue_s = time.perf_counter() - held
+            ids = self._timed(stages, "tokenize", lambda: self._token_ids(prefill, body["prompt"]))
+            req = {"prompt": ids, "n_gen": body["max_tokens"], "prefill": None if local else prefill.prefill_node}
+            if not local and prefill.prefix_tokens:
+                req["prefix_tokens"] = min(prefill.prefix_tokens, len(ids))
+            if not local:
+                # Whole-prefill stages are serial here, so measured overlap is zero.
+                reason = _xkv_refusal(
+                    decode.offload_proof, len(ids), live={"queue_s": queue_s, "overlap_s": 0.0},
+                )
+                if reason:
+                    raise RouteError(502, reason)
+                req["queue_s"] = queue_s
+                req["overlap_s"] = 0.0
+            try:
+                out = self._timed(
+                    stages, "xkv", lambda: json_object(post_json(f"{decode.url}/v1/decode", req, TIMEOUT_S * 8))
+                )
+            except urllib.error.HTTPError as e:
+                raise RouteError(502, f"the xkv decode service refused the handoff: {e}") from e
+        path = "local" if local else "remote"
+        if out.get("path") != path:
+            raise RouteError(502, f"the xkv service did not run the {path} path: {out.get('error', out)!r}")
+        tokens = out.get("tokens")
+        if not isinstance(tokens, list) or not tokens or any(type(t) is not int or t < 0 for t in tokens):
+            raise RouteError(502, "the xkv service returned invalid token ids")
+        if not local:
+            desc = _xkv_desc(out)
+            stages["kv_layers"] = desc["n_layer"]
+            admission = out.get("admission")
+            live = admission.get("live") if isinstance(admission, dict) else None
+            if not isinstance(admission, dict) or admission.get("admitted") is not True or not isinstance(live, dict):
+                raise RouteError(502, "the xkv offload was not admitted")
+            echoed = live.get("queue_s")
+            if type(echoed) is bool or type(echoed) not in (int, float) or echoed + 1e-9 < queue_s:
+                raise RouteError(502, "the xkv service dropped measured queue")
+            live = {**live, "client_wall_s": queue_s + stages["xkv_s"]}
+            reason = _xkv_refusal(
+                decode.offload_proof, len(ids), live=live, complete=True,
+                observed=_offload_observed(desc, decode.model, live),
+            )
+            if reason:
+                raise RouteError(502, reason)
+            stages["xkv_admitted"] = True
+            stages["xkv_queue_s"] = queue_s
+        t = out.get("timings") or {}
+        stages.update(
+            kv_bytes=out.get("kv_bytes"), xkv_ttft_s=t.get("ttft_s"), xkv_kv_s=t.get("kv_s"),
+            xkv_load_s=t.get("load_s"),
+        )
+        if "prefix_tokens" in req:
+            if type(t.get("prefix_hit")) is not bool:
+                raise RouteError(502, "xkv service did not confirm prefix negotiation")
+            stages["xkv_prefix_hit"] = t["prefix_hit"]
+            stages["xkv_prefix_tokens"] = req["prefix_tokens"]
+        if "local_replay_at" in t:
+            stages["xkv_local_replay_at"] = t["local_replay_at"]
+        text = self._detokenize(prefill, tokens)
+        return {
+            "model": decode.model,
+            "content": text,
+            "tokens": tokens,
+            "usage": {"prompt_tokens": len(ids), "completion_tokens": len(tokens)},
+            "xkv": {"path": path, "prefill_node": req["prefill"], "kv_bytes": out.get("kv_bytes")},
+        }
+
+    def _token_ids(self, endpoint: Endpoint, prompt: str) -> list[int]:
+        try:
+            reply = json_object(post_json(f"{endpoint.url}/tokenize", {"content": prompt}, TIMEOUT_S))
+        except (OSError, ValueError) as e:
+            raise RouteError(502, f"{endpoint.url}/tokenize failed: {e!r}") from e
+        ids = reply.get("tokens")
+        if not isinstance(ids, list) or not ids or not all(type(t) is int for t in ids):
+            raise RouteError(502, f"{endpoint.url}/tokenize did not return token ids: {reply!r}")
+        return ids
+
+    def _detokenize(self, endpoint: Endpoint, tokens: list[int]) -> str:
+        try:
+            reply = json_object(post_json(f"{endpoint.url}/detokenize", {"tokens": tokens}, TIMEOUT_S))
+        except (OSError, ValueError):
+            return ""
+        return reply.get("content", "") if isinstance(reply.get("content"), str) else ""
+
+    def _slot_handoff(self, mode: XKVBridge, body: Mapping[str, Any], stages: dict[str, Any]) -> Mapping[str, Any]:
+        """Homogeneous llama.cpp fast path: slot save/restore between two llama-servers sharing slot state."""
+        prefill, decode = self.endpoints[mode.prefill.name], self.endpoints[mode.decode.name]
+        with self._holding(mode.prefill.name, mode.decode.name):
+            try:
+                tokens, written = self._move_kv(prefill, decode, body, stages)
+                reply = self._timed(
+                    stages, "decode", lambda: self._complete(decode, body, id_slot=KV_SLOT, cache_prompt=True)
+                )
+            finally:
+                # No later request may reuse KV state that another engine computed.
+                erased = self._timed(stages, "erase", lambda: self._erase(mode.decode.name))
+        if not erased:
+            raise ValueError(f"the erase of slot {KV_SLOT} on {mode.decode.name} failed; it stays quarantined")
+        timings = reply.get("timings")
+        reused = timings.get("cache_n") if isinstance(timings, Mapping) else None
+        stages.update(kv_tokens=tokens, kv_bytes=written, kv_reused_tokens=reused)
+        # A decoder that recomputed the prompt also passes parity, so the split must show that it used the moved state.
+        prompt = positive_count(json_object(reply.get("usage", {})), "prompt_tokens")
+        if not isinstance(reused, int) or reused < max(1, prompt - 1):
+            raise ValueError(f"the decode reused {reused} of its {prompt} prompt tokens from the restored slot")
+        return reply
+
+    def _move_kv(
+        self, prefill: Endpoint, decode: Endpoint, body: Mapping[str, Any], stages: dict[str, Any]
+    ) -> tuple[int, int]:
+        """Prefills KV_SLOT on one server, saves it, brings the file to the decode server's slot directory (it is
+        already there when both share it) and restores it on the decode server."""
+        assert decode.slot_dir is not None  # decide() routes a split only with a slot directory on the decode side
+        path = decode.slot_dir / f"composer-{uuid.uuid4().hex}.bin"
+        try:
+            first = self._timed(stages, "prefill", lambda: self._complete(prefill, body, max_tokens=1, id_slot=KV_SLOT))
+            prompt = positive_count(json_object(first.get("usage", {})), "prompt_tokens")
+            saved = self._timed(stages, "export", lambda: self._slot(prefill, "save", filename=path.name))
+            tokens, written = positive_count(saved, "n_saved"), positive_count(saved, "n_written")
+            if abs(tokens - prompt) > 1:
+                raise ValueError(f"slot {KV_SLOT} saved {tokens} tokens for a {prompt}-token prompt")
+            if prefill.slot_dir == decode.slot_dir:
+                hint = "is slot_dir both servers' --slot-save-path?"
+            else:
+                self._timed(stages, "transfer", lambda: _fetch(f"{prefill.relay}/slots/{path.name}", path, written))
+                hint = f"is slot_dir the decode server's --slot-save-path, and did {prefill.relay} send it all?"
+            if not path.is_file() or path.stat().st_size != written:
+                raise ValueError(f"{path} does not hold the {written} bytes saved; {hint}")
+            restored = self._timed(stages, "import", lambda: self._slot(decode, "restore", filename=path.name))
+            if (positive_count(restored, "n_restored"), positive_count(restored, "n_read")) != (tokens, written):
+                raise ValueError(f"slot restore did not read back {tokens} tokens and {written} bytes: {restored}")
+            return tokens, written
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def _offload_proof(spec: Mapping[str, Any], base: Path | None) -> Mapping[str, Any] | None:
+    raw = spec.get("offload_proof")
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        if base is None:
+            raise ValueError("offload_proof path requires a route directory")
+        raw = json.loads((base / raw).read_text())
+    if not isinstance(raw, dict):
+        raise ValueError("offload_proof must be a JSON object or a path to one")
+    return raw
+
+
+def _endpoint(spec: Mapping[str, Any], base: Path | None = None) -> Endpoint:
+    roles = spec.get("roles", sorted(ROLES))
+    if not (isinstance(roles, list) and roles and all(isinstance(role, str) for role in roles)
+            and set(roles) <= ROLES):
+        raise ValueError(f"roles must be a non-empty JSON array of {sorted(ROLES)}, got {roles!r}")
+    slot_dir, relay = spec.get("slot_dir"), spec.get("relay")
+    prefill_node = spec.get("prefill_node")
+    prefix_tokens = spec.get("prefix_tokens", 0)
+    if type(prefix_tokens) is not int or prefix_tokens < 0 or (prefix_tokens and not prefill_node):
+        raise ValueError("prefix_tokens requires a nonnegative integer and prefill_node")
+    if prefill_node is not None:
+        host, sep, port = str(prefill_node).rpartition(":")
+        if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+            raise ValueError(f'prefill_node must be "host:port", got {prefill_node!r}')
+    return Endpoint(
+        spec["url"].rstrip("/"),
+        spec["model"],
+        Path(slot_dir) if slot_dir else None,
+        relay.rstrip("/") if relay else None,
+        frozenset(roles),
+        xkv=bool(spec.get("xkv")),
+        prefill_node=str(prefill_node) if prefill_node else None,
+        prefix_tokens=prefix_tokens,
+        offload_proof=_offload_proof(spec, base),
+    )
+
+
+def load_router(path: Path) -> Router:
+    """A route file names the plan, the parity ledger (both relative to it) and each engine's endpoint.
+    Optional `"specfabric_executor": true` declares that a spec-fabric front door runs SpecFabric modes."""
+    config = json.loads(path.read_text())
+    endpoints = {name: _endpoint(spec, path.parent) for name, spec in config["engines"].items()}
+    return Router(
+        load_modes(path.parent / config["plan"]),
+        endpoints,
+        ParityLedger(path.parent / config["ledger"]),
+        specfabric_executor=bool(config.get("specfabric_executor", False)),
+    )
+
+
+def make_server(router: Router, bind: str, port: int) -> ThreadingHTTPServer:
+    """POST /v1/completions routes a request; `model` is "composer" or a mode label that forces that mode."""
+
+    class Handler(LimitedHandler):
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                self._reply(200, {"status": "ok"})
+            elif self.path == "/v1/models":
+                served = sorted({ep.model for ep in router.endpoints.values()} - {""})
+                labels = [AUTO, *router.modes, *served]
+                self._reply(200, {"object": "list", "data": [{"id": label, "object": "model"} for label in labels]})
+            else:
+                self._reply(404, {"error": {"code": 404, "message": f"no route for {self.path}"}})
+
+        def do_POST(self) -> None:
+            self.close_connection = True
+            if self.path != "/v1/completions":
+                self._reply(404, {"error": {"code": 404, "message": f"no route for {self.path}"}})
+                return
+            try:
+                body = self.read_object(RouteError)
+                self._reply(200, router.complete(body))
+            except json.JSONDecodeError as error:
+                self._reply(400, {"error": {"code": 400, "message": f"the request body is not JSON: {error}"}})
+            except RouteError as error:
+                self._reply(error.status, {"error": {"code": error.status, "message": str(error)}})
+
+        def _reply(self, status: int, payload: Mapping[str, Any]) -> None:
+            data = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    return LimitedServer((bind, port), Handler)

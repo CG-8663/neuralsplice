@@ -1,0 +1,349 @@
+{
+  "machine": "aarch64",
+  "kernel": "7.3.0-6-1-ARCH",
+  "backend_kind": 2,
+  "ane_hardware_active": true,
+  "latency_us": {
+    "iterations": 200,
+    "warmup": 20,
+    "ane_min_us": 236.25,
+    "ane_p50_us": 243.79,
+    "ane_p95_us": 283.41,
+    "ane_max_us": 355.37,
+    "ane_p50_ms": 0.2438,
+    "ane_p95_ms": 0.2834,
+    "cpu_p50_us": 24.0
+  },
+  "numerical_parity": {
+    "samples": 120,
+    "max_abs_logit_diff": 0.005467,
+    "mean_abs_logit_diff": 0.002299,
+    "moe_k_decision_match_rate": 1.0,
+    "phase_route_decision_match_rate": 1.0,
+    "spiral_alert_match_rate": 1.0
+  },
+  "proactive_spiral_lead_time": {
+    "spiral_trajectories": 31,
+    "simulated_reactive": 24,
+    "real_trace_reactive": 7,
+    "caught_before_reactive": 27,
+    "catch_rate": 0.871,
+    "lead_tokens_min": 1,
+    "lead_tokens_p50": 13.0,
+    "lead_tokens_mean": 11.93,
+    "lead_tokens_max": 37,
+    "normal_trajectories": 87,
+    "normal_false_alarms": 0,
+    "real_trace_trajectories": 34,
+    "real_trace_short": 1,
+    "real_trace_scored_normal": 27,
+    "real_trace_caught": 3,
+    "simulated_caught": 24,
+    "real_results": [
+      {
+        "name": "real:sort",
+        "steps": 56,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:trees",
+        "steps": 42,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:weather",
+        "steps": 51,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:schema",
+        "steps": 66,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:modulo",
+        "steps": 53,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:ledger",
+        "steps": 121,
+        "event": "spec_acceptance_collapse",
+        "reactive_step": 11,
+        "first_alert": 10,
+        "lead_tokens": 1
+      },
+      {
+        "name": "real:novel",
+        "steps": 61,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:concurrency",
+        "steps": 99,
+        "event": "spec_acceptance_collapse",
+        "reactive_step": 36,
+        "first_alert": 33,
+        "lead_tokens": 4
+      },
+      {
+        "name": "real:verse",
+        "steps": 60,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:drums",
+        "steps": 98,
+        "event": "repetition_loop",
+        "reactive_step": 16,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:puzzle",
+        "steps": 69,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:transcript",
+        "steps": 5,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:xml",
+        "steps": 62,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:grid",
+        "steps": 107,
+        "event": "spec_acceptance_collapse",
+        "reactive_step": 24,
+        "first_alert": 3,
+        "lead_tokens": 37
+      },
+      {
+        "name": "real:percussion",
+        "steps": 81,
+        "event": "repetition_loop",
+        "reactive_step": 64,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:stepwise",
+        "steps": 73,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:frost",
+        "steps": 90,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:tide",
+        "steps": 83,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:sqliteindex",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:mandolin",
+        "steps": 95,
+        "event": "repetition_loop",
+        "reactive_step": 76,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:buses",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:depot",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:cello",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:entropy",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:poem",
+        "steps": 20,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:cheese",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:skyline",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:canal",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:hazel",
+        "steps": 89,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:sqlite",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:counterpoint",
+        "steps": 95,
+        "event": "repetition_loop",
+        "reactive_step": 75,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:frieze",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:anagram",
+        "steps": 60,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      },
+      {
+        "name": "real:radio",
+        "steps": 95,
+        "event": "none",
+        "reactive_step": null,
+        "first_alert": null,
+        "lead_tokens": null
+      }
+    ],
+    "real_trace_false_alarms": 0
+  },
+  "shm_roundtrip": {
+    "issued_step": 26,
+    "valid_until_step": 42,
+    "proactive_spiral_prob": 0.0161,
+    "preemptive_action": 0,
+    "recommended_moe_k": 8,
+    "eq4_rescale_enabled": false,
+    "recommended_phase_route": 2,
+    "expired_ttl_failed_open": true
+  },
+  "eq4_rescaling_check": {
+    "k16_alpha": 1.041667,
+    "k16_weight_sum": 1.041667,
+    "k4_alpha": 0.802083,
+    "k4_weight_sum": 0.802083
+  },
+  "ane_sysfs_delta": {
+    "jobs_delta": 22812,
+    "busy_ns_delta": 509514928
+  },
+  "gpu_contention_check": {
+    "before_jobs": 3851036,
+    "after_jobs": 3851811,
+    "delta_jobs": 775,
+    "before_busy_ns": 178568528177,
+    "after_busy_ns": 178568528177,
+    "delta_busy_ns": 0,
+    "before_user_resident_bytes": 682157552,
+    "after_user_resident_bytes": 682157552,
+    "tier2_process_gpu_fds": 0
+  }
+}

@@ -1,0 +1,18 @@
+# emmy 0.1.14 emits '.version 8.7' PTX for all sm_90+ targets, but GB10's
+# sm_121 requires PTX ISA >= 9.0 — ptxas refuses every kernel without this.
+# Scoped strictly to sm_121 (GB10): the target token is matched exactly
+# (with optional arch suffix letters) so sm_90a/89/80/75 PTX is never
+# rewritten.
+# Apply inside the emmy container:
+#   patch -p1 -d /opt/sglang/lib/python3.12/site-packages < this.patch
+# Upstream fix needed in emmy/compiler/backend/cuda/ptxas.py.
+--- a/emmy/compiler/backend/cuda/ptxas.py
++++ b/emmy/compiler/backend/cuda/ptxas.py
+@@ -118,3 +118,7 @@
+ def compile_to_cubin(source, arch=None, level="-O3"):
+     arch = arch or _target(source)
++    # sm_121 (GB10) needs PTX ISA 9.x; the codegen still stamps 8.7, which
++    # ptxas refuses on this target. The ISA version is only a feature floor.
++    if re.search(r"target sm_121[a-z]*\b", source):
++        source = re.sub(r"\.version 8\.[0-8]", ".version 9.0", source, count=1)
+     cache = cubin_cache_dir()

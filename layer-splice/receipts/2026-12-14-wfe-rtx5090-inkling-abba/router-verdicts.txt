@@ -1,0 +1,6 @@
+ROUTER_PROBES candidate rc=0
+ROUTER_PROBES optout rc=1
+ROUTER_FULL_LOGITS qwen4 rc=1 elapsed_s=6
+ABBA_NOT_ADMITTED qwen4
+ROUTER_FULL_LOGITS inkling rc=0 elapsed_s=6
+FULL_LOGIT_ADMISSION inkling

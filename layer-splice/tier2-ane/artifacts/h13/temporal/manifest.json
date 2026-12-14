@@ -1,0 +1,201 @@
+{
+  "artifactFormat": "anec",
+  "bytes": 2102400,
+  "constantBytes": 2097152,
+  "constantInputs": {
+  },
+  "constantOffset": 1152,
+  "dispatchPlan": [
+    0
+  ],
+  "encoder": "composed-chain",
+  "file": "program-0.anec",
+  "fused": [
+    "y"
+  ],
+  "inputs": [
+    {
+      "allocationBytes": 131072,
+      "dtype": "float16",
+      "index": 5,
+      "logicalBytes": 131072,
+      "name": "x",
+      "nchw": [
+        1,
+        1,
+        64,
+        1024,
+        131072,
+        2048
+      ],
+      "shape": [
+        64,
+        1024
+      ]
+    }
+  ],
+  "intermediates": [
+  ],
+  "logicalResults": [
+    {
+      "conversion": "identity",
+      "dtype": "float16",
+      "name": "y",
+      "physical": {
+        "elementCount": 65536,
+        "elementOffset": 0,
+        "tensor": "y"
+      },
+      "shape": [
+        64,
+        1024
+      ]
+    }
+  ],
+  "operation": "chain",
+  "outputs": [
+    {
+      "allocationBytes": 131072,
+      "dtype": "float16",
+      "index": 4,
+      "logicalBytes": 131072,
+      "name": "y",
+      "nchw": [
+        1,
+        1,
+        64,
+        1024,
+        131072,
+        2048
+      ],
+      "shape": [
+        64,
+        1024
+      ]
+    }
+  ],
+  "physicalOutputs": [
+    {
+      "dtype": "float16",
+      "logicalBytes": 131072,
+      "shape": [
+        64,
+        1024
+      ],
+      "tensor": "y"
+    }
+  ],
+  "programs": [
+    {
+      "bytes": 2102400,
+      "constantBytes": 2097152,
+      "constantInputs": {
+      },
+      "constantOffset": 1152,
+      "encoder": "composed-chain",
+      "file": "program-0.anec",
+      "fused": [
+        "y"
+      ],
+      "inputs": [
+        {
+          "allocationBytes": 131072,
+          "dtype": "float16",
+          "index": 5,
+          "logicalBytes": 131072,
+          "name": "x",
+          "nchw": [
+            1,
+            1,
+            64,
+            1024,
+            131072,
+            2048
+          ],
+          "shape": [
+            64,
+            1024
+          ]
+        }
+      ],
+      "operation": "chain",
+      "outputs": [
+        {
+          "allocationBytes": 131072,
+          "dtype": "float16",
+          "index": 4,
+          "logicalBytes": 131072,
+          "name": "y",
+          "nchw": [
+            1,
+            1,
+            64,
+            1024,
+            131072,
+            2048
+          ],
+          "shape": [
+            64,
+            1024
+          ]
+        }
+      ],
+      "scratchBytes": 131072,
+      "taskDescriptors": 2
+    }
+  ],
+  "schedule": "chain",
+  "schema": "mil-hwxc.h13-anec-package.v2",
+  "scratch": {
+    "bytes": 131072,
+    "regions": {
+    }
+  },
+  "scratchBytes": 131072,
+  "target": "H13",
+  "taskDescriptors": 2,
+  "tasks": [
+    {
+      "index": 0,
+      "operation": "matmul"
+    },
+    {
+      "index": 1,
+      "operation": "matmul"
+    }
+  ],
+  "tensors": {
+    "$h13.y.zero": {
+      "logicalBytes": 131072,
+      "role": "constant",
+      "shape": [
+        64,
+        1024
+      ]
+    },
+    "W": {
+      "logicalBytes": 2097152,
+      "role": "constant",
+      "shape": [
+        1024,
+        1024
+      ]
+    },
+    "x": {
+      "logicalBytes": 131072,
+      "role": "input",
+      "shape": [
+        64,
+        1024
+      ]
+    },
+    "y": {
+      "logicalBytes": 131072,
+      "role": "output",
+      "shape": [
+        64,
+        1024
+      ]
+    }
+  }
+}

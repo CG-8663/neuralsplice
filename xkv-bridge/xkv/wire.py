@@ -1,0 +1,433 @@
+"""XKV v1 framing: DESCRIPTOR, TOKENS, STATE..., CHUNK... , END. See SPEC.md."""
+
+from __future__ import annotations
+
+import hashlib
+import struct
+import zlib
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+from . import codecs
+from .desc import FRAME, MAX_DESCRIPTOR_BYTES, STATE_HEAD, STATE_KINDS, Descriptor, LayerFormats, TensorFormat
+from .tensor import BF16, F8E4M3, F16, F32, MLX_AFFINE, Q8_0, EncodedTensor
+
+MAGIC = b"XKV1"
+CHUNK = struct.Struct("<IBBHII")  # layer, tensor, reserved, reserved, token_start, token_count
+DESCRIPTOR, TOKENS, CHUNK_FRAME, END, STATE = 1, 2, 3, 4, 5
+K, V = 0, 1
+
+_ELEM_BYTES = {F32: 4, F16: 2, BF16: 2, F8E4M3: 1}
+_ELEM_DTYPE = {F32: "<f4", F16: "<f2", BF16: "<u2", F8E4M3: "u1"}
+_SCALE_DTYPE = {"f16": "<f2", "f32": "<f4", "bf16": "<u2"}
+
+
+def payload_bytes(fmt: TensorFormat, h: int, t: int, d: int) -> int:
+    """Exact data bytes of one chunk (excluding frame and chunk headers)."""
+    n = h * t * d
+    if fmt.encoding in _ELEM_BYTES:
+        return n * _ELEM_BYTES[fmt.encoding] + (4 * h if fmt.encoding == F8E4M3 else 0)
+    if fmt.encoding == Q8_0:
+        return n // codecs.QK8_0 * codecs.Q8_0_BLOCK_BYTES
+    if fmt.encoding == MLX_AFFINE:
+        sb = np.dtype(_SCALE_DTYPE[fmt.scale_dtype]).itemsize
+        return n * fmt.bits // 8 + 2 * (n // fmt.group_size) * sb
+    raise ValueError(fmt.encoding)
+
+
+def chunk_frame_bytes(fmt: TensorFormat, h: int, t: int, d: int) -> int:
+    return FRAME.size + CHUNK.size + payload_bytes(fmt, h, t, d)
+
+
+def _rows(a: np.ndarray, dtype=None) -> list[np.ndarray]:
+    """One contiguous buffer per head: a token slice of [H, T, ...] needs no copy."""
+    return [np.ascontiguousarray(r, dtype=dtype) for r in a]
+
+
+def _tensor_parts(t: EncodedTensor) -> list:
+    """The chunk's tensor bytes as contiguous buffers in wire order."""
+    e = t.encoding
+    if e in _ELEM_DTYPE:
+        x = _rows(t.data["x"], _ELEM_DTYPE[e])
+        return [np.ascontiguousarray(t.data["scale"], dtype="<f4"), *x] if e == F8E4M3 else x
+    if e == Q8_0:
+        return [codecs.q8_0_pack(t.data["d"], t.data["qs"])]
+    if e == MLX_AFFINE:
+        return [r for p in ("wq", "scales", "biases") for r in _rows(t.data[p])]
+    raise ValueError(e)
+
+
+@dataclass
+class _Slot:
+    """One (layer, tensor) being received: its final arrays, filled chunk by chunk."""
+
+    tensor: EncodedTensor
+    arrays: list[np.ndarray]  # wire order, each [H, n_tokens, ...]
+    spans: list[tuple[int, int]] = field(default_factory=list)
+    covered: int = 0
+
+
+def _slot(fmt: TensorFormat, h: int, n: int, d: int) -> _Slot:
+    e = fmt.encoding
+    out = EncodedTensor(e, (h, n, d), fmt.dim_order, fmt.hadamard)
+    if e in _ELEM_DTYPE:
+        out.data["x"] = np.empty((h, n, d), _ELEM_DTYPE[e])
+        return _Slot(out, [out.data["x"]])
+    if e == Q8_0:
+        rec = np.empty((h, n, d // codecs.QK8_0), codecs.Q8_0_BLOCK)
+        out.data["d"], out.data["qs"] = rec["d"], rec["qs"]
+        return _Slot(out, [rec])
+    sdt = np.dtype(_SCALE_DTYPE[fmt.scale_dtype])
+    out.data["wq"] = np.empty((h, n, d * fmt.bits // 32), "<u4")
+    out.data["scales"] = np.empty((h, n, d // fmt.group_size), sdt)
+    out.data["biases"] = np.empty((h, n, d // fmt.group_size), sdt)
+    out.params = {"group_size": fmt.group_size, "bits": fmt.bits, "scale_dtype": fmt.scale_dtype}
+    return _Slot(out, [out.data[p] for p in ("wq", "scales", "biases")])
+
+
+def _byte_view(a: np.ndarray) -> memoryview:
+    return memoryview(a.reshape(-1).view(np.uint8))
+
+
+def _check_tiling(spans: list[tuple[int, int]], n_tokens: int) -> None:
+    covered = 0
+    for a, t in sorted(spans):
+        if a != covered:
+            raise ValueError(f"XKV chunk gap or overlap at token {covered}")
+        covered += t
+    if covered != n_tokens:
+        raise ValueError(f"XKV chunks cover {covered} of {n_tokens} tokens")
+
+
+def slice_tokens(t: EncodedTensor, a: int, b: int) -> EncodedTensor:
+    data = {k: (v if k == "scale" else v[:, a:b]) for k, v in t.data.items()}
+    return EncodedTensor(t.encoding, (t.shape[0], b - a, t.shape[2]), t.dim_order, t.hadamard, data, t.params)
+
+
+def prefix_digest(desc: Descriptor, tokens, ks, vs) -> str:
+    """Hash the actual wire representation, not just the prompt or a model alias."""
+    end = desc.tail_offset_tokens
+    layout = replace(desc, n_tokens=end, prefix_hash="", next_token=-1, extra={})
+    h = hashlib.sha256(layout.to_json())
+    h.update(np.ascontiguousarray(tokens[:end], dtype="<u4"))
+    for pair in zip(ks, vs, strict=True):
+        for tensor in pair:
+            for part in _tensor_parts(slice_tokens(tensor, 0, end)):
+                h.update(part)
+    return h.hexdigest()
+
+
+def format_of(t: EncodedTensor) -> TensorFormat:
+    if t.encoding == MLX_AFFINE:
+        p = t.params
+        return TensorFormat(t.encoding, t.dim_order, t.hadamard, p["group_size"], p["bits"], p["scale_dtype"])
+    return TensorFormat(t.encoding, t.dim_order, t.hadamard)
+
+
+def collect(out: list):
+    """A Writer sink that appends each frame to out as bytes."""
+    return lambda parts: out.append(b"".join(parts))
+
+
+def frame(ftype: int, seq: int, parts) -> tuple:
+    """One frame's buffers: its header, with the CRC-32 over parts, followed by parts."""
+    crc, n = 0, 0
+    for p in parts:
+        crc, n = zlib.crc32(p, crc), n + memoryview(p).nbytes
+    return (FRAME.pack(MAGIC, ftype, 0, 0, seq, crc, n), *parts)
+
+
+class Writer:
+    """Emits each frame to sink(parts), a tuple of contiguous buffers that concatenate to the frame.
+
+    CHUNK frames may arrive in any order.
+    """
+
+    def __init__(self, sink, desc: Descriptor):
+        self.sink, self.desc, self.seq = sink, desc, 0
+        self._frame(DESCRIPTOR, desc.to_json())
+
+    def _frame(self, ftype: int, *parts) -> None:
+        self.sink(frame(ftype, self.seq, parts))
+        self.seq += 1
+
+    def tokens(self, ids) -> None:
+        self._frame(TOKENS, np.ascontiguousarray(ids, dtype="<u4"))
+
+    def state(self, layer: int, kind: str, x: np.ndarray) -> None:
+        """One recurrent-state array of a linear-attention layer, float32 in the descriptor's shape."""
+        if layer not in self.desc.state_layers or list(x.shape) != self.desc.state_shapes.get(kind):
+            raise ValueError(f"state {kind} {list(x.shape)} of layer {layer} is not in the descriptor")
+        self._frame(STATE, STATE_HEAD.pack(layer, STATE_KINDS.index(kind)), np.ascontiguousarray(x, "<f4"))
+
+    def chunk(self, layer: int, which: int, token_start: int, t: EncodedTensor) -> None:
+        fmt = self.desc.layer_format(which, layer)
+        if format_of(t) != fmt:
+            raise ValueError(f"tensor format {format_of(t)} does not match the descriptor {fmt}")
+        head = CHUNK.pack(layer, which, 0, 0, token_start, t.shape[1])
+        self._frame(CHUNK_FRAME, head, *_tensor_parts(t))
+
+    def layer(self, layer: int, k: EncodedTensor, v: EncodedTensor, tokens_per_chunk: int) -> None:
+        for a in range(self.desc.wire_start, k.shape[1], tokens_per_chunk):
+            b = min(a + tokens_per_chunk, k.shape[1])
+            self.chunk(layer, K, a, slice_tokens(k, a, b))
+            self.chunk(layer, V, a, slice_tokens(v, a, b))
+
+    def end(self) -> None:
+        self._frame(END)
+
+
+@dataclass
+class Sequence:
+    desc: Descriptor
+    tokens: np.ndarray
+    k: list[EncodedTensor]
+    v: list[EncodedTensor]
+    states: dict[int, dict[str, np.ndarray]] = field(default_factory=dict)  # model layer -> kind -> array
+
+
+@dataclass
+class _Prefix:
+    layout: tuple
+    tokens: bytes
+    layers: list[tuple[EncodedTensor, EncodedTensor]]
+
+
+def _prefix_layout(d: Descriptor) -> tuple:
+    return (d.tail_offset_tokens, d.n_layer, tuple(d.kv_layers), d.n_head_kv, d.head_dim,
+            d.head_dim_v, d.rope_style, d.rope_theta, d.pos0)
+
+
+def _copy_prefix(tensor: EncodedTensor, end: int) -> EncodedTensor:
+    part = slice_tokens(tensor, 0, end)
+    return replace(part, data={name: a.copy() for name, a in part.data.items()}, params=part.params.copy())
+
+
+def _restore_prefix(tensor: EncodedTensor, cached: EncodedTensor) -> None:
+    if format_of(tensor) != format_of(cached):
+        raise ValueError("XKV prefix tensor format changed")
+    for name, a in cached.data.items():
+        if name == "scale":
+            if tensor.data.setdefault(name, a.copy()).tobytes() != a.tobytes():
+                raise ValueError("XKV prefix f8e4m3 scale changed")
+        else:
+            tensor.data[name][:, :cached.shape[1]] = a
+
+
+class Reader:
+    """Incremental parser that writes each chunk straight into its layer's final arrays.
+
+    push() takes a whole frame. A socket receiver can instead read a chunk's
+    16-byte header, ask chunk_targets() where its bytes go, read them there,
+    and call commit_chunk(). Both return the index of a layer once its K and V
+    tile [0, n_tokens), so a receiver can load layer l while later layers are
+    still in flight.
+    """
+
+    def __init__(self, prefix_cache: dict | None = None):
+        self.seq, self.done = 0, False
+        self.desc: Descriptor | None = None
+        self._max_payload = MAX_DESCRIPTOR_BYTES
+        self._prefix_cache = prefix_cache
+        self._prefix: _Prefix | None = None
+        self._cache_key: tuple[str, str] | None = None
+        self.tokens = np.zeros(0, np.uint32)
+        self._slots: dict[tuple[int, int], _Slot] = {}
+        self.layers: dict[int, tuple[EncodedTensor, EncodedTensor]] = {}
+        self.states: dict[int, dict[str, np.ndarray]] = {}
+
+    def payload_len(self, header: bytes | memoryview) -> int:
+        """Payload length named by the next frame's header, checked before the payload is read."""
+        magic, ftype, _, _, fseq, _, n = FRAME.unpack(header)
+        too_short = (ftype == CHUNK_FRAME and n < CHUNK.size) or (ftype == STATE and n < STATE_HEAD.size)
+        if magic != MAGIC or fseq != self.seq or n > self._max_payload or too_short or (ftype == END and n):
+            raise ValueError(f"corrupt XKV frame {self.seq}")
+        return n
+
+    def push(self, header: bytes | memoryview, payload: bytes | memoryview) -> int | None:
+        _, ftype, _, _, _, crc, _ = FRAME.unpack(header)
+        if len(payload) != self.payload_len(header):
+            raise ValueError(f"corrupt XKV frame {self.seq}")
+        if ftype == CHUNK_FRAME:
+            head = payload[: CHUNK.size]
+            targets = self.chunk_targets(header, head)
+            o = CHUNK.size
+            for tg in targets:
+                tg[:] = payload[o : o + tg.nbytes]
+                o += tg.nbytes
+            return self.commit_chunk(header, head, targets)
+        if zlib.crc32(payload) != crc:
+            raise ValueError(f"corrupt XKV frame {self.seq}")
+        self._advance()
+        if ftype == DESCRIPTOR:
+            if self.desc is not None:
+                raise ValueError("second XKV DESCRIPTOR")
+            self.desc = Descriptor.from_json(bytes(payload))
+            self._begin(self.desc)
+        elif self.desc is None:
+            raise ValueError("XKV stream must start with a DESCRIPTOR")
+        elif ftype == TOKENS:
+            self.tokens = np.frombuffer(payload, "<u4").copy()
+        elif ftype == STATE:
+            self._state(self.desc, payload)
+        elif ftype == END:
+            self.done = True
+        return None
+
+    def _begin(self, desc: Descriptor) -> None:
+        if self._prefix_cache is not None and desc.prefix_hash and desc.tail_offset_tokens:
+            self._cache_key = (desc.model_id, desc.prefix_hash)
+            self._prefix = self._prefix_cache.get(self._cache_key)
+            if self._prefix is not None and self._prefix.layout != _prefix_layout(desc):
+                raise ValueError("XKV prefix layout changed")
+        h, n = desc.n_head_kv, desc.n_tokens
+        # Uniform descriptors need one bound; mixed streams need the largest effective layer.
+        self._max_payload = max(
+            4 * n,
+            *(CHUNK.size + payload_bytes(desc.layer_format(w, i), h, n, d)
+              for i in range(len(desc.layer_formats) or 1)
+              for w, d in ((K, desc.head_dim), (V, desc.head_dim_v))),
+            *(STATE_HEAD.size + 4 * int(np.prod(s)) for s in desc.state_shapes.values()),
+        )
+
+    def _state(self, desc: Descriptor, payload: bytes | memoryview) -> None:
+        layer, k = STATE_HEAD.unpack(payload[: STATE_HEAD.size])
+        kind = STATE_KINDS[k] if k < len(STATE_KINDS) else None
+        shape = desc.state_shapes.get(kind)
+        held = self.states.setdefault(layer, {})
+        if layer not in desc.state_layers or shape is None or kind in held:
+            raise ValueError(f"XKV STATE frame for layer {layer} kind {k} is not in the descriptor or repeats")
+        if len(payload) != STATE_HEAD.size + 4 * int(np.prod(shape)):
+            raise ValueError(f"corrupt XKV frame {self.seq - 1}")
+        held[kind] = np.frombuffer(payload[STATE_HEAD.size :], "<f4").reshape(shape).copy()
+
+    def _advance(self) -> None:
+        if self.done:
+            raise ValueError("XKV frame after END")
+        self.seq += 1
+
+    def require_desc(self) -> Descriptor:
+        if self.desc is None:
+            raise ValueError("XKV stream must start with a DESCRIPTOR")
+        return self.desc
+
+    def _slot_for(self, desc: Descriptor, layer: int, which: int) -> _Slot:
+        if (layer, which) not in self._slots:
+            fmt = desc.layer_format(which, layer)
+            d = desc.head_dim if which == K else desc.head_dim_v
+            self._slots[layer, which] = _slot(fmt, desc.n_head_kv, desc.n_tokens, d)
+        return self._slots[layer, which]
+
+    def chunk_targets(self, header: bytes | memoryview, chunk_head: bytes | memoryview) -> list[memoryview]:
+        """Writable byte views, in wire order, where the chunk's tensor bytes belong."""
+        if self.done:
+            raise ValueError("XKV frame after END")
+        desc = self.require_desc()
+        layer, which, _, _, a, t = CHUNK.unpack(chunk_head)
+        if layer >= desc.n_layer or which not in (K, V) or t == 0 or a + t > desc.n_tokens:
+            raise ValueError(f"XKV chunk names layer {layer} tensor {which} tokens {a}+{t} outside the descriptor")
+        if layer in self.layers:
+            raise ValueError(f"XKV chunk for completed layer {layer}")
+        fmt = desc.layer_format(which, layer)
+        d = desc.head_dim if which == K else desc.head_dim_v
+        h = desc.n_head_kv
+        if FRAME.unpack(header)[-1] != CHUNK.size + payload_bytes(fmt, h, t, d):
+            raise ValueError(f"corrupt XKV frame {self.seq}")
+        slot = self._slot_for(desc, layer, which)
+        scale = [_byte_view(np.empty(h, "<f4"))] if fmt.encoding == F8E4M3 else []
+        return scale + [_byte_view(arr[i, a : a + t]) for arr in slot.arrays for i in range(h)]
+
+    def commit_chunk(self, header: bytes | memoryview, chunk_head: bytes | memoryview, targets) -> int | None:
+        """Verify the CRC over the chunk's bytes, now in targets, and record the chunk."""
+        if not chunk_crc_ok(header, chunk_head, targets):
+            raise ValueError(f"corrupt XKV frame {self.seq}")
+        return self.record_chunk(chunk_head, targets)
+
+    def record_chunk(self, chunk_head: bytes | memoryview, targets) -> int | None:
+        """Record a chunk whose bytes are in targets; the caller owns its CRC check (chunk_crc_ok)."""
+        self._advance()
+        desc = self.require_desc()
+        layer, which, _, _, a, t = CHUNK.unpack(chunk_head)
+        slot = self._slots[layer, which]
+        if slot.tensor.encoding == F8E4M3:
+            scale = np.frombuffer(targets[0], "<f4").copy()
+            if slot.tensor.data.setdefault("scale", scale).tobytes() != scale.tobytes():
+                raise ValueError("f8e4m3 chunks of one tensor carry different scales")
+        slot.spans.append((a, t))
+        slot.covered += t
+        # A two-segment stream with a prefix-hit only tiles [tail_offset, n_tokens);
+        # a cache miss tiles [0, n_tokens) as always (the prefix is transferred).
+        need = desc.n_tokens - (desc.tail_offset_tokens if self._prefix else 0)
+        if all(self._slots.get((layer, w)) and self._slots[layer, w].covered >= need for w in (K, V)):
+            return self._complete(layer)
+        return None
+
+    def _complete(self, layer: int) -> int:
+        desc = self.require_desc()
+        slots = {K: self._slots.pop((layer, K)), V: self._slots.pop((layer, V))}
+        for which, s in slots.items():
+            if self._prefix is not None:
+                tail = desc.tail_offset_tokens
+                if s.spans and min(s.spans)[0] != tail:
+                    raise ValueError(f"XKV prefix-hit stream must start chunks at token {tail}")
+                s.spans.append((0, tail))
+            _check_tiling(s.spans, desc.n_tokens)
+            if self._prefix is not None:
+                _restore_prefix(s.tensor, self._prefix.layers[layer][which])
+        self.layers[layer] = (slots[K].tensor, slots[V].tensor)
+        return layer
+
+    def finish(self) -> Sequence:
+        desc = self.desc
+        if desc is None or not self.done:
+            raise ValueError("truncated XKV stream")
+        if len(self.tokens) not in (0, desc.n_tokens):
+            raise ValueError(f"TOKENS frame holds {len(self.tokens)} ids for {desc.n_tokens} tokens")
+        for layer in range(desc.n_layer):
+            if layer not in self.layers:
+                for w in (K, V):
+                    self._slot_for(desc, layer, w)
+                self._complete(layer)
+        if any(set(self.states.get(layer, {})) != set(desc.state_shapes) for layer in desc.state_layers):
+            raise ValueError("XKV stream ended without every recurrent state of the descriptor")
+        pairs = [self.layers[i] for i in range(desc.n_layer)]
+        if self._cache_key is not None:
+            self._finish_prefix(desc, pairs)
+        return Sequence(desc, self.tokens, [k for k, _ in pairs], [v for _, v in pairs], self.states)
+
+    def _finish_prefix(self, desc: Descriptor, pairs: list[tuple[EncodedTensor, EncodedTensor]]) -> None:
+        # Publish one owned snapshot only after END, tiling and recurrent-state validation.
+        tail = desc.tail_offset_tokens
+        ids = self.tokens[:tail].tobytes()
+        if self._prefix is None:
+            layers = [(_copy_prefix(k, tail), _copy_prefix(v, tail)) for k, v in pairs]
+            self._prefix_cache[self._cache_key] = _Prefix(_prefix_layout(desc), ids, layers)
+        elif self._prefix.tokens != ids:
+            raise ValueError("XKV prefix token IDs changed")
+
+
+def chunk_crc_ok(header: bytes | memoryview, chunk_head: bytes | memoryview, targets) -> bool:
+    """Whether a CHUNK frame's CRC matches its 16-byte head followed by the tensor bytes in targets."""
+    crc = zlib.crc32(chunk_head)
+    for tg in targets:
+        crc = zlib.crc32(tg, crc)
+    return crc == FRAME.unpack(header)[5]
+
+
+def read(buf: bytes, prefix_cache: dict | None = None) -> Sequence:
+    """Parse one complete stream; verifies magic, order, CRCs, full token coverage, and nothing after END.
+
+    `prefix_cache` enables the two-segment handoff: when it holds the
+    declared (model_id, prefix_hash), chunks may start at tail_offset_tokens and
+    the cached prefix splices in; a fresh full-coverage stream seeds the cache.
+    """
+    mv, o, r = memoryview(buf), 0, Reader(prefix_cache)
+    while o + FRAME.size <= len(mv) and not r.done:
+        header = mv[o : o + FRAME.size]
+        n = r.payload_len(header)
+        r.push(header, mv[o + FRAME.size : o + FRAME.size + n])
+        o += FRAME.size + n
+    if r.done and o != len(mv):
+        raise ValueError(f"{len(mv) - o} XKV bytes after END")
+    return r.finish()

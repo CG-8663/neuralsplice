@@ -1,0 +1,18 @@
+{
+ "status_quarantine": "QUARANTINED: historical only; not launch evidence",
+ "when": "2026-12-12T11:20Z",
+ "model": "qwen3-32b.Q4_K_M.gguf + qwen3-0.6b-q4_0 draft (specsplit, GB10 aarch64)",
+ "verdict": "PROMOTED",
+ "locks": {
+  "harness": "PASS — 3/3 sha256 (parity-drive, launch-32b, checkpoint)",
+  "parity": "PASS — 4/4 cases bit-exact vs static-k4 and monolith (ids/ids2/long/chat)",
+  "abba": "PASS — steered SPLM 18.84 tok/s > static-k4 17.25 (+9.2%), 3.5x over monolith 5.37"
+ },
+ "arms_tok_s": {"steered_splm": 18.84, "static_k4": 17.25, "monolith": 5.37},
+ "exploration": "7 forced-K legs K in {0,2,4,6,8,10,12} via tools/metacontroller_force_k.py, 2547 clean episodes",
+ "measured_curve_net_tok_s": {"0": 8.6, "2": 17.2, "4": 19.0, "6": 16.4, "8": 13.0, "10": 12.7, "12": 12.5},
+ "policy": "converged K=4 on 2522/2547 states; trained with --lambda-reject 0 (net_tok_s reward = gate objective)",
+ "reward_bug_fixed": "default lambda_reject=0.5 wasted_ms double-penalized spec actions (net_tok_s already prices time) — flipped 32B optimum to monolith; trained at 0",
+ "promoted_checkpoint_sha256": "17ec128f82488ab68c55a76ced61b4ed4107c4280bfc62dcb3259a6dac9c3b11",
+ "notes": "second live PROMOTED (first: 14B at 33.52 vs 28.99). 32B optimum is k4 vs 14B's k2 — larger target amortizes deeper drafts differently; multi-K exploration catches this per-model"
+}

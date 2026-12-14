@@ -1,0 +1,22 @@
+{
+ "arm": "natorig",
+ "cmd": [
+  "NSBENCH/llama-server",
+  "-lv",
+  "4",
+  "--ctx-size",
+  "8192",
+  "--parallel",
+  "1",
+  "--temp",
+  "0",
+  "--model",
+  "NSBENCH/models/qwen4-35b-a3b-iq3xxs-00001-of-00002.gguf",
+  "--host",
+  "127.0.0.1"
+ ],
+ "env": [
+  "LS_CUDA_VERIFY=0"
+ ],
+ "libcuda_sha": "de71913f40ad33f1"
+}

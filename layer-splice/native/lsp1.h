@@ -1,0 +1,140 @@
+/* LSP1 - LayerSplice ABI v1 SPSC shared-memory mailbox.
+ *
+ * Header-clean C99: linkable from C, C++, Zig (@cImport) with no deps beyond
+ * libc + Linux futex. Implements the frozen ABI in layer-splice/ABI.md:
+ * one producer writes payloads, one consumer reads; seq words are
+ * release/acquire ordered; bounded spin then futex wait.
+ *
+ * Memory layout (little-endian):
+ *   0    u32  magic 0x4C535031 ("LSP1")
+ *   4    u32  abi_version = 1
+ *   8    u32  dtype: 1=fp16, 2=bf16, 3=fp32, 4=u32
+ *   12   u32  ndim (2 or 3)
+ *   16   u64  capacity (payload bytes)
+ *   24   u8[24] channel name (NUL-padded)
+ *   48   16B  reserved
+ *   64   u32  write_seq (producer futex word, own cache line)
+ *   128  u32  read_seq  (consumer futex word, own cache line)
+ *   192  u32  shape[0..2]
+ *   204  u32  flags (bit0 = END_OF_SESSION, bit1 = SEND_LOGITS, bit2 = EXPORT_KV, bit4 = COMMIT)
+ *   4096 payload, contiguous row-major
+ */
+#ifndef LSP1_H
+#define LSP1_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define LSP1_MAGIC       0x4C535031u
+#define LSP1_ABI_VERSION 1u
+#define LSP1_HEADER_SIZE 4096u
+
+#define LSP1_DTYPE_FP16 1u
+#define LSP1_DTYPE_BF16 2u
+#define LSP1_DTYPE_FP32 3u
+#define LSP1_DTYPE_U32  4u
+
+#define LSP1_END_OF_SESSION 1u
+#define LSP1_SEND_LOGITS    2u
+#define LSP1_EXPORT_KV      4u
+#define LSP1_VERIFY          8u
+#define LSP1_COMMIT         16u
+#define LSP1_DRAFT          32u
+#define LSP1_NEXT_COMPANION 64u
+/* Pair RESET with legacy COMMIT(UINT32_MAX). */
+#define LSP1_RESET         128u
+/* A distinct reply flag lets legacy workers echo the request unchanged. */
+#define LSP1_WANT_PIECES   256u
+#define LSP1_HAS_PIECES    512u
+/* DRAFT only. A legacy worker may echo the request bit, never the ack. */
+#define LSP1_DRAFT_PENALTY 1024u
+#define LSP1_PENALTY_APPLIED 2048u
+/* Opt-in whole-target MoE: VERIFY requests one anchor-routing record
+ * after any gap record. Only HAS_EXPERTS authorizes a subsequent plan. */
+#define LSP1_WANT_EXPERTS   4096u
+#define LSP1_HAS_EXPERTS    8192u
+#define LSP1_EXPERT_PLAN   16384u
+/* DRAFT reply advertises support for {anchor,K,prior} on the next request. */
+#define LSP1_DRAFT_PAIR    32768u
+/* Root-fork control ops (#12405 M1): SNAP freezes an owned host image of the
+ * seq at a legal boundary, RESTORE puts the live seq back on it, DROP frees
+ * it. Control records carry one u32 arg; replies are {status, pos} u32 pairs. */
+/* Control bits 17-19: bits 0-15 are spoken for, bit 16 is the legacy
+ * draft-adaptive alias and also the low bit of reply-side EOG index
+ * packing (EOG_SHIFT); bits 29-31 are verify/draft flags. */
+#define LSP1_ROOT_SNAP     0x20000u
+#define LSP1_ROOT_RESTORE  0x40000u
+#define LSP1_ROOT_DROP     0x80000u
+/* Request-only hints. Argmax responders replace the entire upper halfword. */
+#define LSP1_VERIFY_PREFIX  0x20000000u
+#define LSP1_VERIFY_STABLE  0x40000000u
+#define LSP1_DRAFT_ADAPTIVE 0x80000000u
+#define LSP1_PIECE_BYTES    64u
+/* Argmax replies only: first model EOG position, one-based (0 = absent). */
+#define LSP1_EOG_SHIFT      16u
+
+/* Bounded spin before futex wait, per ABI section 3. */
+#define LSP1_SPIN_NS 20000u
+
+typedef struct lsp1_channel lsp1_channel;
+
+/* Create a new channel file (producer side): truncates/creates `path`,
+ * writes the header, maps capacity+header bytes. Returns NULL on error. */
+lsp1_channel *lsp1_channel_create(const char *path, const char *name,
+                                  uint64_t capacity, uint32_t dtype,
+                                  uint32_t ndim);
+
+/* Open an existing channel (consumer side): waits up to timeout_s for the
+ * file to appear and be ftruncated past the header. If skip_existing, only
+ * records produced AFTER this open are visible to consume (repatriation
+ * mid-stream attach). Returns NULL on timeout/error. */
+lsp1_channel *lsp1_channel_open(const char *path, bool skip_existing,
+                                double timeout_s);
+
+void lsp1_channel_close(lsp1_channel *ch);
+
+uint64_t lsp1_channel_capacity(const lsp1_channel *ch);
+uint32_t lsp1_channel_dtype(const lsp1_channel *ch);   /* LSP1_DTYPE_* */
+size_t   lsp1_channel_dtype_size(const lsp1_channel *ch);
+
+/* Publish one payload. Blocks (single-slot backpressure) until the consumer
+ * acked the previous write. shape has up to 3 dims (extra dims must be 0).
+ * flags OR-ed with END_OF_SESSION when end=true. Returns the write_seq. */
+uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
+                      const uint32_t shape[3], uint32_t flags, bool end);
+
+/* Wait for the next record. Returns:
+ *   1  record ready (peek/ack now valid)
+ *   0  timeout
+ *  -1  error
+ * After this returns 1, call lsp1_peek() for a zero-copy view, then
+ * lsp1_ack() when done reading. The view is valid until ack. */
+int lsp1_wait(lsp1_channel *ch, double timeout_s);
+
+/* Zero-copy view of the current record (valid between lsp1_wait()==1 and
+ * lsp1_ack()). Fills shape[3], flags, and returns a pointer into the shm. */
+const void *lsp1_peek(lsp1_channel *ch, uint32_t shape[3], uint32_t *flags,
+                      uint64_t *nbytes);
+
+/* Copy the current record into dst (capacity dst_cap) then ack in one step.
+ * Convenience = lsp1_peek + memcpy + lsp1_ack; safe default. */
+int lsp1_consume(lsp1_channel *ch, void *dst, uint64_t dst_cap,
+                 uint32_t shape[3], uint32_t *flags, double timeout_s);
+
+/* Release the current slot; producer may reuse it after this. */
+void lsp1_ack(lsp1_channel *ch);
+
+/* Session helpers. buf must hold LSP1_PATH_MAX bytes. Returns buf or NULL. */
+#define LSP1_PATH_MAX 256
+char *lsp1_session_dir(char *buf, const char *session_id);
+char *lsp1_channel_path(char *buf, const char *session_id, const char *name);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* LSP1_H */

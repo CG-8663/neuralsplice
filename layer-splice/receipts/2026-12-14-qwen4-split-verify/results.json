@@ -1,0 +1,501 @@
+{
+  "model": "Qwen4-35B-A3B UD-IQ3_XXS",
+  "gpu": "RTX 5090",
+  "promoted": false,
+  "llama_base": "fb8774a79f7138415cb6d48d5fc85c632bfcdc0f",
+  "dev_jsonl_sha256": "5ef98f78d52150c4b31e1d0d4f31130e57a085dcdf360942e3d5849a4d06ad90",
+  "policy_sha256": "3cd0dff1fe201814106b5d0d7074b22e3a178d0f58eb9270415ccce2378019af",
+  "scope": "Diagnostic CUDA stack, NOT the consolidated production patch. No production throughput claim.",
+  "dev_reference": "native with pins off, both orders, 30 complete arrays including terminal IDs",
+  "dev": {
+    "pins off": {
+      "source_sha256": "ccd52b582456f9028a8d731908121987c89a05543293681a004b456437fd86be",
+      "libggml_cuda_sha256_prefix": "6d8b9d4a4c80d00c",
+      "exact": {
+        "native": 30,
+        "ngram8": 24,
+        "dflash": 14,
+        "k0": 26
+      }
+    },
+    "scalar reduction pins including 256-wide attention": {
+      "source_sha256": "52281e6a16e07fc6007fead698dcb32b95b144ac38b1838cda825dedb0e48503",
+      "libggml_cuda_sha256_prefix": "80935f8c3aff4db8",
+      "exact": {
+        "native": 12,
+        "ngram8": 10,
+        "dflash": 12,
+        "k0": 8
+      }
+    },
+    "preserve native prefill checkpoint tail": {
+      "source_sha256": "2e1e818b2bfa009af140be4df1f7e4719c300ae93adaabb45996016bb63612ca",
+      "libggml_cuda_sha256_prefix": "bc2e2ac336f50df2",
+      "exact": {
+        "native": 30,
+        "ngram8": 26,
+        "dflash": 30,
+        "k0": 26
+      }
+    },
+    "parallel expert planes and physical split at four": {
+      "source_sha256": "ebc5b95324b3458e8ee2be904158df4e38be55e28ee0b94687e4dad946f3d84a",
+      "libggml_cuda_sha256_prefix": "de71913f40ad33f1",
+      "exact": {
+        "native": 30,
+        "ngram8": 30,
+        "dflash": 30,
+        "k0": 26
+      }
+    },
+    "excluded": "No offers on the short ngram8/m3 control. k0 is the managed worker, not resident plain.",
+    "training": "Only native, ngram8 and DFlash from the final DEV sweep. 15 prompts twice; fixed controls run separately. 754/580 lookup tokens and 4960/1932 DFlash tokens proposed/accepted. Native cost did not include a co-resident draft context."
+  },
+  "frozen2": {
+    "source_sha256": "b40eb6f255f1a41f6679ae1c051f0dc8c5be36a6832a82510cc95af78b74cb87",
+    "sealed_prompt_sha256": "fe559b9c84e95bd63ec0b31e78b50759d1b9f9f2d55f717899a000e76760a620",
+    "draft_context": "DFlash2 n_max=3, n_rs_seq=3. Lookup 8/8/1. Resident policy sees input IDs only.",
+    "order": "One warmed server per arm, forward then reverse prompts. Not arm-interleaved ABBA; no independently injected load. Warmup excluded.",
+    "protocol": "Direct /completion at T=0, cache_prompt=false, n_predict=128 except k0worker (/v1/completions). natorig = pins off. All retained. Exact is raw array equality to natorig. Numeric guards are length 128 and >20 distinct IDs. Text nonemptiness unrecorded.",
+    "rejected_attempts": [
+      "Initial runner expected token objects, received integers.",
+      "Mixed lookup in a DFlash context hit split_equal assertion before keep-tail correction.",
+      "No-split diagnostic excluded; incorrect worker warmup endpoint corrected before full restart."
+    ],
+    "arms": {
+      "native": {
+        "ids": 2626,
+        "wall_ms": 13800.9,
+        "tokens_per_s": 190.277,
+        "exact": 24,
+        "numeric_guards": 18
+      },
+      "k0plain": {
+        "ids": 2626,
+        "wall_ms": 14794.1,
+        "tokens_per_s": 177.503,
+        "exact": 24,
+        "numeric_guards": 18
+      },
+      "ngram8": {
+        "ids": 2626,
+        "wall_ms": 14452.5,
+        "tokens_per_s": 181.699,
+        "exact": 24,
+        "numeric_guards": 18
+      },
+      "dflash": {
+        "ids": 2626,
+        "wall_ms": 12660.4,
+        "tokens_per_s": 207.418,
+        "exact": 24,
+        "numeric_guards": 18
+      },
+      "learned": {
+        "ids": 2626,
+        "wall_ms": 13487.9,
+        "tokens_per_s": 194.693,
+        "exact": 24,
+        "numeric_guards": 18
+      },
+      "k0worker": {
+        "ids": 2620,
+        "wall_ms": 12960.3,
+        "tokens_per_s": 202.156,
+        "exact": 18,
+        "numeric_guards": 18
+      },
+      "natorig": {
+        "ids": 2626,
+        "wall_ms": 13845.0,
+        "tokens_per_s": 189.671,
+        "exact": 24,
+        "numeric_guards": 18
+      }
+    },
+    "decision_costs": [
+      {
+        "id": "contract_rewrite:r0",
+        "selected": "ngram-simple",
+        "n": 80,
+        "distinct": 62,
+        "wall_ms": {
+          "native": 541.8,
+          "k0plain": 574.6,
+          "ngram8": 513.3,
+          "dflash": 501.1,
+          "learned": 546.4,
+          "k0worker": 515.7,
+          "natorig": 543.4
+        }
+      },
+      {
+        "id": "policy_edit_copy:r0",
+        "selected": "draft-dflash2",
+        "n": 61,
+        "distinct": 49,
+        "wall_ms": {
+          "native": 348.9,
+          "k0plain": 377.9,
+          "ngram8": 326.5,
+          "dflash": 302.5,
+          "learned": 306.1,
+          "k0worker": 322.4,
+          "natorig": 350.2
+        }
+      },
+      {
+        "id": "bug_fix_edit:r0",
+        "selected": "none",
+        "n": 128,
+        "distinct": 83,
+        "wall_ms": {
+          "native": 656.3,
+          "k0plain": 706.1,
+          "ngram8": 706.0,
+          "dflash": 524.9,
+          "learned": 706.5,
+          "k0worker": 621.1,
+          "natorig": 658.2
+        }
+      },
+      {
+        "id": "api_endpoint:r0",
+        "selected": "draft-dflash2",
+        "n": 128,
+        "distinct": 70,
+        "wall_ms": {
+          "native": 657.6,
+          "k0plain": 705.3,
+          "ngram8": 697.8,
+          "dflash": 480.8,
+          "learned": 482.9,
+          "k0worker": 622.3,
+          "natorig": 658.7
+        }
+      },
+      {
+        "id": "sql_window:r0",
+        "selected": "none",
+        "n": 128,
+        "distinct": 62,
+        "wall_ms": {
+          "native": 654.7,
+          "k0plain": 704.5,
+          "ngram8": 692.9,
+          "dflash": 469.1,
+          "learned": 707.4,
+          "k0worker": 619.4,
+          "natorig": 657.1
+        }
+      },
+      {
+        "id": "retrieval_dense:r0",
+        "selected": "draft-dflash2",
+        "n": 128,
+        "distinct": 49,
+        "wall_ms": {
+          "native": 665.3,
+          "k0plain": 714.0,
+          "ngram8": 764.9,
+          "dflash": 501.1,
+          "learned": 503.2,
+          "k0worker": 630.6,
+          "natorig": 667.3
+        }
+      },
+      {
+        "id": "retrieval_sparse:r0",
+        "selected": "draft-dflash2",
+        "n": 20,
+        "distinct": 19,
+        "wall_ms": {
+          "native": 150.1,
+          "k0plain": 163.7,
+          "ngram8": 169.5,
+          "dflash": 153.5,
+          "learned": 153.6,
+          "k0worker": 128.6,
+          "natorig": 151.0
+        }
+      },
+      {
+        "id": "prose_analysis:r0",
+        "selected": "none",
+        "n": 128,
+        "distinct": 101,
+        "wall_ms": {
+          "native": 656.2,
+          "k0plain": 703.6,
+          "ngram8": 670.8,
+          "dflash": 799.0,
+          "learned": 707.2,
+          "k0worker": 621.2,
+          "natorig": 658.3
+        }
+      },
+      {
+        "id": "reasoning_multi:r0",
+        "selected": "none",
+        "n": 128,
+        "distinct": 72,
+        "wall_ms": {
+          "native": 655.9,
+          "k0plain": 705.3,
+          "ngram8": 668.7,
+          "dflash": 598.4,
+          "learned": 705.0,
+          "k0worker": 621.7,
+          "natorig": 658.8
+        }
+      },
+      {
+        "id": "reasoning_counterfactual:r0",
+        "selected": "draft-dflash2",
+        "n": 128,
+        "distinct": 69,
+        "wall_ms": {
+          "native": 657.6,
+          "k0plain": 704.4,
+          "ngram8": 732.7,
+          "dflash": 571.0,
+          "learned": 573.4,
+          "k0worker": 622.3,
+          "natorig": 659.0
+        }
+      },
+      {
+        "id": "load_sustained:r0",
+        "selected": "none",
+        "n": 128,
+        "distinct": 24,
+        "wall_ms": {
+          "native": 652.8,
+          "k0plain": 699.7,
+          "ngram8": 666.6,
+          "dflash": 717.4,
+          "learned": 703.2,
+          "k0worker": 618.4,
+          "natorig": 655.7
+        }
+      },
+      {
+        "id": "load_varied:r0",
+        "selected": "none",
+        "n": 128,
+        "distinct": 101,
+        "wall_ms": {
+          "native": 652.5,
+          "k0plain": 700.6,
+          "ngram8": 666.1,
+          "dflash": 748.0,
+          "learned": 702.5,
+          "k0worker": 617.6,
+          "natorig": 655.4
+        }
+      },
+      {
+        "id": "load_varied:r1",
+        "selected": "none",
+        "n": 128,
+        "distinct": 101,
+        "wall_ms": {
+          "native": 649.3,
+          "k0plain": 692.6,
+          "ngram8": 662.4,
+          "dflash": 741.6,
+          "learned": 697.1,
+          "k0worker": 613.2,
+          "natorig": 650.6
+        }
+      },
+      {
+        "id": "load_sustained:r1",
+        "selected": "none",
+        "n": 128,
+        "distinct": 24,
+        "wall_ms": {
+          "native": 646.2,
+          "k0plain": 690.3,
+          "ngram8": 657.1,
+          "dflash": 709.1,
+          "learned": 693.5,
+          "k0worker": 614.7,
+          "natorig": 648.2
+        }
+      },
+      {
+        "id": "reasoning_counterfactual:r1",
+        "selected": "draft-dflash2",
+        "n": 128,
+        "distinct": 69,
+        "wall_ms": {
+          "native": 659.1,
+          "k0plain": 707.0,
+          "ngram8": 738.6,
+          "dflash": 574.1,
+          "learned": 577.1,
+          "k0worker": 618.1,
+          "natorig": 661.3
+        }
+      },
+      {
+        "id": "reasoning_multi:r1",
+        "selected": "none",
+        "n": 128,
+        "distinct": 72,
+        "wall_ms": {
+          "native": 655.6,
+          "k0plain": 701.5,
+          "ngram8": 668.8,
+          "dflash": 595.0,
+          "learned": 706.5,
+          "k0worker": 614.7,
+          "natorig": 657.4
+        }
+      },
+      {
+        "id": "prose_analysis:r1",
+        "selected": "none",
+        "n": 128,
+        "distinct": 101,
+        "wall_ms": {
+          "native": 658.1,
+          "k0plain": 703.2,
+          "ngram8": 672.4,
+          "dflash": 798.5,
+          "learned": 709.3,
+          "k0worker": 616.5,
+          "natorig": 660.1
+        }
+      },
+      {
+        "id": "retrieval_sparse:r1",
+        "selected": "draft-dflash2",
+        "n": 20,
+        "distinct": 19,
+        "wall_ms": {
+          "native": 153.2,
+          "k0plain": 165.6,
+          "ngram8": 172.5,
+          "dflash": 156.4,
+          "learned": 157.8,
+          "k0worker": 126.1,
+          "natorig": 153.8
+        }
+      },
+      {
+        "id": "retrieval_dense:r1",
+        "selected": "draft-dflash2",
+        "n": 128,
+        "distinct": 49,
+        "wall_ms": {
+          "native": 667.3,
+          "k0plain": 712.9,
+          "ngram8": 770.3,
+          "dflash": 503.6,
+          "learned": 502.3,
+          "k0worker": 626.5,
+          "natorig": 668.5
+        }
+      },
+      {
+        "id": "sql_window:r1",
+        "selected": "none",
+        "n": 128,
+        "distinct": 62,
+        "wall_ms": {
+          "native": 658.6,
+          "k0plain": 704.4,
+          "ngram8": 696.2,
+          "dflash": 471.7,
+          "learned": 707.7,
+          "k0worker": 617.5,
+          "natorig": 660.3
+        }
+      },
+      {
+        "id": "api_endpoint:r1",
+        "selected": "draft-dflash2",
+        "n": 128,
+        "distinct": 70,
+        "wall_ms": {
+          "native": 659.7,
+          "k0plain": 707.5,
+          "ngram8": 700.6,
+          "dflash": 482.8,
+          "learned": 485.1,
+          "k0worker": 617.6,
+          "natorig": 662.0
+        }
+      },
+      {
+        "id": "bug_fix_edit:r1",
+        "selected": "none",
+        "n": 128,
+        "distinct": 83,
+        "wall_ms": {
+          "native": 658.2,
+          "k0plain": 703.1,
+          "ngram8": 707.1,
+          "dflash": 526.6,
+          "learned": 709.9,
+          "k0worker": 616.9,
+          "natorig": 660.2
+        }
+      },
+      {
+        "id": "policy_edit_copy:r1",
+        "selected": "draft-dflash2",
+        "n": 61,
+        "distinct": 49,
+        "wall_ms": {
+          "native": 348.8,
+          "k0plain": 376.1,
+          "ngram8": 327.1,
+          "dflash": 303.4,
+          "learned": 304.9,
+          "k0worker": 315.9,
+          "natorig": 350.9
+        }
+      },
+      {
+        "id": "contract_rewrite:r1",
+        "selected": "ngram-simple",
+        "n": 80,
+        "distinct": 62,
+        "wall_ms": {
+          "native": 437.1,
+          "k0plain": 470.2,
+          "ngram8": 403.6,
+          "dflash": 430.8,
+          "learned": 439.3,
+          "k0worker": 401.3,
+          "natorig": 438.6
+        }
+      }
+    ],
+    "verdict": "HOLD. Exact for resident arms; 6 early stops, separate managed worker omitted terminal 248046 six times. Learned lost 827.5 ms to DFlash; 756.5 ms on its 12 plain selections."
+  },
+  "calibration": {
+    "prefixes": [
+      48,
+      90,
+      128,
+      255
+    ],
+    "logits_per_row": 248320,
+    "widths_2_to_4_before_attention_pin": "23/36",
+    "widths_2_to_4_after_attention_pin": "36/36",
+    "widths_2_to_9_after_keep_tail": {
+      "resident": {
+        "result": "176/176 rows bit-identical (248320 logits/row)",
+        "log_sha256": "038937f551276041d45695d36339848a757f12013cbe581201ecf8f70dbf1f1b"
+      },
+      "ngram8": {
+        "result": "176/176 rows bit-identical (248320 logits/row)",
+        "log_sha256": "f70dadc317bf8b3018368e80dfac195d4abd0520d086cb605ef02632ce2761ba"
+      }
+    }
+  }
+}

@@ -1,0 +1,2 @@
+80ee8631602ae1bd094af0e6c58e36b8a11c049d0db06e158fbaece31494cbcd  /tmp/nsbench/verify-build/bin/libggml-cuda.so
+93cb942c1d4876ef560e83efa477c01f69fbe988e7928a26da769614db227f19  test_cuda_moe_rows

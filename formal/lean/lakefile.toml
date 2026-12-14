@@ -1,0 +1,5 @@
+name = "hcf"
+defaultTargets = ["Hcf"]
+
+[[lean_lib]]
+name = "Hcf"

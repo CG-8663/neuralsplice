@@ -1,0 +1,15 @@
+# OPTIONAL topology refresh: re-probes engines/links and re-renders
+# route.json + plan.json. The running door only reads those files at
+# startup, so a refresh never disturbs it — the new topology lands on
+# the next restart. Disabled by default on hosts whose engine set is
+# under an active eval (probes are read-only GETs, but do not schedule
+# surprises on a host mid-run). Enable with:
+#   systemctl --user enable --now splice-discover.timer
+[Unit]
+Description=NeuralSplice topology refresh and route render
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/splice discover --state %h/.local/state/splice/topology.json
+ExecStartPost=%h/.local/bin/splice render --state %h/.local/state/splice/topology.json --out %h/.local/state/splice

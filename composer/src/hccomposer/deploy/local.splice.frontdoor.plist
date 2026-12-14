@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  NeuralSplice front door — the unified OpenAI port over the composed fabric.
+  `splice install` copies this to ~/Library/LaunchAgents and bootstraps it;
+  by hand:
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.splice.frontdoor.plist
+  route.json/plan.json are rendered into ~/.local/state/splice by
+  `splice install` or `splice up`.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>local.splice.frontdoor</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>for s in "$HOME/.local/bin/splice" /opt/homebrew/bin/splice /usr/local/bin/splice; do
+            if [ -x "$s" ]; then
+                exec "$s" serve "$HOME/.local/state/splice/route.json" --bind 127.0.0.1 --port 18092 \
+                    >>"$HOME/.local/state/splice/frontdoor.log" 2>&amp;1
+            fi
+        done
+        echo "local.splice.frontdoor: no splice binary found" >&amp;2
+        exit 1</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- restart on crash only: launchd cannot see readiness — the watchdog
+         job probes /v1/splice/ready and kickstarts on failure -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

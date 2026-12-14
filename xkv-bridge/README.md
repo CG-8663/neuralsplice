@@ -1,0 +1,145 @@
+# xkv-bridge
+
+A KV cache prefilled by one engine, decoded by another. XKV is a wire format for one sequence's KV cache, plus translators for each engine's layout, RoPE order, rotation, and quantization blocks. A fast prefill machine streams KV layer by layer to the machine that decodes.
+
+Milestone 1 measures llama.cpp ↔ MLX on one model. Both directions keep greedy parity for f32, f16, and q8_0 llama.cpp caches (`receipts/2026-12-07-smollm2-llama-mlx/`). Each direction decodes the same 24 tokens as the receiving engine's own prefill.
+
+Milestone 2 adds three things:
+
+- **Lossless Q8_0 passthrough** on Qwen2.5-0.5B-Instruct (`receipts/2026-12-08-qwen25-q8_0-passthrough/`). llama.cpp's Q8_0 blocks become an MLX `QuantizedKVCache` with every value bit-identical, and convert back to the same state bytes. MLX decodes the f32 reference tokens from them. llama.cpp's own Q8_0 decode leaves that path at a near-tie token (logit margin 0.05 in f32).
+- **A vLLM paged-cache adapter** (`xkv/engines/vllm_paged.py`), checked against vLLM's own view and slot arithmetic in torch for f16, bf16, and fp8.
+- **A layer-pipelined TCP transport** (`xkv/transport.py`) with in-place receive (`receipts/2026-12-08-xkv-tcp-loopback/`). On loopback it moves 0.80 GiB/s, 0.70× the 10GbE wire ceiling, and pipelining matches the cost model within 2%.
+
+Milestone 3 runs real engines on two machines (2026-12-08, disagg). A GB10 host prefills with llama.cpp CUDA and streams the KV over XKV across a 2.5GbE LAN to a 16-inch M1 Max that decodes with llama.cpp on its CPU. The remote path beats the Mac's own prefill at every length from 63 to 16,383 tokens: the first token arrives in 21 ms instead of 163 ms at 63 tokens, and the Mac's first own token is ready in 5.0 s instead of 140.7 s at 16,383. 18 of 27 runs decode the same 32 tokens as the local prefill; every mismatch is at a near-tie of at most 0.22 logits. A separate check (`receipts/2026-12-08-q8_0-cache-drift/`) shows that the large q8_0 KV error against MLX comes from llama.cpp's quantized forward pass, not from XKV's Hadamard un-rotation.
+
+Milestone 4 serves decode per request over HTTP (`xkv/service.py`, 2026-12-08, mlx-service). The service runs MLX on a 16-inch M1 Max GPU; a request either names a prefill node, which prefills with llama.cpp CUDA on a GB10 host and streams the KV over XKV across the 2.5GbE LAN, or lets MLX prefill on the Mac. On Qwen3-4B-Instruct-2507 in f16, the remote path wins at every length from 62 to 16,382 tokens: MLX's first own token is ready in 1.1 s instead of 2.4 s at 1,022 tokens, and in 16.2 s instead of 72.3 s at 16,382. All 27 runs decode the same 32 tokens from llama.cpp's KV as from MLX's own prefill.
+
+Milestone 5 takes CRC-32 off the socket path (`receipts/2026-12-08-xkv-crc-overlap/`). The sender computes frame CRCs on a thread pool while a separate thread writes finished frames, and the receiver checks chunk CRCs on a pool while the next chunks arrive. On loopback, XKV moves 4.42 GiB/s instead of 2.42 on a GB10 host and 2.67 GiB/s instead of 1.64 on a 16-inch M1 Max (Linux), medians of three runs. Both are now above the 10GbE TCP ceiling of 1.15 GiB/s.
+
+Milestone 6 sends llama.cpp's `q8_0` KV cache blocks unchanged (2026-12-08, q8_0-kv). The decode service turns them into its float16 MLX cache on the GPU, exactly `d·q` rounded once. At 16,382 tokens the 2.5GbE stream carries 1.28 GB instead of 2.42 GB, and the decode node is ready in 10.99 s instead of 15.99 s with the f16 cache (71.16 s with its own prefill). The tokens match the Mac's own prefill at 1,022 and 4,094 tokens. At 16,382 tokens they leave it at token 11, because llama.cpp's prefill against a quantized cache drifts from the f16 one.
+
+**Parity claims are precision-calibrated** (`receipts/2026-12-12-xkv-matched-precision/`). A prefill GGUF and a decode checkpoint at *different* quantizations are different effective weights: no margin bound follows. Recorded disagreements include 0.8290, 1.5108 and 1.9388 logits. `tools/matched_gguf.py` makes a GGUF whose effective weights are bit-identical to the decode side's and verifies it; `tests/cross_engine/{parity,hybrid_parity}.py --strict` gate token-exact on f32/f16 and transport-faithful on q8_0 (llama.cpp's own q8_0 forward drift is internal to it — the wire reproduces it exactly). The descriptor carries each side's checkpoint precision in `extra["weight_precision"]` (`xkv/precision.py`), and the HTTP service answers `weight_precision: {prefill, decode, matched}` so a receipt can state whether its claim was matched-precision.
+
+Milestone 7 un-rotates llama.cpp's default rotated `q8_0` cache on the decode node's GPU, so a prefill node needs no `LLAMA_ATTN_ROT_DISABLE=1`.
+
+Milestone 8 carries hybrid models (2026-12-09, qwen35-9b-hybrid). Qwen3.5-9B keeps KV in 8 of its 32 layers; the other 24 are gated delta-net layers with a fixed-size recurrent state, which XKV sends in `STATE` frames next to the KV. With llama.cpp CUDA prefill on a GB10 host and MLX decode on a 16-inch M1 Max over 2.5GbE, the Mac has its own first token at 16,383 tokens after 6.77 s with q8_0 KV and 8.00 s with f16 KV, against 223.95 s with its own prefill. The stream is 338 MB, of which 52.7 MB is the recurrent state. All 27 remote runs give the same 32 tokens as the Mac's own prefill.
+
+**27B parity failure.** Qwen3.8-27B hybrid runs had **0/12** exact remote sequences: neither f16 nor q8_0 matched the local control. These timings are not lossless speedups. The Apple prefill comparisons above are receiver-only, not comparisons against standalone CUDA. The [32B dual-host crossover test](receipts/2026-12-13-p15-32b-gb10-studio-crossover-negative.json) did not beat both standalone hosts.
+
+| Path | Contents |
+|---|---|
+| `SPEC.md` | XKV v1: canonical tensor, encodings, framing, transport, descriptor, lossless-translation table |
+| `docs/engine-kv-audit.md` | how llama.cpp, MLX, vLLM, and Strata store KV, cited to source lines |
+| `xkv/codecs.py` | bf16, E4M3FN, ggml Q8_0, MLX affine (with `mx.dequantize` arithmetic), Q8_0 ↔ affine-8 |
+| `xkv/rope.py` | head-dim orders: `hf` and llama.cpp's permuted Llama order |
+| `xkv/tensor.py` | `EncodedTensor`: source bytes plus order and Hadamard rotation; exact `decode`, `encode` |
+| `xkv/wire.py` | `Descriptor`, `Writer` (frames as buffer lists), `Reader` (incremental, in place), `read` |
+| `xkv/transport.py` | `send` (layer-pipelined, `sendmsg`) and `receive` (per-layer callback) over a socket |
+| `xkv/costmodel.py` | exact stream bytes, link wire ceilings, virtual-clock prefill/transfer overlap |
+| `xkv/node.py` | prefill node and its client over TCP, and remote/local run timing on the decode node |
+| `xkv/service.py` | decode-node HTTP service: `POST /v1/decode`, `GET /v1/health` (contract below) |
+| `xkv/engines/ggml_state.py` | `llama_state_seq_get_data` bytes ↔ `EncodedTensor`, and a gated delta-net's recurrent state |
+| `xkv/engines/mlx_cache.py` | mlx-lm `KVCache` / `QuantizedKVCache` ↔ `EncodedTensor`; `ArraysCache` from a hybrid's state |
+| `xkv/engines/vllm_paged.py` | vLLM FlashAttention/FlashInfer paged layer ↔ `EncodedTensor` through a block table |
+| `xkv/engines/llama_serve.py` | llama.cpp through `xkv_llama_tool serve`: prefill, decode from a received sequence, local |
+| `xkv/engines/mlx_decode.py` | MLX as a decode engine: received sequence → mlx-lm cache, greedy decode with logit margins |
+| `tools/xkv_llama_tool.cpp` | export or import one sequence's state through `libllama`, or `serve` a loaded model over stdin |
+| `tools/xkv_disagg.py` | prefill node, decode-node and decode-service sweeps, prompts, and 10GbE/100GbE projection |
+| `tools/transport_bench.py` | loopback or two-host TCP benchmark against the link ceilings |
+| `tests/cross_engine/parity.py` | the two-engine, two-direction parity run |
+| `tests/cross_engine/q8_passthrough.py` | the Q8_0 → MLX affine passthrough run |
+| `tests/cross_engine/q8_drift.py` | where llama.cpp's q8_0 KV error comes from |
+| `tests/cross_engine/hybrid_parity.py` | llama.cpp → XKV → MLX on a hybrid model: states and tokens |
+
+## Run
+
+```sh
+cd xkv-bridge
+python -m pytest                        # seeded, loopback sockets only, no GPU; MLX and torch tests skip without them
+python tools/cost_table.py              # stream sizes and transfer times below
+python tools/transport_bench.py loopback
+```
+
+## Decode service
+
+One process holds one decode engine and serves one request at a time. Both listeners default to loopback. On a trusted network, bind the prefill node to its numeric interface address and allow only the decode peer. Pin every permitted destination on the service. Stop processes on their own hosts; there is no network shutdown command.
+
+
+```sh
+python -m xkv.service 47630 mlx MODEL_DIR float16 512 --allow-prefill PREFILL_IP:47620 --allow-prefill PREFILL_IP:47621  # MLX; the last argument is the local prefill chunk
+python -m xkv.service 47630 llama ./xkv_llama_tool MODEL.gguf --allow-prefill PREFILL_IP:47620
+python tools/xkv_disagg.py prefill-node ./xkv_llama_tool MODEL.gguf config.json 47620 --bind PREFILL_IP --allow DECODE_IP   # on the prefill machine
+python tools/xkv_disagg.py prefill-node ./xkv_llama_tool MODEL.gguf config.json 47621 q8_0 --bind PREFILL_IP --allow DECODE_IP
+```
+
+The second prefill node sends llama.cpp's `q8_0` blocks with its default Hadamard rotation; the MLX decode node un-rotates them on the GPU.
+
+`POST /v1/decode` takes `{"prompt": [token ids], "n_gen": N, "prefill": "host:port" | null}`. With `prefill` set, that prefill node computes the KV and the first token, and the KV streams to the service over XKV; with `null`, the service prefills the prompt itself. The reply is `{"path": "remote" | "local", "engine", "model", "tokens", "margins", "kv_bytes", "timings"}`:
+
+| `timings` key | Meaning (seconds on the service's clock from the request, unless named ms) |
+|---|---|
+| `ttft_s` | the first token is known: the XKV descriptor arrives, or the local prefill ends |
+| `kv_s` | the last KV byte arrives (remote) |
+| `load_s` | from the last KV byte until the engine holds the cache (remote) |
+| `ready_s` | the engine's own first token, the second of the reply; `null` when `n_gen` is 1 |
+| `total_s`, `step_ms` | the whole request, and each decode step after the first token |
+| `prefill_node`, `engine` | the prefill node's prefill, export, and parse ms; the engine's load detail |
+| `prefill_ms` | the local prefill (local) |
+| `prefix_hit` | remote: true only if the sender skipped the cached KV segment |
+
+Optional `prefix_tokens` on remote requests selects a shared prefix (0 through prompt length;
+default 0 keeps the original wire protocol). Both peers must support the extension. The
+service retains one snapshot in memory; use only for a trusted, single-tenant service.
+The sender still prefills and hashes the prefix layout, IDs and encoded KV. Only an exact
+digest match skips KV transfer. Tokens, recurrent state and the tail always cross the wire.
+`kv_bytes` counts the response stream including frame headers, not the request or cache size.
+
+`margins[i]` is the top-1 minus top-2 logit behind `tokens[i]` (`null` for the prefill node's token). Errors: 400 bad request, 502 prefill node unreachable or its reply cut short, 500 engine failure, each with `{"error"}`. `GET /v1/health` returns the engine and model.
+
+For Q8_0 handoffs to MLX, a measured gap of 0.125 logits or less triggers
+a full local retry before the buffered response is sent. `path` records
+the attempted transport. `timings.local_replay_at` (composer stage
+`xkv_local_replay_at`) identifies the first suspect index. The returned
+IDs and margins are local; total and first-token times include discarded
+work. Do not count retries as remote wins. This empirical guard cannot
+check an absent margin or certify larger gaps.
+
+## Transfer cost
+
+[Apple CPU import, Qwen3-0.6B](receipts/2026-12-13-apple-cpu-import.json):
+with the same 503,060,404-byte Q8_0 state from an 8,255-token prompt,
+bulk reads cut mean import time on an M1 Max from 1,246 to 174 ms (7.17×).
+Wall time including 127 decode steps after the supplied first token fell
+from 16.44 to 15.16 s. All four runs matched the 128 reference IDs.
+One uninterrupted CPU run took 309.31 s; a second exceeded the command
+budget. That leaves 294.15 s for source prefill, export, transport and
+serving overhead to beat **that receiver alone**. The state was already
+local for this test. No GPU or two-host speedup was measured here.
+
+Stream bytes include all framing, with 1024-token chunks. Times are wire ceilings: payload rate = line rate × payload / (payload + per-packet overhead). Measured links are slower, and the composer's prober measures them. With layer streaming, the decoder waits only for the part of the transfer that prefill does not cover (`costmodel.simulate`).
+
+| Model | Tokens | Encoding | Stream MiB | 1GbE TCP | 2.5GbE TCP | 10GbE TCP jumbo | 100GbE TCP jumbo | 100GbE RoCEv2 |
+|---|---|---|---|---|---|---|---|---|
+| Llama-3.1-8B | 16384 | bf16 | 2048.1 | 18.249 s | 7.299 s | 1.735 s | 0.174 s | 0.175 s |
+| Llama-3.1-8B | 16384 | f8e4m3 | 1024.1 | 9.125 s | 3.650 s | 0.868 s | 0.087 s | 0.088 s |
+| Llama-3.1-8B | 16384 | q8_0 | 1088.1 | 9.695 s | 3.878 s | 0.922 s | 0.092 s | 0.093 s |
+| Qwen3-32B | 16384 | bf16 | 4096.1 | 36.497 s | 14.599 s | 3.471 s | 0.347 s | 0.350 s |
+| Qwen3-32B | 65536 | f8e4m3 | 8192.8 | 72.998 s | 29.199 s | 6.942 s | 0.694 s | 0.701 s |
+| Llama-3.3-70B | 16384 | bf16 | 5120.2 | 45.621 s | 18.248 s | 4.338 s | 0.434 s | 0.438 s |
+| Llama-3.3-70B | 65536 | q8_0 | 10880.6 | 96.947 s | 38.779 s | 9.219 s | 0.922 s | 0.931 s |
+
+`tools/cost_table.py` prints all 27 rows (3 models × 4K/16K/64K tokens × 3 encodings).
+
+## Not in milestone 9
+
+- A vLLM KV connector. The adapter works on a numpy view of a layer; no vLLM process ran here.
+- A Strata adapter. Its KV layout is not in the public headers.
+- A two-machine decode run on 10GbE or 100GbE. This test used a 2.5GbE decode host. Faster links were projected from measured stages, not measured end to end.
+- A transport at the 100GbE wire rate. Over the cable, TCP carries 21 Gbit/s with one stream or four (iperf3), and XKV fills it; RDMA was not used.
+- An MLX decode node on an M1 Ultra. This configuration requires enough free memory for the decode model and its KV cache.
+- Streaming each layer from inside llama.cpp's prefill. The prefill node exports the whole state after prefill, then streams it layer by layer.
+- Decoding while the KV arrives. The service builds its cache after the last KV byte (0.12 to 0.28 s for Qwen3.5-9B at 16,383 tokens; 0.54 to 1.19 s for the dense Qwen3-4B at 16,382).
+- A quantized MLX KV cache on the omarchy GPU. Its Vulkan backend has no `QuantizedMatmul` for mlx-lm's `QuantizedKVCache` attention, so Q8_0 KV is expanded to float16 on the GPU: the stream is half the size, the cache is not.
+- A hybrid model decoded by llama.cpp from XKV. `LlamaServe` refuses a sequence with recurrent states; only the MLX decode node loads them.
+- Other hybrids (Mamba, looped models such as Inkling-2-Mini) and Qwen3.5 MoE. Only the qwen3_5 gated delta-net state is parsed and placed.
+- Concurrent requests. One service runs one request at a time on its serving thread; MLX streams are thread-local.

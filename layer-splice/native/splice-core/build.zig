@@ -1,0 +1,158 @@
+const std = @import("std");
+
+// splice-core — native Zig hot outer loop for LayerSplice.
+//   zig build                          host binary
+//   zig build -Dtarget=aarch64-macos   macOS arm64
+//   zig build -Dtarget=aarch64-linux   Linux arm64
+//   zig build -Dtarget=x86_64-linux    Linux x86_64
+// The mailbox is implemented natively (mailbox.zig) honoring the frozen
+// lsp1.h layout; lsp1.h is translate-c'd into a module for the ABI
+// constants. The seqlock uses only compiler-provided C11 headers so all three targets
+// cross-compile from any host.
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const lsp1 = b.addTranslateC(.{
+        .root_source_file = b.path("../lsp1.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const tier2_shm = b.addTranslateC(.{
+        .root_source_file = b.path("../../tier2-ane/include/tier2_shm.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const seqlock: std.Build.Module.CSourceFile = .{ .file = b.path("../../tier2-ane/tier2_ane/seqlock.c") };
+
+    const mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true, // __ulock_wait/__ulock_wake resolve via libSystem on Darwin
+    });
+    mod.addImport("lsp1", lsp1.createModule());
+    mod.addImport("tier2_shm", tier2_shm.createModule());
+    mod.addCSourceFile(seqlock);
+
+    const exe = b.addExecutable(.{
+        .name = "splice-core",
+        .root_module = mod,
+    });
+    b.installArtifact(exe);
+
+    const run = b.addRunArtifact(exe);
+    run.step.dependOn(b.getInstallStep());
+    b.step("run", "run splice-core").dependOn(&run.step);
+
+    // splm-dump: SPLM blob inspector used by the Python/Zig round-trip
+    // loader test (tools/test_metacontroller.py). Not installed by default.
+    const dump_mod = b.createModule(.{
+        .root_source_file = b.path("src/splm_dump.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const dump = b.addExecutable(.{
+        .name = "splm-dump",
+        .root_module = dump_mod,
+    });
+    b.installArtifact(dump);
+
+    // tier2-shm-tool: CLI helper for cross-language Zig <-> Python SHM tests
+    // and <50 ns lock-free pollAdvisory microbenchmarking.
+    const t2_mod = b.createModule(.{
+        .root_source_file = b.path("src/tier2_shm_tool.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    t2_mod.addImport("tier2_shm", tier2_shm.createModule());
+    t2_mod.addCSourceFile(seqlock);
+    const t2_exe = b.addExecutable(.{
+        .name = "tier2-shm-tool",
+        .root_module = t2_mod,
+    });
+    b.installArtifact(t2_exe);
+
+    // splice-heat-replay: offline equal-byte static/EMA/oracle replay of routed
+    // expert traces (Astra #4), emits per-policy telemetry JSON for receipts.
+    const hr_mod = b.createModule(.{
+        .root_source_file = b.path("src/heat_replay.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const hr_exe = b.addExecutable(.{
+        .name = "splice-heat-replay",
+        .root_module = hr_mod,
+    });
+    b.installArtifact(hr_exe);
+
+    // `zig build test` — unit tests for trace.zig, splm.zig (Pillar D),
+    // coherence.zig (Pillar C), telemetry.zig (Pillar A), metacontroller.zig (Pillar B),
+    // mailbox/driver/door helpers, and e2e SHM parity/ABBA tests.
+    const test_step = b.step("test", "run unit and e2e metacontroller tests");
+    for ([_][]const u8{ "src/trace.zig", "src/splm.zig", "src/coherence.zig",
+                        "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig",
+                        "src/door.zig", "src/engine_door.zig", "src/component_router.zig",
+                        "src/component_profiler.zig", "src/tier2_bridge.zig" }) |src| {
+        const tmod = b.createModule(.{
+            .root_source_file = b.path(src),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        tmod.addImport("lsp1", lsp1.createModule());
+        tmod.addImport("tier2_shm", tier2_shm.createModule());
+        tmod.addCSourceFile(seqlock);
+        const t = b.addTest(.{ .root_module = tmod });
+        test_step.dependOn(&b.addRunArtifact(t).step);
+    }
+    const e2e_mod = b.createModule(.{
+        .root_source_file = b.path("src/meta_e2e_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    e2e_mod.addImport("lsp1", lsp1.createModule());
+    e2e_mod.addImport("tier2_shm", tier2_shm.createModule());
+    e2e_mod.addCSourceFile(seqlock);
+    const e2e_tests = b.addTest(.{ .root_module = e2e_mod });
+    test_step.dependOn(&b.addRunArtifact(e2e_tests).step);
+
+    // engine-door: the multi-engine passthrough door.
+    const door_mod = b.createModule(.{
+        .root_source_file = b.path("src/engine_door.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const door_exe = b.addExecutable(.{
+        .name = "splice-engine-door",
+        .root_module = door_mod,
+    });
+    b.installArtifact(door_exe);
+    const door_test = b.addTest(.{ .root_module = door_mod });
+    test_step.dependOn(&b.addRunArtifact(door_test).step);
+
+    // `zig build aarch64-linux` — ReleaseFast cross-compile of the engine
+    // door for arm64 hosts (M5 Max replaces its Python door with the native
+    // Zig one). Artifact lands in zig-out/aarch64-linux/.
+    const aarch64_linux = b.step("aarch64-linux", "ReleaseFast aarch64-linux-gnu build of splice-engine-door");
+    const cross_target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .gnu });
+    const cross_door_mod = b.createModule(.{
+        .root_source_file = b.path("src/engine_door.zig"),
+        .target = cross_target,
+        .optimize = .ReleaseFast,
+        .link_libc = true,
+    });
+    const cross_door = b.addExecutable(.{
+        .name = "splice-engine-door",
+        .root_module = cross_door_mod,
+    });
+    const cross_install = b.addInstallArtifact(cross_door, .{
+        .dest_dir = .{ .override = .{ .custom = "aarch64-linux" } },
+    });
+    aarch64_linux.dependOn(&cross_install.step);
+}

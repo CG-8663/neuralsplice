@@ -1,0 +1,212 @@
+Subject: [Engine] strata-ls partial-decode API for LayerSplice workers
+
+INTENT PATCH — mirrors llama-ls-partial.patch's intent against
+the Strata engine subtree. Context line numbers are
+approximate against that checkout; apply by hand (the tree is heavy and
+verify.cpp runs ~7,000 lines). -DHAVE_STRATA_LS unlocks these calls in
+ls_worker_strata.cpp; without them the worker serves layer_range+embed+
+lm_head+argmax and dies loudly on the rest.
+
+What it adds, and why:
+
+1. `strata_ls_set_parts` — the component split. The stock window graph
+   captures whole layers; a LayerSplice component stage runs only one
+   sub-block per layer. Parts: 1 = mixer only (preA: gr_read -> QSA
+   attention / GDN recurrence -> gr_write, "attn"); 2 = FFN front + router
+   + MoE (preB + doorbell pool + post, "mlp"); 3 = head only (the norm-
+   tail stage: gr_read fold + output norm + lm_head + sampler on the
+   hand-off rows; legal ONLY with set_stage(n_layers, n_layers, ...));
+   4 = the shared-expert rows of the post graph only; 5 = the routed-
+   expert rows only (4 then 5 in order reproduces a full mlp hop).
+   Between sub-blocks the wire record is the SAME hand-off row
+   [R|bo|inj] = handoff_floats(g): the pending write a partial hop
+   produces is exactly the field a layer boundary already carries.
+
+2. `strata_ls_seq_rm` — remove n positions from the committed tail of
+   the stage's session (the LSP1 COMMIT op when the trim crosses the
+   last window). v1 MAY refuse (return <0) a trim that crosses more than
+   one committed window; the worker already bounds itself to the last
+   window via Verifier::commit.
+
+3. `strata_ls_kv_shape` / `strata_ls_kv_read` / `strata_ls_kv_write` —
+   per-layer KV export/import for the 1-handoff phase split, over the
+   QSA states (qsa_states). Only layers where is_qsa_layer(g, il) is
+   true carry records; the shape call returns <= 0 for GDN layers so the
+   worker skips them. Read/write use fp32 [n_kv, n_pos, head_dim] in the
+   layersplice wire order; the pools are paged
+   ([page][kv_head][page_size][head_dim] fp16; INT8/Q4 modes refused).
+
+4. `strata_engine` static lib in CMakeLists.txt — the worker's Makefile
+   links -lstrata_engine + -lcudart; today the engine exposes no
+   linkable library (objects + test executables only).
+
+diff --git a/include/strata/core/verify.hpp b/include/strata/core/verify.hpp
+index 0000000..0000000 100644
+--- a/include/strata/core/verify.hpp
++++ b/include/strata/core/verify.hpp
+@@ -218,6 +218,33 @@ public:
+         lb_ = layer_begin; le_ = layer_end; hand_in_ = handoff_in; hand_out_ = handoff_out;
+     }
+     /// The rows the hand-off buffers of `set_stage` hold (0: kVerifyMaxT, the default).  More than --batch's 8 slots on a
+     /// layer split: the pipelined slot groups write their rows at hbase = group * rows-per-group, one row per slot.
+     void set_handoff_rows(int rows) { handoff_rows_ = rows; }
++
++    // ================================ layersplice ================================
++    //
++    // Sub-block stages for the LSP1 worker (ls-worker-strata): the window
++    // graph is captured per layer sub-block instead of whole layers. The
++    // hand-off record [R (hc*n_embd) | bo (n_embd) | inj (hc)] already
++    // carries a pending block write, so a mid-layer boundary is expressed
++    // by the SAME record a layer boundary uses - the next hop folds it
++    // into its first gr_read and the split stays bit-exact.
++    //
++    //   0 = whole layers (default)
++    //   1 = mixer only      (preA: gr_read -> QSA attn / GDN -> gr_write)  "attn"
++    //   2 = FFN + MoE       (preB: gr_read -> router; pool; post)          "mlp"
++    //   3 = head only       (gr_read fold + output norm + lm_head)         "norm"
++    //                       requires set_stage(n_layers, n_layers, ...)
++    //   4 = shared expert   (post's shared-expert rows only)               "shared_expert"
++    //   5 = routed experts  (post's routed rows only)                      "routed_experts"
++    //
++    // parts 4 and 5 in order over the same hop reproduce a part-2 hop.
++    void set_ls_parts(int32_t parts) { ls_parts_ = parts; }
++    int32_t ls_parts() const { return ls_parts_; }
++
+@@ -660,6 +687,7 @@ private:
+ 
+     int64_t lb_ = 0, le_ = -1;           ///< set_stage: the layers this verifier runs (-1: to the last)
+     int handoff_rows_ = 0;               ///< set_handoff_rows (0: kVerifyNarrowT)
++    int32_t ls_parts_ = 0;               ///< set_ls_parts: 0 = whole layers; see above for 1..5
+ 
+     bool last_stage() const { return g_ != nullptr && le_ == g_->n_layers; }
++
++    // layersplice: private accessors for the free-function API below
++    friend void strata_ls_set_parts(Verifier& ver, int32_t parts);
++    friend int32_t strata_ls_seq_rm(Verifier& ver, int32_t n_pos);
++    friend int32_t strata_ls_kv_shape(Verifier& ver, int32_t il,
++                                      int32_t* n_kv_heads, int32_t* n_pos, int32_t* head_dim);
++    friend int32_t strata_ls_kv_read(Verifier& ver, int32_t il, float* k_dst, float* v_dst);
++    friend int32_t strata_ls_kv_write(Verifier& ver, int32_t il,
++                                      const float* k_src, const float* v_src, int32_t n_pos);
+ 
+@@ end of class Verifier; then the free-function declarations:
++
++// layersplice: component split (see Verifier::set_ls_parts). Evicts the
++// captured window graphs when the granularity changes (each parts value is
++// a different graph topology).
++void strata_ls_set_parts(Verifier& ver, int32_t parts);
++
++// layersplice: remove n_pos positions from the committed tail of the
++// stage's session state - LSP1 COMMIT beyond the tentative window. Returns
++// the positions removed, <= 0 when the trim cannot be expressed (it must
++// never silently under-trim).
++int32_t strata_ls_seq_rm(Verifier& ver, int32_t n_pos);
++
++// layersplice: per-layer KV export for the 1-handoff phase split.
++// strata_ls_kv_shape returns n_pos (>0) and fills n_kv_heads / head_dim for
++// the QSA layers (is_qsa_layer(g, il)); returns <= 0 for GDN layers - the
++// caller emits NO records for those. strata_ls_kv_read fills k_dst / v_dst
++// with [n_kv, n_pos, head_dim] fp32 in the layersplice wire order.
++int32_t strata_ls_kv_shape(Verifier& ver, int32_t il,
++                           int32_t* n_kv_heads, int32_t* n_pos, int32_t* head_dim);
++int32_t strata_ls_kv_read(Verifier& ver, int32_t il, float* k_dst, float* v_dst);
++// layersplice: import [n_kv, n_pos, head_dim] fp32 K/V (decode side of the
++// phase split). 0 on success.
++int32_t strata_ls_kv_write(Verifier& ver, int32_t il,
++                           const float* k_src, const float* v_src, int32_t n_pos);
++
+
+diff --git a/src/core/verify.cpp b/src/core/verify.cpp
+index 0000000..0000000 100644
+--- a/src/core/verify.cpp
++++ b/src/core/verify.cpp
+@@ -1077,6 +1077,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+     if (le_ < 0) le_ = g.n_layers;
+-    if (lb_ < 0 || lb_ >= le_ || le_ > g.n_layers || (lb_ > 0 && hand_in_ == nullptr) ||
++    if (lb_ < 0 || lb_ >= le_ || le_ > g.n_layers ||
++        !(ls_parts_ == 3 && lb_ == le_ && le_ == g.n_layers) ||
++        (lb_ > 0 && hand_in_ == nullptr) ||
+         (le_ < g.n_layers && hand_out_ == nullptr)) {
+         err = "verify: layer range is invalid";
+         return false;
+@@ record_window / capture(): when ls_parts_ != 0 the per-layer window
++ graph is captured in pieces at the same seam SessionGraphs uses for
++ preA / preB / post (session_capture's `half` split), so a stage runs
++ only the captured slice per layer:
++     parts 1 -> preA[l]                      (gr_read -> mixer -> gr_write)
++     parts 2 -> preB[l] + pool + post[l]      (gr_read -> router -> MoE)
++     parts 3 -> the head path on hand-in rows (no layers; lb_ == le_)
++     parts 4 -> post[l]'s shared-expert rows  only
++     parts 5 -> post[l]'s routed-expert rows  only
++ The mid-layer boundary writes the pending write into hand-off rows
++ exactly as the layer boundary does (BlockBuffers.bo / inject).
++
++// ---- layersplice free functions ---------------------------------------
++
++void strata::core::strata_ls_set_parts(Verifier& ver, int32_t parts) {
++    if (parts < 0 || parts > 5) return;
++    if (ver.ls_parts_ == parts) return;
++    ver.ls_parts_ = parts;
++    // different per-layer graph topology: force re-capture
++    for (int i = 0; i <= strata::kernels::kVerifyLongT; ++i) {
++        for (int s = 0; s < 2; ++s) {
++            if (ver.exec_[s][i]) { cudaGraphExecDestroy(ver.exec_[s][i]); ver.exec_[s][i] = nullptr; }
++            if (ver.exec_nr_[s][i]) { cudaGraphExecDestroy(ver.exec_nr_[s][i]); ver.exec_nr_[s][i] = nullptr; }
++        }
++        ver.launched_[s][i] = false; ver.launched_nr_[s][i] = false;
++    }
++}
++
++int32_t strata::core::strata_ls_seq_rm(Verifier& ver, int32_t n_pos) {
++    // v1: the worker bounds COMMIT trims to the still-tentative window and
++    // serves those through Verifier::commit itself. A trim into committed
++    // state needs per-position rollback over the QSA page tables AND the
++    // GDN conv/recurrence checkpoints - refuse rather than under-trim.
++    (void) ver; (void) n_pos;
++    return -1;
++}
++
++int32_t strata::core::strata_ls_kv_shape(Verifier& ver, int32_t il,
++                                           int32_t* n_kv_heads, int32_t* n_pos, int32_t* head_dim) {
++    if (il < 0 || il >= ver.g_->n_layers || !is_qsa_layer(*ver.g_, il)) return -1;
++    const QsaState& q = ver.ss_->qsa_states[il - il / ver.g_->qsa_interval];
++    if (q.kv_int8 || q.kv_q4 || q.kv_hybrid || q.kv_mode != 0) return -2;   // paged fp16 only
++    *n_kv_heads = (int32_t) ver.g_->n_head_kv;
++    *head_dim = (int32_t) ver.g_->head_dim;
++    *n_pos = (int32_t) q.max_cells;   // occupied cells: caller tracks the live length
++    return *n_pos;
++}
++
++// kv_read / kv_write: walk the page table and copy
++// [page][kv_head][page_size][head_dim] fp16 to / from the flat
++// [n_kv, n_pos, head_dim] fp32 wire order (post-RoPE K), via a device
++// bounce buffer - same approach as llama-ls-partial's ggml_backend_tensor_get.
++
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0000000..0000000 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ at the end of the engine library section:
++
++# layersplice: one static archive a foreign worker (ls-worker-strata) links
++# against instead of rebuilding the object set. Intentionally minimal: the
++# session/verifier/weight/expert/pool objects the worker calls, not the
++# program driver (src/program/generate.cpp).
++#   make ls-worker-strata STRATA_SRC=<engine> STRATA_BUILD=<engine>/build
++if(STRATA_ENGINE_LIB)
++  add_library(strata_engine STATIC
++    src/core/session.cpp
++    src/core/verify.cpp
++    src/core/weights.cpp
++    src/core/native_dense.cpp
++    src/core/native_head.cpp
++    src/core/expert_source.cpp
++    src/core/expert_cache.cpp
++    src/core/layer.cpp
++    src/core/graph.cpp
++    src/core/dflash2.cpp
++    # + the kernels/prefill/ngram objects their call graphs pull in:
++    # the full object list is maintained beside the strata-generate target.
++  )
++endif()

@@ -1,0 +1,35 @@
+{
+  "receipt": "SGLang LayerSplice parity on NVIDIA GB10 (spark)",
+  "harness": "layer-splice/tests/spark_sglang_parity.py",
+  "host": "spark / gn100-7f30, NVIDIA GB10, 121.63 GiB VRAM",
+  "container": "lmsysorg/sglang:qwen4 (SGLang 0.5.24.dev1+gcd1dc28 editable at /sgl-workspace/sglang, torch 2.14.1+cu130, python 3.12)",
+  "model": "Qwen3-0.6B (Qwen3ForCausalLM, 28 layers, n_embd=1024), snapshot c1899de2",
+  "config": {
+    "dtype": "bfloat16",
+    "split": "0:14 | 14:28 over two ls_worker_gpu processes on LSP1 SHM mailboxes",
+    "prompt": "The capital of France is",
+    "prompt_ids": [785, 6722, 315, 9625, 374],
+    "sampling": "greedy argmax",
+    "steps": 12,
+    "mem_fraction_static": 0.25
+  },
+  "results": {
+    "split_vs_engine_forward": {
+      "baseline": "ModelRunner.extend/decode via sglang.benchmark.one_batch (the engine's own forward path, no LayerSplice machinery)",
+      "baseline_tokens": [12095, 13, 576, 6722, 315, 15344, 374, 21718, 13, 576, 6722, 315],
+      "split_tokens": [12095, 13, 576, 6722, 315, 15344, 374, 21718, 13, 576, 6722, 315],
+      "match": "12/12"
+    },
+    "inproc_full_vs_chained": {
+      "tokens_match": "12/12",
+      "hidden_bytes": "BITWISE EQUAL all 12 records — the wire carries the residual stream's (value, residual) pair verbatim (2-plane fp32 record), so no materialization rounding exists at the seam"
+    }
+  },
+  "design": {
+    "seam": "SGLang threads residual state through forward_batch.residual_stream (sglang.srt.layers.layer_boundary.residual), not a return tuple. Export = stream.export(hidden) -> (value, residual) packed as a 2-plane fp32 record; import = import_replay_handoff(ReplayHandoff(value, residual, PLAIN_ADD, written)) — the same reconstruction the engine uses across CUDA-graph replay breaks.",
+    "wire_planes": "[2,S,D] pending pair | [3,S,D] written residual | [1,S,D] fresh stream",
+    "tail_norm": "argmax_last caches the stream-owned last-layer output and calls residual_batch.final_norm — fused add+RMSNorm on the unmaterialized pair",
+    "forward": "one persistent Req+ScheduleBatch; prepare_for_extend on record 1, prepare_for_decode after; layers driven directly inside forward_context, CUDA-graph runners bypassed"
+  },
+  "notes": "baseline init needed runner.init_cuda_graphs(capture_decode_cuda_graph=False) for _forward_raw's eager-runner attrs. init_parallel_runtime runs once per process; in-proc split stages share one ModelRunner via load(runner=...)."
+}

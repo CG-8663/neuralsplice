@@ -1,0 +1,148 @@
+"""XKV descriptor contract: VERSION, the TensorFormat/Descriptor schema, and a stdlib-only CLI.
+
+This module imports only the standard library so callers outside the xkv-bridge lane can run it as a plain
+script: the repo lane boundary (tools/boundaries.py) forbids other lanes importing `xkv`, so the composer
+router validates a wire descriptor by running `python xkv/desc.py describe` as a subprocess — the same
+pattern layer-splice uses for xkv.wshare. wire.py re-exports everything defined here and adds the tensor
+plumbing that needs numpy; the descriptor schema stays canonical in exactly one place.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import sys
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from math import prod
+
+VERSION = 1
+FRAME = struct.Struct("<4sBBHIIQ")  # magic, type, flags, reserved, seq, crc32, payload_len
+STATE_HEAD = struct.Struct("<II")  # model layer, kind (index in STATE_KINDS)
+STATE_KINDS = ("conv", "delta")
+MAX_DESCRIPTOR_BYTES = 1 << 20
+
+
+@dataclass(frozen=True)
+class TensorFormat:
+    encoding: str
+    dim_order: str = "hf"
+    hadamard: int = 0
+    group_size: int = 0  # mlx_affine
+    bits: int = 0  # mlx_affine
+    scale_dtype: str = ""  # mlx_affine scales and biases: f16 | bf16 | f32
+
+
+@dataclass(frozen=True)
+class LayerFormats:
+    """Per-layer KV precision override: None inherits the descriptor's
+    uniform format, so a stream can carry fp16/bf16 anchor layers and q8/q4
+    middle layers without any uniform-format upcast. Indexed by KV layer i
+    (the same index CHUNK frames name), not by model layer."""
+
+    k: TensorFormat | None = None
+    v: TensorFormat | None = None
+
+
+@dataclass(frozen=True)
+class Descriptor:
+    model_id: str
+    n_layer: int
+    n_head_kv: int
+    head_dim: int
+    head_dim_v: int
+    rope_style: str  # split_half | interleaved: the receiver model's RoPE, for later tokens
+    rope_theta: float
+    n_tokens: int
+    pos0: int
+    k: TensorFormat
+    v: TensorFormat
+    next_token: int = -1  # first token sampled by the prefill engine, -1 = none
+    version: int = VERSION
+    extra: dict = field(default_factory=dict)
+    kv_layers: list = field(default_factory=list)  # model layer of KV layer i; empty: layer i itself
+    state_layers: list = field(default_factory=list)  # model layers that carry a recurrent state, not KV
+    state_shapes: dict = field(default_factory=dict)  # kind -> shape of that float32 array per state layer
+    layer_formats: list = field(default_factory=list)  # per-KV-layer precision override; empty: uniform k/v
+    prefix_hash: str = ""  # two-segment handoff: hash of the read-only shared prefix; empty: one segment
+    tail_offset_tokens: int = 0  # tokens the shared prefix spans; chunks may start here when the receiver holds it
+
+    @property
+    def wire_start(self) -> int:
+        return self.tail_offset_tokens if self.prefix_hash and self.extra.get("prefix_hit") is True else 0
+
+    def layer_format(self, which: int, layer: int) -> TensorFormat:
+        """The effective K or V format of KV layer `layer`: its override, else the descriptor's uniform format."""
+        if not self.layer_formats:
+            return self.k if which == 0 else self.v
+        if layer < 0 or layer >= len(self.layer_formats):
+            raise ValueError(f"layer {layer} outside layer_formats[{len(self.layer_formats)}]")
+        lf = self.layer_formats[layer]
+        fmt = lf.k if which == 0 else lf.v
+        return fmt if fmt is not None else (self.k if which == 0 else self.v)
+
+    def state_frame_bytes(self) -> int:
+        """Bytes of all STATE frames, headers included."""
+        per_layer = sum(FRAME.size + STATE_HEAD.size + 4 * int(prod(s)) for s in self.state_shapes.values())
+        return len(self.state_layers) * per_layer
+
+    def to_json(self) -> bytes:
+        # Original v1 readers construct Descriptor(**json) and reject unknown keys.
+        fields = asdict(self)
+        for key in ("layer_formats", "prefix_hash", "tail_offset_tokens"):
+            if not fields[key]:
+                del fields[key]
+        return json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+
+    @staticmethod
+    def from_json(b: bytes) -> Descriptor:
+        d = json.loads(b)
+        if d["version"] != VERSION:
+            raise ValueError(f"unsupported XKV version {d['version']}")
+        d["k"], d["v"] = TensorFormat(**d["k"]), TensorFormat(**d["v"])
+        tail = d.get("tail_offset_tokens", 0)
+        if type(tail) is not int or not 0 <= tail <= d["n_tokens"]:
+            raise ValueError("tail_offset_tokens must be an integer within n_tokens")
+        if not isinstance(d.get("extra", {}), dict):
+            raise ValueError("extra must be an object")
+        if not isinstance(d.get("prefix_hash", ""), str):
+            raise ValueError("prefix_hash must be a string")
+        lf = d.get("layer_formats", [])
+        if not isinstance(lf, list) or len(lf) not in (0, d["n_layer"]):
+            raise ValueError("layer_formats must be empty or cover n_layer")
+        d["layer_formats"] = [_layer_formats(entry) for entry in lf]
+        return Descriptor(**d)
+
+
+def _layer_formats(entry: dict | None) -> LayerFormats:
+    if entry is None:
+        return LayerFormats()
+    if not isinstance(entry, dict) or entry.keys() - {"k", "v"}:
+        raise ValueError("layer_formats entries must name K/V overrides or be null")
+    try:
+        return LayerFormats(**{key: TensorFormat(**fmt) for key, fmt in entry.items() if fmt is not None})
+    except TypeError as e:
+        raise ValueError("invalid layer_formats tensor") from e
+
+
+def _main(argv: Sequence[str]) -> int:
+    """Argv surface for callers outside the xkv-bridge lane (see the module docstring).
+
+    `describe` reads one descriptor JSON document on stdin, parses it with the canonical
+    Descriptor.from_json, and prints the normalized descriptor as one JSON object on stdout;
+    a bad descriptor exits nonzero with the reason on stderr.
+    """
+    if argv != ["describe"]:
+        print("usage: desc.py describe", file=sys.stderr)
+        return 2
+    try:
+        desc = Descriptor.from_json(sys.stdin.buffer.read(MAX_DESCRIPTOR_BYTES + 1))
+    except Exception as e:
+        print(f"desc describe: {e}", file=sys.stderr)
+        return 1
+    sys.stdout.write(desc.to_json().decode() + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))

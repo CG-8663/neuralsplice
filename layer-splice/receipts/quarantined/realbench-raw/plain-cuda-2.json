@@ -1,0 +1,251 @@
+{
+ "label": "plain-cuda-2",
+ "results": [
+  {
+   "group": "prose",
+   "id": "prose-1",
+   "tok": 192,
+   "tps": 10.57126741692409,
+   "sha": "4cde13ab60e734b1",
+   "wall": 18.23
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/5",
+   "tok": 192,
+   "tps": 10.583807240388074,
+   "sha": "e14428476c08e824",
+   "wall": 18.23
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-5",
+   "tok": 192,
+   "tps": 10.572115861755027,
+   "sha": "b8198909846c37e9",
+   "wall": 18.23
+  },
+  {
+   "group": "prose",
+   "id": "prose-9",
+   "tok": 192,
+   "tps": 10.577742447256524,
+   "sha": "8b1bca106cb25a2b",
+   "wall": 18.2
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/7",
+   "tok": 192,
+   "tps": 10.545637932140641,
+   "sha": "971ba22031e5da11",
+   "wall": 18.29
+  },
+  {
+   "group": "prose",
+   "id": "prose-8",
+   "tok": 192,
+   "tps": 9.767315443122902,
+   "sha": "fd76ecfcb31359ff",
+   "wall": 19.7
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/9",
+   "tok": 192,
+   "tps": 10.56231205582298,
+   "sha": "48a0395f946f376d",
+   "wall": 18.26
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/0",
+   "tok": 192,
+   "tps": 10.402895991954804,
+   "sha": "aca4ee76bea7dd08",
+   "wall": 18.62
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-3",
+   "tok": 192,
+   "tps": 10.564446775874652,
+   "sha": "b8e3c4d45803f929",
+   "wall": 18.24
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/8",
+   "tok": 192,
+   "tps": 10.576333189713006,
+   "sha": "4f18b5f4dd09290c",
+   "wall": 18.25
+  },
+  {
+   "group": "prose",
+   "id": "prose-7",
+   "tok": 192,
+   "tps": 10.56399101607231,
+   "sha": "c09d1559ff124f37",
+   "wall": 18.21
+  },
+  {
+   "group": "prose",
+   "id": "prose-2",
+   "tok": 192,
+   "tps": 10.565921252908048,
+   "sha": "5cecff15dc93669f",
+   "wall": 18.21
+  },
+  {
+   "group": "prose",
+   "id": "prose-6",
+   "tok": 192,
+   "tps": 10.533013497367463,
+   "sha": "4cfba88b5e6157c5",
+   "wall": 18.27
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-4",
+   "tok": 192,
+   "tps": 10.55938771031011,
+   "sha": "c1c54ddbe094bdd0",
+   "wall": 18.34
+  },
+  {
+   "group": "prose",
+   "id": "prose-3",
+   "tok": 192,
+   "tps": 10.57267356898033,
+   "sha": "db6f919b27bd5d22",
+   "wall": 18.21
+  },
+  {
+   "group": "prose",
+   "id": "prose-4",
+   "tok": 192,
+   "tps": 10.58919559425152,
+   "sha": "8f95ee3f6e11953a",
+   "wall": 18.18
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-9",
+   "tok": 192,
+   "tps": 10.611240804054273,
+   "sha": "855f56ec0b45a620",
+   "wall": 18.16
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/6",
+   "tok": 192,
+   "tps": 10.533660615823168,
+   "sha": "2c3770c0fe3b2eef",
+   "wall": 18.33
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-6",
+   "tok": 192,
+   "tps": 10.555769557050066,
+   "sha": "c10c946ded1634ea",
+   "wall": 18.25
+  },
+  {
+   "group": "prose",
+   "id": "prose-5",
+   "tok": 192,
+   "tps": 10.467666283126258,
+   "sha": "ce8a297fc1303d51",
+   "wall": 18.39
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-8",
+   "tok": 192,
+   "tps": 10.445434907440323,
+   "sha": "0b644ea1a4950653",
+   "wall": 18.48
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-1",
+   "tok": 192,
+   "tps": 10.571031631958078,
+   "sha": "4b839afb67e40489",
+   "wall": 18.21
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/3",
+   "tok": 192,
+   "tps": 10.533898222357797,
+   "sha": "1a1dc11667d70912",
+   "wall": 18.33
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-7",
+   "tok": 192,
+   "tps": 9.383123955390566,
+   "sha": "5ac33ec53dd8a084",
+   "wall": 20.53
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/2",
+   "tok": 192,
+   "tps": 8.721182029744162,
+   "sha": "b3d531fa159a29a1",
+   "wall": 22.1
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/1",
+   "tok": 192,
+   "tps": 10.543750603091494,
+   "sha": "d11a1eb340a47a60",
+   "wall": 18.31
+  },
+  {
+   "group": "prose",
+   "id": "prose-0",
+   "tok": 192,
+   "tps": 10.59831541163746,
+   "sha": "2359c345567a9cb3",
+   "wall": 18.17
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-2",
+   "tok": 192,
+   "tps": 10.573066866953399,
+   "sha": "a01a89b9f001f6ba",
+   "wall": 18.22
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/4",
+   "tok": 192,
+   "tps": 10.520444749323138,
+   "sha": "3c8abcd98cacd06a",
+   "wall": 18.35
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-0",
+   "tok": 192,
+   "tps": 10.579367132288063,
+   "sha": "dd95bde976766833",
+   "wall": 18.22
+  }
+ ],
+ "mean_tps": 10.424866992169358,
+ "group_tps": {
+  "prose": 10.48071019316469,
+  "humaneval": 10.352392263035927,
+  "gsm8k": 10.441498520307455
+ }
+}

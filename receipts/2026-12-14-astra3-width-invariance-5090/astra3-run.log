@@ -1,0 +1,21 @@
+PATCHES-OK
+BUILD-FAIL
+tail: option used in invalid context -- 2
+MODELS-DONE
+baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30  /tmp/astra3/models/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4  /tmp/astra3/models/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf
+SRV=
+SETUP-DONE
+Traceback (most recent call last):
+  File "<stdin>", line 41, in <module>
+  File "<stdin>", line 14, in start
+  File "/usr/lib/python3.12/subprocess.py", line 1026, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "/usr/lib/python3.12/subprocess.py", line 1955, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+PermissionError: [Errno 13] Permission denied: ''
+sha256sum: /tmp/astra3/out/width-invariance.json: No such file or directory
+ALL-DONE
+ssionError: [Errno 13] Permission denied: ''
+sha256sum: /tmp/astra3/out/width-invariance.json: No such file or directory
+ALL-DONE

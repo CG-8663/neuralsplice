@@ -1,0 +1,1302 @@
+0.03.561.057 I srv  server_strea: conv_id= (empty=1)
+0.03.561.366 I slot       select: id  0 | task -1 |  - skipping, slot is empty
+0.03.561.380 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.03.561.383 I srv  update_promp: updating prompt cache
+0.03.561.391 I srv   find_better:  - looking for better prompt, base f_keep = -1.000, f_sim = 0.000
+0.03.561.396 I srv        update:  - cache state: 0 prompts, 0.000 MiB (limits: 8192.000 MiB, 8192 tokens, 8589934592 est)
+0.03.561.404 I srv  update_promp: prompt cache update took 0.02 ms
+0.03.561.461 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.03.561.478 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.03.561.482 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.03.561.499 I slot   operator(): id  0 | task 0 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 3
+0.03.561.504 I slot   operator(): id  0 | task 0 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.03.561.532 I slot init_sampler: id  0 | task 0 | init sampler, took 0.01 ms, tokens: text = 3, total = 3
+0.03.561.597 I sched_reserve: reserving ...
+0.03.572.134 I sched_reserve:      CUDA0 compute buffer size =   140.95 MiB
+0.03.572.141 I sched_reserve:  CUDA_Host compute buffer size =    22.25 MiB
+0.03.572.142 I sched_reserve: graph: nodes = 6799, splits = 2, input objects = 7, input tensors = 21
+0.03.572.143 I sched_reserve: reserve took 10.52 ms, sched copies = 1
+0.03.674.173 I slot print_timing: id  0 | task 0 | prompt eval time =      23.84 ms /     3 tokens (    7.95 ms per token,   125.81 tokens per second)
+0.03.674.180 I slot print_timing: id  0 | task 0 |        eval time =      88.81 ms /     8 tokens (   12.69 ms per token,    78.82 tokens per second)
+0.03.674.181 I slot print_timing: id  0 | task 0 |       total time =     112.66 ms /    11 tokens
+0.03.674.185 I slot print_timing: id  0 | task 0 |    graphs reused =          1
+0.03.674.185 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.03.674.188 I slot print_timing: id  0 | task 0 | draft acceptance = 0.33333 (    3 accepted /     9 generated), mean len =  1.75
+0.03.674.188 I slot print_timing: id  0 | task 0 |      acc per pos = (0.500, 0.250, 0.000)
+0.03.674.212 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =    1      4      4, #gen drafts =      4, #acc drafts =     2, #gen tokens =      9, #acc tokens =     3, #mean acc len = 1.75, #acc rate/pos = (0.500, 0.250), dur(b,g,a) = 0.001, 41.709, 0.002 ms
+0.03.674.232 I slot      release: id  0 | task 0 | stop processing: n_tokens = 10, truncated = 0
+0.03.674.239 I srv  update_slots: all slots are idle
+0.03.675.150 I srv  server_strea: conv_id= (empty=1)
+0.03.675.456 I slot       select: id  0 | task -1 |  - checking sim = 0.000 (0/136) > 0.100
+0.03.675.462 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 10, t_last = 1159798904
+0.03.675.463 I srv  update_promp: updating prompt cache
+0.03.675.493 I srv   prompt_save:  - saving prompt with length 10, total state size = 70.106 MiB (draft: 0.049 MiB)
+0.03.685.204 I slot  prompt_save: id  0 | task -1 | prompt cache save took 9.73 ms
+0.03.685.214 I srv   find_better:  - looking for better prompt, base f_keep = 0.000, f_sim = 0.000
+0.03.685.215 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.03.685.218 I srv        update:  - cache state: 1 prompts, 70.106 MiB (limits: 8192.000 MiB, 8192 tokens, 8192 est)
+0.03.685.219 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.03.685.220 I srv  update_promp: prompt cache update took 9.76 ms
+0.03.685.247 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.03.685.251 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.03.685.254 I slot launch_slot_: id  0 | task 6 | processing task, is_child = 0
+0.03.685.265 I slot   operator(): id  0 | task 6 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 136
+0.03.685.266 I slot   operator(): id  0 | task 6 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.03.789.455 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 1, n_diff = 1
+0.03.789.921 I slot   operator(): id  0 | task 6 | cached n_tokens = 132, memory_seq_rm [132, end)
+0.03.789.952 I slot init_sampler: id  0 | task 6 | init sampler, took 0.01 ms, tokens: text = 136, total = 136
+0.03.800.876 I slot create_check: id  0 | task 6 | created context checkpoint 1 of 32 (pos_min = 131, pos_max = 131, n_tokens = 132, size = 70.460 MiB)
+0.04.418.209 I slot print_timing: id  0 | task 6 | prompt eval time =     132.16 ms /   136 tokens (    0.97 ms per token,  1029.09 tokens per second)
+0.04.418.216 I slot print_timing: id  0 | task 6 |        eval time =     600.78 ms /   128 tokens (    4.73 ms per token,   211.39 tokens per second)
+0.04.418.217 I slot print_timing: id  0 | task 6 |       total time =     732.93 ms /   264 tokens
+0.04.418.218 I slot print_timing: id  0 | task 6 |    graphs reused =         59
+0.04.418.218 I slot print_timing: id  0 | task 6 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.04.418.221 I slot print_timing: id  0 | task 6 | draft acceptance = 0.35135 (   65 accepted /   185 generated), mean len =  2.05
+0.04.418.221 I slot print_timing: id  0 | task 6 |      acc per pos = (0.548, 0.355, 0.145)
+0.04.418.237 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =    2     66     66, #gen drafts =     66, #acc drafts =    36, #gen tokens =    194, #acc tokens =    68, #mean acc len = 2.03, #acc rate/pos = (0.545, 0.348, 0.136), dur(b,g,a) = 0.001, 109.788, 0.010 ms
+0.04.418.255 I slot      release: id  0 | task 6 | stop processing: n_tokens = 263, truncated = 0
+0.04.418.263 I srv  update_slots: all slots are idle
+0.04.419.297 I srv  server_strea: conv_id= (empty=1)
+0.04.419.609 I slot       select: id  0 | task -1 |  - checking sim = 0.033 (3/91) > 0.100
+0.04.419.614 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 263, t_last = 1160542928
+0.04.419.615 I srv  update_promp: updating prompt cache
+0.04.419.650 I srv   prompt_save:  - saving prompt with length 263, total state size = 77.542 MiB (draft: 1.296 MiB)
+0.04.430.819 I slot  prompt_save: id  0 | task -1 | prompt cache save took 11.20 ms
+0.04.430.830 I srv   find_better:  - looking for better prompt, base f_keep = 0.011, f_sim = 0.033
+0.04.430.832 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.04.430.833 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.033
+0.04.430.835 I srv        update:  - cache state: 2 prompts, 218.108 MiB (limits: 8192.000 MiB, 8192 tokens, 10253 est)
+0.04.430.836 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.04.430.836 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.04.430.837 I srv  update_promp: prompt cache update took 11.22 ms
+0.04.430.864 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.04.430.869 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.04.430.871 I slot launch_slot_: id  0 | task 71 | processing task, is_child = 0
+0.04.430.883 I slot   operator(): id  0 | task 71 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 91
+0.04.430.885 I slot   operator(): id  0 | task 71 | erased invalidated context checkpoint (pos_min = 131, pos_max = 131, n_tokens = 132, n_swa = 0, pos_next = 0, size = 70.460 MiB)
+0.04.430.888 I slot   operator(): id  0 | task 71 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.04.467.120 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 2, n_diff = 1
+0.04.467.410 I slot   operator(): id  0 | task 71 | cached n_tokens = 87, memory_seq_rm [87, end)
+0.04.467.431 I slot init_sampler: id  0 | task 71 | init sampler, took 0.01 ms, tokens: text = 91, total = 91
+0.04.477.203 I slot create_check: id  0 | task 71 | created context checkpoint 1 of 32 (pos_min = 86, pos_max = 86, n_tokens = 87, size = 70.239 MiB)
+0.04.997.289 I slot print_timing: id  0 | task 71 | prompt eval time =      56.46 ms /    91 tokens (    0.62 ms per token,  1611.65 tokens per second)
+0.04.997.296 I slot print_timing: id  0 | task 71 |        eval time =     509.93 ms /   128 tokens (    4.02 ms per token,   249.05 tokens per second)
+0.04.997.297 I slot print_timing: id  0 | task 71 |       total time =     566.40 ms /   219 tokens
+0.04.997.298 I slot print_timing: id  0 | task 71 |    graphs reused =        109
+0.04.997.298 I slot print_timing: id  0 | task 71 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.04.997.302 I slot print_timing: id  0 | task 71 | draft acceptance = 0.48052 (   74 accepted /   154 generated), mean len =  2.42
+0.04.997.302 I slot print_timing: id  0 | task 71 |      acc per pos = (0.692, 0.519, 0.212)
+0.04.997.317 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =    3    118    118, #gen drafts =    118, #acc drafts =    72, #gen tokens =    348, #acc tokens =   142, #mean acc len = 2.20, #acc rate/pos = (0.610, 0.424, 0.169), dur(b,g,a) = 0.001, 167.221, 0.015 ms
+0.04.997.346 I slot      release: id  0 | task 71 | stop processing: n_tokens = 218, truncated = 0
+0.04.997.355 I srv  update_slots: all slots are idle
+0.04.998.513 I srv  server_strea: conv_id= (empty=1)
+0.04.998.792 I slot       select: id  0 | task -1 |  - checking sim = 0.032 (3/95) > 0.100
+0.04.998.797 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 218, t_last = 1161122019
+0.04.998.798 I srv  update_promp: updating prompt cache
+0.04.998.830 I srv   prompt_save:  - saving prompt with length 218, total state size = 76.219 MiB (draft: 1.075 MiB)
+0.05.009.351 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.54 ms
+0.05.009.363 I srv   find_better:  - looking for better prompt, base f_keep = 0.014, f_sim = 0.032
+0.05.009.364 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.05.009.365 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.032
+0.05.009.365 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.032
+0.05.009.368 I srv        update:  - cache state: 3 prompts, 364.566 MiB (limits: 8192.000 MiB, 8192 tokens, 11033 est)
+0.05.009.369 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.05.009.369 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.05.009.369 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.05.009.370 I srv  update_promp: prompt cache update took 10.57 ms
+0.05.009.399 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.05.009.404 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.05.009.407 I slot launch_slot_: id  0 | task 127 | processing task, is_child = 0
+0.05.009.418 I slot   operator(): id  0 | task 127 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 95
+0.05.009.420 I slot   operator(): id  0 | task 127 | erased invalidated context checkpoint (pos_min = 86, pos_max = 86, n_tokens = 87, n_swa = 0, pos_next = 0, size = 70.239 MiB)
+0.05.009.421 I slot   operator(): id  0 | task 127 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.05.041.139 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 3, n_diff = 1
+0.05.041.347 I slot   operator(): id  0 | task 127 | cached n_tokens = 91, memory_seq_rm [91, end)
+0.05.041.366 I slot init_sampler: id  0 | task 127 | init sampler, took 0.01 ms, tokens: text = 95, total = 95
+0.05.050.855 I slot create_check: id  0 | task 127 | created context checkpoint 1 of 32 (pos_min = 90, pos_max = 90, n_tokens = 91, size = 70.259 MiB)
+0.05.558.634 I slot print_timing: id  0 | task 127 | prompt eval time =      51.35 ms /    95 tokens (    0.54 ms per token,  1850.12 tokens per second)
+0.05.558.642 I slot print_timing: id  0 | task 127 |        eval time =     497.86 ms /   128 tokens (    3.92 ms per token,   255.09 tokens per second)
+0.05.558.642 I slot print_timing: id  0 | task 127 |       total time =     549.21 ms /   223 tokens
+0.05.558.643 I slot print_timing: id  0 | task 127 |    graphs reused =        158
+0.05.558.643 I slot print_timing: id  0 | task 127 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.05.558.646 I slot print_timing: id  0 | task 127 | draft acceptance = 0.49342 (   75 accepted /   152 generated), mean len =  2.47
+0.05.558.646 I slot print_timing: id  0 | task 127 |      acc per pos = (0.647, 0.451, 0.373)
+0.05.558.662 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =    4    169    169, #gen drafts =    169, #acc drafts =   105, #gen tokens =    500, #acc tokens =   217, #mean acc len = 2.28, #acc rate/pos = (0.621, 0.432, 0.231), dur(b,g,a) = 0.002, 222.268, 0.018 ms
+0.05.558.678 I slot      release: id  0 | task 127 | stop processing: n_tokens = 222, truncated = 0
+0.05.558.686 I srv  update_slots: all slots are idle
+0.05.559.917 I srv  server_strea: conv_id= (empty=1)
+0.05.560.202 I slot       select: id  0 | task -1 |  - checking sim = 0.035 (3/86) > 0.100
+0.05.560.207 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 222, t_last = 1161683351
+0.05.560.208 I srv  update_promp: updating prompt cache
+0.05.560.240 I srv   prompt_save:  - saving prompt with length 222, total state size = 76.337 MiB (draft: 1.094 MiB)
+0.05.570.740 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.52 ms
+0.05.570.751 I srv   find_better:  - looking for better prompt, base f_keep = 0.014, f_sim = 0.035
+0.05.570.753 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.05.570.754 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.035
+0.05.570.754 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.035
+0.05.570.754 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.035
+0.05.570.758 I srv        update:  - cache state: 4 prompts, 511.161 MiB (limits: 8192.000 MiB, 8192 tokens, 11426 est)
+0.05.570.758 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.05.570.759 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.05.570.759 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.05.570.759 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.05.570.760 I srv  update_promp: prompt cache update took 10.55 ms
+0.05.570.788 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.05.570.792 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.05.570.795 I slot launch_slot_: id  0 | task 182 | processing task, is_child = 0
+0.05.570.808 I slot   operator(): id  0 | task 182 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 86
+0.05.570.809 I slot   operator(): id  0 | task 182 | erased invalidated context checkpoint (pos_min = 90, pos_max = 90, n_tokens = 91, n_swa = 0, pos_next = 0, size = 70.259 MiB)
+0.05.570.810 I slot   operator(): id  0 | task 182 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.05.600.240 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 4, n_diff = 1
+0.05.600.499 I slot   operator(): id  0 | task 182 | cached n_tokens = 82, memory_seq_rm [82, end)
+0.05.600.517 I slot init_sampler: id  0 | task 182 | init sampler, took 0.01 ms, tokens: text = 86, total = 86
+0.05.610.109 I slot create_check: id  0 | task 182 | created context checkpoint 1 of 32 (pos_min = 81, pos_max = 81, n_tokens = 82, size = 70.214 MiB)
+0.06.259.924 I slot print_timing: id  0 | task 182 | prompt eval time =      49.41 ms /    86 tokens (    0.57 ms per token,  1740.47 tokens per second)
+0.06.259.931 I slot print_timing: id  0 | task 182 |        eval time =     639.69 ms /   128 tokens (    5.04 ms per token,   198.53 tokens per second)
+0.06.259.932 I slot print_timing: id  0 | task 182 |       total time =     689.11 ms /   214 tokens
+0.06.259.933 I slot print_timing: id  0 | task 182 |    graphs reused =        222
+0.06.259.933 I slot print_timing: id  0 | task 182 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.06.259.936 I slot print_timing: id  0 | task 182 | draft acceptance = 0.30303 (   60 accepted /   198 generated), mean len =  1.90
+0.06.259.936 I slot print_timing: id  0 | task 182 |      acc per pos = (0.507, 0.239, 0.149)
+0.06.259.951 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =    5    236    236, #gen drafts =    236, #acc drafts =   139, #gen tokens =    698, #acc tokens =   277, #mean acc len = 2.17, #acc rate/pos = (0.589, 0.377, 0.208), dur(b,g,a) = 0.003, 294.456, 0.021 ms
+0.06.259.967 I slot      release: id  0 | task 182 | stop processing: n_tokens = 213, truncated = 0
+0.06.259.975 I srv  update_slots: all slots are idle
+0.06.261.033 I srv  server_strea: conv_id= (empty=1)
+0.06.261.230 I slot       select: id  0 | task -1 |  - checking sim = 0.018 (3/165) > 0.100
+0.06.261.236 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 213, t_last = 1162384640
+0.06.261.237 I srv  update_promp: updating prompt cache
+0.06.261.268 I srv   prompt_save:  - saving prompt with length 213, total state size = 76.072 MiB (draft: 1.050 MiB)
+0.06.271.717 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.47 ms
+0.06.271.726 I srv   find_better:  - looking for better prompt, base f_keep = 0.014, f_sim = 0.018
+0.06.271.728 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.06.271.729 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.018
+0.06.271.729 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.018
+0.06.271.729 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.018
+0.06.271.730 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.018
+0.06.271.733 I srv        update:  - cache state: 5 prompts, 657.448 MiB (limits: 8192.000 MiB, 8192 tokens, 11538 est)
+0.06.271.734 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.06.271.734 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.06.271.734 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.06.271.735 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.06.271.735 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.06.271.736 I srv  update_promp: prompt cache update took 10.50 ms
+0.06.271.762 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.06.271.767 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.06.271.770 I slot launch_slot_: id  0 | task 252 | processing task, is_child = 0
+0.06.271.781 I slot   operator(): id  0 | task 252 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 165
+0.06.271.783 I slot   operator(): id  0 | task 252 | erased invalidated context checkpoint (pos_min = 81, pos_max = 81, n_tokens = 82, n_swa = 0, pos_next = 0, size = 70.214 MiB)
+0.06.271.784 I slot   operator(): id  0 | task 252 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.06.310.224 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 5, n_diff = 1
+0.06.310.492 I slot   operator(): id  0 | task 252 | cached n_tokens = 161, memory_seq_rm [161, end)
+0.06.310.518 I slot init_sampler: id  0 | task 252 | init sampler, took 0.01 ms, tokens: text = 165, total = 165
+0.06.320.102 I slot create_check: id  0 | task 252 | created context checkpoint 1 of 32 (pos_min = 160, pos_max = 160, n_tokens = 161, size = 70.602 MiB)
+0.06.941.108 I slot print_timing: id  0 | task 252 | prompt eval time =      58.30 ms /   165 tokens (    0.35 ms per token,  2830.04 tokens per second)
+0.06.941.115 I slot print_timing: id  0 | task 252 |        eval time =     611.01 ms /   128 tokens (    4.81 ms per token,   207.85 tokens per second)
+0.06.941.116 I slot print_timing: id  0 | task 252 |       total time =     669.32 ms /   293 tokens
+0.06.941.116 I slot print_timing: id  0 | task 252 |    graphs reused =        281
+0.06.941.116 I slot print_timing: id  0 | task 252 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.06.941.119 I slot print_timing: id  0 | task 252 | draft acceptance = 0.34225 (   64 accepted /   187 generated), mean len =  2.02
+0.06.941.120 I slot print_timing: id  0 | task 252 |      acc per pos = (0.571, 0.286, 0.159)
+0.06.941.135 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =    6    299    299, #gen drafts =    299, #acc drafts =   175, #gen tokens =    885, #acc tokens =   341, #mean acc len = 2.14, #acc rate/pos = (0.585, 0.358, 0.197), dur(b,g,a) = 0.003, 363.785, 0.023 ms
+0.06.941.153 I slot      release: id  0 | task 252 | stop processing: n_tokens = 292, truncated = 0
+0.06.941.161 I srv  update_slots: all slots are idle
+0.06.942.161 I srv  server_strea: conv_id= (empty=1)
+0.06.942.401 I slot       select: id  0 | task -1 |  - checking sim = 0.039 (3/77) > 0.100
+0.06.942.411 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 292, t_last = 1163065825
+0.06.942.413 I srv  update_promp: updating prompt cache
+0.06.942.477 I srv   prompt_save:  - saving prompt with length 292, total state size = 78.394 MiB (draft: 1.439 MiB)
+0.06.953.381 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.96 ms
+0.06.953.390 I srv   find_better:  - looking for better prompt, base f_keep = 0.010, f_sim = 0.039
+0.06.953.391 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.06.953.392 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.039
+0.06.953.393 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.039
+0.06.953.393 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.039
+0.06.953.394 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.039
+0.06.953.394 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.039
+0.06.953.397 I srv        update:  - cache state: 6 prompts, 806.444 MiB (limits: 8192.000 MiB, 8192 tokens, 12372 est)
+0.06.953.398 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.06.953.398 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.06.953.398 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.06.953.399 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.06.953.399 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.06.953.399 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.06.953.400 I srv  update_promp: prompt cache update took 10.99 ms
+0.06.953.426 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.06.953.431 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.06.953.433 I slot launch_slot_: id  0 | task 318 | processing task, is_child = 0
+0.06.953.442 I slot   operator(): id  0 | task 318 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 77
+0.06.953.443 I slot   operator(): id  0 | task 318 | erased invalidated context checkpoint (pos_min = 160, pos_max = 160, n_tokens = 161, n_swa = 0, pos_next = 0, size = 70.602 MiB)
+0.06.953.444 I slot   operator(): id  0 | task 318 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.06.981.655 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 6, n_diff = 1
+0.06.981.891 I slot   operator(): id  0 | task 318 | cached n_tokens = 73, memory_seq_rm [73, end)
+0.06.981.909 I slot init_sampler: id  0 | task 318 | init sampler, took 0.01 ms, tokens: text = 77, total = 77
+0.06.991.413 I slot create_check: id  0 | task 318 | created context checkpoint 1 of 32 (pos_min = 72, pos_max = 72, n_tokens = 73, size = 70.170 MiB)
+0.07.459.095 I slot print_timing: id  0 | task 318 | prompt eval time =      48.09 ms /    77 tokens (    0.62 ms per token,  1601.26 tokens per second)
+0.07.459.103 I slot print_timing: id  0 | task 318 |        eval time =     457.56 ms /   128 tokens (    3.60 ms per token,   277.56 tokens per second)
+0.07.459.103 I slot print_timing: id  0 | task 318 |       total time =     505.64 ms /   205 tokens
+0.07.459.104 I slot print_timing: id  0 | task 318 |    graphs reused =        325
+0.07.459.105 I slot print_timing: id  0 | task 318 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.07.459.108 I slot print_timing: id  0 | task 318 | draft acceptance = 0.57971 (   80 accepted /   138 generated), mean len =  2.70
+0.07.459.108 I slot print_timing: id  0 | task 318 |      acc per pos = (0.745, 0.596, 0.362)
+0.07.459.124 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =    7    346    346, #gen drafts =    346, #acc drafts =   210, #gen tokens =   1023, #acc tokens =   421, #mean acc len = 2.22, #acc rate/pos = (0.607, 0.390, 0.220), dur(b,g,a) = 0.004, 415.972, 0.029 ms
+0.07.459.140 I slot      release: id  0 | task 318 | stop processing: n_tokens = 204, truncated = 0
+0.07.459.147 I srv  update_slots: all slots are idle
+0.07.460.217 I srv  server_strea: conv_id= (empty=1)
+0.07.460.468 I slot       select: id  0 | task -1 |  - checking sim = 0.044 (3/68) > 0.100
+0.07.460.474 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 204, t_last = 1163583812
+0.07.460.474 I srv  update_promp: updating prompt cache
+0.07.460.505 I srv   prompt_save:  - saving prompt with length 204, total state size = 75.808 MiB (draft: 1.006 MiB)
+0.07.470.785 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.30 ms
+0.07.470.796 I srv   find_better:  - looking for better prompt, base f_keep = 0.015, f_sim = 0.044
+0.07.470.798 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.07.470.798 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.044
+0.07.470.799 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.044
+0.07.470.800 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.044
+0.07.470.800 I srv   find_better:    - prompt with length     213, lcp =       4, f_keep = 0.019, f_sim = 0.059
+0.07.470.801 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.044
+0.07.470.801 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.044
+0.07.470.804 I srv        update:  - cache state: 7 prompts, 952.422 MiB (limits: 8192.000 MiB, 8192 tokens, 12230 est)
+0.07.470.805 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.07.470.805 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.07.470.806 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.07.470.806 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.07.470.806 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.07.470.807 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.07.470.807 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.07.470.807 I srv  update_promp: prompt cache update took 10.33 ms
+0.07.470.834 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.07.470.839 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.07.470.842 I slot launch_slot_: id  0 | task 368 | processing task, is_child = 0
+0.07.470.854 I slot   operator(): id  0 | task 368 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 68
+0.07.470.855 I slot   operator(): id  0 | task 368 | erased invalidated context checkpoint (pos_min = 72, pos_max = 72, n_tokens = 73, n_swa = 0, pos_next = 0, size = 70.170 MiB)
+0.07.470.856 I slot   operator(): id  0 | task 368 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.07.499.535 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 7, n_diff = 1
+0.07.499.813 I slot   operator(): id  0 | task 368 | cached n_tokens = 64, memory_seq_rm [64, end)
+0.07.499.831 I slot init_sampler: id  0 | task 368 | init sampler, took 0.01 ms, tokens: text = 68, total = 68
+0.07.509.534 I slot create_check: id  0 | task 368 | created context checkpoint 1 of 32 (pos_min = 63, pos_max = 63, n_tokens = 64, size = 70.126 MiB)
+0.08.031.654 I slot print_timing: id  0 | task 368 | prompt eval time =      49.09 ms /    68 tokens (    0.72 ms per token,  1385.13 tokens per second)
+0.08.031.662 I slot print_timing: id  0 | task 368 |        eval time =     511.69 ms /   128 tokens (    4.03 ms per token,   248.20 tokens per second)
+0.08.031.662 I slot print_timing: id  0 | task 368 |       total time =     560.78 ms /   196 tokens
+0.08.031.663 I slot print_timing: id  0 | task 368 |    graphs reused =        376
+0.08.031.663 I slot print_timing: id  0 | task 368 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.08.031.666 I slot print_timing: id  0 | task 368 | draft acceptance = 0.46835 (   74 accepted /   158 generated), mean len =  2.40
+0.08.031.666 I slot print_timing: id  0 | task 368 |      acc per pos = (0.736, 0.434, 0.226)
+0.08.031.681 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =    8    399    399, #gen drafts =    399, #acc drafts =   249, #gen tokens =   1181, #acc tokens =   495, #mean acc len = 2.24, #acc rate/pos = (0.624, 0.396, 0.221), dur(b,g,a) = 0.005, 473.329, 0.032 ms
+0.08.031.697 I slot      release: id  0 | task 368 | stop processing: n_tokens = 195, truncated = 0
+0.08.031.705 I srv  update_slots: all slots are idle
+0.08.032.892 I srv  server_strea: conv_id= (empty=1)
+0.08.033.126 I slot       select: id  0 | task -1 |  - checking sim = 0.036 (3/83) > 0.100
+0.08.033.132 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 195, t_last = 1164156370
+0.08.033.133 I srv  update_promp: updating prompt cache
+0.08.033.171 I srv   prompt_save:  - saving prompt with length 195, total state size = 75.543 MiB (draft: 0.961 MiB)
+0.08.043.307 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.16 ms
+0.08.043.318 I srv   find_better:  - looking for better prompt, base f_keep = 0.015, f_sim = 0.036
+0.08.043.320 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.08.043.321 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.036
+0.08.043.321 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.036
+0.08.043.322 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.036
+0.08.043.322 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.036
+0.08.043.323 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.036
+0.08.043.335 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.036
+0.08.043.335 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.036
+0.08.043.339 I srv        update:  - cache state: 8 prompts, 1098.091 MiB (limits: 8192.000 MiB, 8192 tokens, 12063 est)
+0.08.043.340 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.08.043.340 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.08.043.340 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.08.043.341 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.08.043.341 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.08.043.341 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.08.043.341 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.08.043.341 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.08.043.342 I srv  update_promp: prompt cache update took 10.21 ms
+0.08.043.369 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.08.043.374 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.08.043.376 I slot launch_slot_: id  0 | task 424 | processing task, is_child = 0
+0.08.043.388 I slot   operator(): id  0 | task 424 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 83
+0.08.043.390 I slot   operator(): id  0 | task 424 | erased invalidated context checkpoint (pos_min = 63, pos_max = 63, n_tokens = 64, n_swa = 0, pos_next = 0, size = 70.126 MiB)
+0.08.043.391 I slot   operator(): id  0 | task 424 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.08.071.815 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 8, n_diff = 1
+0.08.072.052 I slot   operator(): id  0 | task 424 | cached n_tokens = 79, memory_seq_rm [79, end)
+0.08.072.070 I slot init_sampler: id  0 | task 424 | init sampler, took 0.01 ms, tokens: text = 83, total = 83
+0.08.081.421 I slot create_check: id  0 | task 424 | created context checkpoint 1 of 32 (pos_min = 78, pos_max = 78, n_tokens = 79, size = 70.200 MiB)
+0.08.593.764 I slot print_timing: id  0 | task 424 | prompt eval time =      48.11 ms /    83 tokens (    0.58 ms per token,  1725.11 tokens per second)
+0.08.593.771 I slot print_timing: id  0 | task 424 |        eval time =     502.25 ms /   128 tokens (    3.95 ms per token,   252.86 tokens per second)
+0.08.593.772 I slot print_timing: id  0 | task 424 |       total time =     550.37 ms /   211 tokens
+0.08.593.772 I slot print_timing: id  0 | task 424 |    graphs reused =        426
+0.08.593.773 I slot print_timing: id  0 | task 424 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.08.593.775 I slot print_timing: id  0 | task 424 | draft acceptance = 0.48387 (   75 accepted /   155 generated), mean len =  2.44
+0.08.593.775 I slot print_timing: id  0 | task 424 |      acc per pos = (0.712, 0.462, 0.269)
+0.08.593.791 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =    9    451    451, #gen drafts =    451, #acc drafts =   286, #gen tokens =   1336, #acc tokens =   570, #mean acc len = 2.26, #acc rate/pos = (0.634, 0.404, 0.226), dur(b,g,a) = 0.005, 529.623, 0.034 ms
+0.08.593.808 I slot      release: id  0 | task 424 | stop processing: n_tokens = 210, truncated = 0
+0.08.593.816 I srv  update_slots: all slots are idle
+0.08.595.062 I srv  server_strea: conv_id= (empty=1)
+0.08.595.299 I slot       select: id  0 | task -1 |  - checking sim = 0.054 (3/56) > 0.100
+0.08.595.304 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 210, t_last = 1164718481
+0.08.595.305 I srv  update_promp: updating prompt cache
+0.08.595.347 I srv   prompt_save:  - saving prompt with length 210, total state size = 75.984 MiB (draft: 1.035 MiB)
+0.08.605.746 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.44 ms
+0.08.605.753 I srv   find_better:  - looking for better prompt, base f_keep = 0.014, f_sim = 0.054
+0.08.605.754 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.08.605.755 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.054
+0.08.605.755 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.054
+0.08.605.756 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.054
+0.08.605.756 I srv   find_better:    - prompt with length     213, lcp =       4, f_keep = 0.019, f_sim = 0.071
+0.08.605.757 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.054
+0.08.605.757 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.054
+0.08.605.757 I srv   find_better:    - prompt with length     195, lcp =       4, f_keep = 0.021, f_sim = 0.071
+0.08.605.757 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.054
+0.08.605.760 I srv        update:  - cache state: 9 prompts, 1244.275 MiB (limits: 8192.000 MiB, 8192 tokens, 12028 est)
+0.08.605.761 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.08.605.761 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.08.605.762 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.08.605.762 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.08.605.762 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.08.605.762 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.08.605.763 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.08.605.763 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.08.605.763 I srv        update:    - prompt 0x5a790be0a920:     210 tokens, checkpoints:  1,   146.184 MiB
+0.08.605.764 I srv  update_promp: prompt cache update took 10.46 ms
+0.08.605.782 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.08.605.786 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.08.605.788 I slot launch_slot_: id  0 | task 479 | processing task, is_child = 0
+0.08.605.793 I slot   operator(): id  0 | task 479 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 56
+0.08.605.795 I slot   operator(): id  0 | task 479 | erased invalidated context checkpoint (pos_min = 78, pos_max = 78, n_tokens = 79, n_swa = 0, pos_next = 0, size = 70.200 MiB)
+0.08.605.796 I slot   operator(): id  0 | task 479 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.08.630.763 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 9, n_diff = 1
+0.08.630.973 I slot   operator(): id  0 | task 479 | cached n_tokens = 52, memory_seq_rm [52, end)
+0.08.630.988 I slot init_sampler: id  0 | task 479 | init sampler, took 0.01 ms, tokens: text = 56, total = 56
+0.08.640.411 I slot create_check: id  0 | task 479 | created context checkpoint 1 of 32 (pos_min = 51, pos_max = 51, n_tokens = 52, size = 70.067 MiB)
+0.09.290.414 I slot print_timing: id  0 | task 479 | prompt eval time =      44.50 ms /    56 tokens (    0.79 ms per token,  1258.48 tokens per second)
+0.09.290.421 I slot print_timing: id  0 | task 479 |        eval time =     640.11 ms /   128 tokens (    5.04 ms per token,   198.40 tokens per second)
+0.09.290.422 I slot print_timing: id  0 | task 479 |       total time =     684.61 ms /   184 tokens
+0.09.290.423 I slot print_timing: id  0 | task 479 |    graphs reused =        490
+0.09.290.423 I slot print_timing: id  0 | task 479 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.09.290.426 I slot print_timing: id  0 | task 479 | draft acceptance = 0.30303 (   60 accepted /   198 generated), mean len =  1.90
+0.09.290.427 I slot print_timing: id  0 | task 479 |      acc per pos = (0.552, 0.239, 0.104)
+0.09.290.444 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   10    518    518, #gen drafts =    518, #acc drafts =   323, #gen tokens =   1534, #acc tokens =   630, #mean acc len = 2.22, #acc rate/pos = (0.624, 0.382, 0.210), dur(b,g,a) = 0.006, 601.988, 0.042 ms
+0.09.290.460 I slot      release: id  0 | task 479 | stop processing: n_tokens = 183, truncated = 0
+0.09.290.471 I srv  update_slots: all slots are idle
+0.09.291.458 I srv  server_strea: conv_id= (empty=1)
+0.09.291.752 I slot       select: id  0 | task -1 |  - checking sim = 0.024 (3/127) > 0.100
+0.09.291.758 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 183, t_last = 1165415136
+0.09.291.759 I srv  update_promp: updating prompt cache
+0.09.291.790 I srv   prompt_save:  - saving prompt with length 183, total state size = 75.191 MiB (draft: 0.902 MiB)
+0.09.302.125 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.36 ms
+0.09.302.133 I srv   find_better:  - looking for better prompt, base f_keep = 0.016, f_sim = 0.024
+0.09.302.135 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.09.302.135 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.024
+0.09.302.136 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.09.302.136 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.09.302.137 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.09.302.137 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.024
+0.09.302.138 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.024
+0.09.302.138 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.024
+0.09.302.138 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.09.302.139 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.024
+0.09.302.142 I srv        update:  - cache state: 10 prompts, 1389.532 MiB (limits: 8192.000 MiB, 8192 tokens, 11849 est)
+0.09.302.142 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.09.302.143 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.09.302.143 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.09.302.143 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.09.302.144 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.09.302.144 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.09.302.144 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.09.302.144 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.09.302.145 I srv        update:    - prompt 0x5a790be0a920:     210 tokens, checkpoints:  1,   146.184 MiB
+0.09.302.145 I srv        update:    - prompt 0x5a790a4200f0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.09.302.145 I srv  update_promp: prompt cache update took 10.39 ms
+0.09.302.172 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.09.302.176 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.09.302.178 I slot launch_slot_: id  0 | task 549 | processing task, is_child = 0
+0.09.302.186 I slot   operator(): id  0 | task 549 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 127
+0.09.302.188 I slot   operator(): id  0 | task 549 | erased invalidated context checkpoint (pos_min = 51, pos_max = 51, n_tokens = 52, n_swa = 0, pos_next = 0, size = 70.067 MiB)
+0.09.302.189 I slot   operator(): id  0 | task 549 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.09.338.277 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 10, n_diff = 1
+0.09.338.662 I slot   operator(): id  0 | task 549 | cached n_tokens = 123, memory_seq_rm [123, end)
+0.09.338.692 I slot init_sampler: id  0 | task 549 | init sampler, took 0.01 ms, tokens: text = 127, total = 127
+0.09.348.245 I slot create_check: id  0 | task 549 | created context checkpoint 1 of 32 (pos_min = 122, pos_max = 122, n_tokens = 123, size = 70.416 MiB)
+0.09.969.894 I slot print_timing: id  0 | task 549 | prompt eval time =      55.98 ms /   127 tokens (    0.44 ms per token,  2268.46 tokens per second)
+0.09.969.902 I slot print_timing: id  0 | task 549 |        eval time =     611.71 ms /   128 tokens (    4.82 ms per token,   207.61 tokens per second)
+0.09.969.902 I slot print_timing: id  0 | task 549 |       total time =     667.70 ms /   255 tokens
+0.09.969.903 I slot print_timing: id  0 | task 549 |    graphs reused =        552
+0.09.969.903 I slot print_timing: id  0 | task 549 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.09.969.906 I slot print_timing: id  0 | task 549 | draft acceptance = 0.33158 (   63 accepted /   190 generated), mean len =  1.98
+0.09.969.906 I slot print_timing: id  0 | task 549 |      acc per pos = (0.578, 0.266, 0.141)
+0.09.969.922 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   11    582    582, #gen drafts =    582, #acc drafts =   360, #gen tokens =   1724, #acc tokens =   693, #mean acc len = 2.19, #acc rate/pos = (0.619, 0.369, 0.203), dur(b,g,a) = 0.007, 671.110, 0.047 ms
+0.09.969.939 I slot      release: id  0 | task 549 | stop processing: n_tokens = 254, truncated = 0
+0.09.969.947 I srv  update_slots: all slots are idle
+0.09.971.071 I srv  server_strea: conv_id= (empty=1)
+0.09.971.268 I slot       select: id  0 | task -1 |  - checking sim = 0.024 (3/123) > 0.100
+0.09.971.274 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 254, t_last = 1166094611
+0.09.971.274 I srv  update_promp: updating prompt cache
+0.09.971.309 I srv   prompt_save:  - saving prompt with length 254, total state size = 77.277 MiB (draft: 1.252 MiB)
+0.09.981.921 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.64 ms
+0.09.981.931 I srv   find_better:  - looking for better prompt, base f_keep = 0.012, f_sim = 0.024
+0.09.981.933 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.09.981.934 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.024
+0.09.981.934 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.09.981.935 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.09.981.935 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.09.981.936 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.024
+0.09.981.936 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.024
+0.09.981.936 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.024
+0.09.981.937 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.09.981.937 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.024
+0.09.981.938 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.024
+0.09.981.941 I srv        update:  - cache state: 11 prompts, 1537.225 MiB (limits: 8192.000 MiB, 8192 tokens, 12065 est)
+0.09.981.942 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.09.981.943 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.09.981.943 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.09.981.943 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.09.981.944 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.09.981.944 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.09.981.944 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.09.981.944 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.09.981.945 I srv        update:    - prompt 0x5a790be0a920:     210 tokens, checkpoints:  1,   146.184 MiB
+0.09.981.945 I srv        update:    - prompt 0x5a790a4200f0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.09.981.945 I srv        update:    - prompt 0x5a78fa759180:     254 tokens, checkpoints:  1,   147.693 MiB
+0.09.981.946 I srv  update_promp: prompt cache update took 10.67 ms
+0.09.981.973 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.09.981.978 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.09.981.980 I slot launch_slot_: id  0 | task 616 | processing task, is_child = 0
+0.09.981.991 I slot   operator(): id  0 | task 616 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 123
+0.09.981.993 I slot   operator(): id  0 | task 616 | erased invalidated context checkpoint (pos_min = 122, pos_max = 122, n_tokens = 123, n_swa = 0, pos_next = 0, size = 70.416 MiB)
+0.09.981.994 I slot   operator(): id  0 | task 616 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.10.016.070 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 11, n_diff = 1
+0.10.016.319 I slot   operator(): id  0 | task 616 | cached n_tokens = 119, memory_seq_rm [119, end)
+0.10.016.354 I slot init_sampler: id  0 | task 616 | init sampler, took 0.01 ms, tokens: text = 123, total = 123
+0.10.025.947 I slot create_check: id  0 | task 616 | created context checkpoint 1 of 32 (pos_min = 118, pos_max = 118, n_tokens = 119, size = 70.396 MiB)
+0.10.479.960 I slot print_timing: id  0 | task 616 | prompt eval time =      54.04 ms /   123 tokens (    0.44 ms per token,  2275.97 tokens per second)
+0.10.479.967 I slot print_timing: id  0 | task 616 |        eval time =     443.92 ms /   128 tokens (    3.50 ms per token,   286.09 tokens per second)
+0.10.479.967 I slot print_timing: id  0 | task 616 |       total time =     497.96 ms /   251 tokens
+0.10.479.968 I slot print_timing: id  0 | task 616 |    graphs reused =        597
+0.10.479.968 I slot print_timing: id  0 | task 616 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.10.479.970 I slot print_timing: id  0 | task 616 | draft acceptance = 0.58696 (   81 accepted /   138 generated), mean len =  2.76
+0.10.479.971 I slot print_timing: id  0 | task 616 |      acc per pos = (0.739, 0.587, 0.435)
+0.10.479.986 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   12    628    628, #gen drafts =    628, #acc drafts =   394, #gen tokens =   1862, #acc tokens =   774, #mean acc len = 2.23, #acc rate/pos = (0.627, 0.385, 0.220), dur(b,g,a) = 0.008, 720.776, 0.051 ms
+0.10.480.002 I slot      release: id  0 | task 616 | stop processing: n_tokens = 250, truncated = 0
+0.10.480.009 I srv  update_slots: all slots are idle
+0.10.481.006 I srv  server_strea: conv_id= (empty=1)
+0.10.481.228 I slot       select: id  0 | task -1 |  - checking sim = 0.025 (3/120) > 0.100
+0.10.481.238 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 250, t_last = 1166604675
+0.10.481.240 I srv  update_promp: updating prompt cache
+0.10.481.299 I srv   prompt_save:  - saving prompt with length 250, total state size = 77.160 MiB (draft: 1.232 MiB)
+0.10.492.182 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.94 ms
+0.10.492.190 I srv   find_better:  - looking for better prompt, base f_keep = 0.012, f_sim = 0.025
+0.10.492.192 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.10.492.192 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.025
+0.10.492.193 I srv   find_better:    - prompt with length     218, lcp =       4, f_keep = 0.018, f_sim = 0.033
+0.10.492.193 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.025
+0.10.492.194 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.025
+0.10.492.194 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.025
+0.10.492.195 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.025
+0.10.492.195 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.025
+0.10.492.195 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.025
+0.10.492.196 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.025
+0.10.492.196 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.025
+0.10.492.197 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.025
+0.10.492.199 I srv        update:  - cache state: 12 prompts, 1684.781 MiB (limits: 8192.000 MiB, 8192 tokens, 12223 est)
+0.10.492.200 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.10.492.201 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.10.492.201 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.10.492.201 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.10.492.202 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.10.492.202 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.10.492.202 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.10.492.202 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.10.492.203 I srv        update:    - prompt 0x5a790be0a920:     210 tokens, checkpoints:  1,   146.184 MiB
+0.10.492.203 I srv        update:    - prompt 0x5a790a4200f0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.10.492.203 I srv        update:    - prompt 0x5a78fa759180:     254 tokens, checkpoints:  1,   147.693 MiB
+0.10.492.204 I srv        update:    - prompt 0x5a78fa4da9c0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.10.492.204 I srv  update_promp: prompt cache update took 10.96 ms
+0.10.492.231 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.10.492.235 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.10.492.237 I slot launch_slot_: id  0 | task 665 | processing task, is_child = 0
+0.10.492.245 I slot   operator(): id  0 | task 665 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 120
+0.10.492.247 I slot   operator(): id  0 | task 665 | erased invalidated context checkpoint (pos_min = 118, pos_max = 118, n_tokens = 119, n_swa = 0, pos_next = 0, size = 70.396 MiB)
+0.10.492.248 I slot   operator(): id  0 | task 665 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.10.526.467 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 12, n_diff = 1
+0.10.526.746 I slot   operator(): id  0 | task 665 | cached n_tokens = 116, memory_seq_rm [116, end)
+0.10.526.769 I slot init_sampler: id  0 | task 665 | init sampler, took 0.01 ms, tokens: text = 120, total = 120
+0.10.536.309 I slot create_check: id  0 | task 665 | created context checkpoint 1 of 32 (pos_min = 115, pos_max = 115, n_tokens = 116, size = 70.381 MiB)
+0.11.056.365 I slot print_timing: id  0 | task 665 | prompt eval time =      53.66 ms /   120 tokens (    0.45 ms per token,  2236.09 tokens per second)
+0.11.056.372 I slot print_timing: id  0 | task 665 |        eval time =     510.45 ms /   128 tokens (    4.02 ms per token,   248.80 tokens per second)
+0.11.056.373 I slot print_timing: id  0 | task 665 |       total time =     564.11 ms /   248 tokens
+0.11.056.374 I slot print_timing: id  0 | task 665 |    graphs reused =        648
+0.11.056.374 I slot print_timing: id  0 | task 665 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.11.056.377 I slot print_timing: id  0 | task 665 | draft acceptance = 0.47134 (   74 accepted /   157 generated), mean len =  2.40
+0.11.056.377 I slot print_timing: id  0 | task 665 |      acc per pos = (0.623, 0.472, 0.302)
+0.11.056.392 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   13    681    681, #gen drafts =    681, #acc drafts =   427, #gen tokens =   2019, #acc tokens =   848, #mean acc len = 2.25, #acc rate/pos = (0.627, 0.392, 0.226), dur(b,g,a) = 0.009, 777.935, 0.057 ms
+0.11.056.409 I slot      release: id  0 | task 665 | stop processing: n_tokens = 247, truncated = 0
+0.11.056.417 I srv  update_slots: all slots are idle
+0.11.057.348 I srv  server_strea: conv_id= (empty=1)
+0.11.057.543 I slot       select: id  0 | task -1 |  - checking sim = 1.000 (120/120) > 0.100
+0.11.057.548 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.486
+0.11.057.549 I srv  update_promp: updating prompt cache
+0.11.057.600 I srv   prompt_save:  - saving prompt with length 247, total state size = 77.071 MiB (draft: 1.218 MiB)
+0.11.068.132 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.58 ms
+0.11.068.140 I srv   find_better:  - looking for better prompt, base f_keep = 0.486, f_sim = 1.000
+0.11.068.141 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.11.068.142 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.025
+0.11.068.143 I srv   find_better:    - prompt with length     218, lcp =       4, f_keep = 0.018, f_sim = 0.033
+0.11.068.143 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.025
+0.11.068.143 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.025
+0.11.068.144 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.025
+0.11.068.144 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.025
+0.11.068.145 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.025
+0.11.068.145 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.025
+0.11.068.145 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.025
+0.11.068.146 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.025
+0.11.068.146 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.025
+0.11.068.147 I srv   find_better:    - prompt with length     247, lcp =     120, f_keep = 0.486, f_sim = 1.000
+0.11.068.149 I srv        update:  - cache state: 13 prompts, 1832.233 MiB (limits: 8192.000 MiB, 8192 tokens, 12344 est)
+0.11.068.150 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.11.068.151 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.11.068.151 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.11.068.151 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.11.068.151 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.11.068.152 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.11.068.152 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.11.068.152 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.11.068.152 I srv        update:    - prompt 0x5a790be0a920:     210 tokens, checkpoints:  1,   146.184 MiB
+0.11.068.152 I srv        update:    - prompt 0x5a790a4200f0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.11.068.153 I srv        update:    - prompt 0x5a78fa759180:     254 tokens, checkpoints:  1,   147.693 MiB
+0.11.068.153 I srv        update:    - prompt 0x5a78fa4da9c0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.11.068.153 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.11.068.153 I srv  update_promp: prompt cache update took 10.60 ms
+0.11.068.171 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.11.068.174 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.11.068.176 I slot launch_slot_: id  0 | task 721 | processing task, is_child = 0
+0.11.068.181 I slot   operator(): id  0 | task 721 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 120
+0.11.068.182 I slot   operator(): id  0 | task 721 | erased invalidated context checkpoint (pos_min = 115, pos_max = 115, n_tokens = 116, n_swa = 0, pos_next = 0, size = 70.381 MiB)
+0.11.068.183 I slot   operator(): id  0 | task 721 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.11.098.453 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 13, n_diff = 1
+0.11.098.713 I slot   operator(): id  0 | task 721 | cached n_tokens = 116, memory_seq_rm [116, end)
+0.11.098.740 I slot init_sampler: id  0 | task 721 | init sampler, took 0.01 ms, tokens: text = 120, total = 120
+0.11.108.472 I slot create_check: id  0 | task 721 | created context checkpoint 1 of 32 (pos_min = 115, pos_max = 115, n_tokens = 116, size = 70.381 MiB)
+0.11.627.379 I slot print_timing: id  0 | task 721 | prompt eval time =      50.83 ms /   120 tokens (    0.42 ms per token,  2360.62 tokens per second)
+0.11.627.390 I slot print_timing: id  0 | task 721 |        eval time =     508.35 ms /   128 tokens (    4.00 ms per token,   249.83 tokens per second)
+0.11.627.391 I slot print_timing: id  0 | task 721 |       total time =     559.19 ms /   248 tokens
+0.11.627.392 I slot print_timing: id  0 | task 721 |    graphs reused =        699
+0.11.627.392 I slot print_timing: id  0 | task 721 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.11.627.395 I slot print_timing: id  0 | task 721 | draft acceptance = 0.47134 (   74 accepted /   157 generated), mean len =  2.40
+0.11.627.395 I slot print_timing: id  0 | task 721 |      acc per pos = (0.623, 0.472, 0.302)
+0.11.627.411 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   14    734    734, #gen drafts =    734, #acc drafts =   460, #gen tokens =   2176, #acc tokens =   922, #mean acc len = 2.26, #acc rate/pos = (0.627, 0.398, 0.232), dur(b,g,a) = 0.010, 835.356, 0.061 ms
+0.11.627.428 I slot      release: id  0 | task 721 | stop processing: n_tokens = 247, truncated = 0
+0.11.627.436 I srv  update_slots: all slots are idle
+0.11.628.614 I srv  server_strea: conv_id= (empty=1)
+0.11.628.903 I slot       select: id  0 | task -1 |  - checking sim = 0.024 (3/123) > 0.100
+0.11.628.908 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 247, t_last = 1167752101
+0.11.628.909 I srv  update_promp: updating prompt cache
+0.11.628.942 I srv   prompt_save:  - saving prompt with length 247, total state size = 77.071 MiB (draft: 1.218 MiB)
+0.11.628.946 I srv         alloc:  - prompt is already in the cache, skipping
+0.11.628.947 I srv   find_better:  - looking for better prompt, base f_keep = 0.012, f_sim = 0.024
+0.11.628.951 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.11.628.952 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.024
+0.11.628.952 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.11.628.952 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.11.628.953 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.11.628.953 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.024
+0.11.628.953 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.024
+0.11.628.953 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.024
+0.11.628.954 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.11.628.954 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.024
+0.11.628.954 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.024
+0.11.628.955 I srv   find_better:    - prompt with length     250, lcp =     123, f_keep = 0.492, f_sim = 1.000
+0.11.628.955 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.024
+0.11.628.955 I srv   find_better:  - found better prompt with f_keep = 0.492, f_sim = 1.000
+0.11.636.244 I srv          load: slot 0: prompt cache restore took 7.29 ms
+0.11.636.252 I srv        update:  - cache state: 12 prompts, 1684.678 MiB (limits: 8192.000 MiB, 8192 tokens, 12210 est)
+0.11.636.253 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.11.636.254 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.11.636.254 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.11.636.254 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.11.636.255 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.11.636.255 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.11.636.255 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.11.636.255 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.11.636.255 I srv        update:    - prompt 0x5a790be0a920:     210 tokens, checkpoints:  1,   146.184 MiB
+0.11.636.255 I srv        update:    - prompt 0x5a790a4200f0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.11.636.256 I srv        update:    - prompt 0x5a78fa759180:     254 tokens, checkpoints:  1,   147.693 MiB
+0.11.636.256 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.11.636.256 I srv  update_promp: prompt cache update took 7.35 ms
+0.11.636.276 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.11.636.280 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.11.636.281 I slot launch_slot_: id  0 | task 777 | processing task, is_child = 0
+0.11.636.285 I slot   operator(): id  0 | task 777 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 123
+0.11.636.287 I slot   operator(): id  0 | task 777 | erased invalidated context checkpoint (pos_min = 118, pos_max = 118, n_tokens = 119, n_swa = 0, pos_next = 0, size = 70.396 MiB)
+0.11.637.159 I slot   operator(): id  0 | task 777 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.11.669.628 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 14, n_diff = 1
+0.11.669.891 I slot   operator(): id  0 | task 777 | cached n_tokens = 119, memory_seq_rm [119, end)
+0.11.669.911 I slot init_sampler: id  0 | task 777 | init sampler, took 0.01 ms, tokens: text = 123, total = 123
+0.11.679.528 I slot create_check: id  0 | task 777 | created context checkpoint 1 of 32 (pos_min = 118, pos_max = 118, n_tokens = 119, size = 70.396 MiB)
+0.12.132.449 I slot print_timing: id  0 | task 777 | prompt eval time =      53.46 ms /   123 tokens (    0.43 ms per token,  2300.96 tokens per second)
+0.12.132.456 I slot print_timing: id  0 | task 777 |        eval time =     442.70 ms /   128 tokens (    3.49 ms per token,   286.88 tokens per second)
+0.12.132.456 I slot print_timing: id  0 | task 777 |       total time =     496.16 ms /   251 tokens
+0.12.132.457 I slot print_timing: id  0 | task 777 |    graphs reused =        744
+0.12.132.457 I slot print_timing: id  0 | task 777 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.12.132.460 I slot print_timing: id  0 | task 777 | draft acceptance = 0.58696 (   81 accepted /   138 generated), mean len =  2.76
+0.12.132.460 I slot print_timing: id  0 | task 777 |      acc per pos = (0.739, 0.587, 0.435)
+0.12.132.475 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   15    780    780, #gen drafts =    780, #acc drafts =   494, #gen tokens =   2314, #acc tokens =  1003, #mean acc len = 2.29, #acc rate/pos = (0.633, 0.409, 0.244), dur(b,g,a) = 0.011, 885.034, 0.062 ms
+0.12.132.492 I slot      release: id  0 | task 777 | stop processing: n_tokens = 250, truncated = 0
+0.12.132.499 I srv  update_slots: all slots are idle
+0.12.133.477 I srv  server_strea: conv_id= (empty=1)
+0.12.133.740 I slot       select: id  0 | task -1 |  - checking sim = 0.024 (3/127) > 0.100
+0.12.133.746 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 250, t_last = 1168257164
+0.12.133.747 I srv  update_promp: updating prompt cache
+0.12.133.791 I srv   prompt_save:  - saving prompt with length 250, total state size = 77.160 MiB (draft: 1.232 MiB)
+0.12.144.217 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.46 ms
+0.12.144.225 I srv   find_better:  - looking for better prompt, base f_keep = 0.012, f_sim = 0.024
+0.12.144.226 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.12.144.227 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.024
+0.12.144.228 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.12.144.228 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.12.144.229 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.12.144.229 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.024
+0.12.144.230 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.024
+0.12.144.230 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.024
+0.12.144.231 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.024
+0.12.144.231 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.024
+0.12.144.232 I srv   find_better:    - prompt with length     254, lcp =     127, f_keep = 0.500, f_sim = 1.000
+0.12.144.233 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.024
+0.12.144.233 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.024
+0.12.144.234 I srv   find_better:  - found better prompt with f_keep = 0.500, f_sim = 1.000
+0.12.150.538 I srv          load: slot 0: prompt cache restore took 6.30 ms
+0.12.150.546 I srv        update:  - cache state: 12 prompts, 1684.541 MiB (limits: 8192.000 MiB, 8192 tokens, 12191 est)
+0.12.150.547 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.12.150.547 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.12.150.548 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.12.150.548 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.12.150.548 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.12.150.548 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.12.150.548 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.12.150.549 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.12.150.549 I srv        update:    - prompt 0x5a790be0a920:     210 tokens, checkpoints:  1,   146.184 MiB
+0.12.150.549 I srv        update:    - prompt 0x5a790a4200f0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.12.150.549 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.12.150.550 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.12.150.550 I srv  update_promp: prompt cache update took 16.80 ms
+0.12.150.580 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.12.150.584 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.12.150.585 I slot launch_slot_: id  0 | task 826 | processing task, is_child = 0
+0.12.150.593 I slot   operator(): id  0 | task 826 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 127
+0.12.150.596 I slot   operator(): id  0 | task 826 | erased invalidated context checkpoint (pos_min = 122, pos_max = 122, n_tokens = 123, n_swa = 0, pos_next = 0, size = 70.416 MiB)
+0.12.151.444 I slot   operator(): id  0 | task 826 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.12.184.501 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 15, n_diff = 1
+0.12.184.768 I slot   operator(): id  0 | task 826 | cached n_tokens = 123, memory_seq_rm [123, end)
+0.12.184.790 I slot init_sampler: id  0 | task 826 | init sampler, took 0.01 ms, tokens: text = 127, total = 127
+0.12.194.479 I slot create_check: id  0 | task 826 | created context checkpoint 1 of 32 (pos_min = 122, pos_max = 122, n_tokens = 123, size = 70.416 MiB)
+0.12.812.409 I slot print_timing: id  0 | task 826 | prompt eval time =      53.83 ms /   127 tokens (    0.42 ms per token,  2359.41 tokens per second)
+0.12.812.416 I slot print_timing: id  0 | task 826 |        eval time =     607.98 ms /   128 tokens (    4.79 ms per token,   208.89 tokens per second)
+0.12.812.417 I slot print_timing: id  0 | task 826 |       total time =     661.80 ms /   255 tokens
+0.12.812.417 I slot print_timing: id  0 | task 826 |    graphs reused =        806
+0.12.812.418 I slot print_timing: id  0 | task 826 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.12.812.421 I slot print_timing: id  0 | task 826 | draft acceptance = 0.33158 (   63 accepted /   190 generated), mean len =  1.98
+0.12.812.421 I slot print_timing: id  0 | task 826 |      acc per pos = (0.578, 0.266, 0.141)
+0.12.812.437 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   16    844    844, #gen drafts =    844, #acc drafts =   531, #gen tokens =   2504, #acc tokens =  1066, #mean acc len = 2.26, #acc rate/pos = (0.629, 0.398, 0.236), dur(b,g,a) = 0.012, 954.152, 0.064 ms
+0.12.812.455 I slot      release: id  0 | task 826 | stop processing: n_tokens = 254, truncated = 0
+0.12.812.463 I srv  update_slots: all slots are idle
+0.12.813.700 I srv  server_strea: conv_id= (empty=1)
+0.12.813.950 I slot       select: id  0 | task -1 |  - checking sim = 0.054 (3/56) > 0.100
+0.12.813.955 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 254, t_last = 1168937127
+0.12.813.956 I srv  update_promp: updating prompt cache
+0.12.813.990 I srv   prompt_save:  - saving prompt with length 254, total state size = 77.277 MiB (draft: 1.252 MiB)
+0.12.824.592 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.63 ms
+0.12.824.602 I srv   find_better:  - looking for better prompt, base f_keep = 0.012, f_sim = 0.054
+0.12.824.603 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.12.824.604 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.054
+0.12.824.604 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.054
+0.12.824.605 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.054
+0.12.824.606 I srv   find_better:    - prompt with length     213, lcp =       4, f_keep = 0.019, f_sim = 0.071
+0.12.824.606 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.054
+0.12.824.607 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.054
+0.12.824.607 I srv   find_better:    - prompt with length     195, lcp =       4, f_keep = 0.021, f_sim = 0.071
+0.12.824.608 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.054
+0.12.824.608 I srv   find_better:    - prompt with length     183, lcp =      56, f_keep = 0.306, f_sim = 1.000
+0.12.824.609 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.054
+0.12.824.609 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.054
+0.12.824.610 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.054
+0.12.824.610 I srv   find_better:  - found better prompt with f_keep = 0.306, f_sim = 1.000
+0.12.830.774 I srv          load: slot 0: prompt cache restore took 6.16 ms
+0.12.830.782 I srv        update:  - cache state: 12 prompts, 1686.975 MiB (limits: 8192.000 MiB, 8192 tokens, 12518 est)
+0.12.830.783 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.12.830.783 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.12.830.784 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.12.830.784 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.12.830.784 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.12.830.784 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.12.830.784 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.12.830.785 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.12.830.785 I srv        update:    - prompt 0x5a790be0a920:     210 tokens, checkpoints:  1,   146.184 MiB
+0.12.830.785 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.12.830.785 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.12.830.785 I srv        update:    - prompt 0x5a790c5e3560:     254 tokens, checkpoints:  1,   147.693 MiB
+0.12.830.786 I srv  update_promp: prompt cache update took 16.83 ms
+0.12.830.817 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.12.830.822 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.12.830.825 I slot launch_slot_: id  0 | task 893 | processing task, is_child = 0
+0.12.830.837 I slot   operator(): id  0 | task 893 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 56
+0.12.830.838 I slot   operator(): id  0 | task 893 | erased invalidated context checkpoint (pos_min = 51, pos_max = 51, n_tokens = 52, n_swa = 0, pos_next = 0, size = 70.067 MiB)
+0.12.831.679 I slot   operator(): id  0 | task 893 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.12.855.078 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 16, n_diff = 1
+0.12.855.311 I slot   operator(): id  0 | task 893 | cached n_tokens = 52, memory_seq_rm [52, end)
+0.12.855.338 I slot init_sampler: id  0 | task 893 | init sampler, took 0.02 ms, tokens: text = 56, total = 56
+0.12.864.941 I slot create_check: id  0 | task 893 | created context checkpoint 1 of 32 (pos_min = 51, pos_max = 51, n_tokens = 52, size = 70.067 MiB)
+0.13.510.474 I slot print_timing: id  0 | task 893 | prompt eval time =      44.31 ms /    56 tokens (    0.79 ms per token,  1263.88 tokens per second)
+0.13.510.481 I slot print_timing: id  0 | task 893 |        eval time =     635.32 ms /   128 tokens (    5.00 ms per token,   199.90 tokens per second)
+0.13.510.482 I slot print_timing: id  0 | task 893 |       total time =     679.63 ms /   184 tokens
+0.13.510.482 I slot print_timing: id  0 | task 893 |    graphs reused =        870
+0.13.510.483 I slot print_timing: id  0 | task 893 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.13.510.486 I slot print_timing: id  0 | task 893 | draft acceptance = 0.30303 (   60 accepted /   198 generated), mean len =  1.90
+0.13.510.486 I slot print_timing: id  0 | task 893 |      acc per pos = (0.552, 0.239, 0.104)
+0.13.510.501 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   17    911    911, #gen drafts =    911, #acc drafts =   568, #gen tokens =   2702, #acc tokens =  1126, #mean acc len = 2.24, #acc rate/pos = (0.623, 0.386, 0.226), dur(b,g,a) = 0.013, 1026.241, 0.070 ms
+0.13.510.516 I slot      release: id  0 | task 893 | stop processing: n_tokens = 183, truncated = 0
+0.13.510.524 I srv  update_slots: all slots are idle
+0.13.511.733 I srv  server_strea: conv_id= (empty=1)
+0.13.511.901 I slot       select: id  0 | task -1 |  - checking sim = 0.036 (3/83) > 0.100
+0.13.511.906 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 183, t_last = 1169635189
+0.13.511.907 I srv  update_promp: updating prompt cache
+0.13.511.936 I srv   prompt_save:  - saving prompt with length 183, total state size = 75.191 MiB (draft: 0.902 MiB)
+0.13.522.265 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.35 ms
+0.13.522.275 I srv   find_better:  - looking for better prompt, base f_keep = 0.016, f_sim = 0.036
+0.13.522.276 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.13.522.277 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.036
+0.13.522.277 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.036
+0.13.522.278 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.036
+0.13.522.278 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.036
+0.13.522.279 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.036
+0.13.522.279 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.036
+0.13.522.279 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.036
+0.13.522.280 I srv   find_better:    - prompt with length     210, lcp =      83, f_keep = 0.395, f_sim = 1.000
+0.13.522.281 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.036
+0.13.522.281 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.036
+0.13.522.282 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.036
+0.13.522.282 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.036
+0.13.522.282 I srv   find_better:  - found better prompt with f_keep = 0.395, f_sim = 1.000
+0.13.528.472 I srv          load: slot 0: prompt cache restore took 6.19 ms
+0.13.528.480 I srv        update:  - cache state: 12 prompts, 1686.049 MiB (limits: 8192.000 MiB, 8192 tokens, 12394 est)
+0.13.528.480 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.13.528.481 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.13.528.481 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.13.528.482 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.13.528.482 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.13.528.482 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.13.528.482 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.13.528.483 I srv        update:    - prompt 0x5a78fbb277a0:     195 tokens, checkpoints:  1,   145.669 MiB
+0.13.528.483 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.13.528.483 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.13.528.483 I srv        update:    - prompt 0x5a790c5e3560:     254 tokens, checkpoints:  1,   147.693 MiB
+0.13.528.483 I srv        update:    - prompt 0x5a790cadfcc0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.13.528.484 I srv  update_promp: prompt cache update took 16.58 ms
+0.13.528.516 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.13.528.521 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.13.528.524 I slot launch_slot_: id  0 | task 963 | processing task, is_child = 0
+0.13.528.536 I slot   operator(): id  0 | task 963 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 83
+0.13.528.537 I slot   operator(): id  0 | task 963 | erased invalidated context checkpoint (pos_min = 78, pos_max = 78, n_tokens = 79, n_swa = 0, pos_next = 0, size = 70.200 MiB)
+0.13.529.385 I slot   operator(): id  0 | task 963 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.13.556.520 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 17, n_diff = 1
+0.13.556.763 I slot   operator(): id  0 | task 963 | cached n_tokens = 79, memory_seq_rm [79, end)
+0.13.556.780 I slot init_sampler: id  0 | task 963 | init sampler, took 0.01 ms, tokens: text = 83, total = 83
+0.13.566.445 I slot create_check: id  0 | task 963 | created context checkpoint 1 of 32 (pos_min = 78, pos_max = 78, n_tokens = 79, size = 70.200 MiB)
+0.14.075.523 I slot print_timing: id  0 | task 963 | prompt eval time =      48.17 ms /    83 tokens (    0.58 ms per token,  1723.17 tokens per second)
+0.14.075.530 I slot print_timing: id  0 | task 963 |        eval time =     498.81 ms /   128 tokens (    3.93 ms per token,   254.61 tokens per second)
+0.14.075.531 I slot print_timing: id  0 | task 963 |       total time =     546.98 ms /   211 tokens
+0.14.075.531 I slot print_timing: id  0 | task 963 |    graphs reused =        920
+0.14.075.532 I slot print_timing: id  0 | task 963 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.14.075.534 I slot print_timing: id  0 | task 963 | draft acceptance = 0.48387 (   75 accepted /   155 generated), mean len =  2.44
+0.14.075.535 I slot print_timing: id  0 | task 963 |      acc per pos = (0.712, 0.462, 0.269)
+0.14.075.551 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   18    963    963, #gen drafts =    963, #acc drafts =   605, #gen tokens =   2857, #acc tokens =  1201, #mean acc len = 2.25, #acc rate/pos = (0.628, 0.390, 0.228), dur(b,g,a) = 0.014, 1082.524, 0.072 ms
+0.14.075.566 I slot      release: id  0 | task 963 | stop processing: n_tokens = 210, truncated = 0
+0.14.075.574 I srv  update_slots: all slots are idle
+0.14.076.635 I srv  server_strea: conv_id= (empty=1)
+0.14.076.904 I slot       select: id  0 | task -1 |  - checking sim = 0.044 (3/68) > 0.100
+0.14.076.915 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 210, t_last = 1170200238
+0.14.076.917 I srv  update_promp: updating prompt cache
+0.14.076.972 I srv   prompt_save:  - saving prompt with length 210, total state size = 75.984 MiB (draft: 1.035 MiB)
+0.14.088.224 I slot  prompt_save: id  0 | task -1 | prompt cache save took 11.30 ms
+0.14.088.234 I srv   find_better:  - looking for better prompt, base f_keep = 0.014, f_sim = 0.044
+0.14.088.235 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.14.088.236 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.044
+0.14.088.237 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.044
+0.14.088.237 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.044
+0.14.088.238 I srv   find_better:    - prompt with length     213, lcp =       4, f_keep = 0.019, f_sim = 0.059
+0.14.088.238 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.044
+0.14.088.239 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.044
+0.14.088.240 I srv   find_better:    - prompt with length     195, lcp =      68, f_keep = 0.349, f_sim = 1.000
+0.14.088.240 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.044
+0.14.088.241 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.044
+0.14.088.241 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.044
+0.14.088.242 I srv   find_better:    - prompt with length     183, lcp =       4, f_keep = 0.022, f_sim = 0.059
+0.14.088.242 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.044
+0.14.088.242 I srv   find_better:  - found better prompt with f_keep = 0.349, f_sim = 1.000
+0.14.094.531 I srv          load: slot 0: prompt cache restore took 6.29 ms
+0.14.094.538 I srv        update:  - cache state: 12 prompts, 1686.564 MiB (limits: 8192.000 MiB, 8192 tokens, 12463 est)
+0.14.094.539 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.14.094.540 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.14.094.540 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.14.094.540 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.14.094.541 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.14.094.541 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.14.094.541 I srv        update:    - prompt 0x5a78f4188360:     204 tokens, checkpoints:  1,   145.978 MiB
+0.14.094.541 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.14.094.542 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.14.094.542 I srv        update:    - prompt 0x5a790c5e3560:     254 tokens, checkpoints:  1,   147.693 MiB
+0.14.094.542 I srv        update:    - prompt 0x5a790cadfcc0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.14.094.542 I srv        update:    - prompt 0x5a790a4200f0:     210 tokens, checkpoints:  1,   146.184 MiB
+0.14.094.543 I srv  update_promp: prompt cache update took 17.62 ms
+0.14.094.572 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.14.094.576 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.14.094.578 I slot launch_slot_: id  0 | task 1018 | processing task, is_child = 0
+0.14.094.587 I slot   operator(): id  0 | task 1018 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 68
+0.14.094.589 I slot   operator(): id  0 | task 1018 | erased invalidated context checkpoint (pos_min = 63, pos_max = 63, n_tokens = 64, n_swa = 0, pos_next = 0, size = 70.126 MiB)
+0.14.095.438 I slot   operator(): id  0 | task 1018 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.14.120.354 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 18, n_diff = 1
+0.14.120.592 I slot   operator(): id  0 | task 1018 | cached n_tokens = 64, memory_seq_rm [64, end)
+0.14.120.608 I slot init_sampler: id  0 | task 1018 | init sampler, took 0.01 ms, tokens: text = 68, total = 68
+0.14.130.115 I slot create_check: id  0 | task 1018 | created context checkpoint 1 of 32 (pos_min = 63, pos_max = 63, n_tokens = 64, size = 70.126 MiB)
+0.14.647.740 I slot print_timing: id  0 | task 1018 | prompt eval time =      45.87 ms /    68 tokens (    0.67 ms per token,  1482.52 tokens per second)
+0.14.647.748 I slot print_timing: id  0 | task 1018 |        eval time =     507.27 ms /   128 tokens (    3.99 ms per token,   250.36 tokens per second)
+0.14.647.748 I slot print_timing: id  0 | task 1018 |       total time =     553.14 ms /   196 tokens
+0.14.647.749 I slot print_timing: id  0 | task 1018 |    graphs reused =        971
+0.14.647.749 I slot print_timing: id  0 | task 1018 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.14.647.752 I slot print_timing: id  0 | task 1018 | draft acceptance = 0.46835 (   74 accepted /   158 generated), mean len =  2.40
+0.14.647.752 I slot print_timing: id  0 | task 1018 |      acc per pos = (0.736, 0.434, 0.226)
+0.14.647.768 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   19   1016   1016, #gen drafts =   1016, #acc drafts =   644, #gen tokens =   3015, #acc tokens =  1275, #mean acc len = 2.25, #acc rate/pos = (0.634, 0.393, 0.228), dur(b,g,a) = 0.015, 1139.645, 0.077 ms
+0.14.647.790 I slot      release: id  0 | task 1018 | stop processing: n_tokens = 195, truncated = 0
+0.14.647.797 I srv  update_slots: all slots are idle
+0.14.648.956 I srv  server_strea: conv_id= (empty=1)
+0.14.649.178 I slot       select: id  0 | task -1 |  - checking sim = 0.039 (3/77) > 0.100
+0.14.649.183 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 195, t_last = 1170772463
+0.14.649.184 I srv  update_promp: updating prompt cache
+0.14.649.217 I srv   prompt_save:  - saving prompt with length 195, total state size = 75.543 MiB (draft: 0.961 MiB)
+0.14.659.510 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.32 ms
+0.14.659.517 I srv   find_better:  - looking for better prompt, base f_keep = 0.015, f_sim = 0.039
+0.14.659.518 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.14.659.519 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.039
+0.14.659.519 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.039
+0.14.659.520 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.039
+0.14.659.520 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.039
+0.14.659.521 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.039
+0.14.659.521 I srv   find_better:    - prompt with length     204, lcp =      77, f_keep = 0.377, f_sim = 1.000
+0.14.659.522 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.039
+0.14.659.522 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.039
+0.14.659.523 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.039
+0.14.659.523 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.039
+0.14.659.524 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.039
+0.14.659.524 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.039
+0.14.659.524 I srv   find_better:  - found better prompt with f_keep = 0.377, f_sim = 1.000
+0.14.665.689 I srv          load: slot 0: prompt cache restore took 6.16 ms
+0.14.665.697 I srv        update:  - cache state: 12 prompts, 1686.255 MiB (limits: 8192.000 MiB, 8192 tokens, 12422 est)
+0.14.665.698 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.14.665.698 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.14.665.699 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.14.665.699 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.14.665.699 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.14.665.699 I srv        update:    - prompt 0x5a78faa590e0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.14.665.699 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.14.665.700 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.14.665.700 I srv        update:    - prompt 0x5a790c5e3560:     254 tokens, checkpoints:  1,   147.693 MiB
+0.14.665.700 I srv        update:    - prompt 0x5a790cadfcc0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.14.665.700 I srv        update:    - prompt 0x5a790a4200f0:     210 tokens, checkpoints:  1,   146.184 MiB
+0.14.665.700 I srv        update:    - prompt 0x5a790eefc530:     195 tokens, checkpoints:  1,   145.669 MiB
+0.14.665.701 I srv  update_promp: prompt cache update took 16.52 ms
+0.14.665.724 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.14.665.727 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.14.665.729 I slot launch_slot_: id  0 | task 1074 | processing task, is_child = 0
+0.14.665.734 I slot   operator(): id  0 | task 1074 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 77
+0.14.665.736 I slot   operator(): id  0 | task 1074 | erased invalidated context checkpoint (pos_min = 72, pos_max = 72, n_tokens = 73, n_swa = 0, pos_next = 0, size = 70.170 MiB)
+0.14.666.595 I slot   operator(): id  0 | task 1074 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.14.693.491 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 19, n_diff = 1
+0.14.693.724 I slot   operator(): id  0 | task 1074 | cached n_tokens = 73, memory_seq_rm [73, end)
+0.14.693.740 I slot init_sampler: id  0 | task 1074 | init sampler, took 0.01 ms, tokens: text = 77, total = 77
+0.14.703.231 I slot create_check: id  0 | task 1074 | created context checkpoint 1 of 32 (pos_min = 72, pos_max = 72, n_tokens = 73, size = 70.170 MiB)
+0.15.167.262 I slot print_timing: id  0 | task 1074 | prompt eval time =      47.48 ms /    77 tokens (    0.62 ms per token,  1621.63 tokens per second)
+0.15.167.269 I slot print_timing: id  0 | task 1074 |        eval time =     454.04 ms /   128 tokens (    3.58 ms per token,   279.71 tokens per second)
+0.15.167.270 I slot print_timing: id  0 | task 1074 |       total time =     501.52 ms /   205 tokens
+0.15.167.270 I slot print_timing: id  0 | task 1074 |    graphs reused =       1015
+0.15.167.271 I slot print_timing: id  0 | task 1074 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.15.167.273 I slot print_timing: id  0 | task 1074 | draft acceptance = 0.57971 (   80 accepted /   138 generated), mean len =  2.70
+0.15.167.274 I slot print_timing: id  0 | task 1074 |      acc per pos = (0.745, 0.596, 0.362)
+0.15.167.290 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   20   1063   1063, #gen drafts =   1063, #acc drafts =   679, #gen tokens =   3153, #acc tokens =  1355, #mean acc len = 2.27, #acc rate/pos = (0.639, 0.402, 0.234), dur(b,g,a) = 0.016, 1190.405, 0.079 ms
+0.15.167.306 I slot      release: id  0 | task 1074 | stop processing: n_tokens = 204, truncated = 0
+0.15.167.314 I srv  update_slots: all slots are idle
+0.15.168.277 I srv  server_strea: conv_id= (empty=1)
+0.15.168.512 I slot       select: id  0 | task -1 |  - checking sim = 0.018 (3/165) > 0.100
+0.15.168.522 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 204, t_last = 1171291979
+0.15.168.524 I srv  update_promp: updating prompt cache
+0.15.168.578 I srv   prompt_save:  - saving prompt with length 204, total state size = 75.808 MiB (draft: 1.006 MiB)
+0.15.179.189 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.66 ms
+0.15.179.199 I srv   find_better:  - looking for better prompt, base f_keep = 0.015, f_sim = 0.018
+0.15.179.200 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.15.179.201 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.018
+0.15.179.202 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.018
+0.15.179.202 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.018
+0.15.179.203 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.018
+0.15.179.203 I srv   find_better:    - prompt with length     292, lcp =     165, f_keep = 0.565, f_sim = 1.000
+0.15.179.204 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.018
+0.15.179.204 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.018
+0.15.179.205 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.018
+0.15.179.205 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.018
+0.15.179.205 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.018
+0.15.179.206 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.018
+0.15.179.206 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.018
+0.15.179.206 I srv   find_better:  - found better prompt with f_keep = 0.565, f_sim = 1.000
+0.15.185.740 I srv          load: slot 0: prompt cache restore took 6.53 ms
+0.15.185.748 I srv        update:  - cache state: 12 prompts, 1683.237 MiB (limits: 8192.000 MiB, 8192 tokens, 12016 est)
+0.15.185.749 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.15.185.750 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.15.185.750 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.15.185.750 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.15.185.750 I srv        update:    - prompt 0x5a790be65140:     213 tokens, checkpoints:  1,   146.287 MiB
+0.15.185.751 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.15.185.751 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.15.185.751 I srv        update:    - prompt 0x5a790c5e3560:     254 tokens, checkpoints:  1,   147.693 MiB
+0.15.185.751 I srv        update:    - prompt 0x5a790cadfcc0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.15.185.751 I srv        update:    - prompt 0x5a790a4200f0:     210 tokens, checkpoints:  1,   146.184 MiB
+0.15.185.752 I srv        update:    - prompt 0x5a790eefc530:     195 tokens, checkpoints:  1,   145.669 MiB
+0.15.185.752 I srv        update:    - prompt 0x5a790c1874d0:     204 tokens, checkpoints:  1,   145.978 MiB
+0.15.185.752 I srv  update_promp: prompt cache update took 17.23 ms
+0.15.185.777 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.15.185.789 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.15.185.791 I slot launch_slot_: id  0 | task 1124 | processing task, is_child = 0
+0.15.185.800 I slot   operator(): id  0 | task 1124 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 165
+0.15.185.803 I slot   operator(): id  0 | task 1124 | erased invalidated context checkpoint (pos_min = 160, pos_max = 160, n_tokens = 161, n_swa = 0, pos_next = 0, size = 70.602 MiB)
+0.15.186.649 I slot   operator(): id  0 | task 1124 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.15.222.744 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 20, n_diff = 1
+0.15.222.997 I slot   operator(): id  0 | task 1124 | cached n_tokens = 161, memory_seq_rm [161, end)
+0.15.223.022 I slot init_sampler: id  0 | task 1124 | init sampler, took 0.01 ms, tokens: text = 165, total = 165
+0.15.232.700 I slot create_check: id  0 | task 1124 | created context checkpoint 1 of 32 (pos_min = 160, pos_max = 160, n_tokens = 161, size = 70.602 MiB)
+0.15.849.998 I slot print_timing: id  0 | task 1124 | prompt eval time =      57.20 ms /   165 tokens (    0.35 ms per token,  2884.51 tokens per second)
+0.15.850.005 I slot print_timing: id  0 | task 1124 |        eval time =     606.99 ms /   128 tokens (    4.78 ms per token,   209.23 tokens per second)
+0.15.850.006 I slot print_timing: id  0 | task 1124 |       total time =     664.19 ms /   293 tokens
+0.15.850.007 I slot print_timing: id  0 | task 1124 |    graphs reused =       1074
+0.15.850.007 I slot print_timing: id  0 | task 1124 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.15.850.010 I slot print_timing: id  0 | task 1124 | draft acceptance = 0.34225 (   64 accepted /   187 generated), mean len =  2.02
+0.15.850.010 I slot print_timing: id  0 | task 1124 |      acc per pos = (0.571, 0.286, 0.159)
+0.15.850.025 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   21   1126   1126, #gen drafts =   1126, #acc drafts =   715, #gen tokens =   3340, #acc tokens =  1419, #mean acc len = 2.26, #acc rate/pos = (0.635, 0.395, 0.230), dur(b,g,a) = 0.017, 1259.744, 0.084 ms
+0.15.850.042 I slot      release: id  0 | task 1124 | stop processing: n_tokens = 292, truncated = 0
+0.15.850.050 I srv  update_slots: all slots are idle
+0.15.851.321 I srv  server_strea: conv_id= (empty=1)
+0.15.851.616 I slot       select: id  0 | task -1 |  - checking sim = 0.035 (3/86) > 0.100
+0.15.851.622 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 292, t_last = 1171974714
+0.15.851.623 I srv  update_promp: updating prompt cache
+0.15.851.660 I srv   prompt_save:  - saving prompt with length 292, total state size = 78.394 MiB (draft: 1.439 MiB)
+0.15.862.415 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.78 ms
+0.15.862.426 I srv   find_better:  - looking for better prompt, base f_keep = 0.010, f_sim = 0.035
+0.15.862.428 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.15.862.428 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.035
+0.15.862.429 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.035
+0.15.862.429 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.035
+0.15.862.430 I srv   find_better:    - prompt with length     213, lcp =      86, f_keep = 0.404, f_sim = 1.000
+0.15.862.431 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.035
+0.15.862.431 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.035
+0.15.862.432 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.035
+0.15.862.432 I srv   find_better:    - prompt with length     183, lcp =       4, f_keep = 0.022, f_sim = 0.047
+0.15.862.433 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.035
+0.15.862.433 I srv   find_better:    - prompt with length     195, lcp =       4, f_keep = 0.021, f_sim = 0.047
+0.15.862.433 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.035
+0.15.862.434 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.035
+0.15.862.434 I srv   find_better:  - found better prompt with f_keep = 0.404, f_sim = 1.000
+0.15.868.666 I srv          load: slot 0: prompt cache restore took 6.23 ms
+0.15.868.674 I srv        update:  - cache state: 12 prompts, 1685.947 MiB (limits: 8192.000 MiB, 8192 tokens, 12380 est)
+0.15.868.675 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.15.868.675 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.15.868.675 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.15.868.676 I srv        update:    - prompt 0x5a78fb95d3d0:     222 tokens, checkpoints:  1,   146.595 MiB
+0.15.868.676 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.15.868.676 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.15.868.676 I srv        update:    - prompt 0x5a790c5e3560:     254 tokens, checkpoints:  1,   147.693 MiB
+0.15.868.677 I srv        update:    - prompt 0x5a790cadfcc0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.15.868.677 I srv        update:    - prompt 0x5a790a4200f0:     210 tokens, checkpoints:  1,   146.184 MiB
+0.15.868.677 I srv        update:    - prompt 0x5a790eefc530:     195 tokens, checkpoints:  1,   145.669 MiB
+0.15.868.677 I srv        update:    - prompt 0x5a790c1874d0:     204 tokens, checkpoints:  1,   145.978 MiB
+0.15.868.677 I srv        update:    - prompt 0x5a78faa553b0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.15.868.678 I srv  update_promp: prompt cache update took 17.05 ms
+0.15.868.710 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.15.868.715 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.15.868.718 I slot launch_slot_: id  0 | task 1190 | processing task, is_child = 0
+0.15.868.729 I slot   operator(): id  0 | task 1190 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 86
+0.15.868.731 I slot   operator(): id  0 | task 1190 | erased invalidated context checkpoint (pos_min = 81, pos_max = 81, n_tokens = 82, n_swa = 0, pos_next = 0, size = 70.214 MiB)
+0.15.869.607 I slot   operator(): id  0 | task 1190 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.15.897.718 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 21, n_diff = 1
+0.15.897.972 I slot   operator(): id  0 | task 1190 | cached n_tokens = 82, memory_seq_rm [82, end)
+0.15.897.990 I slot init_sampler: id  0 | task 1190 | init sampler, took 0.01 ms, tokens: text = 86, total = 86
+0.15.907.496 I slot create_check: id  0 | task 1190 | created context checkpoint 1 of 32 (pos_min = 81, pos_max = 81, n_tokens = 82, size = 70.214 MiB)
+0.16.556.868 I slot print_timing: id  0 | task 1190 | prompt eval time =      49.06 ms /    86 tokens (    0.57 ms per token,  1753.03 tokens per second)
+0.16.556.875 I slot print_timing: id  0 | task 1190 |        eval time =     639.07 ms /   128 tokens (    5.03 ms per token,   198.73 tokens per second)
+0.16.556.876 I slot print_timing: id  0 | task 1190 |       total time =     688.13 ms /   214 tokens
+0.16.556.876 I slot print_timing: id  0 | task 1190 |    graphs reused =       1138
+0.16.556.877 I slot print_timing: id  0 | task 1190 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.16.556.880 I slot print_timing: id  0 | task 1190 | draft acceptance = 0.30303 (   60 accepted /   198 generated), mean len =  1.90
+0.16.556.880 I slot print_timing: id  0 | task 1190 |      acc per pos = (0.507, 0.239, 0.149)
+0.16.556.895 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   22   1193   1193, #gen drafts =   1193, #acc drafts =   749, #gen tokens =   3538, #acc tokens =  1479, #mean acc len = 2.24, #acc rate/pos = (0.628, 0.386, 0.225), dur(b,g,a) = 0.018, 1333.226, 0.087 ms
+0.16.556.912 I slot      release: id  0 | task 1190 | stop processing: n_tokens = 213, truncated = 0
+0.16.556.919 I srv  update_slots: all slots are idle
+0.16.558.181 I srv  server_strea: conv_id= (empty=1)
+0.16.558.456 I slot       select: id  0 | task -1 |  - checking sim = 0.032 (3/95) > 0.100
+0.16.558.462 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 213, t_last = 1172681585
+0.16.558.463 I srv  update_promp: updating prompt cache
+0.16.558.493 I srv   prompt_save:  - saving prompt with length 213, total state size = 76.072 MiB (draft: 1.050 MiB)
+0.16.568.791 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.32 ms
+0.16.568.803 I srv   find_better:  - looking for better prompt, base f_keep = 0.014, f_sim = 0.032
+0.16.568.805 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.16.568.813 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.032
+0.16.568.814 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.032
+0.16.568.815 I srv   find_better:    - prompt with length     222, lcp =      95, f_keep = 0.428, f_sim = 1.000
+0.16.568.816 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.032
+0.16.568.817 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.032
+0.16.568.817 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.032
+0.16.568.818 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.032
+0.16.568.818 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.032
+0.16.568.819 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.032
+0.16.568.819 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.032
+0.16.568.820 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.032
+0.16.568.820 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.032
+0.16.568.820 I srv   find_better:  - found better prompt with f_keep = 0.428, f_sim = 1.000
+0.16.575.066 I srv          load: slot 0: prompt cache restore took 6.24 ms
+0.16.575.074 I srv        update:  - cache state: 12 prompts, 1685.638 MiB (limits: 8192.000 MiB, 8192 tokens, 12339 est)
+0.16.575.075 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.16.575.075 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.16.575.076 I srv        update:    - prompt 0x5a790a40c0e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.16.575.076 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.16.575.076 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.16.575.076 I srv        update:    - prompt 0x5a790c5e3560:     254 tokens, checkpoints:  1,   147.693 MiB
+0.16.575.077 I srv        update:    - prompt 0x5a790cadfcc0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.16.575.077 I srv        update:    - prompt 0x5a790a4200f0:     210 tokens, checkpoints:  1,   146.184 MiB
+0.16.575.077 I srv        update:    - prompt 0x5a790eefc530:     195 tokens, checkpoints:  1,   145.669 MiB
+0.16.575.077 I srv        update:    - prompt 0x5a790c1874d0:     204 tokens, checkpoints:  1,   145.978 MiB
+0.16.575.078 I srv        update:    - prompt 0x5a78faa553b0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.16.575.078 I srv        update:    - prompt 0x5a78fb64a9d0:     213 tokens, checkpoints:  1,   146.287 MiB
+0.16.575.078 I srv  update_promp: prompt cache update took 16.61 ms
+0.16.575.110 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.16.575.116 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.16.575.118 I slot launch_slot_: id  0 | task 1260 | processing task, is_child = 0
+0.16.575.130 I slot   operator(): id  0 | task 1260 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 95
+0.16.575.135 I slot   operator(): id  0 | task 1260 | erased invalidated context checkpoint (pos_min = 90, pos_max = 90, n_tokens = 91, n_swa = 0, pos_next = 0, size = 70.259 MiB)
+0.16.575.998 I slot   operator(): id  0 | task 1260 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.16.605.143 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 22, n_diff = 1
+0.16.605.384 I slot   operator(): id  0 | task 1260 | cached n_tokens = 91, memory_seq_rm [91, end)
+0.16.605.403 I slot init_sampler: id  0 | task 1260 | init sampler, took 0.01 ms, tokens: text = 95, total = 95
+0.16.614.819 I slot create_check: id  0 | task 1260 | created context checkpoint 1 of 32 (pos_min = 90, pos_max = 90, n_tokens = 91, size = 70.259 MiB)
+0.17.122.574 I slot print_timing: id  0 | task 1260 | prompt eval time =      49.96 ms /    95 tokens (    0.53 ms per token,  1901.41 tokens per second)
+0.17.122.582 I slot print_timing: id  0 | task 1260 |        eval time =     497.47 ms /   128 tokens (    3.92 ms per token,   255.29 tokens per second)
+0.17.122.582 I slot print_timing: id  0 | task 1260 |       total time =     547.43 ms /   223 tokens
+0.17.122.583 I slot print_timing: id  0 | task 1260 |    graphs reused =       1187
+0.17.122.583 I slot print_timing: id  0 | task 1260 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.17.122.587 I slot print_timing: id  0 | task 1260 | draft acceptance = 0.49342 (   75 accepted /   152 generated), mean len =  2.47
+0.17.122.587 I slot print_timing: id  0 | task 1260 |      acc per pos = (0.647, 0.451, 0.373)
+0.17.122.603 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   23   1244   1244, #gen drafts =   1244, #acc drafts =   782, #gen tokens =   3690, #acc tokens =  1554, #mean acc len = 2.25, #acc rate/pos = (0.629, 0.389, 0.232), dur(b,g,a) = 0.019, 1388.248, 0.091 ms
+0.17.122.620 I slot      release: id  0 | task 1260 | stop processing: n_tokens = 222, truncated = 0
+0.17.122.629 I srv  update_slots: all slots are idle
+0.17.123.439 I srv  server_strea: conv_id= (empty=1)
+0.17.123.607 I slot       select: id  0 | task -1 |  - checking sim = 0.033 (3/91) > 0.100
+0.17.123.613 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 222, t_last = 1173247292
+0.17.123.613 I srv  update_promp: updating prompt cache
+0.17.123.645 I srv   prompt_save:  - saving prompt with length 222, total state size = 76.337 MiB (draft: 1.094 MiB)
+0.17.133.950 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.33 ms
+0.17.133.959 I srv   find_better:  - looking for better prompt, base f_keep = 0.014, f_sim = 0.033
+0.17.133.960 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.17.133.961 I srv   find_better:    - prompt with length     263, lcp =       3, f_keep = 0.011, f_sim = 0.033
+0.17.133.962 I srv   find_better:    - prompt with length     218, lcp =      91, f_keep = 0.417, f_sim = 1.000
+0.17.133.963 I srv   find_better:    - prompt with length     247, lcp =       4, f_keep = 0.016, f_sim = 0.044
+0.17.133.963 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.033
+0.17.133.964 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.033
+0.17.133.964 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.033
+0.17.133.964 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.033
+0.17.133.965 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.033
+0.17.133.965 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.033
+0.17.133.966 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.033
+0.17.133.966 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.033
+0.17.133.967 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.033
+0.17.133.967 I srv   find_better:  - found better prompt with f_keep = 0.417, f_sim = 1.000
+0.17.140.236 I srv          load: slot 0: prompt cache restore took 6.27 ms
+0.17.140.244 I srv        update:  - cache state: 12 prompts, 1685.775 MiB (limits: 8192.000 MiB, 8192 tokens, 12357 est)
+0.17.140.245 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.17.140.246 I srv        update:    - prompt 0x5a790a40c880:     263 tokens, checkpoints:  1,   148.001 MiB
+0.17.140.246 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.17.140.246 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.17.140.246 I srv        update:    - prompt 0x5a790c5e3560:     254 tokens, checkpoints:  1,   147.693 MiB
+0.17.140.247 I srv        update:    - prompt 0x5a790cadfcc0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.17.140.247 I srv        update:    - prompt 0x5a790a4200f0:     210 tokens, checkpoints:  1,   146.184 MiB
+0.17.140.247 I srv        update:    - prompt 0x5a790eefc530:     195 tokens, checkpoints:  1,   145.669 MiB
+0.17.140.247 I srv        update:    - prompt 0x5a790c1874d0:     204 tokens, checkpoints:  1,   145.978 MiB
+0.17.140.247 I srv        update:    - prompt 0x5a78faa553b0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.17.140.247 I srv        update:    - prompt 0x5a78fb64a9d0:     213 tokens, checkpoints:  1,   146.287 MiB
+0.17.140.248 I srv        update:    - prompt 0x5a78fa70e880:     222 tokens, checkpoints:  1,   146.595 MiB
+0.17.140.248 I srv  update_promp: prompt cache update took 16.63 ms
+0.17.140.281 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.17.140.285 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.17.140.288 I slot launch_slot_: id  0 | task 1315 | processing task, is_child = 0
+0.17.140.299 I slot   operator(): id  0 | task 1315 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 91
+0.17.140.304 I slot   operator(): id  0 | task 1315 | erased invalidated context checkpoint (pos_min = 86, pos_max = 86, n_tokens = 87, n_swa = 0, pos_next = 0, size = 70.239 MiB)
+0.17.141.191 I slot   operator(): id  0 | task 1315 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.17.173.064 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 23, n_diff = 1
+0.17.173.310 I slot   operator(): id  0 | task 1315 | cached n_tokens = 87, memory_seq_rm [87, end)
+0.17.173.340 I slot init_sampler: id  0 | task 1315 | init sampler, took 0.02 ms, tokens: text = 91, total = 91
+0.17.183.013 I slot create_check: id  0 | task 1315 | created context checkpoint 1 of 32 (pos_min = 86, pos_max = 86, n_tokens = 87, size = 70.239 MiB)
+0.17.698.983 I slot print_timing: id  0 | task 1315 | prompt eval time =      53.07 ms /    91 tokens (    0.58 ms per token,  1714.75 tokens per second)
+0.17.698.989 I slot print_timing: id  0 | task 1315 |        eval time =     505.61 ms /   128 tokens (    3.98 ms per token,   251.18 tokens per second)
+0.17.698.990 I slot print_timing: id  0 | task 1315 |       total time =     558.68 ms /   219 tokens
+0.17.698.991 I slot print_timing: id  0 | task 1315 |    graphs reused =       1237
+0.17.698.991 I slot print_timing: id  0 | task 1315 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.17.698.994 I slot print_timing: id  0 | task 1315 | draft acceptance = 0.48052 (   74 accepted /   154 generated), mean len =  2.42
+0.17.698.994 I slot print_timing: id  0 | task 1315 |      acc per pos = (0.692, 0.519, 0.212)
+0.17.699.010 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   24   1296   1296, #gen drafts =   1296, #acc drafts =   818, #gen tokens =   3844, #acc tokens =  1628, #mean acc len = 2.26, #acc rate/pos = (0.631, 0.394, 0.231), dur(b,g,a) = 0.019, 1444.373, 0.097 ms
+0.17.699.025 I slot      release: id  0 | task 1315 | stop processing: n_tokens = 218, truncated = 0
+0.17.699.033 I srv  update_slots: all slots are idle
+0.17.700.127 I srv  server_strea: conv_id= (empty=1)
+0.17.700.387 I slot       select: id  0 | task -1 |  - checking sim = 0.022 (3/136) > 0.100
+0.17.700.392 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 218, t_last = 1173823697
+0.17.700.393 I srv  update_promp: updating prompt cache
+0.17.700.424 I srv   prompt_save:  - saving prompt with length 218, total state size = 76.219 MiB (draft: 1.075 MiB)
+0.17.710.639 I slot  prompt_save: id  0 | task -1 | prompt cache save took 10.24 ms
+0.17.710.649 I srv   find_better:  - looking for better prompt, base f_keep = 0.014, f_sim = 0.022
+0.17.710.650 I srv   find_better:    - prompt with length      10, lcp =       0, f_keep = 0.000, f_sim = 0.000
+0.17.710.651 I srv   find_better:    - prompt with length     263, lcp =     136, f_keep = 0.517, f_sim = 1.000
+0.17.710.652 I srv   find_better:    - prompt with length     247, lcp =       3, f_keep = 0.012, f_sim = 0.022
+0.17.710.653 I srv   find_better:    - prompt with length     250, lcp =       3, f_keep = 0.012, f_sim = 0.022
+0.17.710.653 I srv   find_better:    - prompt with length     254, lcp =       3, f_keep = 0.012, f_sim = 0.022
+0.17.710.654 I srv   find_better:    - prompt with length     183, lcp =       3, f_keep = 0.016, f_sim = 0.022
+0.17.710.654 I srv   find_better:    - prompt with length     210, lcp =       3, f_keep = 0.014, f_sim = 0.022
+0.17.710.655 I srv   find_better:    - prompt with length     195, lcp =       3, f_keep = 0.015, f_sim = 0.022
+0.17.710.655 I srv   find_better:    - prompt with length     204, lcp =       3, f_keep = 0.015, f_sim = 0.022
+0.17.710.656 I srv   find_better:    - prompt with length     292, lcp =       3, f_keep = 0.010, f_sim = 0.022
+0.17.710.656 I srv   find_better:    - prompt with length     213, lcp =       3, f_keep = 0.014, f_sim = 0.022
+0.17.710.657 I srv   find_better:    - prompt with length     222, lcp =       3, f_keep = 0.014, f_sim = 0.022
+0.17.710.657 I srv   find_better:    - prompt with length     218, lcp =       3, f_keep = 0.014, f_sim = 0.022
+0.17.710.658 I srv   find_better:  - found better prompt with f_keep = 0.517, f_sim = 1.000
+0.17.717.283 I srv          load: slot 0: prompt cache restore took 6.62 ms
+0.17.717.291 I srv        update:  - cache state: 12 prompts, 1684.232 MiB (limits: 8192.000 MiB, 8192 tokens, 12150 est)
+0.17.717.292 I srv        update:    - prompt 0x5a78f9c9d420:      10 tokens, checkpoints:  0,    70.106 MiB
+0.17.717.292 I srv        update:    - prompt 0x5a78dccebda0:     247 tokens, checkpoints:  1,   147.453 MiB
+0.17.717.292 I srv        update:    - prompt 0x5a790be753e0:     250 tokens, checkpoints:  1,   147.556 MiB
+0.17.717.293 I srv        update:    - prompt 0x5a790c5e3560:     254 tokens, checkpoints:  1,   147.693 MiB
+0.17.717.293 I srv        update:    - prompt 0x5a790cadfcc0:     183 tokens, checkpoints:  1,   145.258 MiB
+0.17.717.293 I srv        update:    - prompt 0x5a790a4200f0:     210 tokens, checkpoints:  1,   146.184 MiB
+0.17.717.293 I srv        update:    - prompt 0x5a790eefc530:     195 tokens, checkpoints:  1,   145.669 MiB
+0.17.717.293 I srv        update:    - prompt 0x5a790c1874d0:     204 tokens, checkpoints:  1,   145.978 MiB
+0.17.717.294 I srv        update:    - prompt 0x5a78faa553b0:     292 tokens, checkpoints:  1,   148.996 MiB
+0.17.717.294 I srv        update:    - prompt 0x5a78fb64a9d0:     213 tokens, checkpoints:  1,   146.287 MiB
+0.17.717.294 I srv        update:    - prompt 0x5a78fa70e880:     222 tokens, checkpoints:  1,   146.595 MiB
+0.17.717.294 I srv        update:    - prompt 0x5a78dcccf6e0:     218 tokens, checkpoints:  1,   146.458 MiB
+0.17.717.295 I srv  update_promp: prompt cache update took 16.90 ms
+0.17.717.338 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.17.717.345 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.17.717.349 I slot launch_slot_: id  0 | task 1371 | processing task, is_child = 0
+0.17.717.362 I slot   operator(): id  0 | task 1371 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 136
+0.17.717.364 I slot   operator(): id  0 | task 1371 | erased invalidated context checkpoint (pos_min = 131, pos_max = 131, n_tokens = 132, n_swa = 0, pos_next = 0, size = 70.460 MiB)
+0.17.718.382 I slot   operator(): id  0 | task 1371 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.17.751.776 I sched_graph_realloc: graph reallocation: nodes = 67 (changed = 0), splits = 1, n_same = 24, n_diff = 1
+0.17.752.031 I slot   operator(): id  0 | task 1371 | cached n_tokens = 132, memory_seq_rm [132, end)
+0.17.752.054 I slot init_sampler: id  0 | task 1371 | init sampler, took 0.01 ms, tokens: text = 136, total = 136
+0.17.762.534 I slot create_check: id  0 | task 1371 | created context checkpoint 1 of 32 (pos_min = 131, pos_max = 131, n_tokens = 132, size = 70.460 MiB)
+0.18.370.459 I slot print_timing: id  0 | task 1371 | prompt eval time =      55.43 ms /   136 tokens (    0.41 ms per token,  2453.37 tokens per second)
+0.18.370.466 I slot print_timing: id  0 | task 1371 |        eval time =     597.65 ms /   128 tokens (    4.71 ms per token,   212.50 tokens per second)
+0.18.370.467 I slot print_timing: id  0 | task 1371 |       total time =     653.09 ms /   264 tokens
+0.18.370.468 I slot print_timing: id  0 | task 1371 |    graphs reused =       1295
+0.18.370.468 I slot print_timing: id  0 | task 1371 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.18.370.471 I slot print_timing: id  0 | task 1371 | draft acceptance = 0.35135 (   65 accepted /   185 generated), mean len =  2.05
+0.18.370.471 I slot print_timing: id  0 | task 1371 |      acc per pos = (0.548, 0.355, 0.145)
+0.18.370.487 I spec common_specu: statistics    draft-dflash2: #calls(b,g,a) =   25   1358   1358, #gen drafts =   1358, #acc drafts =   852, #gen tokens =   4029, #acc tokens =  1693, #mean acc len = 2.25, #acc rate/pos = (0.627, 0.392, 0.227), dur(b,g,a) = 0.020, 1512.589, 0.100 ms
+0.18.370.505 I slot      release: id  0 | task 1371 | stop processing: n_tokens = 263, truncated = 0
+0.18.370.514 I srv  update_slots: all slots are idle

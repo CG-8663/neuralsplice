@@ -1,0 +1,539 @@
+{
+  "controller": "1d63a6c387d21e1e7d3a22986a88367057b37d79",
+  "reference": "2026-12-13-neural-reflex-recovery.json",
+  "method": "Qwen3-14B Q4_K_M on RTX 5060 Ti, same native worker, GGUF and prompts as reference. Token hashes index its token_ids. All 128 IDs per call checked against leg 1. Timings are descriptive, two legs per arm, not confidence bounds.",
+  "scalar_method": "Isolate the post-veto single-row operation using a full-model LSP1 worker, 41/41 layers, CUDA verify_limit=4. Reset and prefill before each leg. Exclude prefill, measure 127 dependent decode steps through response and optional COMMIT enqueue. plain: scalar; plaincommit: scalar + COMMIT 0; verify: one-row VERIFY + COMMIT 0; gaps: VERIFY + SEND_LOGITS + COMMIT 0. Load column overrides domain suffix; cuda_memset follows reference load protocol. This is not full HTTP timing.",
+  "public_method": "Public splice serve as in reference; K3/online/online/K3, eight prompts per leg in the same forward/reverse blocks. Per-request deltas including a baseline snapshot after warmup. monolith_steps counts executed K0 including tail, policy and watchdog, not just vetoes. wall in seconds includes prefill. Separate comparison, not a replacement for the ten-arm trial.",
+  "scalar": [
+    {
+      "domain": "verse_busy",
+      "kind": "plain",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "quiet",
+      "mean_step_ms": 22.893039007874016,
+      "median_step_ms": 22.881244
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "plaincommit",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "quiet",
+      "mean_step_ms": 22.873899858267716,
+      "median_step_ms": 22.874827
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "verify",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "quiet",
+      "mean_step_ms": 21.54823451968504,
+      "median_step_ms": 21.50357
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "gaps",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "quiet",
+      "mean_step_ms": 21.573310787401574,
+      "median_step_ms": 21.527694999999998
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "gaps",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "quiet",
+      "mean_step_ms": 21.566387755905513,
+      "median_step_ms": 21.52007
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "verify",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "quiet",
+      "mean_step_ms": 21.556419212598424,
+      "median_step_ms": 21.512194
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "plaincommit",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "quiet",
+      "mean_step_ms": 22.899183086614173,
+      "median_step_ms": 22.886744
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "plain",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "quiet",
+      "mean_step_ms": 23.051176582677165,
+      "median_step_ms": 22.879368
+    },
+    {
+      "domain": "prose",
+      "kind": "plain",
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623",
+      "load": "quiet",
+      "mean_step_ms": 23.24725698425197,
+      "median_step_ms": 23.152161
+    },
+    {
+      "domain": "prose",
+      "kind": "plaincommit",
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623",
+      "load": "quiet",
+      "mean_step_ms": 23.06661227559055,
+      "median_step_ms": 23.076911
+    },
+    {
+      "domain": "prose",
+      "kind": "verify",
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623",
+      "load": "quiet",
+      "mean_step_ms": 21.74244472440945,
+      "median_step_ms": 21.788988000000003
+    },
+    {
+      "domain": "prose",
+      "kind": "gaps",
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623",
+      "load": "quiet",
+      "mean_step_ms": 21.75629194488189,
+      "median_step_ms": 21.799113000000002
+    },
+    {
+      "domain": "prose",
+      "kind": "gaps",
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623",
+      "load": "quiet",
+      "mean_step_ms": 21.65014990551181,
+      "median_step_ms": 21.612862000000003
+    },
+    {
+      "domain": "prose",
+      "kind": "verify",
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623",
+      "load": "quiet",
+      "mean_step_ms": 21.6476518503937,
+      "median_step_ms": 21.608903
+    },
+    {
+      "domain": "prose",
+      "kind": "plaincommit",
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623",
+      "load": "quiet",
+      "mean_step_ms": 22.865370133858267,
+      "median_step_ms": 22.887327
+    },
+    {
+      "domain": "prose",
+      "kind": "plain",
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623",
+      "load": "quiet",
+      "mean_step_ms": 22.85547829133858,
+      "median_step_ms": 22.78441
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "plain",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "cuda_memset",
+      "mean_step_ms": 39.6583231968504,
+      "median_step_ms": 39.190827
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "plaincommit",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "cuda_memset",
+      "mean_step_ms": 38.813407732283466,
+      "median_step_ms": 38.581491
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "verify",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "cuda_memset",
+      "mean_step_ms": 38.10852772440945,
+      "median_step_ms": 37.667402
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "gaps",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "cuda_memset",
+      "mean_step_ms": 38.08725884251969,
+      "median_step_ms": 37.683901999999996
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "gaps",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "cuda_memset",
+      "mean_step_ms": 38.17989320472441,
+      "median_step_ms": 37.640485000000005
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "verify",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "cuda_memset",
+      "mean_step_ms": 37.75282636220472,
+      "median_step_ms": 37.444151999999995
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "plaincommit",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "cuda_memset",
+      "mean_step_ms": 39.29290118897638,
+      "median_step_ms": 38.925533
+    },
+    {
+      "domain": "verse_busy",
+      "kind": "plain",
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11",
+      "load": "cuda_memset",
+      "mean_step_ms": 39.34369924409449,
+      "median_step_ms": 38.890284
+    }
+  ],
+  "public": [
+    {
+      "domain": "python",
+      "arm": "k3",
+      "leg": 1,
+      "wall": 1.6214073680021102,
+      "offered": 124,
+      "accepted": 85,
+      "ids_sha256": "2736f4cf31db01b9ba9ba1a356355f07a41ae2de3b936b2b93d98bcff8b1bacc"
+    },
+    {
+      "domain": "math_busy",
+      "arm": "k3",
+      "leg": 1,
+      "wall": 3.0171279509959277,
+      "offered": 164,
+      "accepted": 72,
+      "ids_sha256": "ba4b883b63543763b4228066febaf28f104193a5d4c31cec308e4979c0cf308e"
+    },
+    {
+      "domain": "json",
+      "arm": "k3",
+      "leg": 1,
+      "wall": 1.3860717420029687,
+      "offered": 102,
+      "accepted": 92,
+      "ids_sha256": "bad12118d34135c50431839fe0ee80ebce73582caf2933143c17e81377de5653"
+    },
+    {
+      "domain": "prose",
+      "arm": "k3",
+      "leg": 1,
+      "wall": 2.1530163869974785,
+      "offered": 174,
+      "accepted": 68,
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623"
+    },
+    {
+      "domain": "typescript_busy",
+      "arm": "k3",
+      "leg": 1,
+      "wall": 1.9438481879988103,
+      "offered": 111,
+      "accepted": 89,
+      "ids_sha256": "bb127962547a3a4ce105f7e9b7e48da5711158df17e8783071095eb6b6594684"
+    },
+    {
+      "domain": "reasoning",
+      "arm": "k3",
+      "leg": 1,
+      "wall": 1.6706128689984325,
+      "offered": 130,
+      "accepted": 83,
+      "ids_sha256": "f044ea501a2257b64fd954e8f841d3dd1754668fd466dbc768c708b919bdce0d"
+    },
+    {
+      "domain": "inventory",
+      "arm": "k3",
+      "leg": 1,
+      "wall": 1.4015779870023835,
+      "offered": 107,
+      "accepted": 91,
+      "ids_sha256": "02a2347d525b5a460bad4cad8224f026b9b89e9e1f7592c57c043ce2c4a6f5bb"
+    },
+    {
+      "domain": "verse_busy",
+      "arm": "k3",
+      "leg": 1,
+      "wall": 4.780873875002726,
+      "offered": 60,
+      "accepted": 8,
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11"
+    },
+    {
+      "domain": "python",
+      "arm": "online",
+      "leg": 2,
+      "wall": 1.5723867749984493,
+      "offered": 121,
+      "accepted": 84,
+      "probes_issued": 0,
+      "steps": 43,
+      "monolith_steps": 0,
+      "ids_sha256": "2736f4cf31db01b9ba9ba1a356355f07a41ae2de3b936b2b93d98bcff8b1bacc"
+    },
+    {
+      "domain": "math_busy",
+      "arm": "online",
+      "leg": 2,
+      "wall": 2.7753213200048776,
+      "offered": 154,
+      "accepted": 68,
+      "probes_issued": 0,
+      "steps": 59,
+      "monolith_steps": 1,
+      "ids_sha256": "ba4b883b63543763b4228066febaf28f104193a5d4c31cec308e4979c0cf308e"
+    },
+    {
+      "domain": "json",
+      "arm": "online",
+      "leg": 2,
+      "wall": 1.4086805589977303,
+      "offered": 99,
+      "accepted": 89,
+      "probes_issued": 0,
+      "steps": 38,
+      "monolith_steps": 4,
+      "ids_sha256": "bad12118d34135c50431839fe0ee80ebce73582caf2933143c17e81377de5653"
+    },
+    {
+      "domain": "prose",
+      "arm": "online",
+      "leg": 2,
+      "wall": 2.0963318360009,
+      "offered": 174,
+      "accepted": 68,
+      "probes_issued": 0,
+      "steps": 59,
+      "monolith_steps": 1,
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623"
+    },
+    {
+      "domain": "typescript_busy",
+      "arm": "online",
+      "leg": 2,
+      "wall": 1.8799764760042308,
+      "offered": 111,
+      "accepted": 89,
+      "probes_issued": 0,
+      "steps": 38,
+      "monolith_steps": 1,
+      "ids_sha256": "bb127962547a3a4ce105f7e9b7e48da5711158df17e8783071095eb6b6594684"
+    },
+    {
+      "domain": "reasoning",
+      "arm": "online",
+      "leg": 2,
+      "wall": 1.6774200620056945,
+      "offered": 129,
+      "accepted": 82,
+      "probes_issued": 0,
+      "steps": 45,
+      "monolith_steps": 2,
+      "ids_sha256": "f044ea501a2257b64fd954e8f841d3dd1754668fd466dbc768c708b919bdce0d"
+    },
+    {
+      "domain": "inventory",
+      "arm": "online",
+      "leg": 2,
+      "wall": 1.406514795999101,
+      "offered": 107,
+      "accepted": 91,
+      "probes_issued": 0,
+      "steps": 36,
+      "monolith_steps": 0,
+      "ids_sha256": "02a2347d525b5a460bad4cad8224f026b9b89e9e1f7592c57c043ce2c4a6f5bb"
+    },
+    {
+      "domain": "verse_busy",
+      "arm": "online",
+      "leg": 2,
+      "wall": 4.672963338001864,
+      "offered": 54,
+      "accepted": 8,
+      "probes_issued": 0,
+      "steps": 119,
+      "monolith_steps": 98,
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11"
+    },
+    {
+      "domain": "reasoning",
+      "arm": "online",
+      "leg": 3,
+      "wall": 1.7873443680000491,
+      "offered": 108,
+      "accepted": 76,
+      "probes_issued": 0,
+      "steps": 51,
+      "monolith_steps": 2,
+      "ids_sha256": "f044ea501a2257b64fd954e8f841d3dd1754668fd466dbc768c708b919bdce0d"
+    },
+    {
+      "domain": "typescript_busy",
+      "arm": "online",
+      "leg": 3,
+      "wall": 1.891048690995376,
+      "offered": 111,
+      "accepted": 89,
+      "probes_issued": 0,
+      "steps": 38,
+      "monolith_steps": 1,
+      "ids_sha256": "bb127962547a3a4ce105f7e9b7e48da5711158df17e8783071095eb6b6594684"
+    },
+    {
+      "domain": "prose",
+      "arm": "online",
+      "leg": 3,
+      "wall": 2.163586837996263,
+      "offered": 117,
+      "accepted": 57,
+      "probes_issued": 0,
+      "steps": 70,
+      "monolith_steps": 1,
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623"
+    },
+    {
+      "domain": "json",
+      "arm": "online",
+      "leg": 3,
+      "wall": 1.4509627269944758,
+      "offered": 97,
+      "accepted": 87,
+      "probes_issued": 1,
+      "steps": 40,
+      "monolith_steps": 4,
+      "ids_sha256": "bad12118d34135c50431839fe0ee80ebce73582caf2933143c17e81377de5653"
+    },
+    {
+      "domain": "math_busy",
+      "arm": "online",
+      "leg": 3,
+      "wall": 2.7489856269967277,
+      "offered": 147,
+      "accepted": 68,
+      "probes_issued": 0,
+      "steps": 59,
+      "monolith_steps": 0,
+      "ids_sha256": "ba4b883b63543763b4228066febaf28f104193a5d4c31cec308e4979c0cf308e"
+    },
+    {
+      "domain": "python",
+      "arm": "online",
+      "leg": 3,
+      "wall": 1.6830617070008884,
+      "offered": 104,
+      "accepted": 76,
+      "probes_issued": 0,
+      "steps": 51,
+      "monolith_steps": 2,
+      "ids_sha256": "2736f4cf31db01b9ba9ba1a356355f07a41ae2de3b936b2b93d98bcff8b1bacc"
+    },
+    {
+      "domain": "verse_busy",
+      "arm": "online",
+      "leg": 3,
+      "wall": 4.616655944999366,
+      "offered": 43,
+      "accepted": 8,
+      "probes_issued": 0,
+      "steps": 119,
+      "monolith_steps": 99,
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11"
+    },
+    {
+      "domain": "inventory",
+      "arm": "online",
+      "leg": 3,
+      "wall": 1.6411933249983122,
+      "offered": 97,
+      "accepted": 79,
+      "probes_issued": 1,
+      "steps": 48,
+      "monolith_steps": 0,
+      "ids_sha256": "02a2347d525b5a460bad4cad8224f026b9b89e9e1f7592c57c043ce2c4a6f5bb"
+    },
+    {
+      "domain": "reasoning",
+      "arm": "k3",
+      "leg": 4,
+      "wall": 1.6720851869977196,
+      "offered": 130,
+      "accepted": 83,
+      "ids_sha256": "f044ea501a2257b64fd954e8f841d3dd1754668fd466dbc768c708b919bdce0d"
+    },
+    {
+      "domain": "typescript_busy",
+      "arm": "k3",
+      "leg": 4,
+      "wall": 1.8858175730056246,
+      "offered": 111,
+      "accepted": 89,
+      "ids_sha256": "bb127962547a3a4ce105f7e9b7e48da5711158df17e8783071095eb6b6594684"
+    },
+    {
+      "domain": "prose",
+      "arm": "k3",
+      "leg": 4,
+      "wall": 2.0841691300011007,
+      "offered": 174,
+      "accepted": 68,
+      "ids_sha256": "da88fea48593a220c915500ef11bff53658cbe73a4948b556793aeb30aaf8623"
+    },
+    {
+      "domain": "json",
+      "arm": "k3",
+      "leg": 4,
+      "wall": 1.3505316640003002,
+      "offered": 102,
+      "accepted": 92,
+      "ids_sha256": "bad12118d34135c50431839fe0ee80ebce73582caf2933143c17e81377de5653"
+    },
+    {
+      "domain": "math_busy",
+      "arm": "k3",
+      "leg": 4,
+      "wall": 2.6304615510016447,
+      "offered": 164,
+      "accepted": 72,
+      "ids_sha256": "ba4b883b63543763b4228066febaf28f104193a5d4c31cec308e4979c0cf308e"
+    },
+    {
+      "domain": "python",
+      "arm": "k3",
+      "leg": 4,
+      "wall": 1.5562536340003135,
+      "offered": 124,
+      "accepted": 85,
+      "ids_sha256": "2736f4cf31db01b9ba9ba1a356355f07a41ae2de3b936b2b93d98bcff8b1bacc"
+    },
+    {
+      "domain": "verse_busy",
+      "arm": "k3",
+      "leg": 4,
+      "wall": 4.767906990004121,
+      "offered": 60,
+      "accepted": 8,
+      "ids_sha256": "8a1c0dafe1b2cc4a2915722ad049dc82ca9157786724a4688aa21b4a9659bd11"
+    },
+    {
+      "domain": "inventory",
+      "arm": "k3",
+      "leg": 4,
+      "wall": 1.4069313690051786,
+      "offered": 107,
+      "accepted": 91,
+      "ids_sha256": "02a2347d525b5a460bad4cad8224f026b9b89e9e1f7592c57c043ce2c4a6f5bb"
+    }
+  ]
+}

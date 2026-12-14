@@ -1,0 +1,70 @@
+{
+ "engine": "splash",
+ "matrix_row": 14,
+ "test": "layer-range split greedy parity (rung-3)",
+ "date": "2026-12-11",
+ "host": {
+  "chip": "Apple M1 Ultra",
+  "os": "macOS 26.6.2 (25G83)",
+  "arch": "arm64",
+  "backend": "Metal"
+ },
+ "model": "Qwen3.8-27B-MLX-4bit",
+ "model_shape": {
+  "layers": 64,
+  "hidden": 5120,
+  "vocab": 248320,
+  "family": "Qwen3.8-27B (MLX 4-bit)"
+ },
+ "worker": "native/ls_worker_generic.c + native/backends/ls_splash.cpp linked to libsplash.a (runtime/ls/LsPartial.cpp via splash-ls-partial.patch)",
+ "metallib": "build/splash.metallib (SPLASH_METALLIB env)",
+ "prompt": {
+  "ids": [
+   760,
+   6511,
+   314,
+   9338,
+   369
+  ],
+  "text": "The capital of France is"
+ },
+ "steps": 8,
+ "arms": {
+  "monolithic": {
+   "config": "one worker --layers 0:64 --first --last (driver: test_mono.py)",
+   "generated": [
+    11751,
+    13,
+    198,
+    760,
+    6511,
+    314,
+    9564,
+    369
+   ],
+   "decoded": " Paris. The capital of Germany is"
+  },
+  "split_32_32": {
+   "config": "A: --layers 0:32 --first -> hidden [1,S,5120] fp32; B: --layers 32:64 --last -> argmax u32 (driver: test_split.py, session w7ssplit)",
+   "generated": [
+    11751,
+    13,
+    198,
+    760,
+    6511,
+    314,
+    9564,
+    369
+   ],
+   "per_step": "8/8 argmax OK"
+  }
+ },
+ "result": "PASS - token-identical greedy decode, monolithic vs 32/32 layer-range split",
+ "wall_s": 0.95,
+ "capability_manifest": "validate_capabilities.py: 13/13 cuts declared, explicit refusal verified (static probe)",
+ "notes": [
+  "required LsPartial fixes (all in splash-ls-partial.patch): findTargetGgufs empty-dir throw, draft_rows=0 buffer aliasing, rowView sliced at window capacity (projection residual/output bind at plan storageRows)",
+  "ls_splash.cpp ls_engine_open use-after-free fix in native/backends",
+  "post-residual fp32 handoff wire [1,S,5120] as per ls_engine contract"
+ ]
+}

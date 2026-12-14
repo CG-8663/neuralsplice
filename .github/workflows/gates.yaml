@@ -1,0 +1,109 @@
+name: gates
+
+# Offline gates: everything that runs without a live engine or fleet
+# endpoint. Per-lane pytest runs under the lane's own rootdir — duplicate
+# test_transport.py basenames collide under one cross-lane invocation.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: smoke non-editable wheels outside the source import path
+        run: |
+          set -e
+          python3 -m venv /tmp/wheels
+          /tmp/wheels/bin/pip install ./composer ./layer-splice ./spec-fabric ./xkv-bridge
+          /tmp/wheels/bin/python -I - <<'PY'
+          import hccomposer.cli, layersplice.engines.vllm_backend, specfabric.drivers, xkv.engines
+          from importlib.metadata import metadata
+          for dist in ("neuralsplice", "layersplice", "spec-fabric", "xkv"):
+              assert metadata(dist)["License-Expression"] == "Apache-2.0", dist
+          PY
+
+      - name: install lanes + test deps
+        run: pip install -e ./composer -e ./layer-splice -e ./spec-fabric -e ./xkv-bridge pytest numpy
+
+      - name: build lsp1 mailbox (tests link the shared lib)
+        run: make -C layer-splice/native
+
+      - name: repo gates (launch hygiene + boundaries + TLC rollback)
+        run: python3 -m pytest tools formal -q
+
+      - name: lane suites
+        run: |
+          set -e
+          for lane in composer layer-splice spec-fabric xkv-bridge; do
+            echo "=== $lane"
+            (cd "$lane" && python3 -m pytest tests -q)
+          done
+
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: check proofs with the pinned lean-toolchain
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends elan zstd
+          cd formal/lean
+          lake build
+
+  splice-core-zig:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: fetch pinned zig 0.17.1
+        run: |
+          python3 -m pip install numpy pytest
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://ziglang.org/download/index.json -o index.json
+          release=$(jq -ce '."0.17.1"."x86_64-linux"' index.json)
+          curl -fsSL "$(jq -r .tarball <<< "$release")" -o zig.tar.xz
+          echo "$(jq -r .shasum <<< "$release")  zig.tar.xz" | sha256sum -c -
+          mkdir zig && tar -C zig --strip-components=1 -xf zig.tar.xz
+          test "$(zig/zig version)" = 0.17.1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: check the first-run door before the full Zig build
+        run: |
+          PYTHONPATH=composer/src python3 -c 'from hccomposer.cli import _engine_door; print(_engine_door())'
+          test -x layer-splice/native/splice-core/zig-out/bin/splice-engine-door
+          python3 -m pytest -q layer-splice/tests/unit/test_engine_door.py
+
+      - name: zig build + test splice-core (host + macOS arm64 cross)
+        run: |
+          set -e
+          cd layer-splice/native/splice-core
+          zig build
+          python3 ../test_component_arms.py zig-out/bin/splice-core
+          zig build test --summary all
+          zig build -Doptimize=ReleaseFast
+          test -x zig-out/bin/splice-engine-door
+          python3 -m pytest -q ../../tests/unit/test_engine_door.py
+          zig build test -Doptimize=ReleaseFast --summary all
+          # cross artifacts go to a separate prefix — the shared zig-out/bin
+          # would otherwise end up holding Mach-O binaries the next step
+          # (and test_metacontroller.py's splm-dump lookup) cannot run
+          zig build -Dtarget=aarch64-macos --prefix zig-out-macos
+
+      - name: metacontroller python suite
+        run: |
+          cd layer-splice/tools
+          python3 -m unittest test_metacontroller -v
+          python3 -m pytest -q test_reflex_strategy.py

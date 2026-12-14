@@ -1,0 +1,26 @@
+xkv decode service: mlx qwen38-27b-4bit on :47650
+127.0.0.1 - - [08/Dec/2026 21:34:10] "GET /v1/health HTTP/1.1" 200 -
+127.0.0.1 - - [08/Dec/2026 21:34:12] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [08/Dec/2026 21:34:14] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [08/Dec/2026 21:34:55] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [08/Dec/2026 21:35:01] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [08/Dec/2026 21:35:07] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [08/Dec/2026 21:35:50] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [08/Dec/2026 21:36:19] "POST /v1/decode HTTP/1.1" 200 -
+127.0.0.1 - - [08/Dec/2026 21:36:46] "POST /v1/decode HTTP/1.1" 200 -
+Traceback (most recent call last):
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/xkv/service.py", line 100, in do_POST
+    code, obj = self.server.decode(self.rfile.read(int(n)))
+                ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/xkv/service.py", line 67, in decode
+    out = node.run_local(self.engine, prompt, n_gen)
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/xkv/node.py", line 184, in run_local
+    r = engine.local(tokens, n_gen)
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/xkv/engines/mlx_decode.py", line 79, in local
+    out, margins, ms = greedy(self.model, cache, [int(t) for t in tokens], n_gen, self.step)
+                       ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/xkv/engines/mlx_decode.py", line 25, in greedy
+    mx.eval([c.state for c in cache])
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: [omarchy] vkAllocateMemory failed: VK_ERROR_OUT_OF_DEVICE_MEMORY (request=10485760 bytes; active=16547782656 quarantined=0 bytes; cache released)
+127.0.0.1 - - [08/Dec/2026 21:39:31] "POST /v1/decode HTTP/1.1" 500 -

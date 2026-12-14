@@ -1,0 +1,75 @@
+{
+  "mechanism": "astra-10x #5 shared attention pages",
+  "config": {
+    "width": 4,
+    "heads": 8,
+    "head_dim": 128,
+    "block_size": 16,
+    "elem_bytes": 2,
+    "block_bytes": 65536,
+    "tail_tokens": 256,
+    "llc_mb": 64.0,
+    "llc_blocks": 1024
+  },
+  "gate": {
+    "tensor_pairs_equal": 8,
+    "expected": 8,
+    "kv_rows_compared": 18432,
+    "fused_width4_vs_width1_equal": 4,
+    "fused_expected": 4,
+    "shared_block_fetches": 128,
+    "shared_blocks": 128
+  },
+  "sizes": {
+    "16384": {
+      "shared_blocks": 1024,
+      "tail_blocks": 16,
+      "private_cold": {
+        "dram_reads": 4160,
+        "hits": 0,
+        "bytes": 272629760
+      },
+      "private_llc": {
+        "dram_reads": 4160,
+        "hits": 0,
+        "bytes": 272629760
+      },
+      "shared": {
+        "dram_reads": 1088,
+        "hits": 0,
+        "bytes": 71303168
+      },
+      "floor_blocks": 1088,
+      "private_to_shared_read_ratio": 3.823529411764706,
+      "shared_vs_floor": 0,
+      "llc_already_satisfies": false,
+      "sim_ms": 32.13337901979685,
+      "verdict": "case holds: dispatch reaches the floor, private scans pay the full width"
+    },
+    "65536": {
+      "shared_blocks": 4096,
+      "tail_blocks": 16,
+      "private_cold": {
+        "dram_reads": 16448,
+        "hits": 0,
+        "bytes": 1077936128
+      },
+      "private_llc": {
+        "dram_reads": 16448,
+        "hits": 0,
+        "bytes": 1077936128
+      },
+      "shared": {
+        "dram_reads": 4160,
+        "hits": 0,
+        "bytes": 272629760
+      },
+      "floor_blocks": 4160,
+      "private_to_shared_read_ratio": 3.953846153846154,
+      "shared_vs_floor": 0,
+      "llc_already_satisfies": false,
+      "sim_ms": 128.91754892189056,
+      "verdict": "case holds: dispatch reaches the floor, private scans pay the full width"
+    }
+  }
+}

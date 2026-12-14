@@ -1,0 +1,6 @@
+device Device(gpu, 0) mlx 0.32.4.dev202612052121+6d50a472c
+single call 64: 0.310 s (206 tok/s); decode ms [137.4, 131.7, 131.8, 132.3]
+single call 256: 0.579 s (442 tok/s); decode ms [138.1, 135.8, 135.7, 139.4]
+single call 512: 1.034 s (495 tok/s); decode ms [146.8, 140.2, 138.0, 138.2]
+single call 1024: 2.524 s (406 tok/s); decode ms [149.4, 136.5, 136.9, 137.2]
+chunked local 1061 (step 512): 2.092 s; same tokens as one call: True

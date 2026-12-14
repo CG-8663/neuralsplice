@@ -1,0 +1,251 @@
+{
+ "label": "plain-cuda",
+ "results": [
+  {
+   "group": "prose",
+   "id": "prose-1",
+   "tok": 192,
+   "tps": 10.649545913956018,
+   "sha": "4cde13ab60e734b1",
+   "wall": 18.1
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/5",
+   "tok": 192,
+   "tps": 10.61116357741991,
+   "sha": "e14428476c08e824",
+   "wall": 18.18
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-5",
+   "tok": 192,
+   "tps": 10.603981700747642,
+   "sha": "b8198909846c37e9",
+   "wall": 18.18
+  },
+  {
+   "group": "prose",
+   "id": "prose-9",
+   "tok": 192,
+   "tps": 10.53485224207855,
+   "sha": "8b1bca106cb25a2b",
+   "wall": 18.27
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/7",
+   "tok": 192,
+   "tps": 10.482504754447053,
+   "sha": "971ba22031e5da11",
+   "wall": 18.39
+  },
+  {
+   "group": "prose",
+   "id": "prose-8",
+   "tok": 192,
+   "tps": 10.536362061175,
+   "sha": "fd76ecfcb31359ff",
+   "wall": 18.27
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/9",
+   "tok": 192,
+   "tps": 9.14423201951944,
+   "sha": "48a0395f946f376d",
+   "wall": 21.06
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/0",
+   "tok": 192,
+   "tps": 7.873933947670578,
+   "sha": "aca4ee76bea7dd08",
+   "wall": 24.61
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-3",
+   "tok": 192,
+   "tps": 9.302527647745325,
+   "sha": "b8e3c4d45803f929",
+   "wall": 20.78
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/8",
+   "tok": 192,
+   "tps": 8.487987653222065,
+   "sha": "4f18b5f4dd09290c",
+   "wall": 23.18
+  },
+  {
+   "group": "prose",
+   "id": "prose-7",
+   "tok": 192,
+   "tps": 10.392176247391687,
+   "sha": "c09d1559ff124f37",
+   "wall": 18.6
+  },
+  {
+   "group": "prose",
+   "id": "prose-2",
+   "tok": 192,
+   "tps": 10.597272838995522,
+   "sha": "5cecff15dc93669f",
+   "wall": 18.2
+  },
+  {
+   "group": "prose",
+   "id": "prose-6",
+   "tok": 192,
+   "tps": 10.587024454141886,
+   "sha": "4cfba88b5e6157c5",
+   "wall": 18.24
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-4",
+   "tok": 192,
+   "tps": 10.574727000411695,
+   "sha": "c1c54ddbe094bdd0",
+   "wall": 18.39
+  },
+  {
+   "group": "prose",
+   "id": "prose-3",
+   "tok": 192,
+   "tps": 10.6033365091529,
+   "sha": "db6f919b27bd5d22",
+   "wall": 18.19
+  },
+  {
+   "group": "prose",
+   "id": "prose-4",
+   "tok": 192,
+   "tps": 10.600980696169177,
+   "sha": "8f95ee3f6e11953a",
+   "wall": 18.23
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-9",
+   "tok": 192,
+   "tps": 10.327083609420614,
+   "sha": "855f56ec0b45a620",
+   "wall": 18.68
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/6",
+   "tok": 192,
+   "tps": 10.509533550035147,
+   "sha": "2c3770c0fe3b2eef",
+   "wall": 18.43
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-6",
+   "tok": 192,
+   "tps": 10.537410704409355,
+   "sha": "c10c946ded1634ea",
+   "wall": 18.29
+  },
+  {
+   "group": "prose",
+   "id": "prose-5",
+   "tok": 192,
+   "tps": 10.603965216773362,
+   "sha": "ce8a297fc1303d51",
+   "wall": 18.16
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-8",
+   "tok": 192,
+   "tps": 10.532627239237929,
+   "sha": "0b644ea1a4950653",
+   "wall": 18.36
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-1",
+   "tok": 192,
+   "tps": 8.104627946233814,
+   "sha": "4b839afb67e40489",
+   "wall": 23.74
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/3",
+   "tok": 192,
+   "tps": 9.855280113375969,
+   "sha": "1a1dc11667d70912",
+   "wall": 19.73
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-7",
+   "tok": 192,
+   "tps": 10.44920246051911,
+   "sha": "5ac33ec53dd8a084",
+   "wall": 18.47
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/2",
+   "tok": 192,
+   "tps": 10.596094091096452,
+   "sha": "b3d531fa159a29a1",
+   "wall": 18.21
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/1",
+   "tok": 192,
+   "tps": 10.542786242028262,
+   "sha": "d11a1eb340a47a60",
+   "wall": 18.33
+  },
+  {
+   "group": "prose",
+   "id": "prose-0",
+   "tok": 192,
+   "tps": 10.567074004317453,
+   "sha": "2359c345567a9cb3",
+   "wall": 18.23
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-2",
+   "tok": 192,
+   "tps": 10.541056421363223,
+   "sha": "a01a89b9f001f6ba",
+   "wall": 18.29
+  },
+  {
+   "group": "humaneval",
+   "id": "HumanEval/4",
+   "tok": 192,
+   "tps": 10.586331449834672,
+   "sha": "3c8abcd98cacd06a",
+   "wall": 18.25
+  },
+  {
+   "group": "gsm8k",
+   "id": "gsm8k-0",
+   "tok": 192,
+   "tps": 10.538747387659711,
+   "sha": "dd95bde976766833",
+   "wall": 18.32
+  }
+ ],
+ "mean_tps": 10.19581432335165,
+ "group_tps": {
+  "prose": 10.567259018415156,
+  "humaneval": 9.868984739864954,
+  "gsm8k": 10.151199211774841
+ }
+}

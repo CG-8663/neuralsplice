@@ -1,0 +1,11 @@
+# Probes the front door every minute, 90 s after boot, 10 s accuracy.
+[Unit]
+Description=NeuralSplice front door readiness timer
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=60
+AccuracySec=10
+
+[Install]
+WantedBy=timers.target

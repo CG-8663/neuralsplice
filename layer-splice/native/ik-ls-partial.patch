@@ -1,0 +1,1529 @@
+From f63bcb768d0a921c5396f402293764ac4f623434 Mon Sep 17 00:00:00 2001
+Date: Fri, 11 Dec 2026 19:48:16 -0600
+Subject: [PATCH 1/4] layersplice: llama_ls_* surface + batch_ext/llama_process
+ shim + layer-range/parts for llama/qwen2(+moe)/gemma3/deepseek2/qwen3
+ + KV io + layer_inp capture
+
+---
+ include/llama.h                |  48 ++++++
+ src/CMakeLists.txt             |   1 +
+ src/graphs/build_deepseek2.cpp |  47 ++++-
+ src/graphs/build_gemma3.cpp    |  49 ++++-
+ src/graphs/build_llama.cpp     |  48 ++++-
+ src/graphs/build_qwen2.cpp     |  94 ++++++++-
+ src/graphs/build_qwen3.cpp     |  46 ++++-
+ src/llama-context.h            |  13 ++
+ src/llama-ls.cpp               | 338 +++++++++++++++++++++++++++++++++++++
+ src/llama.cpp                  |  27 ++-
+ 10 files changed, 703 insertions(+), 61 deletions(-)
+ create mode 100644 src/llama-ls.cpp
+
+diff --git a/include/llama.h b/include/llama.h
+index 11e8e82..3d42e77 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1300,6 +1300,54 @@ extern "C" {
+     LLAMA_API float * llama_get_embeddings(struct llama_context * ctx);
+ 
+     // Get the embeddings for the ith token. For positive indices, Equivalent to:
++    // ---- layersplice: composable partial-decode surface ----
++    // Restrict llama_decode to transformer layers [layer_lo, layer_hi);
++    // layer_hi < 0 (default) means through the last layer. Outside-layer
++    // blocks (embed / output norm / lm head) run only at their boundaries:
++    // embed feeds layer_lo, and logits are produced only when the stage
++    // owns the final layer and full-layer compute.
++    LLAMA_API void llama_ls_set_layer_range(struct llama_context * ctx, int32_t layer_lo, int32_t layer_hi);
++    // parts: 0 = full layer, 1 = attention only, 2 = feed-forward only.
++    LLAMA_API void llama_ls_set_parts(struct llama_context * ctx, int32_t parts);
++    // true when the configured range/parts compute only part of the model
++    // (hidden state out, no logits).
++    LLAMA_API bool llama_ls_is_partial(struct llama_context * ctx);
++
++    // Per-layer KV io in [n_kv, n_pos, head_dim] fp32 wire order.
++    LLAMA_API int32_t llama_ls_kv_shape(struct llama_context * ctx, int32_t il, int32_t * n_kv_heads, int32_t * n_pos, int32_t * head_dim);
++    LLAMA_API int32_t llama_ls_kv_read (struct llama_context * ctx, int32_t il, float * k_dst, float * v_dst);
++    LLAMA_API int32_t llama_ls_kv_write(struct llama_context * ctx, int32_t il, const float * k_src, const float * v_src, int32_t n_pos);
++
++    // Per-layer input capture for parity probing (see llama_get_embeddings_layer_inp).
++    LLAMA_API void    llama_set_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid, bool value);
++    LLAMA_API float * llama_get_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid);
++
++    enum llama_process_type {
++        LLAMA_PROCESS_TYPE_ENCODE,
++        LLAMA_PROCESS_TYPE_DECODE,
++    };
++
++    // Borrowed view of n_rows contiguous fp32 rows of width n_embd.
++    struct llama_embd {
++        const float * data;
++        size_t        n_rows;
++        size_t        n_embd;
++    };
++
++    // Batch-acceptance API shimmed onto llama_batch/llama_decode so
++    // batch-consistent speculative workers compile unchanged.
++    struct llama_batch_ext;
++    LLAMA_API struct llama_batch_ext * llama_batch_ext_init (struct llama_context * ctx);
++    LLAMA_API void                     llama_batch_ext_free (struct llama_batch_ext * batch);
++    LLAMA_API void                     llama_batch_ext_clear(struct llama_batch_ext * batch);
++    LLAMA_API int32_t llama_batch_ext_add_token(struct llama_batch_ext * batch, llama_seq_id seq_id, llama_token id);
++    LLAMA_API int32_t llama_batch_ext_add_embd (struct llama_batch_ext * batch, llama_seq_id seq_id, struct llama_embd embd);
++    LLAMA_API bool    llama_batch_ext_set_pos(struct llama_batch_ext * batch, int32_t idx, const llama_pos * pos);
++    LLAMA_API bool    llama_batch_ext_set_output_logits(struct llama_batch_ext * batch, int32_t idx, bool value);
++    // hop mode: allow identical positions across consecutive decode calls
++    LLAMA_API void    llama_ls_set_pos_repeat(struct llama_batch_ext * batch, bool allow);
++    LLAMA_API int32_t llama_process(struct llama_context * ctx, enum llama_process_type type, struct llama_batch_ext * batch);
++
+     // llama_get_embeddings(ctx) + ctx->output_ids[i]*n_embd
+     // Negative indices can be used to access embeddings in reverse order, -1 is the last embedding.
+     // shape: [n_embd] (1-dimensional)
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1290220..b84c405 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -40,6 +40,7 @@ endif()
+ add_library(llama
+             ../include/llama.h
+             llama.cpp
++            llama-ls.cpp
+             llama-spec-features.cpp
+             llama-spec-features-dflash.cpp
+             llama-dflash.cpp
+diff --git a/src/graphs/build_deepseek2.cpp b/src/graphs/build_deepseek2.cpp
+index 1c6c8c1..7954a51 100644
+--- a/src/graphs/build_deepseek2.cpp
++++ b/src/graphs/build_deepseek2.cpp
+@@ -1214,13 +1214,22 @@ ggml_cgraph * llm_build_context::build_deepseek2() {
+     // {n_embd, n_tokens}
+     inpL = llm_build_inp_embd(ctx0, lctx, hparams, batch, model.tok_embd, cb);
+ 
++    int n_active_layers = hparams.n_layer - hparams.nextn_predict_layers;
++
++    // layersplice: owned layer region / sub-layer parts
++    const int32_t ls_lo = std::max<int32_t>(0, lctx.ls_layer_lo);
++    const int32_t ls_hi = lctx.ls_layer_hi < 0 || lctx.ls_layer_hi > n_active_layers
++        ? n_active_layers : lctx.ls_layer_hi;
++    const int32_t ls_pt = lctx.ls_layer_parts; // 0 full, 1 attention only, 2 ffn only
++    const bool ls_partial = ls_lo > 0 || ls_hi < n_active_layers || ls_pt != 0;
++
+     // inp_pos - contains the positions
+-    struct ggml_tensor * inp_pos = build_inp_pos();
++    struct ggml_tensor * inp_pos = ls_pt == 2 ? nullptr : build_inp_pos();
+ 
+     // KQ_mask (mask for 1 head, it will be broadcasted to all heads)
+-    struct ggml_tensor * KQ_mask = build_inp_KQ_mask();
++    struct ggml_tensor * KQ_mask = ls_pt == 2 ? nullptr : build_inp_KQ_mask();
+ 
+-    if (dsa_should_use(lctx)) {
++    if (ls_pt != 2 && dsa_should_use(lctx)) {
+         static const int n_sink = []{ const char * e = getenv("DSA_SINK"); return e ? atoi(e) : 1; }();
+         if (n_sink > 0 && n_sink < (int) n_kv) {
+             lctx.inp_dsa_sink = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_kv, n_tokens);
+@@ -1253,7 +1262,7 @@ ggml_cgraph * llm_build_context::build_deepseek2() {
+     // n_tokens is higher during prompt processing, this allows to optimize for this case
+     bool pp_opt = n_tokens >= 128 && lctx.cparams.mla_attn > 1;
+ 
+-    auto rope_cache = cparams.rope_cache && (rope_type == LLAMA_ROPE_TYPE_NEOX || rope_type == LLAMA_ROPE_TYPE_NORM) ?
++    auto rope_cache = ls_pt != 2 && cparams.rope_cache && (rope_type == LLAMA_ROPE_TYPE_NEOX || rope_type == LLAMA_ROPE_TYPE_NORM) ?
+         ggml_rope_cache(ctx0, inp_pos, nullptr, n_rot, n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+             ext_factor, attn_factor, beta_fast, beta_slow) : nullptr;
+ 
+@@ -1273,12 +1282,18 @@ ggml_cgraph * llm_build_context::build_deepseek2() {
+         return gf;
+     }
+ 
+-    int n_active_layers = hparams.n_layer - hparams.nextn_predict_layers;
+-    for (int il = 0; il < n_active_layers; ++il) {
++    for (int il = ls_lo; il < ls_hi; ++il) {
+         struct ggml_tensor * inpSA = inpL;
+ 
++        if (il < (int32_t) lctx.ls_layer_inp_on.size() && lctx.ls_layer_inp_on[il]) {
++            lctx.ls_layer_inp_nodes[il] = inpL;
++        }
++
++        struct ggml_tensor * ffn_inp = nullptr;
++
+         bool is_tp_layer = tp_mode && model.layers[il].wo && model.layers[il].wo->extra;
+ 
++        if (ls_pt != 2) {
+         if (is_tp_layer) {
+             cur = build_deepseek2_tp_attention(gf, il, inpL, KQ_mask, inp_pos, rope_cache,
+                                                 kq_scale, attn_factor_scaled,
+@@ -1300,13 +1315,24 @@ ggml_cgraph * llm_build_context::build_deepseek2() {
+         }
+ 
+         // TP path folds residual inside the per-rank FFN reduce; layer mode adds it here.
+-        struct ggml_tensor * ffn_inp;
+         if (is_tp_layer) {
+             ffn_inp = cur;
+         } else {
+             ffn_inp = ggml_add(ctx0, cur, inpSA);
+         }
+         cb(ffn_inp, "ffn_inp", il);
++        }
++
++        if (ls_pt == 1) {
++            // attention-only part: emit the post-attention residual
++            inpL = ffn_inp;
++            continue;
++        }
++
++        if (ls_pt == 2) {
++            // ffn-only part: the inbound stream is already h_post_attn
++            ffn_inp = inpL;
++        }
+ 
+         if (is_tp_layer) {
+             cur = ffn_inp;
+@@ -1381,6 +1407,20 @@ ggml_cgraph * llm_build_context::build_deepseek2() {
+         inpL = cur;
+     }
+ 
++    cur = inpL;
++
++    const bool ls_tail = ls_hi == n_active_layers && ls_pt == 0;
++    if (ls_partial && !ls_tail) {
++        // partial run: emit raw hidden state restricted to the flagged outputs
++        auto inp_out_ids = n_tokens > 1 ? build_inp_out_ids() : nullptr;
++        if (inp_out_ids) {
++            cur = ggml_get_rows(ctx0, cur, inp_out_ids);
++        }
++        cb(cur, "result_norm", -1);
++        ggml_build_forward_expand(gf, cur);
++        return gf;
++    }
++
+     if (lctx.cparams.mtp) {
+         ggml_tensor * mtp_hidden = llm_build_norm(ctx0, inpL, hparams, model.output_norm,
+                 nullptr, LLM_NORM_RMS, cb, -1);
+diff --git a/src/graphs/build_gemma3.cpp b/src/graphs/build_gemma3.cpp
+index 19d7b32..d73f37c 100644
+--- a/src/graphs/build_gemma3.cpp
++++ b/src/graphs/build_gemma3.cpp
+@@ -16,13 +16,20 @@ ggml_cgraph * llm_build_context::build_gemma3() {
+         cb(inpL, "inp_scaled", -1);
+     }
+ 
++    // layersplice: owned layer region / sub-layer parts
++    const int32_t ls_lo = std::max<int32_t>(0, lctx.ls_layer_lo);
++    const int32_t ls_hi = lctx.ls_layer_hi < 0 || lctx.ls_layer_hi > n_layer
++        ? n_layer : lctx.ls_layer_hi;
++    const int32_t ls_pt = lctx.ls_layer_parts; // 0 full, 1 attention only, 2 ffn only
++    const bool ls_partial = ls_lo > 0 || ls_hi < n_layer || ls_pt != 0;
++
+     // inp_pos - contains the positions
+-    struct ggml_tensor * inp_pos = build_inp_pos();
++    struct ggml_tensor * inp_pos = ls_pt == 2 ? nullptr : build_inp_pos();
+ 
+     // KQ_mask (mask for 1 head, it will be broadcasted to all heads)
+     // gemma3 requires different mask for layers using sliding window (SWA)
+-    struct ggml_tensor * KQ_mask     = build_inp_KQ_mask(true);
+-    struct ggml_tensor * KQ_mask_swa = build_inp_KQ_mask_swa(true);
++    struct ggml_tensor * KQ_mask     = ls_pt == 2 ? nullptr : build_inp_KQ_mask(true);
++    struct ggml_tensor * KQ_mask_swa = ls_pt == 2 ? nullptr : build_inp_KQ_mask_swa(true);
+ 
+     // "5-to-1 interleaved attention"
+     // 5 layers of local attention followed by 1 layer of global attention
+@@ -30,14 +37,23 @@ ggml_cgraph * llm_build_context::build_gemma3() {
+ 
+     ggml_tensor * rope_cache   = nullptr;
+     ggml_tensor * rope_cache_l = nullptr;
+-    if (cparams.rope_cache && (rope_type == LLAMA_ROPE_TYPE_NEOX || rope_type == LLAMA_ROPE_TYPE_NORM)) {
++    if (ls_pt != 2 && cparams.rope_cache && (rope_type == LLAMA_ROPE_TYPE_NEOX || rope_type == LLAMA_ROPE_TYPE_NORM)) {
+         rope_cache = ggml_rope_cache(ctx0, inp_pos, nullptr, n_rot, n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+             ext_factor, attn_factor, beta_fast, beta_slow);
+         rope_cache_l = ggml_rope_cache(ctx0, inp_pos, nullptr, n_rot, n_rot, rope_type, n_ctx_orig, 10000.0f, 1.0f,
+             ext_factor, attn_factor, beta_fast, beta_slow);
+     }
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    auto inp_out_ids = n_tokens > 1 ? build_inp_out_ids() : nullptr;
++
++    for (int il = ls_lo; il < ls_hi; ++il) {
++        if (il < (int32_t) lctx.ls_layer_inp_on.size() && lctx.ls_layer_inp_on[il]) {
++            lctx.ls_layer_inp_nodes[il] = inpL;
++        }
++
++        struct ggml_tensor * sa_out = nullptr;
++
++        if (ls_pt != 2) {
+         const bool is_sliding          = (il + 1) % sliding_window_pattern;
+         const float freq_base_l        = is_sliding ? 10000.0f    : freq_base;
+         const float freq_scale_l       = is_sliding ? 1.0f        : freq_scale;
+@@ -84,8 +100,20 @@ ggml_cgraph * llm_build_context::build_gemma3() {
+             inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
+         }
+ 
+-        struct ggml_tensor * sa_out = ggml_add(ctx0, cur, inpL);
++        sa_out = ggml_add(ctx0, cur, inpL);
+         cb(sa_out, "sa_out", il);
++        }
++
++        if (ls_pt == 1) {
++            // attention-only part: emit the post-attention residual
++            inpL = sa_out;
++            continue;
++        }
++
++        if (ls_pt == 2) {
++            // ffn-only part: the inbound stream is already h_post_attn
++            sa_out = inpL;
++        }
+ 
+         // feed-forward network
+         cur = llm_build_ffn(ctx0, lctx, model.layers[il].ffn_norm, sa_out,
+@@ -109,16 +137,25 @@ ggml_cgraph * llm_build_context::build_gemma3() {
+ 
+     cur = inpL;
+ 
+-    cur = llm_build_norm(ctx0, cur, hparams, model.output_norm, NULL, LLM_NORM_RMS, cb, -1);
+-    cb(cur, "result_norm", -1);
++    const bool ls_tail = ls_hi == n_layer && ls_pt == 0;
++    if (ls_partial && !ls_tail) {
++        // partial run: emit raw hidden state restricted to the flagged outputs
++        if (inp_out_ids) {
++            cur = ggml_get_rows(ctx0, cur, inp_out_ids);
++        }
++        cb(cur, "result_norm", -1);
++    } else {
++        // a range ending at n_layer owns the output norm + lm_head
++        cur = llm_build_norm(ctx0, cur, hparams, model.output_norm, NULL, LLM_NORM_RMS, cb, -1);
++        cb(cur, "result_norm", -1);
+ 
+-    // lm_head
+-    cur = llm_build_lora_mm(lctx, ctx0, model.output, cur);
++        // lm_head
++        cur = llm_build_lora_mm(lctx, ctx0, model.output, cur);
+ 
+-    cb(cur, "result_output", -1);
++        cb(cur, "result_output", -1);
++    }
+ 
+     ggml_build_forward_expand(gf, cur);
+ 
+     return gf;
+ }
+-
+diff --git a/src/graphs/build_llama.cpp b/src/graphs/build_llama.cpp
+index 192f2cd..f67b7dd 100644
+--- a/src/graphs/build_llama.cpp
++++ b/src/graphs/build_llama.cpp
+@@ -18,18 +18,25 @@ ggml_cgraph * llm_build_context::build_llama() {
+ 
+     inpL = llm_build_inp_embd(ctx0, lctx, hparams, batch, model.tok_embd, cb);
+ 
++    // layersplice: owned layer region / sub-layer parts
++    const int32_t ls_lo = std::max<int32_t>(0, lctx.ls_layer_lo);
++    const int32_t ls_hi = lctx.ls_layer_hi < 0 || lctx.ls_layer_hi > n_layer
++        ? n_layer : lctx.ls_layer_hi;
++    const int32_t ls_pt = lctx.ls_layer_parts; // 0 full, 1 attention only, 2 ffn only
++    const bool ls_partial = ls_lo > 0 || ls_hi < n_layer || ls_pt != 0;
++
+     // inp_pos - contains the positions
+-    struct ggml_tensor * inp_pos = build_inp_pos();
++    struct ggml_tensor * inp_pos = ls_pt == 2 ? nullptr : build_inp_pos();
+ 
+     if (model.arch == LLM_ARCH_LLAMA4) {
+-        inp_attn_scale = build_input_scale(n_tokens);
++        inp_attn_scale = ls_pt == 2 ? nullptr : build_input_scale(n_tokens);
+     }
+ 
+     // KQ_mask (mask for 1 head, it will be broadcasted to all heads)
+     //bool is_swa = hparams.n_swa > 0 && h_params.n_swa_pattern > 0 ?
+-    ggml_tensor * KQ_mask = build_inp_KQ_mask();
++    ggml_tensor * KQ_mask = ls_pt == 2 ? nullptr : build_inp_KQ_mask();
+     ggml_tensor * KQ_mask_swa = nullptr;
+-    if (hparams.n_swa > 0 && hparams.n_swa_pattern > 0) {
++    if (ls_pt != 2 && hparams.n_swa > 0 && hparams.n_swa_pattern > 0) {
+         KQ_mask_swa = build_inp_KQ_mask_swa();
+     }
+ 
+@@ -37,9 +44,16 @@ ggml_cgraph * llm_build_context::build_llama() {
+ 
+     //const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f/sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
+     const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f/sqrtf(float(n_embd_head)) : 1.f;
+-    for (int il = 0; il < n_layer; ++il) {
++    for (int il = ls_lo; il < ls_hi; ++il) {
+         struct ggml_tensor * inpSA = inpL;
+ 
++        if (il < (int32_t) lctx.ls_layer_inp_on.size() && lctx.ls_layer_inp_on[il]) {
++            lctx.ls_layer_inp_nodes[il] = inpL;
++        }
++
++        ggml_tensor * ffn_inp = nullptr;
++
++        if (ls_pt != 2) {
+         bool use_rope = model.arch == LLM_ARCH_LLAMA4 ? (il + 1) % hparams.n_no_rope_layer_step != 0 : true;
+         auto this_KQ_mask = hparams.n_swa > 0 && hparams.n_swa_pattern > 0 && il % hparams.n_swa_pattern < (hparams.n_swa_pattern - 1) ?
+             KQ_mask_swa : KQ_mask;
+@@ -114,13 +128,24 @@ ggml_cgraph * llm_build_context::build_llama() {
+             cur = ggml_scale(ctx0, cur, hparams.f_residual_scale);
+         }
+ 
+-        ggml_tensor * ffn_inp;
+         if (use_rope) {
+             ffn_inp = cur;
+         } else {
+             ffn_inp = ggml_add(ctx0, cur, inpSA);
+             cb(ffn_inp, "ffn_inp", il);
+         }
++        }
++
++        if (ls_pt == 1) {
++            // attention-only part: emit the post-attention residual
++            inpL = ffn_inp;
++            continue;
++        }
++
++        if (ls_pt == 2) {
++            // ffn-only part: the inbound stream is already h_post_attn
++            ffn_inp = inpL;
++        }
+ 
+         // feed-forward network
+         if (model.layers[il].ffn_gate_inp == nullptr) {
+@@ -203,19 +228,27 @@ ggml_cgraph * llm_build_context::build_llama() {
+     }
+     cur = inpL;
+ 
+-    // lm_head
+-    cur = build_output(lctx, ctx0, cur, model.output, model.output_norm, cb);
++    const bool ls_tail = ls_hi == n_layer && ls_pt == 0;
++    if (ls_partial && !ls_tail) {
++        // partial run: emit raw hidden state restricted to the flagged outputs
++        if (inp_out_ids) {
++            cur = ggml_get_rows(ctx0, cur, inp_out_ids);
++        }
++        cb(cur, "result_norm", -1);
++    } else {
++        // a range ending at n_layer owns the output norm + lm_head
++        cur = build_output(lctx, ctx0, cur, model.output, model.output_norm, cb);
+ 
+-    // For Granite architecture
+-    if (hparams.f_logit_scale) {
+-        // Why is hparams.f_logit_scale not simply absorbed into model.output ?
+-        cur = ggml_scale(ctx0, cur, 1.0f / hparams.f_logit_scale);
++        // For Granite architecture
++        if (hparams.f_logit_scale) {
++            // Why is hparams.f_logit_scale not simply absorbed into model.output ?
++            cur = ggml_scale(ctx0, cur, 1.0f / hparams.f_logit_scale);
++        }
++
++        cb(cur, "result_output", -1);
+     }
+ 
+-    cb(cur, "result_output", -1);
+-
+     ggml_build_forward_expand(gf, cur);
+ 
+     return gf;
+ }
+-
+diff --git a/src/graphs/build_qwen2.cpp b/src/graphs/build_qwen2.cpp
+index 8887fdb..599cdbd 100644
+--- a/src/graphs/build_qwen2.cpp
++++ b/src/graphs/build_qwen2.cpp
+@@ -14,15 +14,31 @@ ggml_cgraph * llm_build_context::build_qwen2() {
+ 
+     inpL = llm_build_inp_embd(ctx0, lctx, hparams, batch, model.tok_embd, cb);
+ 
++    // layersplice: owned layer region / sub-layer parts
++    const int32_t ls_lo = std::max<int32_t>(0, lctx.ls_layer_lo);
++    const int32_t ls_hi = lctx.ls_layer_hi < 0 || lctx.ls_layer_hi > n_layer
++        ? n_layer : lctx.ls_layer_hi;
++    const int32_t ls_pt = lctx.ls_layer_parts; // 0 full, 1 attention only, 2 ffn only
++    const bool ls_partial = ls_lo > 0 || ls_hi < n_layer || ls_pt != 0;
++
+     // inp_pos - contains the positions
+-    struct ggml_tensor * inp_pos = build_inp_pos();
++    struct ggml_tensor * inp_pos = ls_pt == 2 ? nullptr : build_inp_pos();
+ 
+     // KQ_mask (mask for 1 head, it will be broadcasted to all heads)
+-    struct ggml_tensor * KQ_mask = build_inp_KQ_mask();
++    struct ggml_tensor * KQ_mask = ls_pt == 2 ? nullptr : build_inp_KQ_mask();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    auto inp_out_ids = n_tokens > 1 ? build_inp_out_ids() : nullptr;
++
++    for (int il = ls_lo; il < ls_hi; ++il) {
+         struct ggml_tensor * inpSA = inpL;
+ 
++        if (il < (int32_t) lctx.ls_layer_inp_on.size() && lctx.ls_layer_inp_on[il]) {
++            lctx.ls_layer_inp_nodes[il] = inpL;
++        }
++
++        struct ggml_tensor * ffn_inp = nullptr;
++
++        if (ls_pt != 2) {
+         // norm
+         cur = llm_build_norm(ctx0, inpL, hparams, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, cb, il);
+         cb(cur, "attn_norm", il);
+@@ -59,8 +75,20 @@ ggml_cgraph * llm_build_context::build_qwen2() {
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+ 
+-        struct ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
+         cb(ffn_inp, "ffn_inp", il);
++        }
++
++        if (ls_pt == 1) {
++            // attention-only part: emit the post-attention residual
++            inpL = ffn_inp;
++            continue;
++        }
++
++        if (ls_pt == 2) {
++            // ffn-only part: the inbound stream is already h_post_attn
++            ffn_inp = inpL;
++        }
+ 
+         // feed-forward network
+         cur = llm_build_ffn(ctx0, lctx, model.layers[il].ffn_norm, ffn_inp,
+@@ -81,12 +109,22 @@ ggml_cgraph * llm_build_context::build_qwen2() {
+ 
+     cur = inpL;
+ 
+-    cur = llm_build_norm(ctx0, cur, hparams, model.output_norm, NULL, LLM_NORM_RMS, cb, -1);
+-    cb(cur, "result_norm", -1);
++    const bool ls_tail = ls_hi == n_layer && ls_pt == 0;
++    if (ls_partial && !ls_tail) {
++        // partial run: emit raw hidden state restricted to the flagged outputs
++        if (inp_out_ids) {
++            cur = ggml_get_rows(ctx0, cur, inp_out_ids);
++        }
++        cb(cur, "result_norm", -1);
++    } else {
++        // a range ending at n_layer owns the output norm + lm_head
++        cur = llm_build_norm(ctx0, cur, hparams, model.output_norm, NULL, LLM_NORM_RMS, cb, -1);
++        cb(cur, "result_norm", -1);
+ 
+-    // lm_head
+-    cur = llm_build_lora_mm(lctx, ctx0, model.output, cur);
+-    cb(cur, "result_output", -1);
++        // lm_head
++        cur = llm_build_lora_mm(lctx, ctx0, model.output, cur);
++        cb(cur, "result_output", -1);
++    }
+ 
+     ggml_build_forward_expand(gf, cur);
+ 
+@@ -209,15 +247,31 @@ ggml_cgraph * llm_build_context::build_qwen2moe() {
+ 
+     inpL = llm_build_inp_embd(ctx0, lctx, hparams, batch, model.tok_embd, cb);
+ 
++    // layersplice: owned layer region / sub-layer parts
++    const int32_t ls_lo = std::max<int32_t>(0, lctx.ls_layer_lo);
++    const int32_t ls_hi = lctx.ls_layer_hi < 0 || lctx.ls_layer_hi > n_layer
++        ? n_layer : lctx.ls_layer_hi;
++    const int32_t ls_pt = lctx.ls_layer_parts; // 0 full, 1 attention only, 2 ffn only
++    const bool ls_partial = ls_lo > 0 || ls_hi < n_layer || ls_pt != 0;
++
+     // inp_pos - contains the positions
+-    struct ggml_tensor * inp_pos = build_inp_pos();
++    struct ggml_tensor * inp_pos = ls_pt == 2 ? nullptr : build_inp_pos();
+ 
+     // KQ_mask (mask for 1 head, it will be broadcasted to all heads)
+-    struct ggml_tensor * KQ_mask = build_inp_KQ_mask();
++    struct ggml_tensor * KQ_mask = ls_pt == 2 ? nullptr : build_inp_KQ_mask();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    auto inp_out_ids = n_tokens > 1 ? build_inp_out_ids() : nullptr;
++
++    for (int il = ls_lo; il < ls_hi; ++il) {
+         struct ggml_tensor * inpSA = inpL;
+ 
++        if (il < (int32_t) lctx.ls_layer_inp_on.size() && lctx.ls_layer_inp_on[il]) {
++            lctx.ls_layer_inp_nodes[il] = inpL;
++        }
++
++        struct ggml_tensor * ffn_inp = nullptr;
++
++        if (ls_pt != 2) {
+         // norm
+         cur = llm_build_norm(ctx0, inpL, hparams, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, cb, il);
+         cb(cur, "attn_norm", il);
+@@ -255,8 +309,20 @@ ggml_cgraph * llm_build_context::build_qwen2moe() {
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+ 
+-        struct ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
+         cb(ffn_inp, "ffn_inp", il);
++        }
++
++        if (ls_pt == 1) {
++            // attention-only part: emit the post-attention residual
++            inpL = ffn_inp;
++            continue;
++        }
++
++        if (ls_pt == 2) {
++            // ffn-only part: the inbound stream is already h_post_attn
++            ffn_inp = inpL;
++        }
+ 
+         // MoE branch
+         cur = llm_build_norm(ctx0, ffn_inp, hparams, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, cb, il);
+@@ -312,15 +378,24 @@ ggml_cgraph * llm_build_context::build_qwen2moe() {
+ 
+     cur = inpL;
+ 
+-    cur = llm_build_norm(ctx0, cur, hparams, model.output_norm, NULL, LLM_NORM_RMS, cb, -1);
+-    cb(cur, "result_norm", -1);
++    const bool ls_tail = ls_hi == n_layer && ls_pt == 0;
++    if (ls_partial && !ls_tail) {
++        // partial run: emit raw hidden state restricted to the flagged outputs
++        if (inp_out_ids) {
++            cur = ggml_get_rows(ctx0, cur, inp_out_ids);
++        }
++        cb(cur, "result_norm", -1);
++    } else {
++        // a range ending at n_layer owns the output norm + lm_head
++        cur = llm_build_norm(ctx0, cur, hparams, model.output_norm, NULL, LLM_NORM_RMS, cb, -1);
++        cb(cur, "result_norm", -1);
+ 
+-    // lm_head
+-    cur = llm_build_lora_mm(lctx, ctx0, model.output, cur);
+-    cb(cur, "result_output", -1);
++        // lm_head
++        cur = llm_build_lora_mm(lctx, ctx0, model.output, cur);
++        cb(cur, "result_output", -1);
++    }
+ 
+     ggml_build_forward_expand(gf, cur);
+ 
+     return gf;
+ }
+-
+diff --git a/src/graphs/build_qwen3.cpp b/src/graphs/build_qwen3.cpp
+index 1f44900..aa78911 100644
+--- a/src/graphs/build_qwen3.cpp
++++ b/src/graphs/build_qwen3.cpp
+@@ -14,11 +14,18 @@ ggml_cgraph * llm_build_context::build_qwen3() {
+ 
+     inpL = llm_build_inp_embd(ctx0, lctx, hparams, batch, model.tok_embd, cb);
+ 
++    // layersplice: owned layer region / sub-layer parts
++    const int32_t ls_lo = std::max<int32_t>(0, lctx.ls_layer_lo);
++    const int32_t ls_hi = lctx.ls_layer_hi < 0 || lctx.ls_layer_hi > n_layer
++        ? n_layer : lctx.ls_layer_hi;
++    const int32_t ls_pt = lctx.ls_layer_parts; // 0 full, 1 attention only, 2 ffn only
++    const bool ls_partial = ls_lo > 0 || ls_hi < n_layer || ls_pt != 0;
++
+     // inp_pos - contains the positions
+-    struct ggml_tensor * inp_pos = build_inp_pos();
++    struct ggml_tensor * inp_pos = ls_pt == 2 ? nullptr : build_inp_pos();
+ 
+     // KQ_mask (mask for 1 head, it will be broadcasted to all heads)
+-    struct ggml_tensor * KQ_mask = build_inp_KQ_mask();
++    struct ggml_tensor * KQ_mask = ls_pt == 2 ? nullptr : build_inp_KQ_mask();
+ 
+     ggml_tensor * rope_cache = nullptr;
+     if (model.split_mode != LLAMA_SPLIT_MODE_GRAPH && cparams.rope_cache &&
+@@ -29,9 +36,16 @@ ggml_cgraph * llm_build_context::build_qwen3() {
+ 
+     auto inp_out_ids = n_tokens > 1 ? build_inp_out_ids() : nullptr;
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    for (int il = ls_lo; il < ls_hi; ++il) {
+         struct ggml_tensor * inpSA = inpL;
+ 
++        if (il < (int32_t) lctx.ls_layer_inp_on.size() && lctx.ls_layer_inp_on[il]) {
++            lctx.ls_layer_inp_nodes[il] = inpL;
++        }
++
++        ggml_tensor * ffn_inp = nullptr;
++
++        if (ls_pt != 2) {
+         if (!rope_cache) {
+             cur = build_std_attention(gf, model.layers[il].attn_norm, inpL,
+                     inp_pos, il == n_layer-1 && n_tokens > 1 ? inp_out_ids : nullptr, nullptr,
+@@ -73,14 +87,23 @@ ggml_cgraph * llm_build_context::build_qwen3() {
+             }
+         }
+ 
+-        if (il == n_layer - 1 && rope_cache && inp_out_ids) {
++        ffn_inp = cur;
++        }
++
++        if (ls_pt == 1) {
++            // attention-only part: emit the post-attention residual
++            inpL = ffn_inp;
++            continue;
++        }
++
++        if (!ls_partial && il == n_layer - 1 && rope_cache && inp_out_ids) {
+             // skip computing output for unused tokens
+             struct ggml_tensor * inp_out_ids = build_inp_out_ids();
+             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
+         }
+ 
+         // feed-forward network
+-        cur = llm_build_ffn(ctx0, lctx, model.layers[il].ffn_norm, cur,
++        cur = llm_build_ffn(ctx0, lctx, model.layers[il].ffn_norm, ls_pt == 2 ? inpL : ffn_inp,
+                 model.layers[il].ffn_up,   NULL, NULL,
+                 model.layers[il].ffn_gate, NULL, NULL,
+                 model.layers[il].ffn_down, NULL, NULL,
+@@ -95,8 +118,17 @@ ggml_cgraph * llm_build_context::build_qwen3() {
+         inpL = cur;
+     }
+ 
+-    cur = build_output(lctx, ctx0, inpL, model.output, model.output_norm, cb);
+-    cb(cur, "result_output", -1);
++    if (ls_partial) {
++        // partial run: emit raw hidden state restricted to the flagged outputs
++        cur = inpL;
++        if (inp_out_ids) {
++            cur = ggml_get_rows(ctx0, cur, inp_out_ids);
++        }
++        cb(cur, "result_norm", -1);
++    } else {
++        cur = build_output(lctx, ctx0, inpL, model.output, model.output_norm, cb);
++        cb(cur, "result_output", -1);
++    }
+ 
+     ggml_build_forward_expand(gf, cur);
+ 
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 8c6a04d..47e6225 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -137,6 +137,9 @@ struct llama_kv_cache {
+     // computed before each graph build
+     uint32_t n = 0;
+ 
++    // layersplice: reserve the first n_pos cells of seq 0 for an imported prefix
++    bool ls_import(int32_t n_pos);
++
+     ggml_type type_k = GGML_TYPE_F16;
+     ggml_type type_v = GGML_TYPE_F16;
+ 
+@@ -870,4 +873,14 @@ struct llama_context {
+     void set_mtp_n_heads(int32_t value);
+ 
+     int max_nodes(int n_tokens, int n_kv) const;
++
++    // layersplice: owned layer region / sub-layer parts for partial decode.
++    int32_t ls_layer_lo = 0;
++    int32_t ls_layer_hi = -1;   // one past last owned layer; -1 = all
++    int32_t ls_layer_parts = 0; // 0 full layer, 1 attention only, 2 ffn only
++
++    // per-layer input capture (llama_set_embeddings_layer_inp)
++    std::vector<char>                        ls_layer_inp_on;
++    std::vector<std::vector<float>>          ls_layer_inp;
++    std::vector<struct ggml_tensor *>        ls_layer_inp_nodes;
+ };
+diff --git a/src/llama-ls.cpp b/src/llama-ls.cpp
+new file mode 100644
+index 0000000..4099bac
+--- /dev/null
++++ b/src/llama-ls.cpp
+@@ -0,0 +1,338 @@
++// layersplice: composable partial-decode surface over llama_decode.
++//   - llama_ls_set_layer_range / llama_ls_set_parts gate which layer region
++//     and sub-layer parts a decode computes (graph builders read lctx.ls_*).
++//   - llama_ls_kv_* export/import a layer's K/V in [n_kv, n_pos, head_dim]
++//     fp32 wire order.
++//   - llama_batch_ext + llama_process shim upstream's batch-acceptance API
++//     (batch-consistent spec workers) onto llama_batch + llama_decode.
++
++#include "llama-context.h"
++#include "llama-model.h"
++#include "llama.h"
++
++#include "ggml.h"
++#include "ggml-backend.h"
++
++#include <cstring>
++#include <vector>
++
++// true when a decode computes only part of the model (mid range and/or
++// sub-layer parts): the graph emits raw hidden state instead of logits.
++static bool llama_ls_partial(const llama_context & lctx) {
++    const int32_t n_layer = lctx.model.hparams.n_layer;
++    return lctx.ls_layer_lo > 0 ||
++           (lctx.ls_layer_hi >= 0 && lctx.ls_layer_hi < n_layer) ||
++           lctx.ls_layer_parts != 0;
++}
++
++void llama_ls_set_layer_range(struct llama_context * ctx, int32_t layer_lo, int32_t layer_hi) {
++    if (ctx == nullptr) {
++        return;
++    }
++    ctx->ls_layer_lo = layer_lo;
++    ctx->ls_layer_hi = layer_hi;
++}
++
++void llama_ls_set_parts(struct llama_context * ctx, int32_t parts) {
++    if (ctx == nullptr) {
++        return;
++    }
++    ctx->ls_layer_parts = parts;
++}
++
++bool llama_ls_is_partial(struct llama_context * ctx) {
++    return ctx != nullptr && llama_ls_partial(*ctx);
++}
++
++// -- KV io: k_l[il]/v_l[il] are [head_dim, n_ctx, n_kv_head] (v_trans flips V)
++// Wire layout matches upstream llama-ls-partial.patch: [n_kv, n_pos, head_dim].
++
++static int32_t ls_seq_pos_max(const llama_kv_cache & kv, llama_seq_id seq_id) {
++    int32_t p = -1;
++    for (size_t i = 0; i < kv.cells.size(); ++i) {
++        if (kv.cells[i].has_seq_id(seq_id)) {
++            p = std::max(p, (int32_t) kv.cells[i].pos);
++        }
++    }
++    return p;
++}
++
++int32_t llama_ls_kv_shape(struct llama_context * ctx, int32_t il, int32_t * n_kv_heads, int32_t * n_pos, int32_t * head_dim) {
++    if (ctx == nullptr || n_kv_heads == nullptr || n_pos == nullptr || head_dim == nullptr) {
++        return -1;
++    }
++    if (il < 0 || il >= (int32_t) ctx->kv_self.k_l.size()) {
++        return -1;
++    }
++    auto * k = ctx->kv_self.k_l[il];
++    if (k == nullptr) {
++        return -1;
++    }
++    // k_l is [head_dim, n_ctx, n_kv_head]
++    *head_dim   = (int32_t) k->ne[0];
++    *n_kv_heads = (int32_t) k->ne[2];
++    int32_t max_pos = ls_seq_pos_max(ctx->kv_self, 0);
++    *n_pos = max_pos < 0 ? 0 : max_pos + 1;
++    return 0;
++}
++
++int32_t llama_ls_kv_read(struct llama_context * ctx, int32_t il, float * k_dst, float * v_dst) {
++    if (ctx == nullptr || k_dst == nullptr || v_dst == nullptr) {
++        return -1;
++    }
++    if (il < 0 || il >= (int32_t) ctx->kv_self.k_l.size()) {
++        return -1;
++    }
++    auto * k = ctx->kv_self.k_l[il];
++    auto * v = ctx->kv_self.v_l[il];
++    if (k == nullptr || v == nullptr || k->type != GGML_TYPE_F16) {
++        return -1;
++    }
++    const int64_t head_dim = k->ne[0];
++    const int64_t n_kv     = k->ne[2];
++    int32_t max_pos = ls_seq_pos_max(ctx->kv_self, 0);
++    const int64_t n_pos = max_pos < 0 ? 0 : max_pos + 1;
++    const int64_t row_k   = k->nb[1] / sizeof(uint16_t); // n_ctx stride in elems
++
++    std::vector<float> buf(head_dim);
++    for (int64_t h = 0; h < n_kv; ++h) {
++        for (int64_t p = 0; p < n_pos; ++p) {
++            const int64_t off = p * row_k + h * (k->nb[2] / sizeof(uint16_t));
++            ggml_backend_tensor_get(k, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
++            for (int64_t d = 0; d < head_dim; ++d) {
++                k_dst[(h * n_pos + p) * head_dim + d] = ggml_fp16_to_fp32(((ggml_fp16_t *) buf.data())[d]);
++            }
++        }
++    }
++    for (int64_t h = 0; h < n_kv; ++h) {
++        for (int64_t p = 0; p < n_pos; ++p) {
++            int64_t off;
++            if (ctx->kv_self.v_trans) {
++                // v_l [n_ctx, head_dim, n_kv_head]
++                off = p + h * (v->nb[2] / sizeof(uint16_t));
++                ggml_backend_tensor_get(v, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
++            } else {
++                off = p * (v->nb[1] / sizeof(uint16_t)) + h * (v->nb[2] / sizeof(uint16_t));
++                ggml_backend_tensor_get(v, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
++            }
++            for (int64_t d = 0; d < head_dim; ++d) {
++                v_dst[(h * n_pos + p) * head_dim + d] = ggml_fp16_to_fp32(((ggml_fp16_t *) buf.data())[d]);
++            }
++        }
++    }
++    return 0;
++}
++
++int32_t llama_ls_kv_write(struct llama_context * ctx, int32_t il, const float * k_src, const float * v_src, int32_t n_pos) {
++    if (ctx == nullptr || k_src == nullptr || v_src == nullptr) {
++        return -1;
++    }
++    if (il < 0 || il >= (int32_t) ctx->kv_self.k_l.size()) {
++        return -1;
++    }
++    auto & kv = ctx->kv_self;
++    auto * k = kv.k_l[il];
++    auto * v = kv.v_l[il];
++    if (k == nullptr || v == nullptr || k->type != GGML_TYPE_F16) {
++        return -1;
++    }
++    const int64_t head_dim = k->ne[0];
++    const int64_t n_kv     = k->ne[2];
++    const int64_t row_k    = k->nb[1] / sizeof(uint16_t);
++    if (n_pos > row_k) {
++        return -1;
++    }
++    if (il == 0 && !kv.ls_import(n_pos)) {
++        return -1;
++    }
++    std::vector<ggml_fp16_t> buf(head_dim);
++    for (int64_t h = 0; h < n_kv; ++h) {
++        for (int64_t p = 0; p < n_pos; ++p) {
++            for (int64_t d = 0; d < head_dim; ++d) {
++                buf[d] = ggml_fp32_to_fp16(k_src[(h * n_pos + p) * head_dim + d]);
++            }
++            const int64_t off = p * row_k + h * (k->nb[2] / sizeof(uint16_t));
++            ggml_backend_tensor_set(k, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
++        }
++    }
++    for (int64_t h = 0; h < n_kv; ++h) {
++        for (int64_t p = 0; p < n_pos; ++p) {
++            for (int64_t d = 0; d < head_dim; ++d) {
++                buf[d] = ggml_fp32_to_fp16(v_src[(h * n_pos + p) * head_dim + d]);
++            }
++            int64_t off;
++            if (kv.v_trans) {
++                off = p + h * (v->nb[2] / sizeof(uint16_t));
++            } else {
++                off = p * (v->nb[1] / sizeof(uint16_t)) + h * (v->nb[2] / sizeof(uint16_t));
++            }
++            ggml_backend_tensor_set(v, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
++        }
++    }
++    return 0;
++}
++
++// reserve the first n_pos cells of seq 0 for an imported prefix
++bool llama_kv_cache::ls_import(int32_t n_pos) {
++    for (auto & c : cells) {
++        c.seq_id.erase(0);
++    }
++    if (n_pos > (int32_t) cells.size()) {
++        return false;
++    }
++    for (int32_t i = 0; i < n_pos; ++i) {
++        cells[i].pos = i;
++        cells[i].seq_id.insert(0);
++    }
++    head = n_pos;
++    used = n_pos;
++    used_max = n_pos;
++    n = std::max(n, (uint32_t) n_pos);
++    return true;
++}
++
++// -- batch-acceptance shim over llama_batch/llama_decode
++
++struct llama_batch_ext {
++    std::vector<llama_token>   token;
++    std::vector<std::vector<float>> embd_rows;
++    std::vector<float>         embd_flat;
++    std::vector<llama_pos>     pos;
++    std::vector<llama_seq_id>  seq;
++    std::vector<int8_t>        logits;
++    llama_seq_id seq_id = 0;
++    bool allow_pos_repeat = false;
++
++    size_t n = 0; // n_tokens or n_embd rows
++};
++
++struct llama_batch_ext * llama_batch_ext_init(struct llama_context * ctx) {
++    auto * b = new llama_batch_ext();
++    const int32_t n_embd = ctx ? ctx->model.hparams.n_embd : 0;
++    b->embd_flat.reserve(16 * n_embd);
++    return b;
++}
++
++void llama_batch_ext_free(struct llama_batch_ext * batch) {
++    delete batch;
++}
++
++void llama_batch_ext_clear(struct llama_batch_ext * batch) {
++    if (batch == nullptr) {
++        return;
++    }
++    batch->token.clear();
++    batch->embd_rows.clear();
++    batch->embd_flat.clear();
++    batch->pos.clear();
++    batch->seq.clear();
++    batch->logits.clear();
++    batch->n = 0;
++    batch->allow_pos_repeat = false;
++}
++
++int32_t llama_batch_ext_add_token(struct llama_batch_ext * batch, llama_seq_id seq_id, llama_token id) {
++    batch->token.push_back(id);
++    batch->seq.push_back(seq_id);
++    batch->pos.push_back(-1);
++    batch->logits.push_back(0);
++    batch->seq_id = seq_id;
++    batch->n = batch->token.size();
++    return 0;
++}
++
++int32_t llama_batch_ext_add_embd(struct llama_batch_ext * batch, llama_seq_id seq_id, struct llama_embd embd) {
++    const size_t base = batch->n;
++    for (size_t r = 0; r < embd.n_rows; ++r) {
++        const float * row = embd.data + r * embd.n_embd;
++        batch->embd_flat.insert(batch->embd_flat.end(), row, row + embd.n_embd);
++        batch->seq.push_back(seq_id);
++        batch->pos.push_back(-1);
++        batch->logits.push_back(0);
++    }
++    batch->embd_rows.push_back(std::vector<float>(embd.data, embd.data + embd.n_rows * embd.n_embd));
++    batch->seq_id = seq_id;
++    batch->n = base + embd.n_rows;
++    return 0;
++}
++
++bool llama_batch_ext_set_pos(struct llama_batch_ext * batch, int32_t idx, const llama_pos * pos) {
++    if (batch == nullptr || idx < 0 || (size_t) idx >= batch->pos.size()) {
++        return false;
++    }
++    batch->pos[idx] = *pos;
++    return true;
++}
++
++bool llama_batch_ext_set_output_logits(struct llama_batch_ext * batch, int32_t idx, bool value) {
++    if (batch == nullptr || idx < 0 || (size_t) idx >= batch->logits.size()) {
++        return false;
++    }
++    batch->logits[idx] = value ? 1 : 0;
++    return true;
++}
++
++void llama_ls_set_pos_repeat(struct llama_batch_ext * batch, bool allow) {
++    if (batch) {
++        batch->allow_pos_repeat = allow;
++    }
++}
++
++int32_t llama_process(struct llama_context * ctx, enum llama_process_type type, struct llama_batch_ext * batch) {
++    if (ctx == nullptr || batch == nullptr || batch->n == 0) {
++        return -1;
++    }
++    if (type != LLAMA_PROCESS_TYPE_DECODE) {
++        return -1;
++    }
++    const size_t n = batch->n;
++    const int32_t n_embd = batch->embd_flat.empty() ? 0 : (int32_t) (batch->embd_flat.size() / n);
++    llama_batch b = {};
++    b.n_tokens = (int32_t) n;
++    if (n_embd > 0) {
++        b.embd  = const_cast<float *>(batch->embd_flat.data());
++    } else {
++        b.token = batch->token.data();
++    }
++    std::vector<llama_pos>    pos(n);
++    std::vector<int32_t>      n_seq(n, 1);
++    std::vector<llama_seq_id> seq0(n, batch->seq_id);
++    std::vector<llama_seq_id *> seq_ptr(n);
++    std::vector<int8_t>       logits(n);
++    for (size_t i = 0; i < n; ++i) {
++        pos[i]      = batch->pos[i];
++        seq_ptr[i]  = &seq0[i];
++        seq0[i]     = batch->seq[i];
++        logits[i]   = batch->logits[i];
++    }
++    b.pos      = pos.data();
++    b.n_seq_id = n_seq.data();
++    b.seq_id   = seq_ptr.data();
++    b.logits   = logits.data();
++    return llama_decode(ctx, b);
++}
++
++// -- per-layer input capture (parity probing). The builders push each
++// layer's input tensor into lctx.ls_layer_inp_nodes[il] when armed.
++
++void llama_set_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid, bool value) {
++    if (ctx == nullptr) {
++        return;
++    }
++    const uint32_t n_layer = ctx->model.hparams.n_layer;
++    if (ctx->ls_layer_inp_on.size() < n_layer) {
++        ctx->ls_layer_inp_on.resize(n_layer, 0);
++        ctx->ls_layer_inp.resize(n_layer);
++        ctx->ls_layer_inp_nodes.resize(n_layer, nullptr);
++    }
++    if (lid < n_layer) {
++        ctx->ls_layer_inp_on[lid] = value ? 1 : 0;
++    }
++}
++
++float * llama_get_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid) {
++    if (ctx == nullptr || lid >= ctx->ls_layer_inp.size() || ctx->ls_layer_inp[lid].empty()) {
++        return nullptr;
++    }
++    return ctx->ls_layer_inp[lid].data();
++}
+diff --git a/src/llama.cpp b/src/llama.cpp
+index 6275683..e88e85f 100644
+--- a/src/llama.cpp
++++ b/src/llama.cpp
+@@ -8467,8 +8467,11 @@ static int llama_decode_internal(
+         }
+ 
+         const bool needs_all_target_hidden = has_mtp && cparams.mtp_op_type == MTP_OP_NONE;
++        const bool ls_partial_ctx = lctx.ls_layer_lo > 0 ||
++                (lctx.ls_layer_hi >= 0 && lctx.ls_layer_hi < (int) hparams.n_layer) ||
++                lctx.ls_layer_parts != 0;
+         const bool needs_embd = (lctx.n_outputs > 0 && (cparams.embeddings || has_mtp)) ||
+-                needs_all_target_hidden;
++                needs_all_target_hidden || ls_partial_ctx;
+         if (needs_embd) {
+             if (has_mtp) {
+                 for (int i = gf->n_nodes - 1; i >= 0; --i) {
+@@ -8492,6 +8495,10 @@ static int llama_decode_internal(
+             }
+         }
+ 
++        if (ls_partial_ctx) {
++            // partial graphs emit hidden state (result_norm), not logits
++            res = nullptr;
++        }
+         if (lctx.n_outputs == 0) {
+             // Logit and hidden-state outputs are independent, embd may still be populated.
+             res = nullptr;
+@@ -8725,6 +8732,24 @@ static int llama_decode_internal(
+             printf("get_embedding(...): %d us\n", int(tim2-tim1));
+ #endif
+         }
++        if (!lctx.ls_layer_inp_on.empty()) {
++            for (int il = 0; il < (int) lctx.ls_layer_inp_on.size(); ++il) {
++                if (!lctx.ls_layer_inp_on[il]) {
++                    continue;
++                }
++                ggml_tensor * t = il < (int) lctx.ls_layer_inp_nodes.size() ? lctx.ls_layer_inp_nodes[il] : nullptr;
++                if (t == nullptr) {
++                    continue;
++                }
++                auto * tb = ggml_backend_sched_get_tensor_backend(lctx.sched, t);
++                if (tb == nullptr) {
++                    continue;
++                }
++                auto & buf = lctx.ls_layer_inp[il];
++                buf.resize(ggml_nelements(t));
++                ggml_backend_tensor_get_async(tb, t, buf.data(), 0, ggml_nbytes(t));
++            }
++        }
+         // persist the multi-head MTP carries (each head's output at the last committed row)
+         // for the next warmup/update graph; must happen per ubatch so a multi-ubatch prompt
+         // warmup chains its heads across ubatch boundaries. The copy is issued async on the
+-- 
+2.56.1
+
+
+From 0b119e16ddc0a4aa9ef8a36c668dd211642b7542 Mon Sep 17 00:00:00 2001
+Date: Fri, 11 Dec 2026 19:51:36 -0600
+Subject: [PATCH 2/4] layersplice: KV io for ik layouts,
+ model_n_layer/n_head_kv compat aliases
+
+---
+ src/llama-ls.cpp | 172 +++++++++++++++++++++++++++++------------------
+ 1 file changed, 106 insertions(+), 66 deletions(-)
+
+diff --git a/src/llama-ls.cpp b/src/llama-ls.cpp
+index 4099bac..cc76f4b 100644
+--- a/src/llama-ls.cpp
++++ b/src/llama-ls.cpp
+@@ -61,115 +61,145 @@ int32_t llama_ls_kv_shape(struct llama_context * ctx, int32_t il, int32_t * n_kv
+     if (ctx == nullptr || n_kv_heads == nullptr || n_pos == nullptr || head_dim == nullptr) {
+         return -1;
+     }
++    llama_synchronize(ctx);
+     if (il < 0 || il >= (int32_t) ctx->kv_self.k_l.size()) {
+         return -1;
+     }
+     auto * k = ctx->kv_self.k_l[il];
+-    if (k == nullptr) {
+-        return -1;
++    auto * v = il < (int32_t) ctx->kv_self.v_l.size() ? ctx->kv_self.v_l[il] : nullptr;
++    const int32_t pmax = ls_seq_pos_max(ctx->kv_self, 0);
++    if (k == nullptr || v == nullptr || pmax < 0) {
++        return -2;
+     }
+-    // k_l is [head_dim, n_ctx, n_kv_head]
++    if (k->type != GGML_TYPE_F16 || v->type != GGML_TYPE_F16) {
++        return -3; // quantized KV caches unsupported
++    }
++    // k is [head_dim, n_head_kv * rows]: per-cell n_head_kv contiguous
++    // head_dim vectors at cell*egqa, head h at +h*head_dim (egqa=n_kv*hd)
++    const int32_t n_kv = (int32_t) ctx->model.hparams.n_head_kv(il);
++    *n_kv_heads = n_kv;
+     *head_dim   = (int32_t) k->ne[0];
+-    *n_kv_heads = (int32_t) k->ne[2];
+-    int32_t max_pos = ls_seq_pos_max(ctx->kv_self, 0);
+-    *n_pos = max_pos < 0 ? 0 : max_pos + 1;
+-    return 0;
++    *n_pos      = pmax + 1;
++    return *n_pos;
+ }
+ 
+ int32_t llama_ls_kv_read(struct llama_context * ctx, int32_t il, float * k_dst, float * v_dst) {
+     if (ctx == nullptr || k_dst == nullptr || v_dst == nullptr) {
+         return -1;
+     }
+-    if (il < 0 || il >= (int32_t) ctx->kv_self.k_l.size()) {
++    llama_synchronize(ctx);
++    auto & kv = ctx->kv_self;
++    if (il < 0 || il >= (int32_t) kv.k_l.size() || il >= (int32_t) kv.v_l.size()) {
+         return -1;
+     }
+-    auto * k = ctx->kv_self.k_l[il];
+-    auto * v = ctx->kv_self.v_l[il];
+-    if (k == nullptr || v == nullptr || k->type != GGML_TYPE_F16) {
+-        return -1;
++    auto * k = kv.k_l[il];
++    auto * v = kv.v_l[il];
++    const int32_t pmax = ls_seq_pos_max(kv, 0);
++    if (k == nullptr || v == nullptr || pmax < 0) {
++        return -2;
+     }
+-    const int64_t head_dim = k->ne[0];
+-    const int64_t n_kv     = k->ne[2];
+-    int32_t max_pos = ls_seq_pos_max(ctx->kv_self, 0);
+-    const int64_t n_pos = max_pos < 0 ? 0 : max_pos + 1;
+-    const int64_t row_k   = k->nb[1] / sizeof(uint16_t); // n_ctx stride in elems
++    if (k->type != GGML_TYPE_F16 || v->type != GGML_TYPE_F16) {
++        return -3;
++    }
++    const int32_t n_pos = pmax + 1;
++    const int32_t hd    = (int32_t) k->ne[0];
++    const int32_t n_kv  = (int32_t) ctx->model.hparams.n_head_kv(il);
++    const int64_t egqa  = (int64_t) n_kv * hd;
++    const int64_t rows  = (int64_t) kv.rows(il);
+ 
+-    std::vector<float> buf(head_dim);
+-    for (int64_t h = 0; h < n_kv; ++h) {
+-        for (int64_t p = 0; p < n_pos; ++p) {
+-            const int64_t off = p * row_k + h * (k->nb[2] / sizeof(uint16_t));
+-            ggml_backend_tensor_get(k, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
+-            for (int64_t d = 0; d < head_dim; ++d) {
+-                k_dst[(h * n_pos + p) * head_dim + d] = ggml_fp16_to_fp32(((ggml_fp16_t *) buf.data())[d]);
++    std::vector<ggml_fp16_t> raw((size_t) egqa * n_pos);
++    // K cells are contiguous [head_dim] vectors per (cell, head)
++    ggml_backend_tensor_get(k, raw.data(), 0, raw.size() * sizeof(ggml_fp16_t));
++    for (int32_t h = 0; h < n_kv; ++h) {
++        for (int32_t p = 0; p < n_pos; ++p) {
++            for (int32_t d = 0; d < hd; ++d) {
++                k_dst[(h * n_pos + p) * (int64_t) hd + d] =
++                    ggml_fp16_to_fp32(raw[p * egqa + h * hd + d]);
+             }
+         }
+     }
+-    for (int64_t h = 0; h < n_kv; ++h) {
+-        for (int64_t p = 0; p < n_pos; ++p) {
+-            int64_t off;
+-            if (ctx->kv_self.v_trans) {
+-                // v_l [n_ctx, head_dim, n_kv_head]
+-                off = p + h * (v->nb[2] / sizeof(uint16_t));
+-                ggml_backend_tensor_get(v, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
+-            } else {
+-                off = p * (v->nb[1] / sizeof(uint16_t)) + h * (v->nb[2] / sizeof(uint16_t));
+-                ggml_backend_tensor_get(v, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
++    if (!kv.v_trans) {
++        // non-transposed V: same cell-major layout as K
++        ggml_backend_tensor_get(v, raw.data(), 0, raw.size() * sizeof(ggml_fp16_t));
++        for (int32_t h = 0; h < n_kv; ++h) {
++            for (int32_t p = 0; p < n_pos; ++p) {
++                for (int32_t d = 0; d < hd; ++d) {
++                    v_dst[(h * n_pos + p) * (int64_t) hd + d] =
++                        ggml_fp16_to_fp32(raw[p * egqa + h * hd + d]);
++                }
+             }
+-            for (int64_t d = 0; d < head_dim; ++d) {
+-                v_dst[(h * n_pos + p) * head_dim + d] = ggml_fp16_to_fp32(((ggml_fp16_t *) buf.data())[d]);
++        }
++    } else {
++        // transposed V: element (h,d) runs position-major; physical index of
++        // (h,d,p) is (h*hd + d)*rows + p
++        std::vector<ggml_fp16_t> vraw((size_t) egqa * rows);
++        ggml_backend_tensor_get(v, vraw.data(), 0, vraw.size() * sizeof(ggml_fp16_t));
++        for (int32_t h = 0; h < n_kv; ++h) {
++            for (int32_t p = 0; p < n_pos; ++p) {
++                for (int32_t d = 0; d < hd; ++d) {
++                    v_dst[(h * n_pos + p) * (int64_t) hd + d] =
++                        ggml_fp16_to_fp32(vraw[(h * hd + d) * rows + p]);
++                }
+             }
+         }
+     }
+-    return 0;
++    return n_pos;
+ }
+ 
+ int32_t llama_ls_kv_write(struct llama_context * ctx, int32_t il, const float * k_src, const float * v_src, int32_t n_pos) {
+     if (ctx == nullptr || k_src == nullptr || v_src == nullptr) {
+         return -1;
+     }
+-    if (il < 0 || il >= (int32_t) ctx->kv_self.k_l.size()) {
++    llama_synchronize(ctx);
++    auto & kv = ctx->kv_self;
++    if (il < 0 || il >= (int32_t) kv.k_l.size() || il >= (int32_t) kv.v_l.size()) {
+         return -1;
+     }
+-    auto & kv = ctx->kv_self;
+     auto * k = kv.k_l[il];
+     auto * v = kv.v_l[il];
+-    if (k == nullptr || v == nullptr || k->type != GGML_TYPE_F16) {
+-        return -1;
++    if (k == nullptr || v == nullptr || k->type != GGML_TYPE_F16 || v->type != GGML_TYPE_F16) {
++        return -2;
+     }
+-    const int64_t head_dim = k->ne[0];
+-    const int64_t n_kv     = k->ne[2];
+-    const int64_t row_k    = k->nb[1] / sizeof(uint16_t);
+-    if (n_pos > row_k) {
+-        return -1;
++    const int32_t hd   = (int32_t) k->ne[0];
++    const int32_t n_kv = (int32_t) ctx->model.hparams.n_head_kv(il);
++    const int64_t egqa = (int64_t) n_kv * hd;
++    const int64_t rows = (int64_t) kv.rows(il);
++    if (n_pos > rows) {
++        return -3;
+     }
+     if (il == 0 && !kv.ls_import(n_pos)) {
+-        return -1;
++        return -4;
+     }
+-    std::vector<ggml_fp16_t> buf(head_dim);
+-    for (int64_t h = 0; h < n_kv; ++h) {
+-        for (int64_t p = 0; p < n_pos; ++p) {
+-            for (int64_t d = 0; d < head_dim; ++d) {
+-                buf[d] = ggml_fp32_to_fp16(k_src[(h * n_pos + p) * head_dim + d]);
++    std::vector<ggml_fp16_t> raw((size_t) egqa * n_pos);
++    for (int32_t h = 0; h < n_kv; ++h) {
++        for (int32_t p = 0; p < n_pos; ++p) {
++            for (int32_t d = 0; d < hd; ++d) {
++                raw[p * egqa + h * hd + d] = ggml_fp32_to_fp16(k_src[(h * n_pos + p) * (int64_t) hd + d]);
+             }
+-            const int64_t off = p * row_k + h * (k->nb[2] / sizeof(uint16_t));
+-            ggml_backend_tensor_set(k, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
+         }
+     }
+-    for (int64_t h = 0; h < n_kv; ++h) {
+-        for (int64_t p = 0; p < n_pos; ++p) {
+-            for (int64_t d = 0; d < head_dim; ++d) {
+-                buf[d] = ggml_fp32_to_fp16(v_src[(h * n_pos + p) * head_dim + d]);
++    ggml_backend_tensor_set(k, raw.data(), 0, raw.size() * sizeof(ggml_fp16_t));
++    if (!kv.v_trans) {
++        for (int32_t h = 0; h < n_kv; ++h) {
++            for (int32_t p = 0; p < n_pos; ++p) {
++                for (int32_t d = 0; d < hd; ++d) {
++                    raw[p * egqa + h * hd + d] = ggml_fp32_to_fp16(v_src[(h * n_pos + p) * (int64_t) hd + d]);
++                }
+             }
+-            int64_t off;
+-            if (kv.v_trans) {
+-                off = p + h * (v->nb[2] / sizeof(uint16_t));
+-            } else {
+-                off = p * (v->nb[1] / sizeof(uint16_t)) + h * (v->nb[2] / sizeof(uint16_t));
+-            }
+-            ggml_backend_tensor_set(v, buf.data(), off * sizeof(uint16_t), head_dim * sizeof(uint16_t));
+         }
++        ggml_backend_tensor_set(v, raw.data(), 0, raw.size() * sizeof(ggml_fp16_t));
++    } else {
++        std::vector<ggml_fp16_t> vraw((size_t) egqa * rows, ggml_fp32_to_fp16(0.0f));
++        for (int32_t h = 0; h < n_kv; ++h) {
++            for (int32_t p = 0; p < n_pos; ++p) {
++                for (int32_t d = 0; d < hd; ++d) {
++                    vraw[(h * hd + d) * rows + p] = ggml_fp32_to_fp16(v_src[(h * n_pos + p) * (int64_t) hd + d]);
++                }
++            }
++        }
++        ggml_backend_tensor_set(v, vraw.data(), 0, vraw.size() * sizeof(ggml_fp16_t));
+     }
+-    return 0;
++    return n_pos;
+ }
+ 
+ // reserve the first n_pos cells of seq 0 for an imported prefix
+@@ -336,3 +366,13 @@ float * llama_get_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid)
+     }
+     return ctx->ls_layer_inp[lid].data();
+ }
++
++// -- compat aliases for the layer-splice worker (upstream API names)
++
++int32_t llama_model_n_layer(const struct llama_model * model) {
++    return llama_n_layer(model);
++}
++
++int32_t llama_model_n_head_kv(const struct llama_model * model) {
++    return model == nullptr ? 0 : (int32_t) model->hparams.n_head_kv(0);
++}
+-- 
+2.56.1
+
+
+From 7ff1b3db19e3d84215a1de3cee1459068b0dbccf Mon Sep 17 00:00:00 2001
+Date: Fri, 11 Dec 2026 19:52:53 -0600
+Subject: [PATCH 3/4] gate rope_cache on parts!=2; ENGINE-MATRIX ik manifest
+
+---
+ include/llama.h            | 5 +++++
+ src/graphs/build_qwen3.cpp | 2 +-
+ src/llama-ls.cpp           | 4 ++++
+ 3 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/include/llama.h b/include/llama.h
+index 3d42e77..ade55d9 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1348,6 +1348,11 @@ extern "C" {
+     LLAMA_API void    llama_ls_set_pos_repeat(struct llama_batch_ext * batch, bool allow);
+     LLAMA_API int32_t llama_process(struct llama_context * ctx, enum llama_process_type type, struct llama_batch_ext * batch);
+ 
++    // compat aliases for upstream API names used by ls-worker-llamacpp
++    LLAMA_API int32_t llama_model_n_layer  (const struct llama_model * model);
++    LLAMA_API int32_t llama_model_n_head_kv(const struct llama_model * model);
++    LLAMA_API void    llama_model_free     (struct llama_model * model);
++
+     // llama_get_embeddings(ctx) + ctx->output_ids[i]*n_embd
+     // Negative indices can be used to access embeddings in reverse order, -1 is the last embedding.
+     // shape: [n_embd] (1-dimensional)
+diff --git a/src/graphs/build_qwen3.cpp b/src/graphs/build_qwen3.cpp
+index aa78911..927c55d 100644
+--- a/src/graphs/build_qwen3.cpp
++++ b/src/graphs/build_qwen3.cpp
+@@ -28,7 +28,7 @@ ggml_cgraph * llm_build_context::build_qwen3() {
+     struct ggml_tensor * KQ_mask = ls_pt == 2 ? nullptr : build_inp_KQ_mask();
+ 
+     ggml_tensor * rope_cache = nullptr;
+-    if (model.split_mode != LLAMA_SPLIT_MODE_GRAPH && cparams.rope_cache &&
++    if (ls_pt != 2 && model.split_mode != LLAMA_SPLIT_MODE_GRAPH && cparams.rope_cache &&
+             (rope_type == LLAMA_ROPE_TYPE_NEOX || rope_type == LLAMA_ROPE_TYPE_NORM)) {
+         rope_cache = ggml_rope_cache(ctx0, inp_pos, nullptr, n_embd_head, n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+                 ext_factor, attn_factor, beta_fast, beta_slow);
+diff --git a/src/llama-ls.cpp b/src/llama-ls.cpp
+index cc76f4b..143cbf9 100644
+--- a/src/llama-ls.cpp
++++ b/src/llama-ls.cpp
+@@ -376,3 +376,7 @@ int32_t llama_model_n_layer(const struct llama_model * model) {
+ int32_t llama_model_n_head_kv(const struct llama_model * model) {
+     return model == nullptr ? 0 : (int32_t) model->hparams.n_head_kv(0);
+ }
++
++void llama_model_free(struct llama_model * model) {
++    llama_free_model(model);
++}
+-- 
+2.56.1
+
+
+From 5c716c925b0343fc547845f616a6ee84031e5385 Mon Sep 17 00:00:00 2001
+Date: Fri, 11 Dec 2026 20:52:16 -0600
+Subject: [PATCH 4/4] ik-ls: fix batch_ext idx return, embd buffer for
+ partials, logits tail
+
+- llama_batch_ext_add_token/add_embd now return the row index so
+  set_pos/set_output_logits address the right batch row
+- llama_output_reserve counts ls partial ranges in has_embd so the
+  hidden-state buffer exists whenever the graph emits result_norm
+- build_qwen3 emits result_output when the range owns the last layer
+  (hi == n_layer && parts == all); decode keeps res only when the
+  graph tail is really result_output
+
+Split parity on Qwen3-0.6B-Q4_0 (CPU): full 0:28 vs 0:14+14:28
+token-identical over 8 generated tokens.
+---
+ src/graphs/build_qwen3.cpp |  4 +++-
+ src/llama-ls.cpp           |  7 ++++---
+ src/llama.cpp              | 11 ++++++++---
+ 3 files changed, 15 insertions(+), 7 deletions(-)
+
+diff --git a/src/graphs/build_qwen3.cpp b/src/graphs/build_qwen3.cpp
+index 927c55d..04980c4 100644
+--- a/src/graphs/build_qwen3.cpp
++++ b/src/graphs/build_qwen3.cpp
+@@ -118,7 +118,8 @@ ggml_cgraph * llm_build_context::build_qwen3() {
+         inpL = cur;
+     }
+ 
+-    if (ls_partial) {
++    const bool ls_tail = ls_hi == n_layer && ls_pt == 0;
++    if (ls_partial && !ls_tail) {
+         // partial run: emit raw hidden state restricted to the flagged outputs
+         cur = inpL;
+         if (inp_out_ids) {
+@@ -126,6 +127,7 @@ ggml_cgraph * llm_build_context::build_qwen3() {
+         }
+         cb(cur, "result_norm", -1);
+     } else {
++        // a range ending at n_layer owns the output norm + lm_head
+         cur = build_output(lctx, ctx0, inpL, model.output, model.output_norm, cb);
+         cb(cur, "result_output", -1);
+     }
+diff --git a/src/llama-ls.cpp b/src/llama-ls.cpp
+index 143cbf9..2f58576 100644
+--- a/src/llama-ls.cpp
++++ b/src/llama-ls.cpp
+@@ -199,7 +199,7 @@ int32_t llama_ls_kv_write(struct llama_context * ctx, int32_t il, const float *
+         }
+         ggml_backend_tensor_set(v, vraw.data(), 0, vraw.size() * sizeof(ggml_fp16_t));
+     }
+-    return n_pos;
++    return 0;
+ }
+ 
+ // reserve the first n_pos cells of seq 0 for an imported prefix
+@@ -262,13 +262,14 @@ void llama_batch_ext_clear(struct llama_batch_ext * batch) {
+ }
+ 
+ int32_t llama_batch_ext_add_token(struct llama_batch_ext * batch, llama_seq_id seq_id, llama_token id) {
++    const int32_t idx = (int32_t) batch->n;
+     batch->token.push_back(id);
+     batch->seq.push_back(seq_id);
+     batch->pos.push_back(-1);
+     batch->logits.push_back(0);
+     batch->seq_id = seq_id;
+     batch->n = batch->token.size();
+-    return 0;
++    return idx;
+ }
+ 
+ int32_t llama_batch_ext_add_embd(struct llama_batch_ext * batch, llama_seq_id seq_id, struct llama_embd embd) {
+@@ -283,7 +284,7 @@ int32_t llama_batch_ext_add_embd(struct llama_batch_ext * batch, llama_seq_id se
+     batch->embd_rows.push_back(std::vector<float>(embd.data, embd.data + embd.n_rows * embd.n_embd));
+     batch->seq_id = seq_id;
+     batch->n = base + embd.n_rows;
+-    return 0;
++    return (int32_t) base;
+ }
+ 
+ bool llama_batch_ext_set_pos(struct llama_batch_ext * batch, int32_t idx, const llama_pos * pos) {
+diff --git a/src/llama.cpp b/src/llama.cpp
+index e88e85f..b01ca46 100644
+--- a/src/llama.cpp
++++ b/src/llama.cpp
+@@ -7824,8 +7824,11 @@ static size_t llama_output_reserve(
+ 
+     // TODO: use a per-batch flag for logits presence instead
+     const bool has_mtp = llama_context_has_mtp_outputs(lctx);
++    const bool ls_partial = lctx.ls_layer_lo > 0 ||
++            (lctx.ls_layer_hi >= 0 && lctx.ls_layer_hi < (int) hparams.n_layer) ||
++            lctx.ls_layer_parts != 0;
+     const bool has_logits = !cparams.embeddings || has_mtp;
+-    const bool has_embd   = lctx.is_encoding || (cparams.embeddings && (cparams.pooling_type == LLAMA_POOLING_TYPE_NONE)) || has_mtp;
++    const bool has_embd   = lctx.is_encoding || (cparams.embeddings && (cparams.pooling_type == LLAMA_POOLING_TYPE_NONE)) || has_mtp || ls_partial;
+ 
+     const size_t logits_size = has_logits ? n_vocab*n_outputs_logits_max : 0;
+     const size_t embd_size   = has_embd   ?  n_embd*n_outputs_embd_max   : 0;
+@@ -8495,8 +8498,10 @@ static int llama_decode_internal(
+             }
+         }
+ 
+-        if (ls_partial_ctx) {
+-            // partial graphs emit hidden state (result_norm), not logits
++        if (ls_partial_ctx && res != nullptr &&
++            strcmp(res->name, "result_output") != 0) {
++            // partial graphs emit hidden state (result_norm), not logits;
++            // a range ending at n_layer still has the lm_head output
+             res = nullptr;
+         }
+         if (lctx.n_outputs == 0) {
+-- 
+2.56.1
+

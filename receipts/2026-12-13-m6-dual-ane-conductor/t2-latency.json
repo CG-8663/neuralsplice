@@ -1,0 +1,26 @@
+{
+  "kernel": "7.3.0-m6-union+",
+  "ane_h18_ko": "95c5f3bd9b546cb6616268ec6c8ad73f44251a68c1be7283ffbd14fcf54c9d2b",
+  "tier": "T2-neural-conductor-latency",
+  "arms_us": {
+    "ane0_serial": 402.7,
+    "ane_split_dual": 750.4
+  },
+  "per_call_split_ms": {
+    "wall_avg": 0.381,
+    "kernel_avg": 0.249,
+    "ioctl_copy_avg": 0.132
+  },
+  "notes": "arm definitions per the xunit harness (ane0_serial = single-engine serial; ane_split = both engines split halves; plus_cpu = the OMP_NUM_THREADS=2 cpu_ffn thread concurrent). The plus_cpu wall is the python-harness artifact (the kernel ABI latency stays 0.3ms under load per strace); the serial_cpu row = the pure-CPU same-shape baseline.",
+  "environment": "M-series Mac mini class host, m6-union kernel, production ane_h18 build",
+  "measurement_split": {
+    "idle_ane_latency_us": {
+      "single_engine_serial": 402.7,
+      "dual_engine_split": 750.4,
+      "per_call_wall_ms": 0.381,
+      "per_call_kernel_ms": 0.249,
+      "per_call_ioctl_copy_ms": 0.132
+    },
+    "loaded_wall_us_note": "the 20855.1 and 54958.4 rows measure a concurrent python-harness configuration, not the ANE idle latency - kept separate from the idle-ANE numbers above"
+  }
+}

@@ -1,0 +1,311 @@
+import json
+import threading
+import unittest.mock
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hccomposer import discovery
+from hccomposer.cli import main
+from hccomposer.hardware import Accelerator, HostInventory
+
+
+def NOW() -> datetime:
+    return datetime(2026, 12, 9, tzinfo=UTC)
+
+
+HOST = HostInventory(
+    hostname="test-host", os="linux", os_release="7.0", machine="aarch64",
+    cpu_model="Test SoC", cpu_count=8, ram_bytes=32 << 30,
+    accelerators=(Accelerator(kind="gpu", vendor="apple", name="Apple M1 Max", driver="asahi",
+                              unified_memory=True, sources=("sysfs",)),
+                  Accelerator(kind="npu", vendor="apple", name="Apple Neural Engine", driver="ane",
+                              unified_memory=True, sources=("sysfs",))),
+    notes=(), probed_at="2026-12-09T00:00:00+00:00",
+)
+
+
+def _server(models=("test-model",), props: dict | None = None, down: bool = False):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            reply: Any = None
+            if down:
+                self.send_error(500)
+                return
+            if self.path == "/v1/models":
+                reply = {"data": [{"id": m} for m in models]}
+            elif self.path == "/props" and props is not None:
+                reply = props
+            else:
+                self.send_error(404)
+                return
+            data = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def live():
+    yield from _server()
+
+
+@pytest.fixture
+def llamacpp():
+    yield from _server(props={"default_generation_settings": {"n_predict": 128}})
+
+
+@pytest.fixture
+def dead():
+    yield from _server(down=True)
+
+def test_probe_endpoint_healthy(live):
+    engine = discovery.probe_endpoint(live, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.healthy and engine.models == ("test-model",) and engine.error is None
+    assert engine.latency_s is not None and engine.latency_s >= 0
+
+
+def test_probe_endpoint_dead(dead):
+    engine = discovery.probe_endpoint(dead, clock=__import__("time").perf_counter, now=NOW)
+    assert not engine.healthy and engine.error is not None
+
+
+def test_probe_endpoint_unreachable():
+    engine = discovery.probe_endpoint("http://127.0.0.1:1/none",
+                                      clock=__import__("time").perf_counter, now=NOW)
+    assert not engine.healthy
+
+
+def test_detect_family_llamacpp(llamacpp):
+    engine = discovery.probe_endpoint(llamacpp, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.family == "llamacpp"
+
+
+def test_detect_family_generic(live):
+    engine = discovery.probe_endpoint(live, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.family == "openai"
+
+
+def test_default_endpoints_cover_bus():
+    urls = discovery.default_endpoint_urls()
+    assert len(urls) >= 10 and all(u.startswith("http://127.0.0.1:") for u in urls)
+    ports = {int(u.rsplit(":", 1)[1]) for u in urls}
+    assert {8080, 8000} <= ports
+
+
+def test_discover_mixed(live, dead):
+    snap = discovery.discover([live, dead], clock=__import__("time").perf_counter,
+                              nonce=lambda: "00", now=NOW, host=HOST)
+    assert len(snap.engines) == 2 and len(snap.healthy_engines()) == 1
+    assert snap.engine_health() == {live: True, dead: False}
+    assert snap.host.hostname == "test-host"
+
+
+def test_refresh_health_failover(live):
+    snap = discovery.discover([live], clock=__import__("time").perf_counter,
+                              nonce=lambda: "00", now=NOW, host=HOST)
+    assert snap.healthy_engines()
+    # The engine goes dark; refresh marks it unhealthy but keeps the listing.
+    with unittest.mock.patch.object(discovery, "probe_endpoint") as probe:
+        probe.return_value = discovery.DiscoveredEngine(
+            live, "unknown", (), False, None, "2026-12-09T00:01:00+00:00", "URLError: refused")
+        stale = discovery.refresh_health(snap, clock=__import__("time").perf_counter, now=NOW)
+    assert stale.engine_health() == {live: False}
+    assert not stale.healthy_engines()
+    assert stale.engines[0].family == "openai"  # identity kept from the healthy probe
+
+
+def test_to_plan_dict(live):
+    snap = discovery.discover([live], clock=__import__("time").perf_counter,
+                            nonce=lambda: "00", now=NOW, host=HOST)
+    plan = snap.to_plan_dict()
+    assert "links" in plan and "engines" in plan
+    # unmeasured engines are omitted, not guessed
+    assert plan["engines"] == {}
+
+
+def test_store_round_trip(tmp_path: Path, live):
+    snap = discovery.discover([live], clock=__import__("time").perf_counter,
+                            nonce=lambda: "00", now=NOW, host=HOST)
+    store = discovery.TopologyStore(tmp_path / "topo/topology.json")
+    store.save(snap)
+    back = store.load()
+    assert back.probed_at == snap.probed_at
+    assert back.engine_health() == snap.engine_health()
+    assert back.host.accelerators == snap.host.accelerators
+    assert back.engines[0].models == ("test-model",)
+
+
+def test_cli_discover(tmp_path: Path, live, capsys):
+    state = tmp_path / "topology.json"
+    rc = main(["discover", "--endpoints", live, "--state", str(state)])
+    assert rc == 0 and state.exists()
+    out = json.loads(capsys.readouterr().out)
+    assert out["engines"][0]["healthy"] is True and out["engines"][0]["models"] == ["test-model"]
+
+
+def test_cli_status(tmp_path: Path, live, capsys):
+    state = tmp_path / "topology.json"
+    main(["discover", "--endpoints", live, "--state", str(state)])
+    capsys.readouterr()
+    rc = main(["status", "--state", str(state)])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "1/1 engines healthy" in err
+
+
+def test_cli_status_refresh(tmp_path: Path, dead, capsys):
+    state = tmp_path / "topology.json"
+    main(["discover", "--endpoints", dead, "--state", str(state)])
+    capsys.readouterr()
+    rc = main(["status", "--state", str(state), "--refresh"])
+    assert rc == 1  # no healthy engines
+
+
+def test_cli_status_allow_empty(tmp_path: Path, dead, capsys):
+    state = tmp_path / "topology.json"
+    main(["discover", "--endpoints", dead, "--state", str(state)])
+    capsys.readouterr()
+    assert main(["status", "--state", str(state), "--allow-empty"]) == 0
+
+
+def test_probe_endpoint_empty_model_list(live_empty):
+    engine = discovery.probe_endpoint(live_empty, clock=__import__("time").perf_counter, now=NOW)
+    assert not engine.healthy and engine.error is not None
+
+
+@pytest.fixture
+def live_empty():
+    yield from _server(models=())
+
+
+@pytest.fixture
+def malformed():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            reply = {"data": {"id": "not-a-list"}}
+            data = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_probe_endpoint_malformed_models_reply(malformed):
+    engine = discovery.probe_endpoint(malformed, clock=__import__("time").perf_counter, now=NOW)
+    assert not engine.healthy and "malformed" in (engine.error or "")
+
+
+def test_probe_endpoint_missing_data_key():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            data = json.dumps({"models": [{"id": "x"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        engine = discovery.probe_endpoint(url, clock=__import__("time").perf_counter, now=NOW)
+        assert not engine.healthy and "malformed" in (engine.error or "")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_cli_default_state_round_trip(tmp_path: Path, live, monkeypatch, capsys):
+    state = tmp_path / "topology.json"
+    monkeypatch.setattr(discovery, "DEFAULT_STATE", state)
+    assert main(["discover", "--endpoints", live]) == 0 and state.exists()
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    err = capsys.readouterr().err
+    assert "1/1 engines healthy" in err
+
+
+def test_probe_endpoint_nonstring_model_ids_unhealthy(live_badids):
+    engine = discovery.probe_endpoint(live_badids, clock=__import__("time").perf_counter, now=NOW)
+    assert not engine.healthy and "no models" in (engine.error or "")
+
+
+def test_probe_endpoint_filters_nonstring_model_ids(live_mixed):
+    engine = discovery.probe_endpoint(live_mixed, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.healthy and engine.models == ("real-model",)
+
+
+@pytest.fixture
+def live_badids():
+    yield from _server(models=(17, None, "", "   "))
+
+
+@pytest.fixture
+def live_mixed():
+    yield from _server(models=("real-model", 17, None, ""))
+
+
+def test_probe_endpoint_preserves_model_id_whitespace(live_spaced):
+    engine = discovery.probe_endpoint(live_spaced, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.healthy and engine.models == (" local-model ",)
+
+
+@pytest.fixture
+def live_spaced():
+    yield from _server(models=(" local-model ",))
+
+
+def test_discover_family_hint_overrides_detection(live):
+    snap = discovery.discover([live], clock=__import__("time").perf_counter,
+                              nonce=lambda: "00", now=NOW, host=HOST,
+                              families={live: "omarchy-mlx"})
+    assert snap.engines[0].family == "omarchy-mlx"
+
+
+def test_discover_family_hint_applies_to_dead_endpoint(dead):
+    snap = discovery.discover([dead], clock=__import__("time").perf_counter,
+                              nonce=lambda: "00", now=NOW, host=HOST,
+                              families={dead: "strata"})
+    assert snap.engines[0].family == "strata" and not snap.engines[0].healthy
+
+
+def test_cli_discover_endpoint_family_hint(tmp_path: Path, live):
+    state = tmp_path / "topo.json"
+    rc = main(["discover", "--endpoints", f"{live}@omarchy-mlx", "--state", str(state)])
+    assert rc == 0
+    assert json.loads(state.read_text())["engines"][0]["family"] == "omarchy-mlx"
+
+
+def test_cli_discover_unknown_family_rejected(tmp_path: Path, capsys):
+    rc = main(["discover", "--endpoints", "http://127.0.0.1:9@bogus",
+               "--state", str(tmp_path / "topo.json")])
+    assert rc == 2 and "bogus" in capsys.readouterr().err

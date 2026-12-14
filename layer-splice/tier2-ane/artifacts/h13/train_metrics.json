@@ -1,0 +1,47 @@
+{
+  "train_trajectories": 845,
+  "val_trajectories": 146,
+  "train_windows": 53130,
+  "final_train_loss": 0.009,
+  "short_head_metrics": {
+    "val_windows": 9150,
+    "spiral_h8": {
+      "tp": 231,
+      "fp": 49,
+      "fn": 159,
+      "tn": 8711,
+      "precision": 0.825,
+      "recall": 0.5923,
+      "f1": 0.6896,
+      "fpr": 0.0056
+    },
+    "spiral_h16": {
+      "tp": 392,
+      "fp": 58,
+      "fn": 301,
+      "tn": 8399,
+      "precision": 0.8711,
+      "recall": 0.5657,
+      "f1": 0.6859,
+      "fpr": 0.0069
+    },
+    "moe_k_accuracy": 0.9987,
+    "phase_route_accuracy": 1.0,
+    "fp32_vs_fp16_max_logit_diff": 0.010832,
+    "trajectory_eval": {
+      "spiral_trajectories": 39,
+      "detected_before_reactive": 35,
+      "detection_rate": 0.8974,
+      "lead_tokens_min": 1,
+      "lead_tokens_p50": 13.0,
+      "lead_tokens_mean": 11.94,
+      "lead_tokens_max": 37,
+      "normal_trajectories": 107,
+      "normal_false_alarms": 0,
+      "normal_fpr": 0.0,
+      "real_trace_val_trajectories": 27,
+      "real_trace_false_alarms": 0
+    }
+  },
+  "temporal_task": "Partial motif continuation proxy and simulated MoE and phase labels. Run live_ane_verify.py for joint metrics."
+}

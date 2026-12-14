@@ -1,0 +1,6 @@
+PLE_FA_PROBES candidate rc=0
+PLE_FA_PROBES optout rc=1
+PLE_FA_FULL_LOGITS qwen4 rc=1 elapsed_s=7
+ABBA_NOT_ADMITTED qwen4
+PLE_FA_FULL_LOGITS inkling rc=1 elapsed_s=7
+ABBA_NOT_ADMITTED inkling

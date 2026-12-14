@@ -1,0 +1,50 @@
+{
+  "dev_source_sha": "2f8fd4ef152418b5df5b52f545b5d358285ff2c6fc9b9a917a7bb0d0988a1609",
+  "policy_sha": "3b6f4eb0d2eea3d5938312f84302ae90572975b78252ad1de0862f54f798edf7",
+  "dev_sha": "ac545357682787fbc1d56fb277b23a97c4f62d79bd84636d5eb4c9b354a2c17f",
+  "frozen3_sha": "39c2160983d48ca5a8aed062eed85beda699a5464388b93f38eb8191b82865f1",
+  "plain_us": 4993,
+  "acts": {
+    "native": {
+      "requested": 0,
+      "selected": "none",
+      "bypass": 31,
+      "proposed": 0,
+      "impl_accepted": 0,
+      "http_accepted": 0,
+      "wall_ms": 19657.5
+    },
+    "ngram8": {
+      "requested": 1,
+      "selected": "ngram-simple",
+      "bypass": 31,
+      "proposed": 754,
+      "impl_accepted": 580,
+      "http_accepted": 548,
+      "wall_ms": 19761.4
+    },
+    "dflash": {
+      "requested": 2,
+      "selected": "draft-dflash2",
+      "bypass": 0,
+      "proposed": 4980,
+      "impl_accepted": 1926,
+      "http_accepted": 1926,
+      "wall_ms": 18089.5
+    }
+  },
+  "picks": {
+    "native": 10,
+    "dflash": 18,
+    "ngram8": 2
+  },
+  "libs": {
+    "libggml-cuda.so.1.2.0": "0ac7dd33b5ee1d7d",
+    "libggml-cpu.so.1.2.0": "ae6a5e379d48bb7f",
+    "libllama.so.1.1.1": "63448c9989660f4e",
+    "libllama-common.so.1.1.1": "7057c9e4e2369625",
+    "libllama-server-impl.so": "d8c3362ed6f5a78a",
+    "libggml-base.so.1.2.0": "69f696b3efbef589",
+    "libggml.so.1.2.0": "6c290df5952974c5"
+  }
+}

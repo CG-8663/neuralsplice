@@ -1,0 +1,740 @@
+diff --git a/Makefile b/Makefile
+index 3cfe5b42..06a980c4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -416,7 +416,8 @@ ENGINE_CPP_SOURCES := \
+ 	runtime/model/SpilledKvReads.cpp \
+ 	runtime/model/QwenState.cpp \
+ 	runtime/model/Runtime.cpp \
+-	runtime/model/RuntimeArenas.cpp
++	runtime/model/RuntimeArenas.cpp \
++	runtime/ls/LsPartial.cpp
+ ENGINE_MM_SOURCES := \
+ 	runtime/ane/Handoff.mm \
+ 	runtime/ane/Program.mm \
+diff --git a/runtime/ls/LsPartial.cpp b/runtime/ls/LsPartial.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/ls/LsPartial.cpp
+@@ -0,0 +1,635 @@
++// A LayerSplice partial-engine step runner (runtime/ls/LsPartial.hpp):
++// one stage's owned transformer layers of a Qwen3.8 target, encoded per
++// record as the same op sequence QwenTarget's prefill mixer and dense
++// FFN encode, over this stage's own paged KV and GDN state instead of a
++// request's. Post-residual handoffs (worker_mlx.py): a mixers stage
++// emits h += mixer(inputNorm(h)), an FFN stage h += ffn(postNorm(h)),
++// and a tail norms the last row and heads it; the caller argmaxes the
++// fp32 logits itself (strictly-greater, so ties take the lowest id,
++// matching the other engines).
++//
++// Records wider than the prefill token budget run as windows of
++// consecutive rows inside one command graph, the same bound the chunked
++// prefill kernels take (kv::kChunkedPrefillMaximumRows); every window's
++// layers see the positions and committed tokens its rows hold. Hop-mode
++// forwards (a cursor in [0, ownedLayers)) run one layer of the stage's
++// components per record; whole forwards (cursor < 0) run the range.
++//
++// State (KV pages, GDN cells) persists between forwards and advances in
++// place, as the worker's caches do: a record's attention appends its
++// rows' K/V at its positions and reads every page before them, and a
++// record's GDN rows fold into the layer's convolution and recurrent
++// state. The position counter advances once per record of the stream —
++// on the last hop of a component forward, else on the whole forward.
++
++#include "ls/LsPartial.hpp"
++
++#include "metal/Allocation.hpp"
++#include "metal/CommandGraph.hpp"
++#include "metal/MetalBackend.hpp"
++#include "model/ExpertStore.hpp"
++#include "model/GgufTarget.hpp"
++#include "model/Qwen3_8.hpp"
++#include "model/QwenTargetFiles.hpp"
++#include "model/RopeScaling.hpp"
++#include "model/SafetensorsTarget.hpp"
++#include "model/SparseRowStore.hpp"
++#include "model/StateLayout.hpp"
++#include "model/WeightImages.hpp"
++#include "ops/Embedding.hpp"
++#include "ops/ExecutionPlans.hpp"
++#include "ops/GDN.hpp"
++#include "ops/Linear.hpp"
++#include "ops/Normalization.hpp"
++#include "ops/PagedAttention.hpp"
++#include "ops/PageStorage.hpp"
++#include "ops/PagedKv.hpp"
++#include "ops/RoPE.hpp"
++
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <filesystem>
++#include <numeric>
++#include <span>
++#include <stdexcept>
++#include <vector>
++
++namespace splash::ls {
++namespace {
++
++// The conversion the channel's fp32 hidden rows take into the engine's
++// bf16 activations: round to nearest even, as the bf16 casts the other
++// engines apply do.
++[[nodiscard]] uint16_t fp32ToBf16(float value) noexcept {
++  uint32_t bits;
++  std::memcpy(&bits, &value, 4);
++  if ((bits & 0x7fffffffU) > 0x7f800000U) return static_cast<uint16_t>(bits >> 16 | 1);
++  return static_cast<uint16_t>((bits + 0x7fffU + ((bits >> 16) & 1)) >> 16);
++}
++[[nodiscard]] float bf16ToFp32(uint16_t value) noexcept {
++  const uint32_t bits = uint32_t{value} << 16;
++  float out;
++  std::memcpy(&out, &bits, 4);
++  return out;
++}
++
++// The target files under `modelPath`: a model root's target/ directory,
++// the directory itself, or one GGUF file.
++[[nodiscard]] std::filesystem::path targetDirectory(const std::string &modelPath) {
++  const std::filesystem::path root{modelPath};
++  if (std::filesystem::is_directory(root / "target")) return root / "target";
++  return root;
++}
++
++} // namespace
++
++struct LsPartial::Impl {
++  // What the stage owns: which of the owned layers are attention or GDN
++  // layers, in the trimmed layouts' own numbering (kNone for the other
++  // kind). attentionGlobal is the layer's index among the model's
++  // attention layers, what unrotatedLayers names.
++  LsPartialConfig config;
++  uint32_t owned = 0, contextTokens = 0, windowRows = 0;
++  std::vector<uint32_t> attentionLocal;
++  std::vector<uint32_t> attentionGlobal;
++  std::vector<uint32_t> gdnLocal;
++  static constexpr uint32_t kNone = ~0u;
++
++  std::unique_ptr<metal::MetalBackend> backend;
++  std::unique_ptr<model::WeightImages> images;
++  std::unique_ptr<model::GgufTargetLoader> ggufLoader;
++  std::unique_ptr<model::SafetensorsTargetLoader> safetensorsLoader;
++  model::Qwen3_8Weights weights;
++  std::unique_ptr<ops::ExecutionPlans> operators;
++
++  kv::Layout kvLayout{}; // trimmed to the owned attention layers
++  ops::GdnShape gdnShape{};
++  ops::GdnStateFormat stateFormat = ops::GdnStateFormat::Float32;
++  ops::AttentionWorkspace attentionCapacity{};
++
++  // The stage's scratch: whole-record input and output stages, the
++  // per-window hidden ping-pong and mixer rows, the GDN and attention
++  // staging of a window, the FFN rows, the RoPE tables and the linear
++  // scratch every projection's plan may take.
++  metal::MetalBuffer inStage, outStage;
++  metal::MetalBuffer h0, h1, mixerRows, normalized;
++  metal::MetalBuffer gdnPacked, gdnQueries, gdnKeys, gdnValues, gdnDecay, gdnBeta;
++  metal::MetalBuffer recurrent, gdnHidden;
++  metal::MetalBuffer gateScratch, intermediate;
++  metal::MetalBuffer fullPacked, fullQueries, attentionPartials, attentionStatistics, attentionHidden;
++  metal::MetalBuffer ropeCosine, ropeSine, positions, laneRows, inverseFrequencies;
++  metal::MetalBuffer tokens, logits, finalHidden;
++  ops::LinearScratch scratch;
++
++  // The stage's KV: one extent of pages every owned attention layer maps
++  // by its own slot, and the table its entries sit in.
++  std::unique_ptr<kv::PageStorage> kvPages;
++  metal::MetalBuffer pageTable;
++  // Per owned GDN layer, its convolution and recurrent state in one
++  // buffer of each parity; a forward reads one and writes the other, and
++  // gdnParity counts the forwards that ran it (warmup encodes run none).
++  std::vector<std::array<metal::MetalBuffer, 2>> gdnStates;
++  std::vector<uint32_t> gdnParity;
++  // The target's RoPE scaling: none in stock Qwen3.8-27B (a YaRN-configured
++  // checkpoint would take its descriptor's here).
++  model::RopeScaling ropeScaling{};
++  uint64_t position = 0;
++
++  [[nodiscard]] bool tailForward(int32_t cursor) const noexcept {
++    const bool tailStage = config.tail || config.parts == LsParts::Norm;
++    return tailStage && (cursor < 0 || cursor + 1 == static_cast<int32_t>(owned));
++  }
++
++  void forward(int32_t cursor, const void *in, uint32_t rows, bool wantLogits, void *out, float *outLogits);
++  // The ops of one window's `rows` rows for `layers` (the whole owned
++  // range or one hop layer): the input stage's view at rowBegin into the
++  // output stage's view at the same place.
++  void encodeWindow(metal::CommandGraph &graph, uint32_t window, uint32_t rowBegin, uint32_t rows,
++                    std::span<const uint32_t> layers);
++  // The stage's components of one layer over a window's `rows` rows:
++  // `input`'s rows plus the mixer's attention (over `chunk`'s history)
++  // or GDN, then the FFN on top for a whole-layer stage, written to
++  // `output`.
++  void encodeLayer(metal::CommandGraph &graph, uint32_t local, uint32_t rows,
++                   const kv::ChunkedPrefillParams &chunk, const metal::MetalBuffer &input,
++                   const metal::MetalBuffer &output, const ops::AttentionRows &attentionRows,
++                   uint32_t visit);
++  // outputNorm + lm_head of the last of `result`'s rows: logits of
++  // vocabularySize fp32 values on the decode plans' plain projection,
++  // which an fp32 destination takes.
++  void encodeHead(metal::CommandGraph &graph, const metal::MetalBuffer &result, uint32_t rows);
++  // The graph of a forward of `rows` rows at hop `cursor`; a null `in`
++  // leaves the staging unwritten, which the never-submitted warmup takes.
++  [[nodiscard]] metal::CommandGraph encodeForward(int32_t cursor, const void *in, uint32_t rows);
++  [[nodiscard]] metal::MetalBuffer rowView(const metal::MetalBuffer &buffer, uint32_t first,
++                                           uint32_t count) const;
++  [[nodiscard]] metal::MetalBuffer positionsView(uint32_t window, uint32_t rows) const;
++  [[nodiscard]] metal::MetalBuffer laneRowsView(uint32_t window) const;
++  [[nodiscard]] ops::AttentionVariant attentionVariant(uint32_t localAttention) const;
++};
++
++metal::MetalBuffer LsPartial::Impl::rowView(const metal::MetalBuffer &buffer, uint32_t first,
++                                            uint32_t count) const {
++  const uint64_t rowBytes = uint64_t{weights.layout.hiddenSize} * 2;
++  return backend->view(buffer, uint64_t{first} * rowBytes, uint64_t{count} * rowBytes);
++}
++
++metal::MetalBuffer LsPartial::Impl::positionsView(uint32_t window, uint32_t rows) const {
++  return backend->view(positions, uint64_t{window} * windowRows * 3 * 4, uint64_t{rows} * 3 * 4);
++}
++
++metal::MetalBuffer LsPartial::Impl::laneRowsView(uint32_t window) const {
++  return backend->view(laneRows, uint64_t{window} * 8, 8);
++}
++
++ops::AttentionVariant LsPartial::Impl::attentionVariant(uint32_t localAttention) const {
++  const uint32_t global = attentionGlobal[localAttention];
++  return {.rotated = global >= 64 || !(weights.layout.unrotatedLayers >> global & 1),
++          .windowTokens = kvLayout.windowed(localAttention) ? kvLayout.windowTokens : 0};
++}
++
++void LsPartial::Impl::encodeLayer(metal::CommandGraph &graph, uint32_t local, uint32_t rows,
++                                  const kv::ChunkedPrefillParams &chunk, const metal::MetalBuffer &input,
++                                  const metal::MetalBuffer &output,
++                                  const ops::AttentionRows &attentionRows, uint32_t visit) {
++  const model::Qwen3_8LayerWeights &layer = weights.layers[config.layerLo + local];
++  const ops::Linear &linear = operators->linear();
++  const uint32_t width = weights.layout.hiddenSize;
++  const bool runsMixer = config.parts == LsParts::All || config.parts == LsParts::Mixer;
++  const bool runsFfn = config.parts == LsParts::All || config.parts == LsParts::Ffn;
++  // The FFN's residual rows are the mixer's output for a whole layer,
++  // the layer's input for an FFN-only stage.
++  const metal::MetalBuffer ffnResidual = config.parts == LsParts::All ? mixerRows : input;
++
++  if (runsMixer) {
++    const metal::MetalBuffer mixerOutput = config.parts == LsParts::All ? mixerRows : output;
++    if (const auto *attention = std::get_if<model::QwenAttentionWeights>(&layer.mixer)) {
++      const ops::PreparedInput prepared = ops::Normalization::addRms(
++          graph, input, layer.inputNorm, normalized, width, rows, scratch,
++          linear.plan(attention->inputProjection, rows).input());
++      linear.add(graph,
++                 {.input = normalized, .output = fullPacked, .scratch = scratch, .prepared = prepared},
++                 attention->inputProjection, linear.plan(attention->inputProjection, rows));
++      const uint32_t localAttention = attentionLocal[local];
++      const ops::AttentionVariant variant = attentionVariant(localAttention);
++      const std::array<metal::MetalBuffer, 1> pageTables{pageTable};
++      const std::array<kv::ChunkedPrefillParams, 1> sequences{chunk};
++      // The q/k projection stores each row's key and value in its page
++      // slot of this layer's region of the extent.
++      ops::PagedAttention::addProjection(graph, fullPacked, attention->queryNorm, attention->keyNorm,
++                                         ropeCosine, ropeSine, fullQueries, kvPages->layers()[localAttention],
++                                         pageTables, sequences, attentionRows,
++                                         weights.layout.attentionQueryHeads, kvLayout, variant);
++      const ops::AttentionPlan plan = operators->attention(
++          sequences, weights.layout.attentionQueryHeads, kvLayout, attentionCapacity, variant);
++      const std::array<ops::AttentionHistory, 1> histories{
++          ops::AttentionHistory{kvPages->layers()[localAttention], pageTable, {}}};
++      const ops::LinearPlan outputPlan = linear.plan(attention->outputProjection, rows,
++                                                     ops::LinearEpilogue::Residual, nullptr, rows);
++      const ops::PreparedInput hidden = ops::PagedAttention::addAttention(
++          graph, plan, fullQueries, attentionPartials, attentionStatistics, sequences, histories, attentionRows,
++          {fullPacked, attentionHidden, ops::AttentionOutput::Every, scratch, outputPlan.input()},
++          attention->sinks);
++      linear.add(graph,
++                 {.input = attentionHidden, .output = mixerOutput, .residual = input, .scratch = scratch,
++                  .prepared = hidden},
++                 attention->outputProjection, outputPlan);
++    } else {
++      const auto &gdn = std::get<model::QwenGdnWeights>(layer.mixer);
++      const ops::PreparedInput prepared = ops::Normalization::addRms(
++          graph, input, layer.inputNorm, normalized, width, rows, scratch,
++          linear.plan(gdn.inputProjection, rows).input());
++      linear.add(graph,
++                 {.input = normalized, .output = gdnPacked, .scratch = scratch, .prepared = prepared},
++                 gdn.inputProjection, linear.plan(gdn.inputProjection, rows));
++      const uint32_t cell = gdnLocal[local];
++      // The visit reads the parity the visit before it left and writes
++      // the other — a forward's windows alternate the two states, and
++      // gdnParity advances only once the command completes.
++      const uint32_t parity = (gdnParity[cell] + visit) & 1;
++      const metal::MetalBuffer &stateIn = gdnStates[cell][parity];
++      const metal::MetalBuffer &stateOut = gdnStates[cell][parity ^ 1];
++      const uint64_t convBytes = weights.layout.gdnStateLayout().convolutionLayerBytes();
++      ops::GDN::addPrefill(
++          graph, *backend,
++          {gdnPacked, gdn.convolutionWeights, backend->view(stateIn, 0, convBytes),
++           backend->view(stateOut, 0, convBytes), gdnQueries, gdnKeys, gdnValues, gdn.decay, gdn.timeBias,
++           gdnDecay, gdnBeta, backend->view(stateIn, convBytes, stateIn.sizeBytes() - convBytes),
++           backend->view(stateOut, convBytes, stateOut.sizeBytes() - convBytes), recurrent, gdn.mixerNorm,
++           gdnHidden},
++          gdnShape, rows, stateFormat, gdn.outputHeadOrder, {}, false);
++      const ops::LinearPlan outputPlan = linear.plan(gdn.outputProjection, rows,
++                                                     ops::LinearEpilogue::Residual);
++      // A prefill's GDN writes plain rows for its output projection (no
++      // table): the projection prepares its own.
++      linear.add(graph,
++                 {.input = gdnHidden, .output = mixerOutput, .residual = input, .scratch = scratch},
++                 gdn.outputProjection, outputPlan);
++    }
++  }
++
++  if (runsFfn) {
++    const ops::SwiGluProjections ffn{&layer.gateProjection, &layer.upProjection, &layer.downProjection};
++    const ops::PreparedInput prepared = ops::Normalization::addRms(
++        graph, ffnResidual, layer.postAttentionNorm, normalized, width, rows, scratch,
++        linear.swiGluInput(ffn, rows, rows));
++    linear.addSwiGlu(graph, ffn, {normalized, gateScratch, intermediate, scratch}, ffnResidual, output, rows,
++                     rows, prepared);
++  }
++}
++
++void LsPartial::Impl::encodeWindow(metal::CommandGraph &graph, uint32_t window, uint32_t rowBegin,
++                                   uint32_t rows, std::span<const uint32_t> layers) {
++  const uint64_t base = position + rowBegin;
++  // The projections bind these views as residual/output rows at their
++  // plans' storageRows (padding past `rows`): slice the window's whole
++  // capacity so a short window still covers a padded tile.
++  const uint32_t viewRows = std::min(windowRows, contextTokens - rowBegin);
++  const metal::MetalBuffer input = rowView(inStage, rowBegin, viewRows);
++  const metal::MetalBuffer windowOutput = rowView(outStage, rowBegin, viewRows);
++
++  // This window's RoPE positions (a text row's M-RoPE axes share one
++  // counter) and its lane's row span; each window's slots are its own,
++  // written before submission as the kernels read them.
++  auto *positionRows = static_cast<uint32_t *>(positions.contents()) + uint64_t{window} * windowRows * 3;
++  for (uint32_t row = 0; row < rows; ++row) {
++    const uint32_t rope = static_cast<uint32_t>(base + row);
++    positionRows[row * 3] = positionRows[row * 3 + 1] = positionRows[row * 3 + 2] = rope;
++  }
++  uint32_t *lane = static_cast<uint32_t *>(laneRows.contents()) + uint64_t{window} * 2;
++  lane[0] = 0;
++  lane[1] = rows;
++
++  // No draft rows: the kernel still binds a buffer at every index, so the
++  // draft slots carry the target buffers (they write draftTable=0 bytes).
++  ops::RoPE::addTables(graph, positionsView(window, rows), positionsView(window, rows),
++                       inverseFrequencies, inverseFrequencies, ropeCosine, ropeSine,
++                       ropeCosine, ropeSine,
++                       {.target_rows = rows,
++                        .draft_rows = 0,
++                        .target_scale = ropeScaling.attentionFactor()},
++                       windowRows, weights.layout.rotaryPairs);
++
++  const uint32_t stride = (rows + kv::kPageTokens - 1) / kv::kPageTokens * kv::kPageTokens;
++  const uint32_t entries = static_cast<uint32_t>((base + rows + kv::kPageTokens - 1) / kv::kPageTokens);
++  const kv::ChunkedPrefillParams chunk = ops::PagedAttention::chunkParams(base, rows, stride, entries);
++  const ops::AttentionRows attentionRows{laneRowsView(window), rows, {}};
++  const metal::MetalBuffer parity[2] = {h0, h1};
++  for (uint32_t index = 0; index < layers.size(); ++index) {
++    const bool lastLayer = index + 1 == layers.size();
++    const metal::MetalBuffer layerInput = index == 0 ? input : parity[(index + 1) % 2];
++    const metal::MetalBuffer layerOutput = lastLayer ? windowOutput : parity[index % 2];
++    encodeLayer(graph, layers[index], rows, chunk, layerInput, layerOutput, attentionRows, window);
++  }
++}
++
++void LsPartial::Impl::encodeHead(metal::CommandGraph &graph, const metal::MetalBuffer &result,
++                                 uint32_t rows) {
++  const uint32_t width = weights.layout.hiddenSize;
++  const ops::Linear &head = operators->decodeLinear();
++  const ops::PreparedInput prepared = ops::Normalization::addRms(
++      graph, rowView(result, rows - 1, 1), weights.finalNorm, finalHidden, width, 1, scratch,
++      head.plan(weights.logitsProjection, 1).input());
++  head.add(graph, {.input = finalHidden, .output = logits, .scratch = scratch, .prepared = prepared},
++           weights.logitsProjection, head.plan(weights.logitsProjection, 1));
++}
++
++metal::CommandGraph LsPartial::Impl::encodeForward(int32_t cursor, const void *in, uint32_t rows) {
++  metal::CommandGraph graph(128 + owned * 8);
++  const bool tokenInput = config.embedsTokens && (cursor < 0 || cursor == 0) && in;
++  if (tokenInput)
++    std::memcpy(tokens.contents(), in, uint64_t{rows} * 4);
++  else if (in) {
++    const auto *fp32 = static_cast<const float *>(in);
++    auto *bf16 = static_cast<uint16_t *>(inStage.contents());
++    for (uint64_t index = 0; index < uint64_t{rows} * weights.layout.hiddenSize; ++index)
++      bf16[index] = fp32ToBf16(fp32[index]);
++  }
++  if (tokenInput)
++    ops::Embedding::add(graph, backend->view(tokens, 0, uint64_t{rows} * 4), weights.tokenEmbedding,
++                        rowView(inStage, 0, rows), rows);
++
++  if (config.parts != LsParts::Norm) {
++    // The layers this record runs: the whole owned range, or the hop
++    // cursor's one layer.
++    std::vector<uint32_t> layers;
++    if (cursor < 0) {
++      layers.resize(owned);
++      std::iota(layers.begin(), layers.end(), 0);
++    } else {
++      if (static_cast<uint32_t>(cursor) >= owned)
++        throw std::runtime_error("ls-partial: hop cursor past the owned layers");
++      layers.push_back(static_cast<uint32_t>(cursor));
++    }
++    for (uint32_t rowBegin = 0, window = 0; rowBegin < rows; ++window) {
++      const uint32_t count = std::min(windowRows, rows - rowBegin);
++      encodeWindow(graph, window, rowBegin, count, layers);
++      rowBegin += count;
++    }
++  }
++  return graph;
++}
++
++void LsPartial::Impl::forward(int32_t cursor, const void *in, uint32_t rows, bool wantLogits, void *out,
++                              float *outLogits) {
++  if (!in || !out || !rows || rows > contextTokens)
++    throw std::runtime_error("ls-partial: record rows out of range");
++  if (config.parts != LsParts::Norm && position + rows > contextTokens)
++    throw std::runtime_error("ls-partial: positions past n_ctx");
++  if (cursor >= 0 && (static_cast<uint32_t>(cursor) >= owned || !owned))
++    throw std::runtime_error("ls-partial: hop cursor past the owned layers");
++  const bool tail = tailForward(cursor);
++  metal::CommandGraph graph = encodeForward(cursor, in, rows);
++
++  const metal::MetalBuffer &result = config.parts == LsParts::Norm ? inStage : outStage;
++  if (tail) encodeHead(graph, result, rows);
++
++  metal::CommandTicket ticket = backend->submitCommandAsync(graph.command());
++  (void)ticket.wait();
++
++  if (tail) {
++    // Argmax the last row's logits, strictly-greater so a tie takes the
++    // lowest id.
++    const auto *values = static_cast<const float *>(logits.contents());
++    uint32_t best = 0;
++    for (uint32_t index = 1; index < weights.layout.vocabularySize; ++index)
++      if (values[index] > values[best]) best = index;
++    *static_cast<uint32_t *>(out) = best;
++    if (wantLogits && outLogits)
++      std::memcpy(outLogits, logits.contents(), uint64_t{weights.layout.vocabularySize} * 4);
++  } else {
++    const auto *bf16 = static_cast<const uint16_t *>(result.contents());
++    auto *fp32 = static_cast<float *>(out);
++    for (uint64_t index = 0; index < uint64_t{rows} * weights.layout.hiddenSize; ++index)
++      fp32[index] = bf16ToFp32(bf16[index]);
++  }
++
++  // The forward ran: each visited GDN layer's parity advances by the
++  // windows that ran it (all of them on a whole forward, the hop
++  // layer's alone on one), and the stream's position advances on the
++  // last hop's record or the whole forward's.
++  const uint32_t windows = (rows + windowRows - 1) / windowRows;
++  if (cursor < 0) {
++    for (uint32_t index : gdnLocal)
++      if (index != kNone) gdnParity[index] += windows;
++  } else if (gdnLocal[static_cast<uint32_t>(cursor)] != kNone) {
++    gdnParity[gdnLocal[static_cast<uint32_t>(cursor)]] += windows;
++  }
++  if (cursor < 0 || cursor + 1 == static_cast<int32_t>(owned)) position += rows;
++}
++
++LsPartial::LsPartial(const std::string &modelPath, const LsPartialConfig &config) {
++  impl_ = std::make_unique<Impl>();
++  Impl &self = *impl_;
++  self.config = config;
++  const model::Qwen3_8Layout layout{};
++
++  if (config.layerHi < config.layerLo || config.layerHi > layout.layers ||
++      (config.layerLo == config.layerHi && config.parts != LsParts::Norm))
++    throw std::runtime_error("ls-partial: invalid owned layer range");
++  self.owned = config.layerHi - config.layerLo;
++  if (!config.contextTokens)
++    throw std::runtime_error("ls-partial: n_ctx must be positive");
++  self.contextTokens = config.contextTokens;
++  self.windowRows = std::min(self.contextTokens, uint32_t{kv::kChunkedPrefillMaximumRows});
++
++  self.backend = std::make_unique<metal::MetalBackend>(config.modulePath);
++  metal::MetalBackend &backend = *self.backend;
++  self.images = std::make_unique<model::WeightImages>(backend, "layer-splice partial");
++
++  const std::filesystem::path directory = targetDirectory(modelPath);
++  const model::SparseRowStoreOptions table{};
++  const model::ExpertStoreOptions experts{};
++  // findTargetGgufs throws on an empty directory; scan for *.gguf without it.
++  std::vector<std::filesystem::path> ggufs;
++  if (!std::filesystem::is_regular_file(directory)) {
++    std::error_code ec;
++    for (const auto &entry : std::filesystem::directory_iterator(directory, ec))
++      if (entry.path().extension() == ".gguf") ggufs.push_back(entry.path());
++  }
++  if (std::filesystem::is_regular_file(directory) || !ggufs.empty()) {
++    const std::vector<std::filesystem::path> paths = std::filesystem::is_regular_file(directory)
++        ? std::vector<std::filesystem::path>{directory}
++        : model::findTargetGgufs(directory);
++    self.ggufLoader = std::make_unique<model::GgufTargetLoader>(backend, *self.images, paths,
++                                                              model::ggufTargetPlan(layout), table, experts);
++    self.weights = model::loadQwen3_8Weights(backend, layout, std::ref(*self.ggufLoader));
++  } else {
++    self.safetensorsLoader = std::make_unique<model::SafetensorsTargetLoader>(
++        backend, *self.images, directory, model::safetensorsTargetPlan(layout), table, experts);
++    self.weights = model::loadQwen3_8Weights(backend, layout, std::ref(*self.safetensorsLoader));
++  }
++  self.operators = std::make_unique<ops::ExecutionPlans>(backend.capabilities(), ops::Int8Activations::Off);
++
++  // The owned layers' mixers, in the trimmed layouts' own numbering; a
++  // windowed layout's bits map to the trimmed attention indices too.
++  const model::Qwen3_8Layout &bound = self.weights.layout;
++  const kv::Layout wholeKv = bound.kvLayout();
++  self.attentionLocal.assign(self.owned, Impl::kNone);
++  self.attentionGlobal.assign(self.owned, Impl::kNone);
++  self.gdnLocal.assign(self.owned, Impl::kNone);
++  uint32_t attention = 0, gdn = 0, ownedAttention = 0;
++  kv::Layout kv = wholeKv;
++  kv.windowedLayers = 0;
++  for (uint32_t layer = 0; layer < bound.layers; ++layer) {
++    if (!bound.isFullAttentionLayer(layer)) continue;
++    if (layer >= config.layerLo && layer < config.layerHi) {
++      const uint32_t local = layer - config.layerLo;
++      self.attentionGlobal[local] = attention;
++      self.attentionLocal[local] = ownedAttention;
++      if (wholeKv.windowed(attention)) kv.windowedLayers |= uint64_t{1} << ownedAttention;
++      ++ownedAttention;
++    }
++    ++attention;
++  }
++  kv.attentionLayers = ownedAttention;
++  self.kvLayout = kv;
++  for (uint32_t layer = config.layerLo; layer < config.layerHi; ++layer)
++    if (!bound.isFullAttentionLayer(layer)) self.gdnLocal[layer - config.layerLo] = gdn++;
++
++  self.gdnShape = {.keyHeads = bound.gdnKeyHeads,
++                   .valueHeads = bound.gdnValueHeads,
++                   .headDimension = bound.gdnHeadDimension,
++                   .convolutionDimension = bound.convolutionDimension,
++                   .packedWidth = bound.packedGdnWidth,
++                   .sigmoidGate = bound.gdnSigmoidGate};
++  self.stateFormat = bound.gdnStateLayout().format;
++  if (ownedAttention)
++    self.attentionCapacity =
++        self.operators->sequenceAttentionWorkspace(bound.attentionQueryHeads, self.kvLayout);
++
++  if (kv.attentionLayers &&
++      !ops::PagedAttention::compiles(bound.attentionQueryHeads, self.kvLayout, bound.attentionGate,
++                                     bound.rotaryPairs))
++    throw std::runtime_error("ls-partial: this attention geometry has no compiled kernel");
++
++  const auto allocate = [&](uint64_t bytes, std::string_view label) {
++    return backend.allocateBuffer(bytes, metal::BufferStorage::Shared, label);
++  };
++  const uint32_t D = bound.hiddenSize, W = self.windowRows, ctx = self.contextTokens;
++  self.inStage = allocate(uint64_t{ctx} * D * 2, "ls-in");
++  self.outStage = allocate(uint64_t{ctx} * D * 2, "ls-out");
++  self.h0 = allocate(uint64_t{W} * D * 2, "ls-h0");
++  self.h1 = allocate(uint64_t{W} * D * 2, "ls-h1");
++  self.mixerRows = allocate(uint64_t{W} * D * 2, "ls-mixer");
++  self.normalized = allocate(uint64_t{W} * D * 2, "ls-normalized");
++
++  self.gdnPacked = allocate(uint64_t{W} * bound.packedGdnWidth * 2, "ls-gdn-packed");
++  self.gdnQueries = allocate(uint64_t{W} * bound.gdnKeyHeads * bound.gdnHeadDimension * 2, "ls-gdn-q");
++  self.gdnKeys = allocate(uint64_t{W} * bound.gdnKeyHeads * bound.gdnHeadDimension * 2, "ls-gdn-k");
++  self.gdnValues = allocate(uint64_t{W} * bound.attentionWidth * 2, "ls-gdn-v");
++  self.gdnDecay = allocate(uint64_t{W} * bound.gdnValueHeads * 4, "ls-gdn-decay");
++  self.gdnBeta = allocate(uint64_t{W} * bound.gdnValueHeads * 2, "ls-gdn-beta");
++  self.recurrent = allocate(uint64_t{W} * bound.attentionWidth * 2, "ls-recurrent");
++  self.gdnHidden = allocate(uint64_t{W} * bound.attentionWidth * 2, "ls-gdn-hidden");
++
++  self.gateScratch = allocate(uint64_t{W} * bound.intermediateSize * 2, "ls-gate");
++  self.intermediate = allocate(uint64_t{W} * bound.intermediateSize * 2, "ls-intermediate");
++
++  self.fullPacked = allocate(uint64_t{W} * bound.packedFullWidth * 2, "ls-full-packed");
++  const uint32_t stagedRows = W + kv::kPageTokens;
++  self.fullQueries = allocate(uint64_t{bound.attentionQueryHeads} * stagedRows * bound.attentionHeadDimension * 2,
++                              "ls-full-queries");
++  if (self.attentionCapacity.partialsBytes)
++    self.attentionPartials = allocate(self.attentionCapacity.partialsBytes, "ls-attn-partials");
++  if (self.attentionCapacity.statisticsBytes)
++    self.attentionStatistics = allocate(self.attentionCapacity.statisticsBytes, "ls-attn-stats");
++  self.attentionHidden = allocate(uint64_t{W} * bound.attentionWidth * 2, "ls-attn-hidden");
++
++  self.ropeCosine = allocate(uint64_t{W} * bound.rotaryPairs * 4, "ls-rope-cos");
++  self.ropeSine = allocate(uint64_t{W} * bound.rotaryPairs * 4, "ls-rope-sin");
++  self.positions = allocate(uint64_t{ctx} * 3 * 4, "ls-positions");
++  self.inverseFrequencies = allocate(uint64_t{bound.rotaryPairs} * 4, "ls-inv-freq");
++  const uint32_t windows = (ctx + W - 1) / W;
++  self.laneRows = allocate(uint64_t{windows} * 8, "ls-lane-rows");
++
++  self.tokens = allocate(uint64_t{ctx} * 4, "ls-tokens");
++  self.logits = allocate(uint64_t{bound.vocabularySize} * 4, "ls-logits");
++  self.finalHidden = allocate(uint64_t{D} * 2, "ls-final-hidden");
++
++  // Every projection's scratch over up to a window's rows, unioned, and
++  // the head's on its decode plans; counters start and stay zeroed
++  // (LinearScratch's contract).
++  ops::LinearScratchSize scratchSize{};
++  const auto include = [&](const ops::Projection &projection) {
++    scratchSize.include(self.operators->linear().scratchSize(projection.shape(), W));
++  };
++  for (uint32_t layer = config.layerLo; layer < config.layerHi; ++layer) {
++    const model::Qwen3_8LayerWeights &layerWeights = self.weights.layers[layer];
++    std::visit(
++        [&](const auto &mixer) {
++          include(mixer.inputProjection);
++          include(mixer.outputProjection);
++        },
++        layerWeights.mixer);
++    include(layerWeights.gateProjection);
++    include(layerWeights.upProjection);
++    include(layerWeights.downProjection);
++  }
++  scratchSize.include(self.operators->decodeLinear().scratchSize(self.weights.logitsProjection.shape(),
++                                                               ops::kMaximumDecodeTileRows));
++  const auto part = [&](uint64_t bytes, std::string_view label) {
++    return bytes ? allocate(bytes, label) : metal::MetalBuffer{};
++  };
++  self.scratch = {.input = part(scratchSize.input, "ls-scratch-input"),
++                  .sums = part(scratchSize.sums, "ls-scratch-sums"),
++                  .partials = part(scratchSize.partials, "ls-scratch-partials"),
++                  .counters = part(scratchSize.counters, "ls-scratch-counters"),
++                  .rotated = part(scratchSize.rotated, "ls-scratch-rotated")};
++  if (self.scratch.counters) std::memset(self.scratch.counters.contents(), 0, self.scratch.counters.sizeBytes());
++
++  model::rotaryInverseFrequencies(
++      bound.rotaryTheta, bound.rotaryPairs, self.ropeScaling,
++      std::span<float>{static_cast<float *>(self.inverseFrequencies.contents()), bound.rotaryPairs});
++
++  // The KV extent holds the context's pages; every page's table entry is
++  // written once here and a chunk's names its first requiredPages.
++  if (self.kvLayout.attentionLayers) {
++    const uint32_t needed = (ctx + kv::kPageTokens - 1) / kv::kPageTokens;
++    uint32_t extentPages = self.kvLayout.extentPagesFor(needed);
++    if (!extentPages || extentPages < needed) extentPages = std::max(needed, self.kvLayout.minimumExtentPages());
++    self.kvPages = std::make_unique<kv::PageStorage>(backend, metal::admittedWithin, self.kvLayout, extentPages,
++                                                   extentPages);
++    if (!self.kvPages->allocateExtent(0)) throw std::runtime_error("ls-partial: KV extent allocation refused");
++    self.pageTable = allocate(uint64_t{extentPages} * 8, "ls-page-table");
++    std::vector<uint32_t> pages(extentPages);
++    std::iota(pages.begin(), pages.end(), 0);
++    self.kvPages->writeEntries(pages, 0, self.pageTable);
++  }
++
++  // Each owned GDN layer's two parity states, zeroed: a forward's rows
++  // read the state the record before it left.
++  const model::GdnStateLayout stateLayout = bound.gdnStateLayout();
++  const uint64_t layerStateBytes = stateLayout.convolutionLayerBytes() + stateLayout.recurrentLayerBytes();
++  self.gdnStates.resize(gdn);
++  self.gdnParity.assign(gdn, 0);
++  for (auto &parity : self.gdnStates)
++    for (auto &state : parity) {
++      state = allocate(layerStateBytes, "ls-gdn-state");
++      std::memset(state.contents(), 0, layerStateBytes);
++    }
++
++  // Compile what a first forward runs: a small window over the owned
++  // range and the head. The graph is never submitted, so neither
++  // positions nor state parities move.
++  metal::CommandGraph warmup = self.encodeForward(-1, nullptr, std::min(W, uint32_t{8}));
++  if (config.parts == LsParts::Norm || config.tail) self.encodeHead(warmup, self.inStage, 1);
++  backend.preparePipelines(warmup.dispatches());
++}
++
++uint32_t LsPartial::hiddenSize() const noexcept { return impl_->weights.layout.hiddenSize; }
++uint32_t LsPartial::vocabularySize() const noexcept { return impl_->weights.layout.vocabularySize; }
++bool LsPartial::isEog(uint32_t token) const noexcept { return impl_->weights.layout.stopTokens.contains(token); }
++uint32_t LsPartial::ownedLayers() const noexcept { return impl_->owned; }
++
++bool LsPartial::tailForward(int32_t cursor) const noexcept { return impl_->tailForward(cursor); }
++
++void LsPartial::forward(int32_t cursor, const void *in, uint32_t rows, bool wantLogits, void *out,
++                        float *logits) {
++  impl_->forward(cursor, in, rows, wantLogits, out, logits);
++}
++
++LsPartial::~LsPartial() = default;
++
++} // namespace splash::ls
+diff --git a/runtime/ls/LsPartial.hpp b/runtime/ls/LsPartial.hpp
+new file mode 100644
+index 00000000..28780964
+--- /dev/null
++++ b/runtime/ls/LsPartial.hpp
+@@ -0,0 +1,80 @@
++#pragma once
++
++// A LayerSplice partial-engine step runner for a Qwen3.8 target: the
++// component ops of one stage's owned transformer layers, encoded on a
++// command graph per record. A stage is a contiguous layer range and a
++// component mask (the mixers — attention and GDN alike — the FFNs, both,
++// or the tail norm and head alone), the same split
++// layer-splice's worker_mlx.py applies: post-residual handoffs, so
++// h += mixer(inputNorm(h)) for the mixers and h += ffn(postNorm(h)) for
++// the FFNs. The KV of owned attention layers and the GDN states live
++// here and advance in place across forwards, as the worker's caches do.
++//
++// The header stays free of engine headers so a C++17 binding can include
++// it; the implementation is engine code.
++
++#include <cstdint>
++#include <memory>
++#include <string>
++
++namespace splash::ls {
++
++// The components a stage's forwards compute of each owned layer, or the
++// tail alone: Mixer the attention/GDN half, Ffn the dense SwiGLU half.
++enum class LsParts : int { All = 0, Mixer = 1, Ffn = 2, Norm = 3 };
++
++struct LsPartialConfig final {
++  // The transformer layers [layerLo, layerHi) this stage owns; equal
++  // bounds only with parts == Norm (a bare tail stage).
++  uint32_t layerLo = 0, layerHi = 0;
++  LsParts parts = LsParts::All;
++  // A first stage's records carry token ids it embeds; every other
++  // stage's carry fp32 hidden rows of the previous stage's output.
++  bool embedsTokens = false;
++  // A last stage's tail forward (tailForward) norms the last row and
++  // heads it; its other forwards emit hidden like any stage's.
++  bool tail = false;
++  // The most positions a session reaches, and the most rows one record
++  // holds; sizes the KV pages, the state and the scratch.
++  uint32_t contextTokens = 0;
++  // The kernel module the backend loads: build/splash.metallib.
++  std::string modulePath;
++};
++
++class LsPartial final {
++public:
++  // Loads the Qwen3.8 weights at `modelPath` (a model root with target/
++  // inside, a directory of GGUF files, or a safetensors checkpoint),
++  // allocates the stage's scratch, KV pages and GDN state, and compiles
++  // the kernels a first forward takes. std::runtime_error on failure.
++  LsPartial(const std::string &modelPath, const LsPartialConfig &config);
++  ~LsPartial();
++  LsPartial(const LsPartial &) = delete;
++  LsPartial &operator=(const LsPartial &) = delete;
++
++  [[nodiscard]] uint32_t hiddenSize() const noexcept;
++  [[nodiscard]] uint32_t vocabularySize() const noexcept;
++  [[nodiscard]] bool isEog(uint32_t token) const noexcept;
++  [[nodiscard]] uint32_t ownedLayers() const noexcept;
++
++  // Whether a forward at hop `cursor` is the one that heads the model's
++  // output: a stage with tail set on its last record — the whole-range
++  // forward (cursor < 0) or the last hop (cursor == ownedLayers - 1).
++  // A parts == Norm stage's every forward is a tail forward.
++  [[nodiscard]] bool tailForward(int32_t cursor) const noexcept;
++
++  // One record's component pass: cursor < 0 runs every owned layer of
++  // the stage's components; cursor in [0, ownedLayers) runs that one hop
++  // layer. `in` holds `rows` u32 token ids (embedsTokens) or fp32 hidden
++  // rows of hiddenSize values. A tail forward writes the argmax u32 to
++  // `out` and, when wantLogits, the fp32 logits of vocabularySize values
++  // to `logits`; every other forward writes fp32 hidden rows to `out`.
++  // std::runtime_error on failure.
++  void forward(int32_t cursor, const void *in, uint32_t rows, bool wantLogits, void *out, float *logits);
++
++private:
++  struct Impl;
++  std::unique_ptr<Impl> impl_;
++};
++
++} // namespace splash::ls

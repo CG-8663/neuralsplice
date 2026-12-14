@@ -1,0 +1,34 @@
+{
+  "schema": "splice.tier2-ane-package.v2",
+  "target": "H13",
+  "input_dim": 1024,
+  "hidden_dim": 1024,
+  "weights": "weights.npz",
+  "stages": {
+    "temporal": {
+      "anec": "temporal/program-0.anec",
+      "encoder": "composed-chain",
+      "operation": "chain",
+      "taskDescriptors": 2,
+      "in_bytes": 131072,
+      "out_bytes": 131072,
+      "logical_bytes": 131072,
+      "in_nchw": [
+        1,
+        1,
+        64,
+        1024,
+        131072,
+        2048
+      ],
+      "out_nchw": [
+        1,
+        1,
+        64,
+        1024,
+        131072,
+        2048
+      ]
+    }
+  }
+}

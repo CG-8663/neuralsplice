@@ -1,0 +1,145 @@
+"""mlx-lm prompt caches <-> EncodedTensor.
+
+mlx-lm 0.32 (mlx_lm/models/cache.py): KVCache.state = (keys, values, offset),
+keys [B, H_kv, S_alloc, D] post-RoPE in HF head-dim order, grown in steps of
+256. QuantizedKVCache.state = ((wq, scales, biases) for K, same for V, offset,
+group_size, bits), mx.quantize affine layout.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .. import rope
+from ..tensor import BF16, F16, F32, MLX_AFFINE, Q8_0, EncodedTensor, walsh_hadamard
+
+_DTYPE_NAME = {"mlx.core.float32": F32, "mlx.core.float16": F16, "mlx.core.bfloat16": BF16}
+
+
+def _np(a, mx) -> np.ndarray:
+    if a.dtype == mx.bfloat16:
+        return np.array(a.view(mx.uint16))
+    return np.array(a)
+
+
+def _wire_rounding(mx, dtype, group, bits):
+    # 3*(1+eps)-3 gives 4 eps with two roundings, 3 eps with fused multiply-add.
+    eps = mx.finfo(dtype).eps
+    q = mx.full((1, group * bits // 32), 3, dtype=mx.uint32)
+    s = mx.array([[1 + eps]], dtype=dtype)
+    b = mx.array([[-3]], dtype=dtype)
+    return mx.dequantize(q, s, b, group_size=group, bits=bits)[0, 0].item() == 4 * eps
+
+
+def from_mlx(caches, batch: int = 0) -> tuple[list[EncodedTensor], list[EncodedTensor]]:
+    import mlx.core as mx
+    from mlx_lm.models.cache import KVCache, QuantizedKVCache
+
+    ks, vs = [], []
+    packed = {}
+    for c in caches:
+        if c.keys is None or c.values is None:
+            raise ValueError("empty cache layer")
+        n = c.offset
+        if isinstance(c, QuantizedKVCache):
+            fmt = (c.keys[1].dtype, c.group_size, c.bits)
+            if fmt not in packed:
+                packed[fmt] = _wire_rounding(mx, *fmt)
+            for parts, out in ((c.keys, ks), (c.values, vs)):
+                if not packed[fmt]:
+                    # XKV v1 can't encode fused arithmetic. Preserve the device's values instead.
+                    sliced = (p[batch, :, :n] for p in parts)
+                    x = mx.dequantize(*sliced, group_size=c.group_size, bits=c.bits)
+                    out.append(EncodedTensor(_DTYPE_NAME[str(x.dtype)], tuple(x.shape), rope.HF, 0, {"x": _np(x, mx)}))
+                    continue
+                wq, s, b = (_np(p[batch, :, :n, :], mx) for p in parts)
+                d = wq.shape[-1] * 32 // c.bits
+                out.append(
+                    EncodedTensor(
+                        MLX_AFFINE,
+                        (wq.shape[0], n, d),
+                        rope.HF,
+                        0,
+                        {"wq": wq, "scales": s, "biases": b},
+                        {"group_size": c.group_size, "bits": c.bits, "scale_dtype": _DTYPE_NAME[str(parts[1].dtype)]},
+                    )
+                )
+        elif isinstance(c, KVCache):
+            for arr, out in ((c.keys, ks), (c.values, vs)):
+                x = arr[batch, :, :n, :]
+                enc = _DTYPE_NAME[str(x.dtype)]
+                out.append(EncodedTensor(enc, tuple(x.shape), rope.HF, 0, {"x": _np(x, mx)}))
+        else:
+            raise TypeError(f"unsupported cache {type(c).__name__}")
+    return ks, vs
+
+
+def from_sequence(seq, dtype=None):
+    """mlx-lm caches for every model layer of a received XKV sequence: KV layers from its K and V,
+    and a hybrid's linear-attention layers from its recurrent states (the conv window in dtype, the
+    delta-rule state in float32, as mlx-lm keeps them)."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import ArraysCache
+
+    kv, d = to_mlx(seq.k, seq.v, dtype), seq.desc
+    if not d.state_layers:
+        return kv
+    caches = [None] * (len(kv) + len(d.state_layers))
+    for layer, c in zip(d.kv_layers, kv, strict=True):
+        caches[layer] = c
+    for layer in d.state_layers:
+        c = ArraysCache(size=2)
+        c[0] = mx.array(seq.states[layer]["conv"])[None].astype(dtype or mx.float32)
+        c[1] = mx.array(seq.states[layer]["delta"])[None]
+        caches[layer] = c
+    return caches
+
+
+def to_mlx(ks: list[EncodedTensor], vs: list[EncodedTensor], dtype=None):
+    """Build mlx-lm caches. MLX_AFFINE tensors become a QuantizedKVCache with the
+    blocks as given. Q8_0 blocks in HF order dequantize on the device, and
+    Hadamard-rotated ones (llama.cpp's default for a quantized cache) are
+    un-rotated there too; other encodings decode exactly to float32 on the host.
+    All cast to dtype (default float32)."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import KVCache, QuantizedKVCache
+
+    dtype = dtype or mx.float32
+    caches = []
+    for k, v in zip(ks, vs, strict=True):
+        n = k.shape[1]
+        if k.encoding == MLX_AFFINE:
+            if v.encoding != MLX_AFFINE or k.params != v.params:
+                raise ValueError("an MLX quantized cache needs K and V in the same affine format")
+            c = QuantizedKVCache(group_size=k.params["group_size"], bits=k.params["bits"])
+            c.keys, c.values = (_affine_parts(t, mx) for t in (k, v))
+            c.offset = n
+        else:
+            c = KVCache()
+            c.state = (_float(k, mx, dtype), _float(v, mx, dtype), n)
+        caches.append(c)
+    return caches
+
+
+def _float(t: EncodedTensor, mx, dtype):
+    """[1, H, S, D] in dtype. Q8_0 in HF order crosses to the device as its int8 codes and f16 scales.
+    Unrotated, d * q is exact in float32 and rounds once to dtype, which a float16 product also does.
+    Rotated, d * q goes through the chunk's Hadamard matrix in float32 (H·H = I), then rounds to dtype."""
+    if t.encoding == Q8_0 and t.dim_order == rope.HF:
+        n = t.hadamard
+        w = dtype if not n and dtype in (mx.float16, mx.float32) else mx.float32
+        qs = mx.array(np.ascontiguousarray(t.data["qs"])).astype(w)
+        d = mx.array(np.ascontiguousarray(t.data["d"])).astype(w)
+        x = qs * d[..., None]
+        if n:
+            x = x.reshape(*t.shape[:-1], t.shape[-1] // n, n) @ mx.array(walsh_hadamard(n).T, mx.float32)
+        return x.reshape(1, *t.shape).astype(dtype)
+    return mx.array(t.decode())[None].astype(dtype)
+
+
+def _affine_parts(t: EncodedTensor, mx):
+    wq = mx.array(t.data["wq"])[None]
+    sb = [mx.array(t.data[p])[None] for p in ("scales", "biases")]
+    if t.params["scale_dtype"] == "bf16":
+        sb = [a.view(mx.bfloat16) for a in sb]
+    return (wq, *sb)

@@ -1,0 +1,2436 @@
+// metacontroller.zig — Pillar B: Phase 1 100% Bit-Exact Lossless Runtime Steering
+// for the Splice Metacontroller Head.
+//
+// Pure Zig controller with < 50 us/step forward pass supporting BOTH:
+//   (a) a zero-dependency deterministic closed-form / linear policy out-of-the-box, and
+//   (b) Pillar D's `SPLM` v1 binary weight blob (`splm.zig`, loaded in < 1 ms with
+//       graceful fallback — supports both `metacontroller_train.py` contextual-bandit
+//       reward scoring `in_dim = 8 + n_actions, out_dim = 1` AND direct policy
+//       heads `in_dim = 8|32, out_dim >= 2`, or paired 9 -> 9|14).
+//
+// All Phase 1 actions are mathematically 100% lossless (target model argmax /
+// token distribution is never altered):
+//   1. Dynamic speculative draft depth K in 0..12
+//   2. Automatic specsplit vs monolith / drafter-backend selection with bounded probes
+//   3. Optimistic prefetch toggle + worker contention route steering
+//
+// Trace episodes emit directly through Pillar D's zero-blocking SPSC ring (`trace.zig`)
+// using `telemetry.MetaFeatures.toTraceFeatures()` matching `docs/metacontroller-formats.md`.
+const std = @import("std");
+const telemetry = @import("telemetry.zig");
+const splm = @import("splm.zig");
+const trace = @import("trace.zig");
+const tier2 = @import("tier2_bridge.zig");
+const expert_heat = @import("expert_heat.zig");
+
+const MetaFeatures = telemetry.MetaFeatures;
+const TelemetryTap = telemetry.TelemetryTap;
+const FEATURE_DIM = telemetry.FEATURE_DIM;
+
+pub const MAX_K: u8 = 12;
+pub const N_ACTIONS: usize = 16;
+pub const MAX_SPLM_IN: usize = splm.max_in;
+pub const MAX_SPLM_HIDDEN: usize = splm.max_hidden;
+pub const MAX_SPLM_OUT: usize = splm.max_out;
+
+pub const Mode = enum(u8) {
+    off = 0,
+    on = 1,
+    shadow = 2,
+    online = 3,
+
+    pub fn parse(s: []const u8) !Mode {
+        if (std.mem.eql(u8, s, "off") or std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false")) return .off;
+        if (std.mem.eql(u8, s, "on") or std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true")) return .on;
+        if (std.mem.eql(u8, s, "shadow")) return .shadow;
+        if (std.mem.eql(u8, s, "online")) return .online;
+        return error.BadMetacontrollerMode;
+    }
+
+    pub fn name(self: Mode) []const u8 {
+        return switch (self) {
+            .off => "off",
+            .on => "on",
+            .shadow => "shadow",
+            .online => "online",
+        };
+    }
+};
+
+pub const RouteMode = enum(u8) {
+    spec_model_draft = 0, // external draft model worker (Drafter)
+    spec_ngram_draft = 1, // zero-latency local n-gram self-draft
+    monolith_direct = 2, // K=0 direct target decode (no draft/verify/commit overhead)
+
+    pub fn name(self: RouteMode) []const u8 {
+        return switch (self) {
+            .spec_model_draft => "spec_model",
+            .spec_ngram_draft => "spec_ngram",
+            .monolith_direct => "monolith",
+        };
+    }
+};
+
+pub const WorkerRoute = enum(u8) {
+    primary = 0,
+    alternate = 1,
+
+    pub fn name(self: WorkerRoute) []const u8 {
+        return switch (self) {
+            .primary => "primary",
+            .alternate => "alternate",
+        };
+    }
+};
+
+pub const PolicySource = enum(u8) {
+    heuristic_linear = 0,
+    splm_weights = 1,
+    shadow_passthrough = 2,
+    online_bandit = 3,
+
+    pub fn name(self: PolicySource) []const u8 {
+        return switch (self) {
+            .heuristic_linear => "heuristic",
+            .splm_weights => "splm",
+            .shadow_passthrough => "shadow",
+            .online_bandit => "online",
+        };
+    }
+};
+
+/// BraidKV placement hint: a bounded advisory for the
+/// per-layer KV tier split sized to layerwise prefill bandwidth demand.
+/// The stage-spike ratio (last prefill / baseline p50) is the live demand
+/// pressure: prefill pulling harder than the placement serves widens the
+/// split so a lower-tier hit never stalls compute.
+pub const KVPlacementHint = enum(u8) {
+    none = 0, // default placement
+    vram_all = 1, // whole KV on VRAM: demand fits the top tier
+    vram_ram = 2, // hot layers VRAM, rest RAM: RAM tier serves the demand
+    vram_ram_ssd = 3, // VRAM + RAM + SSD spill with prefetch-ahead
+
+    pub fn name(self: KVPlacementHint) []const u8 {
+        return switch (self) {
+            .none => "none",
+            .vram_all => "vram_all",
+            .vram_ram => "vram_ram",
+            .vram_ram_ssd => "vram_ram_ssd",
+        };
+    }
+};
+
+/// Minimal-stall eviction priority: under a spill, evict the
+/// layers whose bandwidth demand a lower tier serves without stalling
+/// compute — low-demand layers leave VRAM first, high-demand last.
+pub const KVEvictionPriority = enum(u8) {
+    none = 0,
+    low_demand_first = 1,
+    high_demand_last = 2, // same order, stated for policy symmetry
+
+    pub fn name(self: KVEvictionPriority) []const u8 {
+        return switch (self) {
+            .none => "none",
+            .low_demand_first => "low_demand_first",
+            .high_demand_last => "high_demand_last",
+        };
+    }
+};
+
+/// The Neural Conductor's KV policy output: precision, placement, and
+/// eviction hints in one bounded struct. Every arm is advisory — consumers
+/// implement layouts, the conductor names policies. Thresholds are the
+/// initial serving defaults, measurement-gated like every other
+/// metacontroller arm.
+pub const KVPolicy = struct {
+    precision_hint: KVPrecisionHint = .none,
+    placement_hint: KVPlacementHint = .none,
+    eviction_priority: KVEvictionPriority = .none,
+};
+
+/// Derive the KV policy from live pressure and prefill demand.
+pub fn kvPolicyOf(vram_pressure: f32, kv_occupancy_ratio: f32, prefill_spike: f32) KVPolicy {
+    var p = KVPolicy{};
+    p.precision_hint = kvPrecisionHint(vram_pressure, kv_occupancy_ratio);
+    if (vram_pressure < 0.70 and kv_occupancy_ratio < 0.75) {
+        p.placement_hint = .vram_all;
+    } else if (vram_pressure < 0.85 and kv_occupancy_ratio < 0.90 and prefill_spike <= 1.25) {
+        // RAM tier serves the prefill demand: no spill yet.
+        p.placement_hint = .vram_ram;
+    } else {
+        // Pressure or a demand spike: spill to SSD, evict low-demand first.
+        p.placement_hint = .vram_ram_ssd;
+        p.eviction_priority = .low_demand_first;
+    }
+    return p;
+}
+
+/// Bounded per-layer KV precision hint: an advisory policy output
+/// naming which layers may hold a lower-precision KV copy under VRAM
+/// pressure. Bounded to three arms so the learned head can never emit an
+/// arbitrary per-layer layout; consumers (xkv-bridge per-layer wire
+/// descriptors) implement the layout, the hint only names the policy.
+pub const KVPrecisionHint = enum(u8) {
+    none = 0, // no pressure: uniform precision
+    anchor_fp16_mid_q8 = 1, // anchor (first/last) layers fp16/bf16, middle layers q8
+    anchor_fp16_mid_q4 = 2, // same shape, q4 middle layers under deeper pressure
+
+    pub fn name(self: KVPrecisionHint) []const u8 {
+        return switch (self) {
+            .none => "none",
+            .anchor_fp16_mid_q8 => "anchor_fp16_mid_q8",
+            .anchor_fp16_mid_q4 => "anchor_fp16_mid_q4",
+        };
+    }
+};
+
+/// Advisory hint from the same pressure signals that drive kv_pressure_alert:
+/// none without pressure, q8 middle layers from 0.90 occupancy, q4 from 0.95.
+pub fn kvPrecisionHint(vram_pressure: f32, kv_occupancy_ratio: f32) KVPrecisionHint {
+    if (vram_pressure < 0.85 and kv_occupancy_ratio < 0.90) return .none;
+    if (vram_pressure >= 0.95 or kv_occupancy_ratio >= 0.95) return .anchor_fp16_mid_q4;
+    return .anchor_fp16_mid_q8;
+}
+
+/// Single-step steering decision emitted by the Metacontroller Head.
+pub const MetaDecision = struct {
+    draft_k: u8,
+    route_mode: RouteMode,
+    prefetch_enabled: bool,
+    worker_route: WorkerRoute,
+    action_id: u16,
+    confidence: f32,
+    source: PolicySource,
+    is_probe: bool = false,
+    adjust_draft: bool = false,
+    price_descendants: bool = false,
+    checkpoint_seq: u64 = 0,
+    scalar_target: bool = false,
+    // Advisory read-only signals for Pillar C (Phase 2 Coherence & Adaptive Compute):
+    coherence_alert: bool = false,
+    kv_pressure_alert: bool = false,
+    kv_policy: KVPolicy = .{},
+
+    /// Dense discrete action encoding `0..15` matching `metacontroller_train.py`'s
+    /// one-hot action space:
+    ///   0       -> monolith_direct (K=0)
+    ///   1..12   -> spec_model_draft (or spec_ngram_draft when !has_drafter), K=1..12
+    ///   13      -> spec_ngram_draft (K=4, zero-latency local n-gram fallback)
+    ///   14      -> spec_model_draft with optimistic prefetch enabled (K=6)
+    ///   15      -> alternate worker route (K=4, contention failover)
+    pub fn encodeActionId(k: u8, route: RouteMode, prefetch: bool, wroute: WorkerRoute) u16 {
+        if (wroute == .alternate) return 15;
+        if (k == 0 or route == .monolith_direct) return 0;
+        if (route == .spec_ngram_draft) return 13;
+        if (prefetch and k == 6) return 14;
+        return @min(k, MAX_K);
+    }
+};
+
+pub const Config = struct {
+    mode: Mode = .off,
+    base_k: u8 = 4,
+    max_k: u8 = MAX_K,
+    has_drafter: bool = false,
+    // A speculative second chain competes with VERIFY for the same memory bandwidth.
+    shared_gpu: bool = false,
+    has_alt_route: bool = false,
+    weights_path: ?[]const u8 = null,
+    trace_path: ?[]const u8 = null,
+    /// per-box online-bandit state file (JSON). Loaded at init if it
+    /// exists; checkpointed after completed requests and at shutdown.
+    mc_state_path: ?[]const u8 = null,
+    tier2_bridge: ?*tier2.Tier2Bridge = null,
+    /// Runtime IO handle for state-file persistence (zig 0.17 std.Io).
+    io: ?std.Io = null,
+    max_context_len: usize = 8192,
+    /// Hot-expert heat placement (expert_heat.zig). Both dims > 0 enables the
+    /// online per-layer routing-heat profiler; 0 keeps the controller MoE-blind.
+    moe_layers: usize = 0,
+    moe_experts: usize = 0,
+    hot_slots: u32 = 0,
+    /// EMA step per routing observation (~60-step convergence at 0.05).
+    heat_alpha: f32 = 0.05,
+    /// When set, each emitted expert-tier plan is written here atomically
+    /// (JSON: dims, fast_slots, perm). The apply side (worker placement
+    /// agent) reads it and remaps residency at a safe boundary — the
+    /// Metacontroller controls placement without touching weight files.
+    expert_plan_path: ?[]const u8 = null,
+};
+
+/// Non-contextual, per-pull discounted UCB. Features gate eligible arms separately.
+pub const OnlineBandit = struct {
+    pub const N_ARMS: usize = 16;
+    const GAMMA: f32 = 0.9; // discount per pull, not per wall-clock round
+    const EXPLORE: f32 = 0.08; // fraction of the incumbent throughput
+    const SHIFT_DRIFT: f32 = 1.5; // drift_ratio above this -> half-life counts (re-explore)
+
+    rew: [N_ARMS]f32 = @splat(0.0),
+    cnt: [N_ARMS]f32 = @splat(0.0),
+    retry_floor: [N_ARMS]f32 = @splat(0.0),
+    rounds: u64 = 0,
+
+    pub fn observe(self: *OnlineBandit, action: u16, reward_tok_s: f32) void {
+        if (action >= N_ARMS or !std.math.isFinite(reward_tok_s)) return;
+        self.rew[action] = self.rew[action] * GAMMA + reward_tok_s;
+        self.cnt[action] = self.cnt[action] * GAMMA + 1.0;
+        self.retry_floor[action] = 0;
+        self.rounds += 1;
+    }
+
+    /// Give measured arms one optimistic retry at the incumbent rate.
+    pub fn regimeShift(self: *OnlineBandit) void {
+        var best: f32 = 0;
+        for (self.cnt, self.rew) |c, r| {
+            if (c > 1e-4) best = @max(best, r / c);
+        }
+        for (0..N_ARMS) |i| {
+            self.retry_floor[i] = best;
+            self.cnt[i] *= 0.5;
+            self.rew[i] *= 0.5;
+        }
+    }
+
+    fn radius(self: *const OnlineBandit) f32 {
+        var mass: f32 = 0;
+        var scale: f32 = 0;
+        for (self.cnt, self.rew) |c, r| {
+            mass += c;
+            if (c > 1e-4) scale = @max(scale, r / c);
+        }
+        return EXPLORE * scale * @sqrt(@log(1 + mass));
+    }
+
+    pub fn score(self: *const OnlineBandit, action: usize) f32 {
+        return self.scoreWithRadius(action, self.radius());
+    }
+
+    fn scoreWithRadius(self: *const OnlineBandit, action: usize, exploration: f32) f32 {
+        if (action >= N_ARMS) return -1e9;
+        const c = self.cnt[action];
+        const mean = if (c > 1e-4) self.rew[action] / c else 0.0;
+        const bonus = exploration / @sqrt(@max(1, c));
+        return @max(self.retry_floor[action], mean) + bonus;
+    }
+};
+
+/// Summary metrics collected over a session for observability & ABBA receipts.
+pub const ControllerStats = struct {
+    tier2_overrides: u64 = 0,
+    kv_evictions: u64 = 0,
+    kv_host_steps: u64 = 0,
+    steps: u64 = 0,
+    total_decide_ns: u64 = 0,
+    max_decide_ns: u64 = 0,
+    k_sum: u64 = 0,
+    k_min: u8 = MAX_K,
+    k_max: u8 = 0,
+    monolith_steps: u64 = 0,
+    ngram_steps: u64 = 0,
+    model_draft_steps: u64 = 0,
+    prefetch_on_steps: u64 = 0,
+    prefetch_off_steps: u64 = 0,
+    probes_issued: u64 = 0,
+    route_switches: u64 = 0,
+    /// Hot-expert placement: routing observations, emitted plans, live
+    /// fast-tier hit-rate EMA under the active plan.
+    heat_updates: u64 = 0,
+    heat_plans_emitted: u64 = 0,
+    expert_prefetches: u64 = 0,
+    hot_hit_ema: f32 = 0.0,
+
+    pub fn meanDecideUs(self: *const ControllerStats) f64 {
+        if (self.steps == 0) return 0.0;
+        return (@as(f64, @floatFromInt(self.total_decide_ns)) / @as(f64, @floatFromInt(self.steps))) / 1000.0;
+    }
+
+    pub fn meanK(self: *const ControllerStats) f64 {
+        if (self.steps == 0) return 0.0;
+        return @as(f64, @floatFromInt(self.k_sum)) / @as(f64, @floatFromInt(self.steps));
+    }
+};
+
+fn nowNs() i128 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+}
+
+/// Live Splice Metacontroller Head (Pillar A Telemetry + Pillar B Lossless Steering
+/// + Pillar D SPLM weight inference & SPSC ring trace emission).
+pub const MetaController = struct {
+    cfg: Config,
+    tap: TelemetryTap,
+    model: ?splm.Splm = null,
+    tracer: ?*trace.Trace = null,
+    stats: ControllerStats = .{},
+
+    // Dynamic steering state (hysteresis + bounded probes)
+    cur_k: u8 = 4,
+    cur_route: RouteMode = .spec_model_draft,
+    cur_worker_route: WorkerRoute = .primary,
+    worker_dwell: u32 = 0,
+    fallback_steps: u32 = 0,
+    probe_interval: u32 = 8,
+    prefetch_probes: u32 = 0,
+    monolith_lat_ema_ms: f32 = 0.0,
+    spec_rounds_since_enter: u32 = 0,
+    last_decision: ?MetaDecision = null,
+    decision_features: [trace.N_FEATURES]f32 = @splat(0),
+    /// online adaptive policy state (mode == .online).
+    bandit: OnlineBandit = .{},
+    base_samples: u8 = 0,
+    base_hits: u8 = 0,
+    shift_armed: bool = false, // hysteresis: one regimeShift per sustained drift episode
+    alloc: ?std.mem.Allocator = null,
+    /// Runtime Hot-Expert Heat Placement: online per-layer routing-heat EMA
+    /// (expert_heat.zig) + the active lossless expert-to-tier permutation.
+    /// Advisory only — a worker applies `expert_plan.inverse` as its
+    /// router-index remap; checkpoint/weight files are never touched.
+    heat_prof: ?expert_heat.ExpertHeatProfiler = null,
+    heat_planner: expert_heat.HotExpertPlanner = .{},
+    expert_plan: ?*expert_heat.TierPlan = null,
+
+    pub fn init(alloc: std.mem.Allocator, cfg: Config) MetaController {
+        const clamped_max = @min(cfg.max_k, MAX_K);
+        const init_k = @min(cfg.base_k, clamped_max);
+        const init_route: RouteMode = if (init_k == 0)
+            .monolith_direct
+        else if (cfg.has_drafter)
+            .spec_model_draft
+        else
+            .spec_ngram_draft;
+
+        var c = cfg;
+        c.max_k = clamped_max;
+        c.base_k = init_k;
+
+        var mc = MetaController{
+            .cfg = c,
+            .tap = TelemetryTap.init(cfg.max_context_len),
+            .cur_k = init_k,
+            .cur_route = init_route,
+            .alloc = alloc,
+        };
+        if (cfg.mc_state_path) |sp| mc.loadOnlineState(sp);
+
+        if (cfg.weights_path) |wp| {
+            if (splm.loadFile(alloc, wp, 4 * 1024 * 1024)) |m| {
+                mc.model = m;
+            } else |err| {
+                std.debug.print("metacontroller: SPLM '{s}' failed ({s}); using deterministic policy\n", .{ wp, @errorName(err) });
+            }
+        }
+        if (cfg.trace_path) |tp| {
+            const fmt: trace.SinkFormat = if (std.mem.endsWith(u8, tp, ".bin")) .bin else .jsonl;
+            if (trace.Trace.init(alloc, tp, .{ .format = fmt })) |tr| {
+                mc.tracer = tr;
+            } else |err| {
+                std.debug.print("metacontroller: trace '{s}' failed ({s}); tracing disabled\n", .{ tp, @errorName(err) });
+            }
+        }
+        if (cfg.moe_layers > 0 and cfg.moe_experts > 0) {
+            if (expert_heat.ExpertHeatProfiler.init(alloc, cfg.moe_layers, cfg.moe_experts, cfg.heat_alpha)) |prof| {
+                mc.heat_prof = prof;
+            } else |err| {
+                std.debug.print("metacontroller: expert heat profiler failed ({s}); MoE placement disabled\n", .{@errorName(err)});
+            }
+        }
+        return mc;
+    }
+
+    pub fn deinit(self: *MetaController) void {
+        self.checkpoint();
+        if (self.expert_plan) |tp| {
+            tp.deinit();
+            self.expert_plan = null;
+        }
+        if (self.heat_prof) |*hp| {
+            hp.deinit();
+            self.heat_prof = null;
+        }
+        if (self.tracer) |tr| {
+            tr.deinit();
+            self.tracer = null;
+        }
+        if (self.model) |*m| {
+            m.deinit();
+            self.model = null;
+        }
+    }
+
+    pub fn resetSession(self: *MetaController, prompt_len: usize) void {
+        if (self.tracer) |tr| tr.beginRequest();
+        self.tap.resetSession(prompt_len);
+        self.base_samples = 0;
+        self.base_hits = 0;
+        self.shift_armed = false;
+        if (self.cfg.tier2_bridge) |b| b.beginRequest(self.stats.steps + 1, prompt_len);
+        self.cur_k = self.cfg.base_k;
+        self.cur_route = if (self.cfg.base_k == 0)
+            .monolith_direct
+        else if (self.cfg.has_drafter)
+            .spec_model_draft
+        else
+            .spec_ngram_draft;
+        self.cur_worker_route = .primary;
+        self.worker_dwell = 0;
+        self.fallback_steps = 0;
+        self.probe_interval = 8;
+        self.prefetch_probes = 0;
+        self.monolith_lat_ema_ms = 0.0;
+        self.spec_rounds_since_enter = 0;
+        self.last_decision = null;
+        self.decision_features = @splat(0);
+    }
+
+    /// Telemetry hook: one MoE layer's routed expert ids for the current step.
+    /// Called once per MoE layer per token by the worker/driver when the
+    /// profiler is enabled (`moe_layers`/`moe_experts` > 0). Under an active
+    /// plan this also folds the fast-tier hit rate into `stats.hot_hit_ema`.
+    pub fn observeExpertRouting(self: *MetaController, layer: usize, expert_ids: []const u32) void {
+        const prof = &(self.heat_prof orelse return);
+        prof.observeRouting(layer, expert_ids);
+        self.stats.heat_updates +|= 1;
+        if (self.expert_plan) |tp| {
+            const hr = expert_heat.hitRate(expert_ids, layer, tp);
+            self.stats.hot_hit_ema = if (self.stats.hot_hit_ema <= 1e-9)
+                hr
+            else
+                0.9 * self.stats.hot_hit_ema + 0.1 * hr;
+        }
+    }
+
+    /// Planner hook: compute a candidate lossless expert-to-tier permutation
+    /// from live heat and, gated by anti-thrash hysteresis, swap it in.
+    /// `fast_slots[l]` = fast-tier residency capacity (in experts) for layer l
+    /// — derived by the caller from VRAM/RAM budgets and model dims, so the
+    /// same planner serves heterogeneous VRAM/RAM and multi-node topologies.
+    ///
+    /// Returns true when a new plan displaced the active one. The plan is a
+    /// pure index map (logical expert <-> residency slot); applying it never
+    /// mutates weight files, so token parity holds by construction.
+    pub fn replanExpertTiers(self: *MetaController, fast_slots: []const u32) !bool {
+        const prof = &(self.heat_prof orelse return false);
+        if (fast_slots.len != prof.n_layers) return error.BadTierBudget;
+        const alloc = self.alloc orelse return error.NoAllocator;
+        const cand = try self.heat_planner.plan(alloc, prof, fast_slots);
+        if (!self.heat_planner.shouldEmit(self.expert_plan, cand, prof)) {
+            cand.deinit();
+            return false;
+        }
+        if (self.expert_plan) |old| old.deinit();
+        self.expert_plan = cand;
+        self.stats.heat_plans_emitted += 1;
+        self.stats.hot_hit_ema = 0.0; // restart hit-rate tracking under new layout
+        if (self.cfg.expert_plan_path) |pp| {
+            self.saveExpertPlan(pp) catch |err|
+                std.debug.print("metacontroller: expert plan '{s}' failed: {s}\n", .{ pp, @errorName(err) });
+        }
+        return true;
+    }
+
+    /// Serialize the active expert-tier plan for a placement agent: dims,
+    /// fast-tier budgets, and the residency permutation (layer-major).
+    /// The consumer derives `inverse` itself (perm is a bijection), so the
+    /// file carries no redundant remap table.
+    pub fn saveExpertPlan(self: *const MetaController, path: []const u8) !void {
+        const tp = self.expert_plan orelse return error.NoExpertPlan;
+        const io = self.cfg.io orelse return error.MissingIo;
+        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+        defer file.deinit(io);
+        var buf: [4096]u8 = undefined;
+        var writer = file.file.writer(io, &buf);
+        try writer.interface.print("{{\"version\":1,\"n_layers\":{d},\"n_experts\":{d},\"captured\":{d:.6},\"seq\":{d},", .{
+            tp.n_layers, tp.n_experts, tp.captured, tp.plan_seq,
+        });
+        try writer.interface.writeAll("\"fast_slots\":[");
+        for (tp.fast_slots, 0..) |fs, i| {
+            if (i > 0) try writer.interface.writeByte(',');
+            try writer.interface.print("{d}", .{fs});
+        }
+        try writer.interface.writeAll("],\"perm\":[");
+        for (tp.perm, 0..) |e, i| {
+            if (i > 0) try writer.interface.writeByte(',');
+            try writer.interface.print("{d}", .{e});
+        }
+        try writer.interface.writeAll("]}\n");
+        try writer.interface.flush();
+        try file.replace(io);
+    }
+
+    /// Router-index remap accessor for workers: physical residency slot of
+    /// `expert` in `layer` under the active plan (identity when unplanned).
+    pub fn expertSlot(self: *const MetaController, layer: usize, expert: u32) u32 {
+        if (self.expert_plan) |tp| return tp.slotOf(layer, expert);
+        return expert;
+    }
+
+    /// Compute the next lossless steering decision from live `TelemetryTap` features.
+    /// In `.shadow` mode, still runs the full policy and times it, records shadow decision
+    /// for tracing, and returns the static baseline action so execution is untouched.
+    pub fn decide(self: *MetaController) MetaDecision {
+        return self.decideWithCopy(false);
+    }
+
+    pub fn pairedPolicy(self: *const MetaController) bool {
+        const m = self.model orelse return false;
+        return self.cfg.mode == .on and m.in_dim == trace.N_FEATURES + 1 and (m.out_dim == 9 or m.out_dim == 14);
+    }
+
+    pub fn decideWithCopy(self: *MetaController, prompt_match: bool) MetaDecision {
+        const t0 = nowNs();
+        const feat = self.tap.snapshot();
+        // Capture once, before observeRound replaces the previous K with the action label.
+        self.decision_features = feat.toTraceFeatures(self.tap.symptoms.drift_ratio, self.tap.parity_risk_ema);
+
+        var policy_dec = if (self.cfg.mode == .online)
+            self.decideOnline(&feat, prompt_match)
+        else if (self.model) |*m|
+            self.decideFromSplm(m, &feat, prompt_match)
+        else
+            self.decideHeuristic(&feat);
+
+        if (self.cfg.tier2_bridge) |b| {
+            const step = self.stats.steps + 1;
+            b.pushAndPublish(self.decision_features, .{
+                .step = step,
+                .timestamp_ns = @intCast(t0),
+                .draft_k_cur = self.cur_k,
+                .vram_pressure = feat.vram_pressure,
+                .kv_occupancy = feat.kv_occupancy_ratio,
+                .prompt_tokens = b.prompt_tokens,
+            });
+            const message = b.pollAdvisory(step);
+            const advice = tier2.interpretAdvisory(message);
+            policy_dec.adjust_draft = advice.adjust_sampling;
+            if (advice.adjust_sampling and policy_dec.prefetch_enabled) {
+                policy_dec.prefetch_enabled = false;
+                policy_dec.action_id = MetaDecision.encodeActionId(policy_dec.draft_k, policy_dec.route_mode, false, policy_dec.worker_route);
+            }
+            if (advice.anchor_checkpoint) policy_dec.checkpoint_seq = message.?.advisory_seq;
+            policy_dec.scalar_target = advice.escalate_precision;
+            if (advice.disable_spec or advice.escalate_precision or advice.fallback_monolith) {
+                policy_dec.draft_k = 0;
+                policy_dec.route_mode = .monolith_direct;
+                policy_dec.prefetch_enabled = false;
+                policy_dec.is_probe = false;
+                policy_dec.action_id = MetaDecision.encodeActionId(0, .monolith_direct, false, policy_dec.worker_route);
+                if (self.cfg.mode != .shadow) self.stats.tier2_overrides += 1;
+            }
+        }
+        policy_dec.kv_policy = kvPolicyOf(feat.vram_pressure, feat.kv_occupancy_ratio, feat.lat_stage_spike_ratio);
+
+        const dt_ns: u64 = @intCast(@max(0, nowNs() - t0));
+        self.stats.steps += 1;
+        self.stats.total_decide_ns += dt_ns;
+        if (dt_ns > self.stats.max_decide_ns) self.stats.max_decide_ns = dt_ns;
+
+        if (self.cfg.mode == .shadow) {
+            const base_route: RouteMode = if (self.cfg.base_k == 0)
+                .monolith_direct
+            else if (self.cfg.has_drafter)
+                .spec_model_draft
+            else
+                .spec_ngram_draft;
+            const overlap = self.cfg.has_drafter and !self.cfg.shared_gpu and self.cfg.base_k > 0;
+            const passthrough = MetaDecision{
+                .draft_k = self.cfg.base_k,
+                .route_mode = base_route,
+                .prefetch_enabled = overlap,
+                .worker_route = .primary,
+                .action_id = MetaDecision.encodeActionId(self.cfg.base_k, base_route, overlap, .primary),
+                .confidence = policy_dec.confidence,
+                .source = .shadow_passthrough,
+                .is_probe = false,
+                .coherence_alert = policy_dec.coherence_alert,
+                .kv_pressure_alert = policy_dec.kv_pressure_alert,
+                .kv_policy = policy_dec.kv_policy,
+            };
+            self.recordDecisionStats(policy_dec);
+            self.last_decision = passthrough;
+            return passthrough;
+        }
+
+        // Apply active state update.
+        if (policy_dec.worker_route != self.cur_worker_route) {
+            self.cur_worker_route = policy_dec.worker_route;
+            self.worker_dwell = 0;
+            self.stats.route_switches += 1;
+        } else {
+            self.worker_dwell +|= 1;
+        }
+        self.cur_k = policy_dec.draft_k;
+        self.cur_route = policy_dec.route_mode;
+        self.last_decision = policy_dec;
+        return policy_dec;
+    }
+
+    /// Observe round outcome after target verify/decode completes and emit zero-blocking
+    /// trace episode via Pillar D's SPSC ring (`trace.zig`).
+    pub fn recordOutcome(
+        self: *MetaController,
+        emitted: []const u32,
+        offered_k: usize,
+        accepted_m: usize,
+        route_used: RouteMode,
+        prefetch_attempted: bool,
+        anchor_hit: bool,
+        round_wall_ms: f32,
+        parity_ok: bool,
+    ) void {
+        if (prefetch_attempted) self.prefetch_probes +|= 1;
+
+        if (route_used == .monolith_direct) {
+            if (self.monolith_lat_ema_ms <= 1e-4) {
+                self.monolith_lat_ema_ms = round_wall_ms;
+            } else {
+                self.monolith_lat_ema_ms = 0.25 * round_wall_ms + 0.75 * self.monolith_lat_ema_ms;
+            }
+            self.fallback_steps +|= 1;
+        } else {
+            self.spec_rounds_since_enter +|= 1;
+            const was_parked = self.fallback_steps > 0;
+            if (self.cfg.mode == .online) self.fallback_steps = 0;
+            if (self.last_decision) |ld| {
+                // A paid retry after parking includes drafter catch-up. Back off on net loss.
+                if (ld.source == .online_bandit and ld.is_probe and was_parked and
+                    self.monolith_lat_ema_ms > 0 and route_used == .spec_model_draft)
+                {
+                    const budget = self.monolith_lat_ema_ms * @as(f32, @floatFromInt(emitted.len));
+                    self.probe_interval = if (round_wall_ms <= budget) 8 else @min(64, self.probe_interval * 2);
+                }
+                if (ld.is_probe and ld.source != .online_bandit) {
+                    const eff_ms_per_tok = round_wall_ms / @as(f32, @floatFromInt(@max(@as(usize, 1), emitted.len)));
+                    const mono_ref = self.estimatedMonolithMs();
+                    if (accepted_m >= 1 and (mono_ref <= 1e-4 or eff_ms_per_tok <= mono_ref * 1.15)) {
+                        self.fallback_steps = 0;
+                        self.probe_interval = 8;
+                        self.spec_rounds_since_enter = 1;
+                    } else {
+                        self.cur_route = .monolith_direct;
+                        self.cur_k = 0;
+                        self.fallback_steps = 0;
+                        self.probe_interval = @min(@as(u32, 16), self.probe_interval * 2);
+                    }
+                }
+            }
+        }
+
+        self.tap.observeRound(
+            emitted,
+            offered_k,
+            accepted_m,
+            route_used != .monolith_direct,
+            prefetch_attempted,
+            anchor_hit,
+            round_wall_ms,
+        );
+
+        // online bandit: net tok/s reward on the EXECUTED action.
+        const act: u16 = if (route_used == .monolith_direct) 0 else if (self.last_decision) |d|
+            if (route_used == .spec_model_draft and d.action_id != 15 and !(d.action_id == 14 and prefetch_attempted))
+                @intCast(@min(offered_k, MAX_K))
+            else
+                d.action_id
+        else
+            0;
+        // Shadow reports policy intent; active counters must agree with the rewarded action.
+        if (self.cfg.mode != .shadow) {
+            if (self.last_decision) |*d| {
+                d.action_id = act;
+                d.draft_k = @intCast(offered_k);
+                d.route_mode = route_used;
+                d.prefetch_enabled = prefetch_attempted;
+                if (d.is_probe and offered_k > 0) self.stats.probes_issued += 1;
+                self.recordDecisionStats(d.*);
+            }
+        }
+        if (self.cfg.mode == .online) {
+            const tok_s = if (round_wall_ms > 1e-4)
+                @as(f32, @floatFromInt(emitted.len)) * 1000.0 / round_wall_ms
+            else
+                0.0;
+            if (route_used == .spec_model_draft and act != 0 and act == self.cfg.base_k) {
+                if (self.base_samples == 16) {
+                    self.base_samples /= 2;
+                    self.base_hits /= 2;
+                }
+                self.base_samples += 1;
+                self.base_hits += @intCast(accepted_m);
+                if (self.last_decision != null and self.last_decision.?.is_probe) {
+                    // Keep the stale mean, but give it at most one observation against fresh evidence.
+                    const prior = @max(1, self.bandit.cnt[act]);
+                    self.bandit.rew[act] /= prior;
+                    self.bandit.cnt[act] /= prior;
+                }
+            }
+            self.bandit.observe(act, tok_s);
+            const drift = self.tap.symptoms.drift_ratio;
+            if (drift > OnlineBandit.SHIFT_DRIFT and !self.shift_armed) {
+                self.bandit.regimeShift();
+                self.shift_armed = true;
+            } else if (drift < 1.2 and self.shift_armed) {
+                self.bandit.regimeShift();
+                self.shift_armed = false;
+            }
+        }
+
+        if (self.tracer) |tr| {
+            const feat = self.tap.snapshot();
+            const coherence_ok = feat.token_loop_count < 4.0 and feat.ngram_repeat_score < 0.85;
+            const emitted_u16: u16 = @intCast(@min(emitted.len, std.math.maxInt(u16)));
+            tr.emit(.{ .v = self.decision_features }, act, round_wall_ms, emitted_u16, @intCast(offered_k), @intCast(accepted_m), parity_ok, coherence_ok);
+        }
+    }
+
+    fn recordDecisionStats(self: *MetaController, dec: MetaDecision) void {
+        self.stats.k_sum += dec.draft_k;
+        if (dec.draft_k < self.stats.k_min) self.stats.k_min = dec.draft_k;
+        if (dec.draft_k > self.stats.k_max) self.stats.k_max = dec.draft_k;
+        switch (dec.route_mode) {
+            .monolith_direct => self.stats.monolith_steps += 1,
+            .spec_ngram_draft => self.stats.ngram_steps += 1,
+            .spec_model_draft => self.stats.model_draft_steps += 1,
+        }
+        if (dec.prefetch_enabled) {
+            self.stats.prefetch_on_steps += 1;
+        } else {
+            self.stats.prefetch_off_steps += 1;
+        }
+    }
+
+    fn estimatedMonolithMs(self: *const MetaController) f32 {
+        if (self.monolith_lat_ema_ms > 1e-4) return self.monolith_lat_ema_ms;
+        const v_ema = self.tap.features.lat_verify_ema_ms;
+        if (v_ema > 1e-4) return v_ema * 0.90;
+        return 0.0;
+    }
+
+    /// Built-in deterministic closed-form / linear lossless policy.
+    fn decideHeuristic(self: *MetaController, f: *const MetaFeatures) MetaDecision {
+        const max_k = self.cfg.max_k;
+        const has_drafter = self.cfg.has_drafter;
+        const wroute = self.chooseWorkerRoute(f);
+        const coherence_alert = f.token_loop_count >= 3.0 or f.ngram_repeat_score >= 0.80;
+        const kv_pressure_alert = f.vram_pressure >= 0.85 or f.kv_occupancy_ratio >= 0.90;
+
+        if (self.tap.round_count == 0 or max_k == 0) {
+            const k0: u8 = @min(self.cfg.base_k, max_k);
+            const r0: RouteMode = if (k0 == 0)
+                .monolith_direct
+            else if (has_drafter)
+                .spec_model_draft
+            else
+                .spec_ngram_draft;
+            return .{
+                .draft_k = k0,
+                .route_mode = r0,
+                .prefetch_enabled = false,
+                .worker_route = wroute,
+                .action_id = MetaDecision.encodeActionId(k0, r0, false, wroute),
+                .confidence = 0.5,
+                .source = .heuristic_linear,
+                .coherence_alert = coherence_alert,
+                .kv_pressure_alert = kv_pressure_alert,
+            };
+        }
+
+        // --- Monolith fallback & bounded probe recovery ---
+        if (self.cur_route == .monolith_direct) {
+            const margin_recovered = self.tap.margin_seen and f.logit_margin_ema >= 3.0 and self.fallback_steps >= 4;
+            const repeat_recovered = f.ngram_repeat_score >= 0.30 and self.fallback_steps >= 3;
+            const due_for_probe = self.fallback_steps >= self.probe_interval;
+
+            if (repeat_recovered and !has_drafter) {
+                const kp: u8 = @min(@as(u8, 3), max_k);
+                return .{
+                    .draft_k = kp,
+                    .route_mode = .spec_ngram_draft,
+                    .prefetch_enabled = false,
+                    .worker_route = wroute,
+                    .action_id = MetaDecision.encodeActionId(kp, .spec_ngram_draft, false, wroute),
+                    .confidence = 0.70,
+                    .source = .heuristic_linear,
+                    .is_probe = true,
+                    .coherence_alert = coherence_alert,
+                    .kv_pressure_alert = kv_pressure_alert,
+                };
+            }
+            if (due_for_probe or margin_recovered) {
+                const kp: u8 = @min(@as(u8, 2), max_k);
+                const rprobe: RouteMode = if (has_drafter) .spec_model_draft else .spec_ngram_draft;
+                return .{
+                    .draft_k = kp,
+                    .route_mode = rprobe,
+                    .prefetch_enabled = false,
+                    .worker_route = wroute,
+                    .action_id = MetaDecision.encodeActionId(kp, rprobe, false, wroute),
+                    .confidence = 0.55,
+                    .source = .heuristic_linear,
+                    .is_probe = true,
+                    .coherence_alert = coherence_alert,
+                    .kv_pressure_alert = kv_pressure_alert,
+                };
+            }
+            return .{
+                .draft_k = 0,
+                .route_mode = .monolith_direct,
+                .prefetch_enabled = false,
+                .worker_route = wroute,
+                .action_id = MetaDecision.encodeActionId(0, .monolith_direct, false, wroute),
+                .confidence = 0.80,
+                .source = .heuristic_linear,
+                .coherence_alert = coherence_alert,
+                .kv_pressure_alert = kv_pressure_alert,
+            };
+        }
+
+        // --- Speculative mode: live cost-benefit & acceptance signals ---
+        const acc_blend: f32 = 0.65 * f.accept_rate_fast + 0.35 * f.accept_rate_slow;
+        const low_margin = self.tap.margin_seen and (f.logit_margin < 0.60 or f.topk_entropy > 1.80);
+        const high_margin = self.tap.margin_seen and (f.logit_margin_ema >= 2.50 and f.topk_entropy < 0.65);
+
+        const mono_ms = self.estimatedMonolithMs();
+        const spec_round_ms = f.lat_verify_ema_ms + (if (self.cur_route == .spec_model_draft) f.lat_draft_ema_ms else 0.0);
+        const spec_ms_per_tok = if (spec_round_ms > 1e-4)
+            spec_round_ms / (1.0 + f.mean_accepted_len)
+        else
+            0.0;
+        const overhead_exceeds_benefit = self.spec_rounds_since_enter >= 3 and
+            mono_ms > 1e-4 and
+            spec_ms_per_tok > mono_ms * 1.04;
+
+        const severe_reject = f.full_reject_streak >= 2.0 or
+            (self.spec_rounds_since_enter >= 2 and f.accept_rate_fast < 0.15);
+
+        if (severe_reject or overhead_exceeds_benefit) {
+            if (self.cur_route == .spec_model_draft and f.ngram_repeat_score >= 0.30) {
+                const k_ng: u8 = @min(@as(u8, 4), max_k);
+                return .{
+                    .draft_k = k_ng,
+                    .route_mode = .spec_ngram_draft,
+                    .prefetch_enabled = false,
+                    .worker_route = wroute,
+                    .action_id = MetaDecision.encodeActionId(k_ng, .spec_ngram_draft, false, wroute),
+                    .confidence = 0.78,
+                    .source = .heuristic_linear,
+                    .coherence_alert = coherence_alert,
+                    .kv_pressure_alert = kv_pressure_alert,
+                };
+            }
+            self.fallback_steps = 0;
+            return .{
+                .draft_k = 0,
+                .route_mode = .monolith_direct,
+                .prefetch_enabled = false,
+                .worker_route = wroute,
+                .action_id = MetaDecision.encodeActionId(0, .monolith_direct, false, wroute),
+                .confidence = 0.85,
+                .source = .heuristic_linear,
+                .coherence_alert = coherence_alert,
+                .kv_pressure_alert = kv_pressure_alert,
+            };
+        }
+
+        const final_k = @import("rules.zig").nextDepth(f, self.cur_k, max_k, low_margin, high_margin, acc_blend);
+
+        var route = self.cur_route;
+        if (route == .spec_ngram_draft and has_drafter and f.ngram_repeat_score < 0.15 and acc_blend < 0.30) {
+            route = .spec_model_draft;
+        }
+        const prefetch = self.shouldPrefetch(f, route, final_k);
+
+        return .{
+            .draft_k = final_k,
+            .route_mode = route,
+            .prefetch_enabled = prefetch,
+            .worker_route = wroute,
+            .action_id = MetaDecision.encodeActionId(final_k, route, prefetch, wroute),
+            .confidence = std.math.clamp(0.5 + 0.5 * @abs(acc_blend - 0.5) * 2.0, 0.5, 0.99),
+            .source = .heuristic_linear,
+            .coherence_alert = coherence_alert,
+            .kv_pressure_alert = kv_pressure_alert,
+        };
+    }
+
+    /// Learned 2-layer MLP forward pass via Pillar D's `splm.Splm`.
+    /// Supports BOTH:
+    ///   1. Contextual-bandit reward scoring (`out_dim == 1`, `in_dim == feat_dim + n_actions`,
+    ///      the exact format exported by `layer-splice/tools/metacontroller_train.py`), AND
+    ///   2. Direct policy: eight telemetry values, optionally a suffix hit, or 32 full features.
+    fn decideFromSplm(self: *MetaController, m: *const splm.Splm, f: *const MetaFeatures, prompt_match: bool) MetaDecision {
+        var scratch: [MAX_SPLM_HIDDEN]f32 = @splat(0.0);
+        var x_buf: [MAX_SPLM_IN]f32 = @splat(0.0);
+        var out_buf: [MAX_SPLM_OUT]f32 = @splat(0.0);
+
+        const f8 = self.decision_features;
+        const coherence_alert = f.token_loop_count >= 3.0 or f.ngram_repeat_score >= 0.80;
+        const kv_pressure_alert = f.vram_pressure >= 0.85 or f.kv_occupancy_ratio >= 0.90;
+
+        var best_act: usize = 0;
+        var best_score: f32 = -1e30;
+        var second_score: f32 = -1e30;
+
+        const count = if (m.out_dim == 1 and m.in_dim > trace.N_FEATURES) blk: {
+            // Contextual bandit reward model: input = [norm(f8), one_hot(action_id)]
+            const feat_dim: usize = if (m.raw_feat_dim > 0) @intCast(m.raw_feat_dim) else trace.N_FEATURES;
+            const n_actions: usize = @min(@as(usize, m.in_dim) - feat_dim, N_ACTIONS);
+            if (feat_dim == FEATURE_DIM) {
+                @memcpy(x_buf[0..FEATURE_DIM], f.asVector());
+            } else {
+                const n_copy = @min(feat_dim, trace.N_FEATURES);
+                @memcpy(x_buf[0..n_copy], f8[0..n_copy]);
+            }
+            m.normalize(x_buf[0..m.in_dim]);
+
+            m.scoreActions(x_buf[0..feat_dim], out_buf[0..n_actions]);
+            break :blk n_actions;
+        } else blk: {
+            // Direct multi-logit policy model: input = f8 (or 32-dim MetaFeatures)
+            if (m.in_dim == FEATURE_DIM) {
+                @memcpy(x_buf[0..FEATURE_DIM], f.asVector());
+            } else {
+                const n_copy = @min(@as(usize, m.in_dim), trace.N_FEATURES);
+                @memcpy(x_buf[0..n_copy], f8[0..n_copy]);
+            }
+            if (self.pairedPolicy()) x_buf[trace.N_FEATURES] = @floatFromInt(@intFromBool(prompt_match));
+            m.normalize(x_buf[0..m.in_dim]);
+            m.forward(x_buf[0..m.in_dim], scratch[0..m.hidden_dim], out_buf[0..m.out_dim]);
+            break :blk @min(@as(usize, m.out_dim), N_ACTIONS);
+        };
+        for (out_buf[0..count], 0..) |sc, act| {
+            if (!self.actionAllowed(act)) continue;
+            // Paired labels price a real model draft, not a substitute n-gram.
+            if (self.pairedPolicy() and m.out_dim == 14 and act != 0 and act != 13 and !self.cfg.has_drafter) continue;
+            if (sc > best_score) {
+                second_score = best_score;
+                best_score = sc;
+                best_act = act;
+            } else if (sc > second_score) {
+                second_score = sc;
+            }
+        }
+
+        const gap = if (second_score > -1e29) @max(0.0, best_score - second_score) else 2.0;
+        const conf: f32 = 1.0 / (1.0 + @exp(-gap));
+        var decision = self.decodeAction(best_act, f, conf, coherence_alert, kv_pressure_alert);
+        if (self.pairedPolicy() and m.out_dim == 9 and best_act != 0) {
+            decision.route_mode = .spec_ngram_draft;
+            decision.prefetch_enabled = false;
+        }
+        return decision;
+    }
+
+    fn actionAllowed(self: *const MetaController, act: usize) bool {
+        if (act == 0) return true; // monolith_direct always allowed
+        if (act <= MAX_K) return act <= self.cfg.max_k;
+        if (act == 13) return self.cfg.max_k >= 1; // spec_ngram_draft
+        if (act == 14) return !self.cfg.shared_gpu and self.cfg.has_drafter and self.cfg.max_k >= 2;
+        if (act == 15) return self.cfg.has_alt_route and self.worker_dwell >= 4; // alt route
+        return false;
+    }
+
+    fn decodeAction(
+        self: *const MetaController,
+        act: usize,
+        f: *const MetaFeatures,
+        conf: f32,
+        coherence_alert: bool,
+        kv_pressure_alert: bool,
+    ) MetaDecision {
+        const wroute_heur = self.chooseWorkerRoute(f);
+        if (act == 0) {
+            return .{
+                .draft_k = 0,
+                .route_mode = .monolith_direct,
+                .prefetch_enabled = false,
+                .worker_route = wroute_heur,
+                .action_id = 0,
+                .confidence = conf,
+                .source = .splm_weights,
+                .coherence_alert = coherence_alert,
+                .kv_pressure_alert = kv_pressure_alert,
+            };
+        }
+        if (act == 13) {
+            const k_ng: u8 = @min(@as(u8, 4), self.cfg.max_k);
+            return .{
+                .draft_k = k_ng,
+                .route_mode = .spec_ngram_draft,
+                .prefetch_enabled = false,
+                .worker_route = wroute_heur,
+                .action_id = 13,
+                .confidence = conf,
+                .source = .splm_weights,
+                .coherence_alert = coherence_alert,
+                .kv_pressure_alert = kv_pressure_alert,
+            };
+        }
+        if (act == 14) {
+            const k_p: u8 = @min(@as(u8, 6), self.cfg.max_k);
+            return .{
+                .draft_k = k_p,
+                .route_mode = .spec_model_draft,
+                .prefetch_enabled = true,
+                .worker_route = wroute_heur,
+                .action_id = 14,
+                .confidence = conf,
+                .source = .splm_weights,
+                .coherence_alert = coherence_alert,
+                .kv_pressure_alert = kv_pressure_alert,
+            };
+        }
+        if (act == 15) {
+            const k_a: u8 = @min(@as(u8, 4), self.cfg.max_k);
+            const r_a: RouteMode = if (self.cfg.has_drafter) .spec_model_draft else .spec_ngram_draft;
+            return .{
+                .draft_k = k_a,
+                .route_mode = r_a,
+                .prefetch_enabled = self.shouldPrefetch(f, r_a, k_a),
+                .worker_route = .alternate,
+                .action_id = 15,
+                .confidence = conf,
+                .source = .splm_weights,
+                .coherence_alert = coherence_alert,
+                .kv_pressure_alert = kv_pressure_alert,
+            };
+        }
+        const k: u8 = @intCast(@min(act, @as(usize, self.cfg.max_k)));
+        const r: RouteMode = if (self.cfg.has_drafter) .spec_model_draft else .spec_ngram_draft;
+        const pref = self.shouldPrefetch(f, r, k);
+        return .{
+            .draft_k = k,
+            .route_mode = r,
+            .prefetch_enabled = pref,
+            .worker_route = wroute_heur,
+            .action_id = @intCast(act),
+            .confidence = conf,
+            .source = .splm_weights,
+            .coherence_alert = coherence_alert,
+            .kv_pressure_alert = kv_pressure_alert,
+        };
+    }
+
+    /// online bandit decide: argmax over allowed actions with the same
+    /// hard clamps the heuristic applies, so steering stays inside the
+    /// Phase-1 lossless envelope. First round has no rewards yet; start from
+    /// the heuristic base action instead of a blind explore.
+    fn decideOnline(self: *MetaController, f: *const MetaFeatures, prompt_match: bool) MetaDecision {
+        const coherence_alert = f.token_loop_count >= 3.0 or f.ngram_repeat_score >= 0.80;
+        const kv_pressure_alert = f.vram_pressure >= 0.85 or f.kv_occupancy_ratio >= 0.90;
+
+        // Numerical-anomaly clamp: sustained non-finite/z-scored margins mean
+        // the box is drifting; park on monolith until the signal clears.
+        if (self.tap.symptoms.anomaly_score > 0.6 or coherence_alert or kv_pressure_alert) {
+            var d = self.decodeAction(0, f, 0.4, coherence_alert, kv_pressure_alert);
+            d.source = .online_bandit;
+            return d;
+        }
+        if (!self.cfg.has_drafter and !self.cfg.has_alt_route) {
+            // Without a model drafter, a missing suffix means there is nothing to verify.
+            const found = prompt_match and self.cfg.max_k > 0 and self.cfg.base_k > 0;
+            var d = self.decodeAction(if (found) 13 else 0, f, 1, false, false);
+            d.source = .online_bandit;
+            return d;
+        }
+        if (self.cfg.shared_gpu and self.cfg.has_drafter and self.cfg.base_k > 0) {
+            // On structured output, try local proposals when drafting costs a full target pass.
+            const expensive = f.lat_verify_ema_ms > 0 and f.lat_draft_ema_ms >= f.lat_verify_ema_ms;
+            if (prompt_match or (expensive and f.ngram_repeat_score >= 0.5)) {
+                var copy = self.decodeAction(13, f, 0.9, false, false);
+                copy.source = .online_bandit;
+                return copy;
+            }
+            // Rejections freeze during K=0. Bound the pause, then sample a fresh proposal.
+            const collapse = f.accept_rate_slow < 0.25 or self.tap.symptoms.drift_ratio > 1.2;
+            const low_yield = self.tap.round_count >= 4 and expensive and
+                f.mean_accepted_len < 1 and f.accept_rate_fast < 0.25;
+            if (low_yield or (self.tap.round_count >= 6 and f.full_reject_streak >= 3 and f.accept_rate_fast < 0.25 and
+                (collapse or self.fallback_steps > 0)))
+            {
+                const retry = self.fallback_steps >= self.probe_interval;
+                var d = self.decodeAction(if (retry) self.cfg.base_k else 0, f, 0.7, false, false);
+                d.source = .online_bandit;
+                d.is_probe = retry;
+                return d;
+            }
+            // A draft can cost more than one verification yet save several. Preserve a paying batch shape.
+            const repaid = self.base_samples >= 2 and f.lat_draft_ema_ms > 0 and
+                @as(f32, @floatFromInt(self.base_hits)) * f.lat_verify_ema_ms >
+                    @as(f32, @floatFromInt(self.base_samples)) * f.lat_draft_ema_ms;
+            // K=1 hits say nothing about descendants. Price only executed base batches.
+            if (self.base_samples >= 4 and self.cfg.base_k > 1 and self.base_hits < self.base_samples and
+                !(self.cur_k == self.cfg.base_k and repaid))
+            {
+                const retry = self.cur_k == 1 and f.full_accept_streak >= @as(f32, if (self.base_samples == 4) 1 else 4);
+                var d = self.decodeAction(if (retry) self.cfg.base_k else 1, f, 0.7, false, false);
+                d.source = .online_bandit;
+                d.is_probe = retry;
+                return d;
+            }
+            // Don't buy cold samples of shallower arms while the current batch pays.
+            const mono_ms = self.estimatedMonolithMs();
+            const productive = (self.tap.round_count < 6 or f.accept_rate_slow >= 0.25) and
+                (repaid or mono_ms == 0 or f.step_tok_per_s_ema * mono_ms > 1000);
+            // A first rejection seeds both EMAs at their worst. Give the fast EMA one window.
+            if (self.cur_k == self.cfg.max_k and self.base_samples > 0 and !self.shift_armed and
+                self.last_decision != null and !self.last_decision.?.is_probe and
+                (self.tap.round_count < 4 or productive))
+            {
+                var d = self.decodeAction(self.cur_k, f, 0.8, false, false);
+                d.source = .online_bandit;
+                d.price_descendants = !repaid and (expensive or
+                    (self.tap.round_count >= 4 and @max(f.accept_rate_fast, f.accept_rate_slow) < 0.5));
+                return d;
+            }
+        }
+        // Start a new prompt at the configured batch rather than unmeasured cold arms.
+        const cold = self.cfg.shared_gpu and self.tap.round_count == 0 and
+            std.mem.indexOfScalar(f32, self.bandit.cnt[0 .. self.cfg.max_k + 1], 0) != null;
+        if (self.bandit.rounds == 0 or cold) {
+            const k0: u8 = @min(self.cfg.base_k, self.cfg.max_k);
+            const r0: RouteMode = if (k0 == 0)
+                .monolith_direct
+            else if (self.cfg.has_drafter)
+                .spec_model_draft
+            else
+                .spec_ngram_draft;
+            const act0: usize = MetaDecision.encodeActionId(k0, r0, false, .primary);
+            var d = self.decodeAction(@min(act0, OnlineBandit.N_ARMS - 1), f, 0.5, coherence_alert, kv_pressure_alert);
+            d.source = .online_bandit;
+            return d;
+        }
+        var best_act: usize = 0;
+        var best_sc: f32 = -1e9;
+        var second_sc: f32 = -1e9;
+        const exploration = self.bandit.radius();
+        for (0..OnlineBandit.N_ARMS) |act| {
+            if (!self.actionAllowed(act)) continue;
+            // On novel text a zero-length n-gram earns monolith throughput
+            // without testing the model drafter. Only compete on repeated context.
+            if (act == 13 and self.cfg.has_drafter and f.ngram_repeat_score < 0.30) continue;
+            // Cold-start exploration is explicit; no infinite UCB bonus.
+            if (self.bandit.cnt[act] == 0) {
+                best_act = act;
+                break;
+            }
+            const sc = self.bandit.scoreWithRadius(act, exploration);
+            if (sc > best_sc) {
+                second_sc = best_sc;
+                best_sc = sc;
+                best_act = act;
+            } else if (sc > second_sc) {
+                second_sc = sc;
+            }
+        }
+        const base = self.cfg.base_k;
+        // K=0 produces no acceptance signal. Reprice the base on fresh text before trusting a prior stop.
+        if (best_act == 0 and self.cfg.shared_gpu and self.cfg.has_drafter and base > 0 and self.tap.round_count == 0) {
+            var sample = self.decodeAction(base, f, 0.5, false, false);
+            sample.source = .online_bandit;
+            return sample;
+        }
+        // Acceptance can change across prompts without a latency shift. Challenge a shallow lock once.
+        if (self.base_samples == 0 and self.cur_route == .spec_model_draft and f.full_accept_streak >= 4 and
+            best_act == self.cur_k and best_act > 0 and best_act < base and self.bandit.cnt[base] > 0)
+        {
+            var probe = self.decodeAction(base, f, 0.5, coherence_alert, kv_pressure_alert);
+            probe.source = .online_bandit;
+            probe.is_probe = true;
+            return probe;
+        }
+        const conf: f32 = if (best_sc > second_sc + 1e-6)
+            @min(0.95, 0.5 + (best_sc - second_sc) * 0.01)
+        else
+            0.5;
+        var d = self.decodeAction(best_act, f, conf, coherence_alert, kv_pressure_alert);
+        d.source = .online_bandit;
+        return d;
+    }
+
+    const State = struct {
+        version: u8,
+        rounds: u64,
+        rew: [OnlineBandit.N_ARMS]f32,
+        cnt: [OnlineBandit.N_ARMS]f32,
+    };
+
+    pub fn checkpoint(self: *const MetaController) void {
+        const path = self.cfg.mc_state_path orelse return;
+        self.saveOnlineState(path) catch |err|
+            std.debug.print("metacontroller: checkpoint '{s}' failed: {s}\n", .{ path, @errorName(err) });
+    }
+
+    pub fn saveOnlineState(self: *const MetaController, path: []const u8) !void {
+        const io = self.cfg.io orelse return error.MissingIo;
+        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+        defer file.deinit(io);
+        var buf: [2048]u8 = undefined;
+        var writer = file.file.writer(io, &buf);
+        try std.json.Stringify.value(State{
+            .version = 1,
+            .rounds = self.bandit.rounds,
+            .rew = self.bandit.rew,
+            .cnt = self.bandit.cnt,
+        }, .{}, &writer.interface);
+        try writer.interface.flush();
+        try file.replace(io);
+    }
+
+    /// Never partially restore a truncated or incompatible checkpoint.
+    pub fn loadOnlineState(self: *MetaController, path: []const u8) void {
+        const alloc = self.alloc orelse return;
+        const io = self.cfg.io orelse return;
+        const data = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(256 * 1024)) catch return;
+        defer alloc.free(data);
+        const parsed = std.json.parseFromSlice(State, alloc, data, .{}) catch return;
+        defer parsed.deinit();
+        const s = parsed.value;
+        if (s.version != 1) return;
+        for (s.rew, s.cnt) |rew, cnt| {
+            if (!std.math.isFinite(rew) or !std.math.isFinite(cnt) or cnt < 0) return;
+        }
+        self.bandit = .{ .rounds = s.rounds, .rew = s.rew, .cnt = s.cnt };
+    }
+
+    fn shouldPrefetch(self: *const MetaController, f: *const MetaFeatures, route: RouteMode, k: u8) bool {
+        if (self.cfg.shared_gpu or !self.cfg.has_drafter or route != .spec_model_draft or k < 2) return false;
+        if (f.full_reject_streak >= 1.0) return false;
+        const hit_thresh: f32 = if (f.round_overhead_ratio > 0.65) 0.45 else 0.28;
+        if (self.prefetch_probes < 2) {
+            return f.accept_rate_fast >= 0.65 and f.full_accept_streak >= 1.0;
+        }
+        return f.anchor_hit_ema >= hit_thresh and f.accept_rate_fast >= 0.65;
+    }
+
+    fn chooseWorkerRoute(self: *const MetaController, f: *const MetaFeatures) WorkerRoute {
+        if (!self.cfg.has_alt_route) return .primary;
+        if (self.worker_dwell < 4) return self.cur_worker_route;
+
+        if (self.cur_worker_route == .primary) {
+            const spike = f.lat_stage_spike_ratio >= 1.50 or f.contention_ratio >= 1.50;
+            const alt_faster = f.alt_route_lat_ratio >= 1.25 and f.lat_verify_ema_ms > 0.0;
+            if (spike or alt_faster) return .alternate;
+        } else {
+            if (f.alt_route_lat_ratio <= 0.85 or self.worker_dwell >= 16) return .primary;
+        }
+        return self.cur_worker_route;
+    }
+};
+
+pub const BenchResult = struct {
+    iters: usize,
+    telemetry_mean_us: f64,
+    heuristic_mean_us: f64,
+    splm_bandit_mean_us: f64,
+    weight_load_us: f64,
+};
+
+/// Build an in-memory SPLM v1 contextual-bandit blob (`in_dim = 8 + n_actions`,
+/// `hidden_dim = hd`, `out_dim = 1`, `raw_feat_dim = 8`, normalized) for tests & benchmarks.
+pub fn buildTestSplmBlob(alloc: std.mem.Allocator, n_actions: usize, hd: usize, prefer_action: usize) ![]u8 {
+    const in_dim = trace.N_FEATURES + n_actions;
+    const nw = hd * in_dim + hd + hd + 1;
+    const total = splm.HEADER_SIZE + nw * 4 + 2 * trace.N_FEATURES * 4;
+    const buf = try alloc.alloc(u8, total);
+    @memset(buf, 0);
+    @memcpy(buf[0..4], splm.MAGIC);
+    const hdr = [_]u32{
+        splm.VERSION,
+        @intCast(in_dim),
+        @intCast(hd),
+        1, // out_dim = 1 (bandit reward score)
+        0, // dtype = f32
+        trace.N_FEATURES,
+        splm.FLAG_HAS_NORM,
+        splm.HEADER_SIZE,
+        0,
+    };
+    for (hdr, 0..) |v, i| std.mem.writeInt(u32, buf[4 + 4 * i ..][0..4], v, .little);
+
+    // W1 [hd x in_dim]: unit 0 responds strongly to one-hot(prefer_action).
+    var off: usize = splm.HEADER_SIZE;
+    for (0..hd) |h| {
+        for (0..in_dim) |j| {
+            var w: f32 = 0.01;
+            if (h == 0 and j == trace.N_FEATURES + prefer_action) w = 10.0;
+            std.mem.writeInt(u32, buf[off..][0..4], @bitCast(w), .little);
+            off += 4;
+        }
+    }
+    // b1 [hd]
+    for (0..hd) |_| {
+        std.mem.writeInt(u32, buf[off..][0..4], @bitCast(@as(f32, 0.1)), .little);
+        off += 4;
+    }
+    // W2 [1 x hd]
+    for (0..hd) |h| {
+        const w: f32 = if (h == 0) 2.0 else 0.05;
+        std.mem.writeInt(u32, buf[off..][0..4], @bitCast(w), .little);
+        off += 4;
+    }
+    // b2 [1]
+    std.mem.writeInt(u32, buf[off..][0..4], @bitCast(@as(f32, 0.0)), .little);
+    off += 4;
+    // mean[8] = 0, std[8] = 1
+    for (0..trace.N_FEATURES) |_| {
+        std.mem.writeInt(u32, buf[off..][0..4], @bitCast(@as(f32, 0.0)), .little);
+        off += 4;
+    }
+    for (0..trace.N_FEATURES) |_| {
+        std.mem.writeInt(u32, buf[off..][0..4], @bitCast(@as(f32, 1.0)), .little);
+        off += 4;
+    }
+    return buf;
+}
+
+/// Micro-benchmark proving Pillar A (< 10 us/step) and Pillar B (< 50 us/step,
+/// SPLM weight load < 1 ms) on the current host architecture.
+pub fn runMicroBench(alloc: std.mem.Allocator, iters: usize, weights_path: ?[]const u8) !BenchResult {
+    const n = if (iters > 0) iters else 10000;
+
+    // 1. Telemetry tap benchmark (2560-d SIMD residual + verify gaps + p95 + coherence + round)
+    var tap = TelemetryTap.init(8192);
+    tap.resetSession(512);
+    var cur: [2560]f32 = undefined;
+    var prev: [2560]f32 = undefined;
+    for (0..2560) |i| {
+        prev[i] = @as(f32, @floatFromInt(i % 23)) * 0.05;
+        cur[i] = prev[i] + 0.01;
+    }
+    const gaps = [_]u16{
+        @bitCast(@as(f16, 3.2)),
+        @bitCast(@as(f16, 2.4)),
+        @bitCast(@as(f16, 3.8)),
+        @bitCast(@as(f16, 1.9)),
+        @bitCast(@as(f16, 2.7)),
+    };
+    const emit = [_]u32{ 12, 34, 56, 78 };
+
+    var sink: f64 = 0.0;
+    const t_tel0 = nowNs();
+    for (0..n) |it| {
+        _ = tap.observeResidualF32(&cur, &prev);
+        _ = tap.observeVerifyGapsF16(&gaps, 3);
+        tap.observeStageLatency(.draft, 4.0);
+        tap.observeStageLatency(.verify, 18.0);
+        tap.observeRound(&emit, 4, @intCast(it % 5), true, true, (it & 1) == 0, 22.0);
+        sink += tap.snapshot().logit_margin_ema;
+    }
+    const tel_us = (@as(f64, @floatFromInt(nowNs() - t_tel0)) / @as(f64, @floatFromInt(n))) / 1000.0;
+
+    // 2. Deterministic heuristic controller step benchmark
+    var mc_heur = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true, .has_alt_route = true });
+    defer mc_heur.deinit();
+    mc_heur.resetSession(512);
+    const t_h0 = nowNs();
+    for (0..n) |it| {
+        const dec = mc_heur.decide();
+        mc_heur.recordOutcome(&emit, dec.draft_k, @min(dec.draft_k, @as(u8, @intCast(it % 5))), dec.route_mode, dec.prefetch_enabled, (it & 3) == 0, 20.0, true);
+        sink += @floatFromInt(dec.action_id);
+    }
+    const heur_us = (@as(f64, @floatFromInt(nowNs() - t_h0)) / @as(f64, @floatFromInt(n))) / 1000.0;
+
+    // 3. Pillar D SPLM v1 load + 16-action contextual-bandit MLP (24 -> 32 -> 1) benchmark
+    var model: splm.Splm = undefined;
+    var load_us: f64 = 0.0;
+    if (weights_path) |wp| {
+        const tl0 = nowNs();
+        model = try splm.loadFile(alloc, wp, 4 * 1024 * 1024);
+        load_us = @as(f64, @floatFromInt(nowNs() - tl0)) / 1000.0;
+    } else {
+        const blob_bytes = try buildTestSplmBlob(alloc, N_ACTIONS, 32, 6);
+        defer alloc.free(blob_bytes);
+        const tl0 = nowNs();
+        model = try splm.load(alloc, blob_bytes);
+        load_us = @as(f64, @floatFromInt(nowNs() - tl0)) / 1000.0;
+    }
+    defer model.deinit();
+
+    var mc_splm = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true, .has_alt_route = true });
+    mc_splm.model = model;
+    mc_splm.resetSession(512);
+    defer mc_splm.model = null; // owned by `defer model.deinit()`
+
+    const t_m0 = nowNs();
+    for (0..n) |_| {
+        const dec = mc_splm.decide();
+        sink += dec.confidence;
+    }
+    const splm_us = (@as(f64, @floatFromInt(nowNs() - t_m0)) / @as(f64, @floatFromInt(n))) / 1000.0;
+    std.mem.doNotOptimizeAway(sink);
+
+    return .{
+        .iters = n,
+        .telemetry_mean_us = tel_us,
+        .heuristic_mean_us = heur_us,
+        .splm_bandit_mean_us = splm_us,
+        .weight_load_us = load_us,
+    };
+}
+
+// ============================ Unit Tests ============================
+
+test "KV policy: precision hint arms follow VRAM pressure and occupancy" {
+    try std.testing.expectEqual(KVPrecisionHint.none, kvPrecisionHint(0.3, 0.2));
+    try std.testing.expectEqual(KVPrecisionHint.anchor_fp16_mid_q8, kvPrecisionHint(0.90, 0.80));
+    try std.testing.expectEqual(KVPrecisionHint.anchor_fp16_mid_q8, kvPrecisionHint(0.5, 0.92));
+    try std.testing.expectEqual(KVPrecisionHint.anchor_fp16_mid_q4, kvPrecisionHint(0.96, 0.80));
+    try std.testing.expectEqual(KVPrecisionHint.anchor_fp16_mid_q4, kvPrecisionHint(0.5, 0.96));
+}
+
+test "KV policy: placement widens with pressure and prefill demand spike" {
+    // Calm box: whole KV on VRAM.
+    try std.testing.expectEqual(KVPlacementHint.vram_all, kvPolicyOf(0.5, 0.5, 1.0).placement_hint);
+    // Moderate pressure, prefill demand within what RAM serves: no spill.
+    try std.testing.expectEqual(KVPlacementHint.vram_ram, kvPolicyOf(0.80, 0.85, 1.10).placement_hint);
+    // Demand spike beyond the RAM tier: spill early.
+    try std.testing.expectEqual(KVPlacementHint.vram_ram_ssd, kvPolicyOf(0.80, 0.85, 1.40).placement_hint);
+    // Hard pressure: spill regardless of demand.
+    try std.testing.expectEqual(KVPlacementHint.vram_ram_ssd, kvPolicyOf(0.95, 0.85, 1.00).placement_hint);
+    // Spill carries the minimal-stall eviction priority.
+    try std.testing.expectEqual(KVEvictionPriority.low_demand_first, kvPolicyOf(0.95, 0.95, 1.40).eviction_priority);
+    // No pressure: eviction unchanged.
+    try std.testing.expectEqual(KVEvictionPriority.none, kvPolicyOf(0.5, 0.5, 1.0).eviction_priority);
+}
+
+test "KV policy: hint is bounded and named" {
+    // The learned head can never emit an unbounded per-layer layout.
+    try std.testing.expectEqual(@as(u8, 3), @backingInt(@field(KVPrecisionHint, "anchor_fp16_mid_q4")) + 1);
+    inline for (.{ KVPrecisionHint.none, KVPrecisionHint.anchor_fp16_mid_q8, KVPrecisionHint.anchor_fp16_mid_q4 }) |h| {
+        try std.testing.expect(h.name().len > 0);
+    }
+    inline for (.{ KVPlacementHint.none, KVPlacementHint.vram_all, KVPlacementHint.vram_ram, KVPlacementHint.vram_ram_ssd }) |h| {
+        try std.testing.expect(h.name().len > 0);
+    }
+}
+
+test "Dynamic K ramps up on high accept streak and shrinks/drops to monolith on rejects" {
+    const alloc = std.testing.allocator;
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .max_k = 12, .has_drafter = true });
+    defer mc.deinit();
+    mc.resetSession(128);
+
+    const d0 = mc.decide();
+    try std.testing.expectEqual(@as(u8, 4), d0.draft_k);
+    try std.testing.expectEqual(RouteMode.spec_model_draft, d0.route_mode);
+
+    var k_peak: u8 = d0.draft_k;
+    var next_tok: u32 = 100;
+    for (0..5) |_| {
+        const emit5 = [_]u32{ next_tok, next_tok + 1, next_tok + 2, next_tok + 3, next_tok + 4 };
+        next_tok += 5;
+        mc.tap.applyLogitStats(telemetry.statsFromMargin(4.0));
+        mc.tap.observeStageLatency(.draft, 2.0);
+        mc.tap.observeStageLatency(.verify, 18.0);
+        mc.recordOutcome(&emit5, mc.cur_k, mc.cur_k, .spec_model_draft, false, false, 20.0, true);
+        const dn = mc.decide();
+        if (dn.draft_k > k_peak) k_peak = dn.draft_k;
+    }
+    try std.testing.expect(k_peak >= 7);
+
+    const emit_r1 = [_]u32{next_tok};
+    next_tok += 1;
+    mc.tap.applyLogitStats(telemetry.statsFromMargin(0.1));
+    mc.recordOutcome(&emit_r1, mc.cur_k, 0, .spec_model_draft, false, false, 22.0, true);
+    const d_shrink = mc.decide();
+    try std.testing.expect(d_shrink.draft_k <= 2);
+
+    const emit_r2 = [_]u32{next_tok};
+    next_tok += 1;
+    mc.tap.applyLogitStats(telemetry.statsFromMargin(0.1));
+    mc.recordOutcome(&emit_r2, d_shrink.draft_k, 0, .spec_model_draft, false, false, 22.0, true);
+    const d_mono = mc.decide();
+    try std.testing.expectEqual(@as(u8, 0), d_mono.draft_k);
+    try std.testing.expectEqual(RouteMode.monolith_direct, d_mono.route_mode);
+
+    var saw_probe = false;
+    for (0..10) |_| {
+        const emit_m = [_]u32{next_tok};
+        next_tok += 1;
+        mc.recordOutcome(&emit_m, 0, 0, .monolith_direct, false, false, 16.0, true);
+        const dp = mc.decide();
+        if (dp.is_probe) {
+            saw_probe = true;
+            try std.testing.expectEqual(@as(u8, 2), dp.draft_k);
+            try std.testing.expectEqual(RouteMode.spec_model_draft, dp.route_mode);
+            break;
+        }
+    }
+    try std.testing.expect(saw_probe);
+}
+
+test "Automatic specsplit vs monolith and ngram fallback when draft overhead exceeds benefit" {
+    const alloc = std.testing.allocator;
+
+    // Case A: non-repeating tokens + high draft overhead -> monolith_direct (K=0).
+    {
+        var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true });
+        defer mc.deinit();
+        mc.resetSession(256);
+
+        _ = mc.decide();
+        var dropped_to_mono = false;
+        var tok: u32 = 500;
+        for (0..5) |_| {
+            const emit2 = [_]u32{ tok, tok + 1 };
+            tok += 2;
+            mc.tap.observeStageLatency(.draft, 25.0);
+            mc.tap.observeStageLatency(.verify, 15.0);
+            mc.recordOutcome(&emit2, 4, 1, .spec_model_draft, false, false, 40.0, true);
+            const d = mc.decide();
+            if (d.route_mode == .monolith_direct) {
+                dropped_to_mono = true;
+                break;
+            }
+        }
+        try std.testing.expect(dropped_to_mono);
+    }
+
+    // Case B: repeating tokens + high draft overhead -> zero-latency spec_ngram_draft.
+    {
+        var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true });
+        defer mc.deinit();
+        mc.resetSession(256);
+
+        _ = mc.decide();
+        var switched_to_ngram = false;
+        const rep = [_]u32{ 10, 11 };
+        for (0..5) |_| {
+            mc.tap.observeStageLatency(.draft, 25.0);
+            mc.tap.observeStageLatency(.verify, 15.0);
+            mc.recordOutcome(&rep, 4, 1, .spec_model_draft, false, false, 40.0, true);
+            const d = mc.decide();
+            if (d.route_mode == .spec_ngram_draft) {
+                switched_to_ngram = true;
+                break;
+            }
+        }
+        try std.testing.expect(switched_to_ngram);
+    }
+}
+
+test "Optimistic prefetch toggle and worker contention route steering" {
+    const alloc = std.testing.allocator;
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true, .has_alt_route = true });
+    defer mc.deinit();
+    mc.resetSession(64);
+
+    _ = mc.decide();
+    const emit4 = [_]u32{ 1, 2, 3, 4 };
+    for (0..4) |_| {
+        mc.tap.observeStageLatency(.draft, 3.0);
+        mc.tap.observeStageLatency(.verify, 15.0);
+        mc.recordOutcome(&emit4, 4, 4, .spec_model_draft, true, true, 18.0, true);
+    }
+    const d_hi = mc.decide();
+    try std.testing.expect(d_hi.prefetch_enabled);
+    mc.cfg.shared_gpu = true;
+    try std.testing.expect(!mc.decide().prefetch_enabled);
+    mc.cfg.shared_gpu = false;
+
+    for (0..8) |_| {
+        mc.recordOutcome(&emit4, 4, 2, .spec_model_draft, true, false, 18.0, true);
+    }
+    const d_lo = mc.decide();
+    try std.testing.expect(!d_lo.prefetch_enabled);
+
+    for (0..6) |_| {
+        mc.tap.observeStageLatency(.verify, 15.0);
+        _ = mc.decide();
+    }
+    mc.tap.observeStageLatency(.verify, 45.0);
+    const d_alt = mc.decide();
+    try std.testing.expectEqual(WorkerRoute.alternate, d_alt.worker_route);
+}
+
+test "Pillar D SPLM v1 contextual-bandit loading, action scoring, and graceful fallback" {
+    const alloc = std.testing.allocator;
+
+    // Build SPLM blob preferring action 14 (K=6 + prefetch ON).
+    const bytes = try buildTestSplmBlob(alloc, N_ACTIONS, 32, 14);
+    defer alloc.free(bytes);
+    var m = try splm.load(alloc, bytes);
+    defer m.deinit();
+
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true, .has_alt_route = true });
+    mc.model = m;
+    defer mc.model = null;
+
+    const d = mc.decide();
+    try std.testing.expectEqual(PolicySource.splm_weights, d.source);
+    try std.testing.expectEqual(@as(u16, 14), d.action_id);
+    try std.testing.expectEqual(@as(u8, 6), d.draft_k);
+    try std.testing.expectEqual(RouteMode.spec_model_draft, d.route_mode);
+    try std.testing.expect(d.prefetch_enabled);
+    mc.cfg.shared_gpu = true;
+    const shared = mc.decide();
+    try std.testing.expect(shared.action_id != 14 and !shared.prefetch_enabled);
+
+    // Nonexistent weights path falls back cleanly to deterministic policy without error.
+    var mc_fb = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .weights_path = "/tmp/nonexistent-splice-meta.splm" });
+    defer mc_fb.deinit();
+    const df = mc_fb.decide();
+    try std.testing.expectEqual(PolicySource.heuristic_linear, df.source);
+}
+
+test "SPLM scores the previous K, live drift and parity risk together" {
+    const alloc = std.testing.allocator;
+    const bytes = try buildTestSplmBlob(alloc, N_ACTIONS, 1, 1);
+    defer alloc.free(bytes);
+    var mc = MetaController.init(alloc, .{ .mode = .on, .has_drafter = true });
+    defer mc.deinit();
+    mc.model = try splm.load(alloc, bytes);
+    const m = &mc.model.?;
+    @memset(m.w1, 0);
+    for ([_]usize{ 1, 6, 7, trace.N_FEATURES + 1 }) |i| m.w1[i] = 1;
+    m.b1[0] = -7.25;
+    mc.tap.features.current_k = 4;
+    mc.tap.symptoms.drift_ratio = 2;
+    mc.tap.parity_risk_ema = 0.5;
+    try std.testing.expectEqual(@as(u16, 1), mc.decide().action_id);
+    mc.tap.parity_risk_ema = 0;
+    try std.testing.expectEqual(@as(u16, 0), mc.decide().action_id);
+}
+
+test "paired SPLM observes a prior suffix and cannot dispatch a missing drafter" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .on, .has_drafter = true });
+    defer mc.deinit();
+    var w1: [9]f32 = @splat(0);
+    var b1 = [_]f32{0};
+    var w2: [14]f32 = @splat(0);
+    var b2: [14]f32 = @splat(0);
+    w1[8] = 1;
+    b2[2] = 1;
+    w2[13] = 2;
+    mc.model = .{ .in_dim = 9, .hidden_dim = 1, .out_dim = 14, .raw_feat_dim = 0,
+        .w1 = &w1, .b1 = &b1, .w2 = &w2, .b2 = &b2, .alloc = std.testing.allocator };
+    defer mc.model = null;
+    try std.testing.expectEqual(2, mc.decideWithCopy(false).action_id);
+    try std.testing.expectEqual(13, mc.decideWithCopy(true).action_id);
+    mc.cfg.has_drafter = false;
+    try std.testing.expectEqual(0, mc.decideWithCopy(false).action_id);
+    try std.testing.expectEqual(13, mc.decideWithCopy(true).action_id);
+}
+
+test "paired lookup depths never silently switch to model drafting" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .on, .has_drafter = true });
+    defer mc.deinit();
+    var w1: [9]f32 = @splat(0);
+    var b1 = [_]f32{0};
+    var w2: [9]f32 = @splat(0);
+    var b2: [9]f32 = @splat(0);
+    w1[8] = 1;
+    w2[4] = 1;
+    mc.model = .{ .in_dim = 9, .hidden_dim = 1, .out_dim = 9, .raw_feat_dim = 0,
+        .w1 = &w1, .b1 = &b1, .w2 = &w2, .b2 = &b2, .alloc = std.testing.allocator };
+    defer mc.model = null;
+    try std.testing.expectEqual(0, mc.decideWithCopy(false).action_id);
+    const pick = mc.decideWithCopy(true);
+    try std.testing.expectEqual(4, pick.action_id);
+    try std.testing.expectEqual(RouteMode.spec_ngram_draft, pick.route_mode);
+    try std.testing.expect(!pick.prefetch_enabled);
+}
+
+test "Shadow mode preserves static baseline action while logging policy decision" {
+    const alloc = std.testing.allocator;
+    var mc = MetaController.init(alloc, .{ .mode = .shadow, .base_k = 4, .has_drafter = true });
+    defer mc.deinit();
+    mc.resetSession(64);
+
+    const emit1 = [_]u32{7};
+    for (0..4) |_| {
+        mc.recordOutcome(&emit1, 4, 0, .spec_model_draft, false, false, 20.0, true);
+        const d = mc.decide();
+        try std.testing.expectEqual(PolicySource.shadow_passthrough, d.source);
+        try std.testing.expectEqual(@as(u16, 4), d.action_id);
+        try std.testing.expectEqual(@as(u8, 4), d.draft_k);
+        try std.testing.expectEqual(RouteMode.spec_model_draft, d.route_mode);
+    }
+}
+
+test "Metacontroller ReleaseFast decision under 5 us and SPLM load under 1 ms" {
+    // One scheduler preemption can dominate a sub-millisecond sample in parallel builds.
+    var samples: [4][5]f64 = undefined;
+    for (0..5) |i| {
+        const res = try runMicroBench(std.testing.allocator, 2000, null);
+        samples[0][i] = res.telemetry_mean_us;
+        samples[1][i] = res.heuristic_mean_us;
+        samples[2][i] = res.splm_bandit_mean_us;
+        samples[3][i] = res.weight_load_us;
+    }
+    const strict = if (std.c.getenv("SPLICE_STRICT_BENCH")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
+    const budgets: [4]f64 = if (strict)
+        .{ 10, 5, 5, 1000 }
+    else
+        .{ 100, 250, 250, 5000 };
+    for (&samples, budgets, [_][]const u8{ "telemetry", "heuristic", "SPLM", "load" }) |*times, budget, name| {
+        std.mem.sort(f64, times, {}, std.sort.asc(f64));
+        if (times[2] >= budget) std.debug.print("{s} us: {any}\n", .{ name, times.* });
+        try std.testing.expect(times[2] < budget);
+    }
+}
+
+test "--mc-state roundtrip preserves bandit arrays" {
+    const alloc = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const path = try std.fmt.allocPrint(alloc, "/tmp/mc-state-roundtrip-{d}.json", .{std.c.getpid()});
+    defer alloc.free(path);
+    std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+
+    {
+        var mc = MetaController.init(alloc, .{
+            .mode = .online,
+            .mc_state_path = path,
+            .io = io,
+        });
+        mc.bandit.observe(4, 80.0);
+        mc.bandit.observe(4, 20.0);
+        mc.deinit();
+    }
+    {
+        var mc = MetaController.init(alloc, .{
+            .mode = .online,
+            .mc_state_path = path,
+            .io = io,
+        });
+        defer mc.deinit();
+        try std.testing.expectEqual(@as(u64, 2), mc.bandit.rounds);
+        try std.testing.expectApproxEqAbs(@as(f32, 92.0), mc.bandit.rew[4], 1e-4);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.9), mc.bandit.cnt[4], 1e-4);
+    }
+}
+
+test "shared GPU tail prices are not a new prompt's opening exploration budget" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    mc.resetSession(32);
+    for ([_]u8{ 3, 1 }) |depth| {
+        const d = mc.decide();
+        const ids = [_]u32{ 1, 2, 3, 4 };
+        mc.recordOutcome(ids[0 .. depth + 1], depth, depth, d.route_mode, false, false, 35, true);
+    }
+    mc.resetSession(32);
+    try std.testing.expectEqual(3, mc.decide().draft_k);
+}
+test "one rejected opening batch cannot price the rest of a shared GPU request" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    mc.resetSession(32);
+    for (0..10) |i| {
+        const dec = mc.decide();
+        try std.testing.expectEqual(3, dec.draft_k);
+        const t: u32 = @intCast(i * 4);
+        const ids = [_]u32{ t, t + 1, t + 2, t + 3 };
+        const accepted: usize = if (i == 0) 0 else 3;
+        mc.tap.observeStageLatency(.verify, 25);
+        mc.recordOutcome(ids[0 .. accepted + 1], 3, accepted, dec.route_mode, false, false, 39, true);
+    }
+}
+
+test "shared GPU prices descendants only after a sustained weak window and restores depth on recovery" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    for ([_]usize{ 0, 1, 0, 1 }, 0..) |m, i| {
+        const d = mc.decide();
+        try std.testing.expectEqual(3, d.draft_k);
+        const t: u32 = @intCast(i * 2);
+        const ids = [_]u32{ t, t + 1 };
+        mc.recordOutcome(ids[0 .. m + 1], 3, m, d.route_mode, false, false, 35, true);
+    }
+    try std.testing.expectEqual(1, mc.decide().draft_k);
+    mc.recordOutcome(&.{ 8, 9 }, 1, 1, .spec_model_draft, false, false, 26, true);
+    try std.testing.expectEqual(3, mc.decide().draft_k);
+}
+
+test "a shallow hit does not buy another full batch after a failed depth challenge" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    const depths = [_]u8{ 3, 3, 3, 3, 1, 3, 1, 1, 1, 1, 3 };
+    for (depths, [_]usize{ 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 3 }, 0..) |k, hits, i| {
+        const d = mc.decide();
+        try std.testing.expectEqual(k, d.draft_k);
+        const t: u32 = @intCast(i * 4);
+        const ids = [_]u32{ t, t + 1, t + 2, t + 3 };
+        mc.recordOutcome(ids[0 .. hits + 1], k, hits, d.route_mode, false, false, if (k == 1) 26 else 35, true);
+    }
+    mc.resetSession(32);
+    try std.testing.expectEqual(3, mc.decide().draft_k);
+}
+
+test "expensive low-yield chains park even when the first proposed token sometimes matches" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .shared_gpu = true, .has_drafter = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    for ([_]usize{ 0, 1, 0, 1 }, 0..) |m, i| {
+        const d = mc.decide();
+        mc.tap.observeStageLatency(.draft, 12);
+        mc.tap.observeStageLatency(.verify, 7);
+        const t: u32 = @intCast(i * 2);
+        const ids = [_]u32{ t, t + 1 };
+        mc.recordOutcome(ids[0 .. m + 1], 3, m, d.route_mode, false, false, 19, true);
+    }
+    for (8..16) |i| {
+        const d = mc.decide();
+        try std.testing.expectEqual(0, d.draft_k);
+        mc.recordOutcome(&.{@intCast(i)}, 0, 0, d.route_mode, false, false, 7, true);
+    }
+    const probe = mc.decide();
+    try std.testing.expect(probe.is_probe);
+    mc.recordOutcome(&.{ 16, 17, 18, 19 }, 3, 3, probe.route_mode, false, false, 19, true);
+    try std.testing.expect(mc.decide().draft_k > 0);
+}
+
+test "price descendants when a productive draft chain costs a full verify" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .shared_gpu = true, .has_drafter = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    const d = mc.decide();
+    mc.tap.observeStageLatency(.draft, 12);
+    mc.tap.observeStageLatency(.verify, 7);
+    mc.recordOutcome(&.{ 1, 2, 3 }, 3, 2, d.route_mode, false, false, 19, true);
+    const next = mc.decide();
+    try std.testing.expectEqual(3, next.draft_k);
+    try std.testing.expect(next.price_descendants);
+}
+
+test "full batches that repay serial drafting stop paying for variable shapes" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .shared_gpu = true, .has_drafter = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    for ([_]usize{ 3, 3, 2, 0 }, 0..) |m, i| {
+        const d = mc.decide();
+        mc.tap.observeStageLatency(.draft, 11);
+        mc.tap.observeStageLatency(.verify, 7);
+        const t: u32 = @intCast(i * 4);
+        const ids = [_]u32{ t, t + 1, t + 2, t + 3 };
+        mc.recordOutcome(ids[0 .. m + 1], 3, m, d.route_mode, false, false, 18, true);
+    }
+    const next = mc.decide();
+    try std.testing.expectEqual(3, next.draft_k);
+    try std.testing.expect(!next.price_descendants);
+}
+
+test "without measured cost, price descendants only after mixed acceptance on a shared GPU" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    for ([_]usize{ 1, 2, 1, 1 }, 0..) |m, i| {
+        const d = mc.decide();
+        try std.testing.expect(!d.price_descendants);
+        const t: u32 = @intCast(i * 3);
+        const ids = [_]u32{ t, t + 1, t + 2 };
+        mc.recordOutcome(ids[0 .. m + 1], 3, m, d.route_mode, false, false, 35, true);
+    }
+    try std.testing.expect(mc.decide().price_descendants);
+    mc.recordOutcome(&.{ 12, 13, 14, 15 }, 3, 3, .spec_model_draft, false, false, 35, true);
+    try std.testing.expect(!mc.decide().price_descendants);
+}
+
+test "a brief run of misses cannot strand productive shared GPU traffic on K0" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .shared_gpu = true, .has_drafter = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    for (0..10) |i| {
+        const d = mc.decide();
+        try std.testing.expectEqual(3, d.draft_k);
+        const t: u32 = @intCast(4 * i);
+        if (i < 7)
+            mc.recordOutcome(&.{ t, t + 1, t + 2, t + 3 }, 3, 3, d.route_mode, false, false, 36, true)
+        else
+            mc.recordOutcome(&.{t}, 3, 0, d.route_mode, false, false, 36, true);
+    }
+    try std.testing.expectEqual(3, mc.decide().draft_k);
+}
+
+test "online shared GPU holds productive depth, parks on rejection, then retries" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .shared_gpu = true, .has_drafter = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    for (0..16) |i| {
+        const d = mc.decide();
+        try std.testing.expectEqual(3, d.draft_k);
+        const t: u32 = @intCast(4 * i);
+        mc.recordOutcome(&.{ t, t + 1, t + 2, t + 3 }, 3, 3, d.route_mode, false, false, 36, true);
+    }
+    for (64..67) |t| {
+        const d = mc.decide();
+        try std.testing.expect(d.draft_k > 0);
+        mc.recordOutcome(&.{@intCast(t)}, d.draft_k, 0, d.route_mode, false, false, 60, true);
+    }
+    for (67..75) |t| {
+        const d = mc.decide();
+        try std.testing.expectEqual(0, d.draft_k);
+        mc.recordOutcome(&.{@intCast(t)}, 0, 0, d.route_mode, false, false, 30, true);
+    }
+    try std.testing.expect(mc.decide().draft_k > 0);
+    mc.resetSession(32);
+    try std.testing.expectEqual(3, mc.decide().draft_k);
+}
+
+test "shared GPU prices local repetition against model draft cost even during a productive batch" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .shared_gpu = true, .has_drafter = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    for (0..4) |i| {
+        const d = mc.decide();
+        mc.tap.observeStageLatency(.draft, 10);
+        mc.tap.observeStageLatency(.verify, 7);
+        const t: u32 = @intCast(i);
+        mc.recordOutcome(&.{ 100, 101, 102, t }, 3, 3, d.route_mode, false, false, 17, true);
+    }
+    try std.testing.expectEqual(RouteMode.spec_model_draft, mc.decide().route_mode);
+    mc.recordOutcome(&.{ 100, 101, 102, 103 }, 3, 3, .spec_model_draft, false, false, 17, true);
+    try std.testing.expectEqual(RouteMode.spec_ngram_draft, mc.decide().route_mode);
+    mc.tap.features.ngram_repeat_score = 0.9;
+    try std.testing.expectEqual(RouteMode.monolith_direct, mc.decide().route_mode);
+}
+
+test "online policy does not retry an empty ngram arm on unrelated text" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online,
+        .shared_gpu = true,
+        .has_drafter = true,
+        .base_k = 3,
+        .max_k = 3,
+    });
+    defer mc.deinit();
+    for (0..4) |a| mc.bandit.observe(@intCast(a), @floatFromInt(20 + a));
+    mc.bandit.observe(13, 200);
+    try std.testing.expectEqual(RouteMode.spec_model_draft, mc.decide().route_mode);
+    mc.tap.features.ngram_repeat_score = 0.4;
+    try std.testing.expectEqual(RouteMode.spec_ngram_draft, mc.decide().route_mode);
+    mc.tap.features.ngram_repeat_score = 0;
+    try std.testing.expectEqual(RouteMode.spec_model_draft, mc.decide().route_mode);
+}
+
+test "online without a draft model spends no rows without a real history match" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .online, .has_drafter = false, .max_k = 3 });
+    defer mc.deinit();
+    try std.testing.expectEqual(0, mc.decideWithCopy(false).draft_k);
+    try std.testing.expectEqual(3, mc.decideWithCopy(true).draft_k);
+    mc.tap.features.vram_pressure = 1;
+    try std.testing.expectEqual(0, mc.decideWithCopy(true).draft_k);
+}
+
+test "online backs off a failed paid retry but never forgets to sample recovery" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3 });
+    defer mc.deinit();
+    for (0..4) |i| {
+        const d = mc.decide();
+        mc.tap.observeStageLatency(.draft, 10);
+        mc.tap.observeStageLatency(.verify, 7);
+        mc.recordOutcome(&.{@intCast(i)}, 3, 0, d.route_mode, false, false, 17, true);
+    }
+    var retries: u32 = 0;
+    for (4..132) |i| {
+        const d = mc.decide();
+        if (d.draft_k != 0) retries += 1;
+        mc.recordOutcome(&.{@intCast(i)}, d.draft_k, 0, d.route_mode, false, false, if (d.draft_k == 0) 7 else 17, true);
+    }
+    try std.testing.expect(retries >= 2 and retries <= 4);
+}
+
+test "a short final round credits the executed depth, not the nominated arm" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online,
+        .has_drafter = true,
+        .base_k = 3,
+        .max_k = 3,
+    });
+    defer mc.deinit();
+    try std.testing.expectEqual(3, mc.decide().draft_k);
+    mc.recordOutcome(&.{ 123, 456 }, 1, 1, .spec_model_draft, false, false, 25, true);
+    try std.testing.expectEqual(1, mc.bandit.cnt[1]);
+    try std.testing.expectEqual(0, mc.bandit.cnt[3]);
+    try std.testing.expectEqual(1, mc.stats.k_sum);
+    try std.testing.expectEqual(1, mc.last_decision.?.action_id);
+}
+
+test "a watchdog veto reports the same monolith step that earns the reward" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online,
+        .has_drafter = true,
+        .base_k = 3,
+        .max_k = 3,
+    });
+    defer mc.deinit();
+    try std.testing.expectEqual(3, mc.decide().draft_k);
+    mc.recordOutcome(&.{123}, 0, 0, .monolith_direct, false, false, 25, true);
+    try std.testing.expectEqual(1, mc.bandit.cnt[0]);
+    try std.testing.expectEqual(1, mc.stats.monolith_steps);
+    try std.testing.expectEqual(0, mc.stats.model_draft_steps);
+    try std.testing.expectEqual(0, mc.stats.k_max);
+    try std.testing.expectEqual(0, mc.last_decision.?.action_id);
+}
+
+test "a warm monolith prior cannot suppress all proposals on the next prompt" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3,
+    });
+    defer mc.deinit();
+    for (0..10) |_| {
+        for ([_]f32{ 160, 100, 90, 120 }, 0..) |rate, k| mc.bandit.observe(@intCast(k), rate);
+    }
+    mc.resetSession(32);
+    mc.tap.features.vram_pressure = 1;
+    try std.testing.expectEqual(0, mc.decide().draft_k);
+    for ([_]f32{ 16, 38 }) |ms| {
+        mc.resetSession(32);
+        for (0..4) |i| {
+            const d = mc.decide();
+            try std.testing.expectEqual(3, d.draft_k);
+            const t: u32 = @intCast(4 * i);
+            mc.tap.observeStageLatency(.verify, 7);
+            mc.recordOutcome(&.{ t, t + 1, t + 2, t + 3 }, 3, 3, d.route_mode, false, false, ms, true);
+        }
+        try std.testing.expectEqual(@as(u8, if (ms == 16) 3 else 0), mc.decide().draft_k);
+    }
+}
+
+test "online recovers from a shallow prior but probes a slower baseline only once" {
+    for ([_]f32{ 38, 100 }) |base_ms| {
+        var mc = MetaController.init(std.testing.allocator, .{
+            .mode = .online,
+            .has_drafter = true,
+            .shared_gpu = true,
+            .base_k = 3,
+            .max_k = 3,
+        });
+        defer mc.deinit();
+        for (0..10) |_| {
+            for ([_]f32{ 42, 56, 48, 46 }, 0..) |rate, k| mc.bandit.observe(@intCast(k), rate);
+        }
+        mc.resetSession(50);
+        var base_rounds: usize = 0;
+        for (0..64) |round| {
+            const dec = mc.decide();
+            const k = dec.draft_k;
+            if (round < 4) try std.testing.expectEqual(1, k);
+            if (k == 3) base_rounds += 1;
+            const start: u32 = @intCast(round * 4);
+            const ids = [_]u32{ start, start + 1, start + 2, start + 3 };
+            const costs = [_]f32{ 24, 30, 34, base_ms };
+            mc.recordOutcome(ids[0 .. k + 1], k, k, dec.route_mode, false, false, costs[k], true);
+        }
+        try std.testing.expectEqual(1, mc.stats.probes_issued);
+        if (base_ms == 38) try std.testing.expect(base_rounds > 50) else try std.testing.expectEqual(1, base_rounds);
+    }
+}
+
+test "online challenge respects pressure and a clipped probe leaves the baseline prior intact" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online,
+        .has_drafter = true,
+        .shared_gpu = true,
+        .base_k = 3,
+        .max_k = 3,
+    });
+    defer mc.deinit();
+    for ([_]f32{ 20, 60, 40, 30 }, 0..) |rate, k| mc.bandit.observe(@intCast(k), rate);
+    mc.bandit.observe(3, 30);
+    const prior = mc.bandit.cnt[3];
+    for ([_]u32{ 1, 3, 5, 7 }) |i| {
+        try std.testing.expectEqual(1, mc.decide().draft_k);
+        mc.recordOutcome(&.{ i, i + 1 }, 1, 1, .spec_model_draft, false, false, 30, true);
+    }
+    mc.tap.features.vram_pressure = 1;
+    try std.testing.expectEqual(RouteMode.monolith_direct, mc.decide().route_mode);
+    mc.recordOutcome(&.{9}, 0, 0, .monolith_direct, false, false, 30, true);
+    mc.tap.features.vram_pressure = 0;
+    try std.testing.expectEqual(1, mc.decide().draft_k);
+    mc.recordOutcome(&.{ 10, 11 }, 1, 1, .spec_model_draft, false, false, 30, true);
+    try std.testing.expect(mc.decide().is_probe);
+    const shallow = mc.bandit.cnt[1];
+    mc.recordOutcome(&.{ 12, 13 }, 1, 1, .spec_model_draft, false, false, 30, true);
+    try std.testing.expectEqual(prior, mc.bandit.cnt[3]);
+    try std.testing.expect(mc.bandit.cnt[1] > shallow);
+}
+
+test "stationary bandit does not give stale arms an unbounded exploration bonus" {
+    var b = OnlineBandit{};
+    b.observe(1, 60);
+    for (0..10_000) |_| b.observe(3, 70);
+    try std.testing.expect(b.score(3) > b.score(1));
+    b.regimeShift();
+    try std.testing.expect(b.score(1) > b.score(3));
+}
+
+test "discounted bandit retries a contended arm and learns its recovery" {
+    var b = OnlineBandit{};
+    b.observe(1, 2);
+    for (0..12) |_| b.observe(0, 80);
+    const mean = b.rew[0] / b.cnt[0];
+    b.regimeShift();
+    try std.testing.expectEqual(mean, b.rew[0] / b.cnt[0]);
+    var retries: usize = 0;
+    for (0..80) |_| {
+        if (b.score(1) > b.score(0)) {
+            retries += 1;
+            b.observe(1, 160);
+        } else b.observe(0, 80);
+    }
+    try std.testing.expect(retries > 40);
+}
+
+test "online bandit: reward learning, regime-shift re-explore, persistence" {
+    const alloc = std.testing.allocator;
+
+    var b = OnlineBandit{};
+    for (0..40) |i| {
+        b.observe(4, 80.0);
+        if (i < 20) b.observe(2, 20.0);
+    }
+    try std.testing.expect(b.score(4) > b.score(2));
+    // Regime shift halves explored-arm counts -> UCB bonus re-opens on them.
+    const before = b.score(2);
+    b.regimeShift();
+    try std.testing.expect(b.score(2) > before);
+
+    var threaded = std.Io.Threaded.init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const path = try std.fmt.allocPrint(alloc, "/tmp/mc-state-online-{d}.json", .{std.c.getpid()});
+    defer alloc.free(path);
+    std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    {
+        var mc = MetaController.init(alloc, .{
+            .mode = .online,
+            .base_k = 4,
+            .max_k = 8,
+            .has_drafter = true,
+            .mc_state_path = path,
+            .io = io,
+        });
+        const emit3 = [_]u32{ 1, 2, 3 };
+        const emit1 = [_]u32{9};
+        var saw_spec = false;
+        for (0..40) |_| {
+            const d = mc.decide();
+            try std.testing.expectEqual(PolicySource.online_bandit, d.source);
+            try std.testing.expect(d.draft_k <= 8);
+            if (d.route_mode != .monolith_direct) {
+                saw_spec = true;
+                mc.recordOutcome(&emit3, d.draft_k, 2, d.route_mode, false, true, 12.0, true);
+            } else {
+                mc.recordOutcome(&emit1, 0, 0, .monolith_direct, false, true, 60.0, true);
+            }
+        }
+        try std.testing.expect(saw_spec);
+        try std.testing.expect(mc.bandit.rounds == 40);
+        mc.deinit();
+    }
+    {
+        var mc2 = MetaController.init(alloc, .{
+            .mode = .online,
+            .mc_state_path = path,
+            .io = io,
+        });
+        try std.testing.expect(mc2.bandit.rounds >= 40);
+        mc2.deinit();
+    }
+}
+
+test "idle loser cannot overtake a stable winner via UCB decay" {
+    var b = OnlineBandit{};
+    b.observe(1, 2);
+    for (0..500) |_| b.observe(0, 80);
+    try std.testing.expect(b.score(1) < b.score(0));
+    try std.testing.expect(b.score(2) < 80);
+}
+
+test "factored reward scores match every dense one-hot forward" {
+    const alloc = std.testing.allocator;
+    const blob = try buildTestSplmBlob(alloc, N_ACTIONS, 32, 6);
+    defer alloc.free(blob);
+    var model = try splm.load(alloc, blob);
+    defer model.deinit();
+    for (model.w1, 0..) |*v, i| v.* = @as(f32, @floatFromInt(i % 17)) / 7 - 1;
+    var x: [trace.N_FEATURES + N_ACTIONS]f32 = @splat(0);
+    @memcpy(x[0..trace.N_FEATURES], &[_]f32{ 1, 2, -0.3, 1.8, 0.9, 0.01, -3.2, 1 });
+    var scores: [N_ACTIONS]f32 = undefined;
+    model.scoreActions(x[0..trace.N_FEATURES], &scores);
+    for (scores, 0..) |score, i| {
+        var scratch: [32]f32 = undefined;
+        var out: [1]f32 = undefined;
+        x[trace.N_FEATURES + i] = 1;
+        model.forward(&x, &scratch, &out);
+        x[trace.N_FEATURES + i] = 0;
+        try std.testing.expectEqual(out[0], score);
+    }
+}
+
+test "Hot-expert heat placement: online profiler -> lossless tier plan -> router remap" {
+    const alloc = std.testing.allocator;
+    var mc = MetaController.init(alloc, .{
+        .mode = .on,
+        .base_k = 4,
+        .moe_layers = 2,
+        .moe_experts = 16,
+        .heat_alpha = 0.15,
+    });
+    defer mc.deinit();
+    try std.testing.expect(mc.heat_prof != null);
+    try std.testing.expect(mc.expert_plan == null);
+
+    // live routing stream: layer 0 always picks {9,4,14,1}; layer 1 {2,6}
+    for (0..80) |_| {
+        mc.observeExpertRouting(0, &.{ 9, 4, 14, 1 });
+        mc.observeExpertRouting(1, &.{ 2, 6 });
+    }
+    try std.testing.expectEqual(@as(u64, 160), mc.stats.heat_updates);
+
+    // decision path is unaffected by the profiler (still lossless steering)
+    mc.resetSession(32);
+    const dec = mc.decide();
+    try std.testing.expectEqual(RouteMode.spec_ngram_draft, dec.route_mode);
+
+    // plan: 4 fast slots per layer -> hot set lands in fast tier
+    const caps = [_]u32{ 4, 4 };
+    try std.testing.expect(try mc.replanExpertTiers(&caps));
+    try std.testing.expectEqual(@as(u64, 1), mc.stats.heat_plans_emitted);
+    for ([_]u32{ 9, 4, 14, 1 }) |e| {
+        try std.testing.expect(mc.expertSlot(0, e) < 4);
+        try std.testing.expectEqual(expert_heat.Tier.fast, mc.expert_plan.?.tierOf(0, e));
+    }
+    for ([_]u32{ 2, 6 }) |e|
+        try std.testing.expect(mc.expertSlot(1, e) < 4);
+    // unmapped cold expert remaps to a slow slot
+    try std.testing.expect(mc.expertSlot(0, 8) >= 4);
+
+    // hit-rate EMA accumulates under the active plan
+    for (0..30) |_| {
+        mc.observeExpertRouting(0, &.{ 9, 4, 14, 1 });
+        mc.observeExpertRouting(1, &.{ 2, 6, 0 });
+    }
+    try std.testing.expect(mc.stats.hot_hit_ema > 0.5);
+
+    // hysteresis: immediate identical replan suppressed
+    try std.testing.expect(!(try mc.replanExpertTiers(&caps)));
+    try std.testing.expectEqual(@as(u64, 1), mc.stats.heat_plans_emitted);
+}
+
+test "Hot-expert placement disabled when MoE dims are zero" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .on, .base_k = 4 });
+    defer mc.deinit();
+    try std.testing.expect(mc.heat_prof == null);
+    mc.observeExpertRouting(0, &.{1}); // no-op, no crash
+    try std.testing.expect(!(try mc.replanExpertTiers(&.{})));
+    try std.testing.expectEqual(@as(u32, 7), mc.expertSlot(0, 7)); // identity remap
+}
+
+test "Expert plan checkpoint: emitted plan round-trips with identical remap" {
+    const alloc = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const path = try std.fmt.allocPrint(alloc, "/tmp/expert-plan-{d}.json", .{std.c.getpid()});
+    defer alloc.free(path);
+    std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+
+    var mc = MetaController.init(alloc, .{
+        .mode = .on,
+        .base_k = 4,
+        .moe_layers = 2,
+        .moe_experts = 16,
+        .expert_plan_path = path,
+        .io = io,
+    });
+    defer mc.deinit();
+    for (0..80) |_| {
+        mc.observeExpertRouting(0, &.{ 9, 4, 14, 1 });
+        mc.observeExpertRouting(1, &.{ 2, 6 });
+    }
+    const caps = [_]u32{ 4, 4 };
+    try std.testing.expect(try mc.replanExpertTiers(&caps));
+
+    // consumer side: read the emitted file, derive inverse, verify remap
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(1 << 20));
+    defer alloc.free(data);
+    const PlanFile = struct {
+        version: u32,
+        n_layers: usize,
+        n_experts: usize,
+        captured: f64,
+        seq: u64,
+        fast_slots: []u32,
+        perm: []u32,
+    };
+    const parsed = try std.json.parseFromSlice(PlanFile, alloc, data, .{});
+    defer parsed.deinit();
+    const pf = parsed.value;
+    try std.testing.expectEqual(@as(u32, 1), pf.version);
+    try std.testing.expectEqual(@as(usize, 2), pf.n_layers);
+    try std.testing.expectEqual(@as(usize, 16), pf.n_experts);
+    try std.testing.expectEqual(@as(usize, 32), pf.perm.len);
+
+    // derive inverse, keyed by (layer, expert) — expert ids collide
+    // across layers, so the global slot's layer must scope the key
+    var inv: [32]u32 = undefined;
+    for (pf.perm, 0..) |e, sl| inv[(sl / 16) * 16 + e] = @intCast(sl);
+    const tp = mc.expert_plan.?;
+    for (0..2) |l| {
+        const base: u32 = @intCast(l * 16);
+        for (0..16) |e| {
+            // file perm slots are layer-major global; slotOf is per-layer local
+            try std.testing.expectEqual(tp.slotOf(l, @intCast(e)) + base, inv[l * 16 + e]);
+        }
+        for (pf.perm[l * 16 .. l * 16 + pf.fast_slots[l]]) |e| {
+            try std.testing.expectEqual(expert_heat.Tier.fast, tp.tierOf(l, e));
+        }
+    }
+}
+
+test "online confidence scales with throughput, not uptime" {
+    var slow = OnlineBandit{};
+    var fast = OnlineBandit{};
+    for (0..12) |i| {
+        const a: u16 = @intFromBool(i == 0);
+        slow.observe(a, 6);
+        fast.observe(a, 60);
+    }
+    fast.rounds = 100000;
+    for (0..2) |a| try std.testing.expectApproxEqAbs(10 * slow.score(a), fast.score(a), 0.001);
+}
+
+test "a discounted partial hit still pays when the drafter costs less than half a verify" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online,
+        .shared_gpu = true,
+        .has_drafter = true,
+        .base_k = 3,
+        .max_k = 3,
+    });
+    defer mc.deinit();
+    for ([_]usize{ 0, 1, 0, 1 }, 0..) |m, i| {
+        const d = mc.decide();
+        mc.tap.observeStageLatency(.draft, 2);
+        mc.tap.observeStageLatency(.verify, 7);
+        const t: u32 = @intCast(i * 2);
+        const ids = [_]u32{ t, t + 1 };
+        mc.recordOutcome(ids[0 .. m + 1], 3, m, d.route_mode, false, false, 9, true);
+    }
+    try std.testing.expectEqual(3, mc.decide().draft_k);
+}

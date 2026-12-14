@@ -1,0 +1,886 @@
+"""splice-door serve — zero-flag drop-in launcher for the LSP1 door.
+
+  splice-door serve --model <path_or_dir> [--port 8080] [--session S]
+               [--budget-gb N] [--draft D] [--n-ctx N]
+               [--tokenizer-url URL] [--no-tokenizer] [--splice-only] [--dry-run]
+
+Installed as ``splice-door`` (the ``splice`` console script belongs to the
+NeuralSplice package's unified front door — the two packages must never
+clobber each other's entry point).
+
+With an available native server, compare matched greedy completions on
+private ports before binding the public port. Direct mode execs the native
+server: no proxy, and no NeuralSplice-specific response fields or stats. Pass
+--splice-only for the LSP1 contract.
+
+NeuralSplice plan:
+
+  1. auto_router profiles the model + probes spawnable engines and picks
+     monolith / specsplit+draft / layer-range split.
+  2. The stage workers (target, draft, split halves) spawn under this
+     supervisor with --ready-file readiness files.
+  3. splice-core serve comes up with the coherence watchdog, the
+     metacontroller, non-blocking /health and worker respawn+backoff
+     armed; the door's --worker-cmd points at the target worker argv so
+     a crashed worker is reaped, respawned and retried in-band.
+  4. For llamacpp-family routes on a .gguf model the persistent
+     ls-tokenizer daemon is spawned (vocab_only GGUF load, HTTP/1.1
+     keep-alive) so the OpenAI endpoints accept plain text + chat
+     messages without a second full llama-server process; it falls back
+     to the legacy llama-server sidecar where ls-tokenizer isn't built.
+  5. SIGINT/SIGTERM tears down every child; the monitor loop restarts
+     non-target children the door's /proc reap kills during a respawn
+     (a respawn recreates every channel file, so stale mmaps must die).
+
+Non-goal: production process management — this is the dogfooding/
+dev drop-in; a real supervisor should own restart policy.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import select
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from contextlib import suppress
+from pathlib import Path
+
+from . import adapters, auto_router
+
+HERE = Path(__file__).resolve().parent
+XKV = HERE.parents[1] / "xkv-bridge"
+LLAMA_TARGETS = ("llamacpp", "llamacpp-cpu")
+REPO_SPLICE_CORE = HERE.parent / "native" / "splice-core" / "zig-out" / "bin" / "splice-core"
+
+
+def find_splice_core() -> str | None:
+    env = os.environ.get("SPLICE_CORE_BIN")
+    if env and os.path.isfile(env):
+        return env
+    on_path = shutil.which("splice-core")
+    if on_path:
+        return on_path
+    if REPO_SPLICE_CORE.is_file():
+        return str(REPO_SPLICE_CORE)
+    return None
+
+
+def find_llama_server() -> str | None:
+    env = os.environ.get("LS_LLAMA_SERVER_BIN")
+    if env and os.path.isfile(env):
+        return env
+    return shutil.which("llama-server")
+
+
+def find_tokenizer() -> tuple[str | None, str | None]:
+    """Resolve the tokenizer daemon: ls-tokenizer (vocab_only GGUF load,
+    keep-alive HTTP) preferred; llama-server is the legacy fallback.
+    Returns (path, kind) or (None, None)."""
+    env = os.environ.get("LS_TOKENIZER_BIN")
+    if env and os.path.isfile(env):
+        return env, "ls-tokenizer"
+    # beside the llamacpp worker binary (the native/ build output dir),
+    # then the in-repo native/ build, then PATH
+    spec_bin = adapters.SPECS.get("llamacpp", {}).get("bin", "")
+    cands = [os.path.join(os.path.dirname(spec_bin), "ls-tokenizer")]
+    cands.append(str(HERE.parent / "native" / "ls-tokenizer"))
+    for c in cands:
+        if os.path.isfile(c):
+            return c, "ls-tokenizer"
+    on_path = shutil.which("ls-tokenizer")
+    if on_path:
+        return on_path, "ls-tokenizer"
+    llama = find_llama_server()
+    if llama:
+        return llama, "llama-server"
+    return None, None
+
+
+def tokenizer_argv(kind: str, tok_bin: str, model: str,
+                   tok_port: int) -> list:
+    if kind == "ls-tokenizer":
+        return [tok_bin, "--model", model, "--port", str(tok_port)]
+    return [tok_bin, "-m", model, "--port", str(tok_port),
+            "--ctx-size", "2048", "--n-gpu-layers", "0"]
+
+
+def chans_spec(plan: dict) -> str:
+    """plan channels -> the door's --chans 'name:dtype:d0xd1;...' spec."""
+    return ";".join(
+        f"{c['name']}:{c['dtype']}:{'x'.join(str(d) for d in c['shape'])}"
+        for c in plan["channels"])
+
+
+def port_free(port: int) -> bool:
+    # A refused connect does not imply bindability (e.g. a client source port).
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+        except (OSError, OverflowError):
+            return False
+        return True
+
+
+def tokenizer_port(door: int) -> int:
+    if port_free(door + 1):
+        return door + 1
+    # Hold the first candidate while allocating another if it is the door.
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        port = candidate.getsockname()[1]
+        return port if port != door else probe_port()
+
+
+def http_ok(url: str, timeout_s: float = 60.0, child=None) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline and (child is None or child.poll() is None):
+        try:
+            with urllib.request.urlopen(url, timeout=2) as r:
+                return r.status == 200
+        except Exception:
+            time.sleep(0.4)
+    return False
+
+
+class Children:
+    """Supervised child processes; teardown kills all, no orphans."""
+
+    def __init__(self, ready_wait=120):
+        self.ready_wait = ready_wait
+        self.procs: dict[str, subprocess.Popen] = {}
+        self.argvs: dict[str, tuple[list, dict | None, str]] = {}
+        self.last_respawn: dict[str, float] = {}
+        self.ready: dict[str, str] = {}
+        self.weights: dict[str, str] = {}
+        self.holders: dict[str, int] = {}
+        self.target_fd: int | None = None
+        self.stopping = False
+
+    def spawn(self, name: str, argv: list, env: dict | None = None,
+              supervise: bool = True, ready_file: str = "",
+              log: str = "", weights: str = "") -> subprocess.Popen:
+        with open(log or os.devnull, "ab") as f:
+            p = subprocess.Popen(argv, env=os.environ | env if env else None, stdin=subprocess.DEVNULL,
+                                 stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        self.procs[name] = p
+        self.ready[name] = ready_file
+        if weights:
+            self.weights[name] = os.path.realpath(weights)
+        if supervise:
+            self.argvs[name] = (argv, env, ready_file)
+        print(f"[splice] {name} pid={p.pid}: {' '.join(argv)[:140]}",
+              file=sys.stderr)
+        return p
+
+    def _registry(self, action: str, name: str, pid: int):
+        # Lane isolation: the registry owns its file format and locking.
+        subprocess.run([sys.executable, "-m", "xkv.weight_registry", action,
+                        str(pid), self.weights[name], name],
+                       cwd=XKV if XKV.is_dir() else None, check=True)
+
+    def _join(self, name: str, pid: int):
+        if name in self.weights and self.holders.get(name) != pid:
+            self._registry("join", name, pid)
+            self.holders[name] = pid
+
+    def _leave(self, name: str):
+        if name in self.holders:
+            self._registry("leave", name, self.holders[name])
+            del self.holders[name]
+
+    def wait_ready(self, name: str, timeout: float):
+        p, ready = self.procs[name], self.ready[name]
+        deadline = time.monotonic() + timeout
+        while p.poll() is None:
+            if not ready or Path(ready).exists():
+                self._join(name, p.pid)
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{name} never became ready")
+            time.sleep(0.05)
+        raise RuntimeError(f"{name} exited rc={p.returncode} before ready")
+
+    def _track_target(self):
+        # The door, not this supervisor, spawns replacement stage0 workers.
+        if "stage0" not in self.weights or self.procs["stage0"].poll() is None:
+            return
+        if self.target_fd is not None:
+            if not select.select([self.target_fd], [], [], 0)[0]:
+                return
+            os.close(self.target_fd)
+            self.target_fd = None
+            self._leave("stage0")
+        replacement = self._replacement()
+        if replacement is None:
+            self._leave("stage0")
+            return
+        pid, self.target_fd = replacement
+        if self.holders.get("stage0") != pid:
+            self._leave("stage0")
+            self._join("stage0", pid)
+
+    def _ready_pid(self) -> int | None:
+        with open(self.ready["stage0"], "rb") as marker:
+            text = marker.read(12).strip()
+        if text.isdigit() and 1 < int(text) < 2**31:
+            return int(text)
+        return None
+
+    def _replacement(self) -> tuple[int, int | None] | None:
+        door = self.procs["door"].pid
+        try:
+            pid = self._ready_pid()
+            if pid is None or pid == door:
+                return None
+            # Without pidfds, recheck group membership each tick and never signal a bare PID.
+            fd = os.pidfd_open(pid) if hasattr(os, "pidfd_open") else None
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        with suppress(ProcessLookupError):
+            if os.getpgid(pid) == door:
+                if fd is None or not select.select([fd], [], [], 0)[0]:
+                    return pid, fd
+        if fd is not None:
+            os.close(fd)
+        return None
+
+    def respawn_dead(self) -> list[str]:
+        """Restart supervised children that exited. Returns names."""
+        restarted = []
+        now = time.monotonic()
+        for name, p in self.procs.items():
+            if name not in self.argvs:
+                p.poll()
+        self._track_target()
+        for name, (argv, env, ready) in self.argvs.items():
+            p = self.procs.get(name)
+            if p is not None and p.poll() is None:
+                continue
+            self._leave(name)
+            # a crash-looping child (e.g. port-still-held sidecar) gets
+            # one respawn per 5s, not one per monitor tick
+            if now - self.last_respawn.get(name, -60) < 5.0:
+                continue
+            if ready:
+                Path(ready).unlink(missing_ok=True)
+            print(f"[splice] {name} exited; respawning", file=sys.stderr)
+            self.spawn(name, argv, env, supervise=True, ready_file=ready)
+            self.last_respawn[name] = now
+            if name in self.weights:
+                self.wait_ready(name, self.ready_wait)
+            restarted.append(name)
+        return restarted
+
+    def stop_all(self):
+        self.stopping = True
+        for p in self.procs.values():
+            if p.poll() is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(p.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        for p in self.procs.values():
+            try:
+                p.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+        # Waiting for the door alone does not wait for its replacement worker.
+        if self.target_fd is not None:
+            fd = self.target_fd
+            with suppress(ProcessLookupError):
+                if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    select.select([fd], [], [], 5)
+            os.close(fd)
+            self.target_fd = None
+        for name in list(self.holders):
+            try:
+                self._leave(name)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                print(f"[splice] registry cleanup failed for {name}: {exc}", file=sys.stderr)
+
+
+SPLM_DIR = HERE.parent / "splm"
+
+
+def _splm_ok(path: Path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"SPLM"
+    except OSError:
+        return False
+
+
+def select_bundled_splm(params_b: float) -> tuple[str, str]:
+    """Pick the bundled promoted policy nearest the model's scale.
+
+    splm/manifest.json lists promoted checkpoints, each with a min_b
+    floor on total params; the highest floor the model clears wins.
+    Checkouts without a manifest fall back to a bare promoted.bin.
+    Returns (weights_path, policy_id).
+    """
+    try:
+        doc = json.loads((SPLM_DIR / "manifest.json").read_text())
+        policies = doc.get("policies", [])
+    except (OSError, ValueError):
+        policies = []
+    for pol in sorted(policies, key=lambda p: p.get("min_b", 0.0),
+                      reverse=True):
+        w = SPLM_DIR / pol.get("weights", "")
+        if params_b >= pol.get("min_b", 0.0) and _splm_ok(w):
+            return str(w), pol.get("id", w.stem)
+    legacy = SPLM_DIR / "promoted.bin"
+    if _splm_ok(legacy):
+        return str(legacy), "promoted"
+    return "", ""
+
+
+def resolve_meta_weights(args, params_b: float = 0.0) -> str:
+    """SPLM checkpoint resolution: flag > env > model-local > bundled (opt-in).
+
+    Default to the heuristic. The historical GB10 comparison had divergent
+    outputs and cannot establish a lossless throughput win.
+
+    Bundled promoted checkpoints are EXPERIMENTAL / Phase-2 and load only
+    when the operator opts in with LS_SPLM_BUNDLED=1. Explicit
+    --meta-weights, SPLM_WEIGHTS, or a per-model splm-promoted.bin still
+    select a learned head on purpose.
+    """
+    if args.meta_weights:
+        return args.meta_weights
+    env = os.environ.get("SPLM_WEIGHTS")
+    if env:
+        return env
+    mp = Path(args.model)
+    cands = [mp if mp.is_dir() else mp.parent]
+    root = args.models_root or os.environ.get("LS_MODELS_ROOT", "")
+    if root:
+        cands.append(Path(root))
+    for d in cands:
+        c = d / "splm-promoted.bin"
+        if c.is_file():
+            return str(c)
+    if os.environ.get("LS_SPLM_BUNDLED") == "1":
+        return select_bundled_splm(params_b)[0]
+    return ""
+
+
+def alternate_env(p: auto_router.ModelProfile, r: auto_router.Route, available: bool) -> dict:
+    """Both llama targets load the same GGUF with empty KV at admission."""
+    if not available or r.engine not in LLAMA_TARGETS or r.mode == "split" or p.fmt != "gguf":
+        raise ValueError("--alt-target requires two available full-model llama.cpp GGUF workers")
+    # Match llama_model_rope_type. Hybrid, MLA and model-dependent RoPE
+    # cannot be proven compatible by the v1 KV descriptor: replay on switch.
+    if p.arch in {"qwen3next", "qwen35", "qwen35moe", "qwen4exp", "glm4", "glm4moe",
+                  "glm-dsa", "kimi-linear", "inkling2", "inkling2_loop", "deepseek2", "deepseek32", "deepseek4"}:
+        return {"SPLICE_SPECHASH_PRIMARY": "0", "SPLICE_SPECHASH_ALT": "0"}
+    if p.arch in {"llama", "llama4", "mistral3", "deepseek"}:
+        style = "interleaved"
+    elif p.arch in {"qwen", "qwen2", "qwen2moe", "qwen3", "qwen3moe", "gemma", "gemma2",
+                    "gemma3", "gemma3n", "gemma4", "minimax-m2", "minimax-m3", "seed_oss", "step35"}:
+        style = "split_half"
+    else:
+        raise ValueError(f"unknown alternate GGUF architecture: {p.arch}")
+    if min(p.n_layers, p.n_kv, p.head_dim, p.head_dim_v, p.rope_theta) <= 0:
+        raise ValueError("cannot verify alternate KV descriptor for this GGUF")
+    desc = dict(version=1, model_id=Path(p.path).stem, n_layer=p.n_layers,
+                n_head_kv=p.n_kv, head_dim=p.head_dim, head_dim_v=p.head_dim_v,
+                rope_style=style, rope_theta=p.rope_theta, n_tokens=0, pos0=0,
+                k={"encoding": "f16"}, v={"encoding": "f16"})
+    digest = subprocess.check_output(
+        [sys.executable, "-m", "xkv.swapgate", "hash"], cwd=XKV if XKV.is_dir() else None,
+        input=json.dumps(desc, allow_nan=False), text=True).strip()
+    if not 0 < int(digest, 16) < 2**64:
+        raise ValueError("invalid XKV descriptor hash")
+    return {"SPLICE_SPECHASH_PRIMARY": digest, "SPLICE_SPECHASH_ALT": digest}
+
+
+def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
+                   args, tok_port: int | None, params_b: float = 0.0) -> list:
+    sv = r.serve
+    target_argv = plan["stages"][0]["argv"] if plan["stages"] else []
+    cmd = [core, "serve",
+           "--session", plan["session"],
+           "--in", sv["in"], "--out", sv["out"],
+           "--chans", chans_spec(plan),
+           "--listen", f"127.0.0.1:{args.port}",
+           "--model", Path(args.model).stem,
+           "--watchdog", "--intervene",
+           "--metacontroller", args.metacontroller,
+           "--timeout", str(args.timeout),
+           "--respawn-wait", str(args.respawn_wait)]
+    meta_weights = resolve_meta_weights(args, params_b) \
+        if args.metacontroller != "off" else ""
+    if meta_weights:
+        cmd += ["--meta-weights", meta_weights]
+    if args.mc_state:
+        inputs = (args.model, r.draft_model, meta_weights, args.component_profile, args.meta_trace)
+        if Path(args.mc_state).resolve() in {Path(f).resolve() for f in inputs if f}:
+            raise ValueError("--mc-state must not overwrite a model, profile, weights or trace")
+        cmd += ["--mc-state", args.mc_state]
+    if args.meta_trace:
+        cmd += ["--meta-trace", args.meta_trace]
+    if getattr(args, "meta_max_k", None) is not None:
+        cmd += ["--meta-max-k", str(args.meta_max_k)]
+    if getattr(args, "tier2_shm", ""):
+        cmd += ["--tier2-shm", args.tier2_shm]
+    if args.component_profile:
+        cmd += ["--component-profile", args.component_profile]
+    cmd += ["--n-ctx", str(args.n_ctx)]
+    if sv.get("alt_target"):
+        cmd += ["--alt-target", sv["alt_target"]]
+        cpu = [i for i, stage in enumerate((plan["stages"][0], plan["stages"][-1]))
+               if stage["engine"] == "llamacpp-cpu"]
+        if len(cpu) == 1:
+            cmd += ["--kv-host-arm", str(cpu[0])]
+    if sv.get("spec_k"):
+        cmd += ["--spec-k", str(sv["spec_k"]), "--drafter", sv["drafter"]]
+        if getattr(args, "draft_op", False) or r.draft_engine in LLAMA_TARGETS:
+            cmd.append("--draft-op")
+        if r.engine == r.draft_engine == "llamacpp" and os.getenv("LS_CUDA_VERIFY") != "0":
+            cmd.append("--shared-gpu")
+    if target_argv:
+        cmd += ["--worker-cmd", shlex.join(target_argv)]
+    tok_base = args.tokenizer_url.rstrip("/") if args.tokenizer_url else (
+        f"http://127.0.0.1:{tok_port}" if tok_port and tok_port > 0 else "")
+    if tok_base:
+        cmd += ["--tokenize-url", f"{tok_base}/tokenize",
+                "--detokenize-url", f"{tok_base}/detokenize",
+                "--template-url", f"{tok_base}/apply-template"]
+    return cmd
+
+
+def banner(args, p: auto_router.ModelProfile, r: auto_router.Route,
+           session: str, tok_port: int | None,
+           tok_kind: str | None = None) -> None:
+    """Resolved-config startup banner: what got picked, where it listens."""
+    w = sys.stderr.write
+    w("\n  splice serve\n")
+    w(f"  model:      {p.arch or Path(args.model).name} "
+      f"{'MoE' if p.is_moe else 'dense'} "
+      f"{p.params_total:.1f}B total / {p.params_active:.1f}B active\n")
+    w(f"  route:      {r.mode} on {r.engine}"
+      + (f" (draft {os.path.basename(r.draft_model)} k={r.spec_k})"
+         if r.mode == "specsplit" else "") + "\n")
+    w(f"  session:    {session}\n")
+    w(f"  door:       http://127.0.0.1:{args.port}"
+      "  (OpenAI-compatible /v1/chat/completions, /v1/models, /health)\n")
+    if tok_port and tok_port > 0:
+        w(f"  tokenizer:  {tok_kind or 'daemon'} on :{tok_port}\n")
+    elif args.tokenizer_url:
+        w(f"  tokenizer:  external {args.tokenizer_url}\n")
+    else:
+        w("  tokenizer:  none (prompt_token_ids only)\n")
+    w(f"  control:    watchdog+intervene, metacontroller={args.metacontroller},"
+      f" respawn armed (max {2}x, settle {args.respawn_wait}s)\n")
+    if args.metacontroller != "off":
+        mw = resolve_meta_weights(args, p.params_total)
+        w(f"  splm:       {mw or 'none (deterministic policy)'}\n")
+    w("\n")
+
+
+# Reserved splice-core exit after the last in-flight response has drained.
+NATIVE_HANDOFF = 75
+
+
+def native_commands(args, draft="", *, embedded_mtp=False):
+    """Only interchangeable local OpenAI servers. Explicit door contracts stay on LSP1."""
+    if (getattr(args, "splice_only", False) or args.no_tokenizer or args.tokenizer_url
+            or args.meta_trace or getattr(args, "tier2_shm", "") or getattr(args, "hot_experts", 0)
+            or args.metacontroller not in ("on", "online")):
+        return []
+    base = ["--model", args.model, "--host", "127.0.0.1"]
+    if args.model.endswith(".gguf"):
+        servers = dict.fromkeys((find_llama_server(), shutil.which("llama-server")))
+        commands = []
+        for server in filter(None, servers):
+            plain = [server, "--ctx-size", str(args.n_ctx), "--parallel", "1", "--temp", "0", *base]
+            commands.extend([plain, [*plain, "--spec-type", "ngram-simple"]])
+            if embedded_mtp:
+                commands.append([*plain, "--spec-type", "draft-mtp"])
+            if draft.endswith(".gguf"):
+                commands.append([*plain, "--spec-type", "draft-simple", "--model-draft", draft])
+        return commands
+    mlx = shutil.which("mlx_lm.server")
+    commands = [[mlx, *base]] if mlx else []
+    py = os.environ.get("LS_MLX_LM_PY")
+    if py or (not mlx and sys.platform == "darwin"):
+        commands.append([py or sys.executable, "-m", "mlx_lm.server", *base])
+    return commands
+
+
+def probe_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def parity_ids(port, timeout, native):
+    # llama-server's OpenAI surface omits token IDs. Never retokenize its text.
+    body = dict(prompt="Explain how a sailboat can travel upwind. Describe the forces on "
+                       "the keel and sails in detail, with an example from a coastal voyage.",
+                max_tokens=128, temperature=0, cache_prompt=False)
+
+    def post(path):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/{path}", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            reply = json.load(response)
+        if not isinstance(reply, dict):
+            raise ValueError("invalid holdout response")
+        return reply
+
+    start = time.monotonic_ns()
+    reply = post("v1/completions")
+    elapsed_us = (time.monotonic_ns() - start) // 1000
+    choices = reply.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        return None
+    text = choices[0].get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    ids = choices[0].get("token_ids")
+    if native and ids is None:
+        body.update(n_predict=128, return_tokens=True)
+        replay = post("completion")
+        if replay.get("content") != text:
+            return None
+        ids = replay.get("tokens")
+    if (isinstance(ids, list) and len(ids) == 128 and all(type(t) is int and t >= 0 for t in ids)
+            and len(set(ids)) > 16):
+        return ids, elapsed_us
+    return None
+
+
+def profile_http(core, port, timeout, label, *, native=False):
+    result = json.loads(subprocess.check_output(
+        [core, "profile-http", "--port", str(port)], timeout=timeout))
+    result["ids"] = None
+    try:
+        holdout = parity_ids(port, timeout, native)
+        if holdout:
+            result["ids"], result["holdout_us"] = holdout
+    except (OSError, ValueError) as exc:
+        print(f"[splice] {label} token parity unavailable: {exc}", file=sys.stderr)
+    print(f"[splice] {label} p50={result['us_per_token']} us/token "
+          f"parity_ids={len(result['ids'] or [])} holdout_us={result.get('holdout_us')}", file=sys.stderr)
+    return result
+
+
+def fastest_native(core, commands, timeout):
+    # Sequential probes: never co-reside competing models or charge one for the other's load.
+    best = None
+    controls = {}
+    for cmd in commands:
+        spec = "--spec-type" in cmd
+        if spec and cmd[0] not in controls:
+            continue
+        kids = Children()
+        port = probe_port()
+        try:
+            p = kids.spawn("baseline", [*cmd, "--port", str(port)], supervise=False)
+            if not http_ok(f"http://127.0.0.1:{port}/v1/models", timeout, p):
+                raise RuntimeError("standalone did not become ready")
+            variant = cmd[cmd.index("--spec-type") + 1] if spec else "plain"
+            result = profile_http(core, port, timeout, f"{cmd[0]} {variant}", native=True)
+            if p.poll() is not None:
+                continue
+            if not spec:
+                controls[cmd[0]] = result
+            elif not splice_wins(controls[cmd[0]], result):
+                print(f"[splice] rejecting {variant}: no verified gain over plain", file=sys.stderr)
+                continue
+            if not best or result["us_per_token"] < best[0]["us_per_token"]:
+                best = result, cmd
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+            print(f"[splice] skipping native candidate {cmd[0]}: {exc}", file=sys.stderr)
+        finally:
+            kids.stop_all()
+    return best
+
+
+def splice_wins(native, candidate):
+    if not isinstance(candidate, dict) or candidate["us_per_token"] >= native["us_per_token"]:
+        return False
+
+    if (not native.get("ids") or native["ids"] != candidate.get("ids")
+            or candidate["holdout_us"] >= native["holdout_us"]):
+        return False
+
+    def outputs(profile):
+        return [(s["tokens"], s["text"]) for s in profile["samples"]]
+
+    def total(profile):
+        return sum(s["elapsed_us"] for s in profile["samples"])
+
+    return outputs(native) == outputs(candidate) and total(candidate) < total(native)
+
+
+def exec_native(cmd, port):
+    argv = [*cmd, "--port", str(port)]
+    print(f"[splice] direct: {shlex.join(argv)}", file=sys.stderr, flush=True)
+    os.execvp(argv[0], argv)
+
+
+def serve(args) -> int:
+    core = find_splice_core()
+    if not core:
+        print("splice-core binary not found (SPLICE_CORE_BIN, PATH, or "
+              "native/splice-core/zig-out/bin)", file=sys.stderr)
+        return 2
+
+    if not args.dry_run:
+        if not port_free(args.port):
+            print(f"[splice] 127.0.0.1:{args.port} is already serving", file=sys.stderr)
+            return 1
+
+        def teardown(_sig, _frm):
+            sys.exit(0)
+
+        signal.signal(signal.SIGINT, teardown)
+        signal.signal(signal.SIGTERM, teardown)
+
+    p = auto_router.profile_model(args.model)
+    engines = auto_router.probe_engines()
+    parent = os.path.dirname(os.path.abspath(args.model))
+    roots = [args.models_root] if args.models_root else []
+    roots += [parent, os.path.dirname(parent)]
+    if os.environ.get("LS_MODELS_ROOT"):
+        roots.append(os.environ["LS_MODELS_ROOT"])
+    try:
+        draft = auto_router.discover_draft(p, roots, args.draft)
+    except (ValueError, OSError) as exc:
+        print(f"[splice] {exc}", file=sys.stderr)
+        return 2
+    if args.hot_experts:
+        if (p.fmt != "gguf" or not 0 < args.hot_experts <= p.num_experts <= 4096
+                or not 0 < p.n_layers <= 512 or p.n_layers * args.hot_experts > args.n_ctx
+                or args.metacontroller not in ("on", "online") or args.alt_target):
+            print("--hot-experts requires an active controller and one MoE GGUF; "
+                  "slots per layer must fit the expert count and total slots must fit --n-ctx", file=sys.stderr)
+            return 2
+        engines = {"llamacpp-cpu": engines["llamacpp-cpu"]}
+    r = auto_router.decide(p, engines, draft, args.budget_gb, args.spec_k)
+    commands = native_commands(args, draft, embedded_mtp=p.arch == "qwen4exp" and p.nextn_layers == 1)
+    if not r.engine:
+        if commands and not args.dry_run:
+            winner = fastest_native(core, commands, args.ready_wait)
+            if winner:
+                return exec_native(winner[1], args.port)
+        print("route failed: " + "; ".join(r.reasons), file=sys.stderr)
+        return 1
+
+    session = args.session or f"splice{os.getpid()}"
+    door_env = {}
+    if args.alt_target:
+        try:
+            door_env = alternate_env(p, r, engines[args.alt_target]["spawnable"])
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            print(f"[splice] alternate admission failed: {exc}", file=sys.stderr)
+            return 2
+    if args.hot_experts and r.mode != "monolith":
+        print("--hot-experts requires a full CPU worker", file=sys.stderr)
+        return 2
+    plan = auto_router.emit_plan(p, r, session, args.n_ctx, args.alt_target)
+    print(f"[splice] {p.arch or args.model}: "
+          f"{'MoE' if p.is_moe else 'dense'} {p.params_total:.1f}B/"
+          f"{p.params_active:.1f}B -> {r.mode} on {r.engine}"
+          + (f" (draft {os.path.basename(r.draft_model)} k={r.spec_k})"
+             if r.mode == "specsplit" else ""), file=sys.stderr)
+
+    # tokenizer daemon: llamacpp route + .gguf model + ls-tokenizer
+    # (vocab_only, keep-alive); llama-server is the legacy fallback.
+    # --tokenizer-url / --no-tokenizer bypass entirely.
+    tok_port = None
+    tok_bin = None
+    tok_kind = None
+    tok_base = args.tokenizer_url.rstrip("/") if args.tokenizer_url else ""
+    if (not args.no_tokenizer and not tok_base
+            and r.engine.startswith("llamacpp")
+            and args.model.endswith(".gguf")):
+        tok_bin, tok_kind = find_tokenizer()
+        if tok_bin:
+            tok_port = tokenizer_port(args.port)
+        else:
+            print("[splice] no ls-tokenizer or llama-server found; "
+                  "prompt_token_ids only (build native/ls-tokenizer, set "
+                  "LS_TOKENIZER_BIN, or pass --tokenizer-url)",
+                  file=sys.stderr)
+
+    if args.hot_experts:
+        plan["stages"][0]["argv"].append("--expert-heat")
+    try:
+        door_cmd = build_door_cmd(core, plan, r, args, tok_port, p.params_total)
+        if args.hot_experts:
+            door_cmd += ["--expert-heat", f"{p.n_layers}:{p.num_experts}:{args.hot_experts}"]
+    except ValueError as exc:
+        print(f"[splice] {exc}", file=sys.stderr)
+        return 2
+    if args.dry_run:
+        out = {"session": session, "plan": plan,
+               "native_candidates": commands,
+               "door": door_cmd, "door_env": door_env,
+               "tokenizer": (tokenizer_argv(tok_kind, tok_bin, args.model,
+                                            tok_port)
+                               if tok_port else None)}
+        print(json.dumps(out, indent=2))
+        return 0
+
+    winner = fastest_native(core, commands, args.ready_wait)
+    if winner:
+        baseline, cmd = winner
+        port = probe_port()
+        probe = door_cmd.copy()
+        probe[probe.index("--listen") + 1] = f"127.0.0.1:{port}"
+        with tempfile.TemporaryDirectory() as tmp:
+            # Admission traffic must not train the persisted production bandit.
+            if args.mc_state:
+                state = Path(tmp, "state.json")
+                if Path(args.mc_state).is_file():
+                    shutil.copyfile(args.mc_state, state)
+                probe[probe.index("--mc-state") + 1] = str(state)
+            measured = run_plan(args, p, r, plan, probe, door_env, tok_port, tok_bin, tok_kind, port)
+        if not splice_wins(baseline, measured):
+            return exec_native(cmd, args.port)
+        door_cmd += ["--native-us-per-token", str(baseline["us_per_token"])]
+
+    rc = run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind)
+    if winner and rc == NATIVE_HANDOFF:
+        return exec_native(winner[1], args.port)
+    return rc
+
+
+def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, probe=0):
+    session = plan["session"]
+    base = os.environ.get("LSP1_SHM_DIR", "/tmp") if sys.platform == "darwin" else "/dev/shm"
+    shm_dir = os.path.join(base, f"layersplice-{session}")
+    kids = Children(args.ready_wait)
+    if tok_port and not port_free(tok_port):
+        print(f"[splice] tokenizer port {tok_port} already serving", file=sys.stderr)
+        return 1
+
+    shutil.rmtree(shm_dir, ignore_errors=True)
+    for st in plan["stages"]:
+        if st.get("ready_file"):
+            Path(st["ready_file"]).unlink(missing_ok=True)
+
+    try:
+        # The door answers /v1/models immediately; text must work by then.
+        if tok_port:
+            tok = kids.spawn("tokenizer", tokenizer_argv(tok_kind, tok_bin, args.model, tok_port),
+                             log=f"/tmp/splice-{session}-tokenizer.log")
+            if not http_ok(f"http://127.0.0.1:{tok_port}/health", args.ready_wait, tok):
+                raise RuntimeError("tokenizer failed to become ready; use --no-tokenizer for token IDs")
+
+        # The door creates the channel files, workers then attach.
+        door = kids.spawn("door", door_cmd, door_env, supervise=False, log=f"/tmp/splice-{session}-door.log")
+        time.sleep(0.5)
+        if door.poll() is not None:
+            print(f"[splice] door failed to start; see /tmp/splice-{session}-door.log",
+                  file=sys.stderr)
+            return 1
+
+        for i, st in enumerate(plan["stages"]):
+            engine, model = st["engine"], st["model"]
+            share = sys.platform == "linux" and engine.startswith("llamacpp") and model.endswith(".gguf")
+            # Only the door may respawn stage0: two readers would violate SPSC.
+            kids.spawn(f"stage{i}", st["argv"], st.get("env"),
+                       supervise=(i != 0), ready_file=st.get("ready_file", ""),
+                       weights=model if share else "",
+                       log=f"/tmp/splice-{session}-stage{i}.log")
+
+        deadline = time.monotonic() + args.ready_wait
+        for i in range(len(plan["stages"])):
+            kids.wait_ready(f"stage{i}", deadline - time.monotonic())
+        if probe:
+            return profile_http(door_cmd[0], probe, args.ready_wait, r.mode)
+        banner(args, p, r, session, tok_port, tok_kind)
+
+        while door.poll() is None:
+            kids.respawn_dead()
+            with suppress(subprocess.TimeoutExpired):
+                door.wait(timeout=1)
+        print(f"[splice] door exited rc={door.returncode}", file=sys.stderr)
+        return door.returncode or 0
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+        print(f"[splice] launch or worker recovery failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        kids.stop_all()
+        shutil.rmtree(shm_dir, ignore_errors=True)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="splice-door")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sv = sub.add_parser("serve", help="zero-flag model serving")
+    sv.add_argument("--model", required=True, help="HF model dir or .gguf")
+    sv.add_argument("--port", type=int, default=8080)
+    sv.add_argument("--session", default="")
+    sv.add_argument("--draft", default="")
+    sv.add_argument("--models-root", default="")
+    sv.add_argument("--budget-gb", type=float, default=0.0)
+    sv.add_argument("--n-ctx", type=int, default=8192)
+    sv.add_argument("--spec-k", type=int, default=0, choices=range(13),
+                    help="try this draft depth on dense models, including below the automatic threshold")
+    sv.add_argument("--meta-max-k", type=int, choices=range(1, 13),
+                    help="cap adaptive draft depth (one fewer than the target VERIFY width for one batch)")
+    sv.add_argument("--metacontroller", default="on", help="Neural Reflex host policy",
+                    choices=["off", "on", "shadow", "online"])
+    sv.add_argument("--splice-only", action="store_true",
+                    help="require NeuralSplice-specific endpoints/response fields; skip native handoff")
+    sv.add_argument("--component-profile", default="", help="F.1 JSON from splice-core profile")
+    sv.add_argument("--hot-experts", type=int, default=0,
+                    help="CPU MoE GGUF only: prefetch this many hot experts per layer (0 disables)")
+    sv.add_argument("--mc-state", default="", help="load/checkpoint online bandit state")
+    sv.add_argument("--tier2-shm", default="", help="Neural Conductor advisory page (fresh path; forces door)")
+    sv.add_argument("--alt-target", default="", choices=LLAMA_TARGETS,
+                    help="spawn another full target for the same GGUF (not a draft)")
+    sv.add_argument("--meta-weights", default="",
+                    help="SPLM checkpoint for Neural Reflex")
+    sv.add_argument("--meta-trace", default="",
+                    help="write Neural Reflex trace episodes (JSONL) here")
+    sv.add_argument("--timeout", type=float, default=300)
+    sv.add_argument("--respawn-wait", type=float, default=30,
+                    help="worker load settle / ready-file poll cap (s)")
+    sv.add_argument("--ready-wait", type=float, default=120,
+                    help="max wait for worker ready files before "
+                    "declaring serving")
+    sv.add_argument("--tokenizer-url", default="",
+                    help="external tokenizer base URL (skip sidecar)")
+    sv.add_argument("--no-tokenizer", action="store_true")
+    sv.add_argument("--draft-op", action="store_true",
+                    help="door FLAG_DRAFT worker-internal K-token drafting "
+                    "(ls-worker-llamacpp >=21:29 build) — one mailbox call "
+                    "per round instead of K serial ingests")
+    sv.add_argument("--dry-run", action="store_true",
+                    help="print plan + commands, spawn nothing")
+    args = ap.parse_args(argv)
+    if args.cmd == "serve":
+        if args.tier2_shm:
+            if args.metacontroller not in ("on", "online"):
+                ap.error("--tier2-shm requires --metacontroller on or online")
+            if any(Path(args.tier2_shm).resolve() == Path(p).resolve()
+                   for p in (args.mc_state, args.meta_trace) if p):
+                ap.error("--tier2-shm must be distinct from state and trace paths")
+        if (args.mc_state or args.component_profile) and args.metacontroller != "online":
+            ap.error("--mc-state and --component-profile require --metacontroller online")
+        if args.alt_target and args.metacontroller == "off":
+            ap.error("--alt-target requires a metacontroller")
+        return serve(args)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

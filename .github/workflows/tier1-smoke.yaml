@@ -1,0 +1,52 @@
+name: tier1-smoke
+
+# Live smoke of the Tier-1 engines (audit #5B): llama.cpp, omarchy-mlx,
+# mlx-serve, vLLM, SGLang. Requires a self-hosted runner labeled
+# [self-hosted] that can reach the fleet's engine endpoints.
+#
+# Endpoint map lives in the SPLICE_TIER1_ENDPOINTS repo secret:
+#   {"llamacpp": "http://host:port", "omarchy-mlx": "http://...", ...}
+# Engines present in the map must answer; engines absent report SKIP.
+# llama.cpp and omarchy-mlx are required — a run without them is a
+# red job, because those two are never legitimately absent from the
+# fleet. vLLM/SGLang/mlx-serve run when configured and fail red if
+# configured-but-dead.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      endpoints_json:
+        description: 'endpoint map override, e.g. {"llamacpp":"http://h:p"}'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: [self-hosted]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: live Tier-1 engine smoke
+        env:
+          SPLICE_TIER1_ENDPOINTS: ${{ secrets.SPLICE_TIER1_ENDPOINTS }}
+          ENDPOINTS_OVERRIDE: ${{ github.event.inputs.endpoints_json }}
+        run: |
+          if [ -n "$ENDPOINTS_OVERRIDE" ]; then
+            export SPLICE_TIER1_ENDPOINTS="$ENDPOINTS_OVERRIDE"
+          fi
+          python3 tools/tier1_smoke.py \
+            --require llamacpp --require omarchy-mlx \
+            --json tier1-report.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: tier1-smoke-report
+          path: tier1-report.json

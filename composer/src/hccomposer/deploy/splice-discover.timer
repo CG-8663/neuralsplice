@@ -1,0 +1,13 @@
+# Hourly topology refresh. NOT enabled by default — see the matching
+# .service: on a host mid-eval, an unscheduled route.json rewrite is a
+# surprise nobody asked for.
+[Unit]
+Description=NeuralSplice topology refresh timer
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

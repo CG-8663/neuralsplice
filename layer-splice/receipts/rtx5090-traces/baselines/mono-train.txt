@@ -1,0 +1,2 @@
+ The answer should be in a single paragraph, and should not use markdown formatting.
+The memory hierarchy of a modern CPU consists of multiple levels of storage, starting from the fastest and smallest cache memory, such as L1, L2, and L3 caches, which are located close to the CPU cores, followed by main

@@ -1,0 +1,95 @@
+"""Weight-precision records: parsing, matching, wire carriage."""
+
+from __future__ import annotations
+
+import json
+import struct
+
+from xkv import precision, wire
+
+
+def _gguf_header(file_type: int, big_array: bool = False) -> bytes:
+    """A minimal GGUF v3 header whose only kv is general.file_type, optionally
+    preceded by a multi-megabyte string array like a tokenizer's."""
+    out = struct.pack("<4sIQQ", b"GGUF", 3, 0, 2 if big_array else 1)
+    if big_array:
+        key = b"tokenizer.ggml.tokens"
+        blob = b"x" * (1 << 21)  # a single string past the old 1MB head read
+        out += (
+            struct.pack("<Q", len(key)) + key
+            + struct.pack("<IIQ", 9, 8, 1)  # ARRAY of STRING, 1 element
+            + struct.pack("<Q", len(blob)) + blob
+        )
+    key = b"general.file_type"
+    return out + struct.pack("<Q", len(key)) + key + struct.pack("<II", 4, file_type)
+
+
+def test_from_gguf_reads_file_type(tmp_path):
+    p = tmp_path / "m.gguf"
+    p.write_bytes(_gguf_header(15))
+    assert precision.from_gguf(str(p)) == {"scheme": "ggml", "type": "Q4_K_M"}
+    p.write_bytes(_gguf_header(32))
+    assert precision.from_gguf(str(p))["type"] == "BF16"
+
+
+def test_from_gguf_file_type_past_a_big_array(tmp_path):
+    """A real GGUF's tokenizer metadata exceeds any fixed head read — the
+    file_type lookup must walk the stream, not a bounded buffer."""
+    p = tmp_path / "m.gguf"
+    p.write_bytes(_gguf_header(7, big_array=True))
+    assert precision.from_gguf(str(p)) == {"scheme": "ggml", "type": "Q8_0"}
+
+
+def test_from_gguf_rejects_non_gguf(tmp_path):
+    p = tmp_path / "m.bin"
+    p.write_bytes(b"not a gguf file at all")
+    try:
+        precision.from_gguf(str(p))
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
+
+
+def test_from_hf_dir_quantized_and_float(tmp_path):
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps({"quantization": {"bits": 4, "group_size": 64, "mode": "affine"}}))
+    rec = precision.from_hf_dir(str(d))
+    assert rec == {"scheme": "mlx", "type": "affine-4bit-g64-affine"}
+
+    (d / "config.json").write_text(json.dumps({"torch_dtype": "bfloat16"}))
+    assert precision.from_hf_dir(str(d)) == {"scheme": "float", "type": "BF16"}
+    # Composite (VLM-style) configs carry the language model under text_config.
+    (d / "config.json").write_text(json.dumps(
+        {"model_type": "qwen3_5_vl", "text_config": {"dtype": "bfloat16"}}))
+    assert precision.from_hf_dir(str(d)) == {"scheme": "float", "type": "BF16"}
+
+
+def test_matches_same_effective_weights():
+    bf16_gguf = {"scheme": "ggml", "type": "BF16"}
+    bf16_hf = {"scheme": "float", "type": "BF16"}
+    q4km = {"scheme": "ggml", "type": "Q4_K_M"}
+    mlx4 = {"scheme": "mlx", "type": "affine-4bit-g64-affine"}
+
+    assert precision.matches(q4km, dict(q4km)) is True
+    # A bf16 GGUF and a bfloat16 HF dir store the same weight values —
+    # float records match on type across container schemes.
+    assert precision.matches(bf16_gguf, bf16_hf) is True
+    assert precision.matches(bf16_gguf, {"scheme": "float", "type": "F16"}) is False
+    assert precision.matches(q4km, mlx4) is False
+    # Same quantized type string but a different scheme still cannot match.
+    assert precision.matches(q4km, dict(q4km, scheme="mlx")) is False
+    assert precision.matches(None, q4km) is None
+    assert precision.matches({"scheme": "float", "type": "unknown"}, q4km) is None
+
+
+def test_weight_precision_survives_descriptor_json():
+    d = wire.Descriptor(
+        model_id="m", n_layer=28, n_head_kv=4, head_dim=128, head_dim_v=128,
+        rope_style="split_half", rope_theta=1e6, n_tokens=9, pos0=0,
+        k=wire.TensorFormat(encoding="f16", dim_order="htd"),
+        v=wire.TensorFormat(encoding="f16", dim_order="htd"),
+        extra={"weight_precision": {"scheme": "ggml", "type": "BF16"}},
+    )
+    rt = wire.Descriptor.from_json(d.to_json())
+    assert rt.extra["weight_precision"] == {"scheme": "ggml", "type": "BF16"}

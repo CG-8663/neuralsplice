@@ -1,0 +1,943 @@
+//! Multi-engine passthrough door: the native replacement for the Python
+//! splice_server's serving hot path.
+//!
+//! Reads the same route.json the Python door renders (engines keyed by
+//! name, each with url + model), then serves the stock OpenAI surface:
+//!
+//!   GET  /health              liveness
+//!   GET  /v1/splice/ready     readiness for splice doctor
+//!   GET  /v1/models           every engine's served model id
+//!   POST /v1/chat/completions served-model routing -> the engine's native
+//!                             chat endpoint, body forwarded wholesale
+//!                             (tools / tool_choice / response_format
+//!                             survive; --jinja templating happens at the
+//!                             engine); stream:true relays the engine's
+//!                             SSE per-frame with text/event-stream
+//!   POST /v1/completions      same routing, raw prompt
+//!
+//! Every request logs one line to stdout: ts, method, path, model,
+//! engine, status, wall_us, plus zero-overhead paired-workload telemetry
+//! (ttft_us, completion tokens, chunks, decode tok/s, mechanism hit rate;
+//! -1/0.0 sentinels when the upstream reports nothing). `--telemetry <path>`
+//! additionally appends the same record as JSONL for fleet ingestion.
+//!
+//! Routing contract (mirrors the Python door contract): a model field
+//! naming a served model id pins the one engine that serves it; an
+//! unknown model is a 404, never a silent AUTO fall-back. Streaming and
+//! buffered paths share one engine selection, so a retry sees the same
+//! route.
+
+const std = @import("std");
+
+const Engine = struct {
+    name: []const u8,
+    url: []const u8, // base url, trailing slash trimmed (the /v1 strip
+    // lives in chatUrl/completionsUrl at URL build time)
+    model: []const u8,
+    /// Optional extra caller-facing ids that route to this engine
+    /// (route.json "aliases": [...]); the wire model stays `model`.
+    aliases: []const []const u8 = &.{},
+    /// Optional route.json "default_body_fields": keys injected into the
+    /// forwarded JSON body when the caller did not supply them (caller wins).
+    default_body_fields: ?std.json.ObjectMap = null,
+};
+
+pub const Engines = struct {
+    list: []Engine,
+
+    pub fn find_by_model(self: *const Engines, model: []const u8) ?*const Engine {
+        // empty matches nothing (router.py's unknown-model 404 contract);
+        // ambiguous names route to the first (authors keep model ids unique)
+        if (model.len == 0) return null;
+        for (self.list) |*e| {
+            if (std.mem.eql(u8, e.model, model)) return e;
+            for (e.aliases) |a| {
+                if (std.mem.eql(u8, a, model)) return e;
+            }
+        }
+        return null;
+    }
+
+    pub fn find_by_name(self: *const Engines, name: []const u8) ?*const Engine {
+        for (self.list) |*e| {
+            if (std.mem.eql(u8, e.name, name)) return e;
+        }
+        return null;
+    }
+};
+
+/// Parse the Python door's route.json: {"engines": {"<name>": {"url": ...,
+/// "model": ..., "aliases": [...], "default_body_fields": {...}, ...}, ...}.
+/// Unknown keys are ignored; engines without an
+/// http(s) url are skipped (in-process engines have no HTTP surface).
+/// `alloc` must be an arena: the returned Engines borrows the parse's
+/// allocations and the caller frees everything with the arena.
+pub fn loadEngines(alloc: std.mem.Allocator, route_json: []const u8) !Engines {
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, alloc, route_json, .{
+        .max_value_len = route_json.len,
+    });
+    const root = switch (parsed) {
+        .object => |o| o,
+        else => return error.BadRoute,
+    };
+    const engines_val = root.get("engines") orelse return error.BadRoute;
+    const engines_obj = switch (engines_val) {
+        .object => |o| o,
+        else => return error.BadRoute,
+    };
+    var list = std.ArrayList(Engine).empty;
+    var it = engines_obj.iterator();
+    while (it.next()) |entry| {
+        const ep = entry.value_ptr.*;
+        if (ep != .object) continue;
+        const url_val = ep.object.get("url") orelse continue;
+        if (url_val != .string) continue;
+        const url = url_val.string;
+        if (!std.mem.startsWith(u8, url, "http://") and !std.mem.startsWith(u8, url, "https://")) continue;
+        var model: []const u8 = "";
+        if (ep.object.get("model")) |mv| {
+            if (mv == .string) model = mv.string;
+        }
+        var aliases: []const []const u8 = &.{};
+        if (ep.object.get("aliases")) |av| {
+            if (av == .array) {
+                var al = std.ArrayList([]const u8).empty;
+                for (av.array.items) |item| {
+                    if (item == .string) try al.append(alloc, try alloc.dupe(u8, item.string));
+                }
+                aliases = try al.toOwnedSlice(alloc);
+            }
+        }
+        var defaults: ?std.json.ObjectMap = null;
+        if (ep.object.get("default_body_fields")) |dv| {
+            if (dv == .object) defaults = dv.object;
+        }
+        try list.append(alloc, .{
+            .name = try alloc.dupe(u8, entry.key_ptr.*),
+            .url = try alloc.dupe(u8, std.mem.trimEnd(u8, url, "/")),
+            .model = try alloc.dupe(u8, model),
+            .aliases = aliases,
+            .default_body_fields = defaults,
+        });
+    }
+    return .{ .list = try list.toOwnedSlice(alloc) };
+}
+
+/// The chat endpoint for an engine: base + /v1/chat/completions. The pool
+/// and engine convention is a bare base, so strip a redundant suffix.
+pub fn chatUrl(alloc: std.mem.Allocator, base: []const u8) ![]const u8 {
+    const trimmed = std.mem.trimEnd(u8, base, "/");
+    const stripped = if (std.mem.endsWith(u8, trimmed, "/v1"))
+        trimmed[0 .. trimmed.len - 3]
+    else
+        trimmed;
+    return std.mem.concat(alloc, u8, &.{ stripped, "/v1/chat/completions" });
+}
+
+pub fn completionsUrl(alloc: std.mem.Allocator, base: []const u8) ![]const u8 {
+    const trimmed = std.mem.trimEnd(u8, base, "/");
+    const stripped = if (std.mem.endsWith(u8, trimmed, "/v1"))
+        trimmed[0 .. trimmed.len - 3]
+    else
+        trimmed;
+    return std.mem.concat(alloc, u8, &.{ stripped, "/v1/completions" });
+}
+
+test "loadEngines reads the python route.json shape" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const json = "{\"plan\": \"plan.json\", \"ledger\": \"ledger\", " ++
+        "\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\", \"slot_dir\": \"/x\"}, " ++
+        "\"core\": {\"url\": \"http://127.0.0.1:8091/v1/\", \"model\": \"qwen3.8-27b-64k\"}, " ++
+        "\"local\": {\"url\": \"/models/weights.gguf\", \"model\": \"in-process\"}, " ++
+        "\"nourl\": {\"model\": \"x\"}}}";
+
+    const engines = try loadEngines(alloc, json);
+    try std.testing.expectEqual(@as(usize, 2), engines.list.len);
+    const spark = engines.find_by_model("swift-g32").?;
+    try std.testing.expectEqualStrings("spark", spark.name);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8090", spark.url);
+    const core = engines.find_by_name("core").?;
+    try std.testing.expectEqualStrings("http://127.0.0.1:8091/v1", core.url); // trailing slash trimmed, /v1 stripped at URL build
+    try std.testing.expect(engines.find_by_model("in-process") == null);
+    try std.testing.expect(engines.find_by_model("nobody") == null);
+}
+
+test "chatUrl strips a /v1 suffix and never doubles it" {
+    const alloc = std.testing.allocator;
+    const a = try chatUrl(alloc, "http://127.0.0.1:8090");
+    defer alloc.free(a);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8090/v1/chat/completions", a);
+    const b = try chatUrl(alloc, "http://127.0.0.1:8091/v1/");
+    defer alloc.free(b);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8091/v1/chat/completions", b);
+}
+
+test "find_by_model empty string matches nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const engines = try loadEngines(alloc,
+        "{\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"\"}}}");
+    try std.testing.expect(engines.find_by_model("") == null);
+}
+
+test "aliases route to the engine while wire_model stays the backend id" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const engines = try loadEngines(alloc,
+        "{\"engines\": {\"dh\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\"," ++
+        " \"aliases\": [\"darkhorse/assistant\", \"dh-alt\"]}}}");
+    const r = try resolveRoute(alloc, &engines, "darkhorse/assistant", true);
+    try std.testing.expectEqualStrings("dh", r.engine_name);
+    try std.testing.expectEqualStrings("swift-g32", r.wire_model);
+    const r2 = try resolveRoute(alloc, &engines, "dh-alt", true);
+    try std.testing.expectEqualStrings("dh", r2.engine_name);
+    try std.testing.expectError(RouteError.UnknownModel, resolveRoute(alloc, &engines, "darkhorse/other", true));
+}
+
+test "loadEngines parses default_body_fields into the engine" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const engines = try loadEngines(alloc,
+        "{\"engines\": {\"dh\": {\"url\": \"http://x\", \"model\": \"m\"," ++
+        " \"default_body_fields\": {\"enable_thinking\": false, \"temperature\": 0.1}}," ++
+        " \"plain\": {\"url\": \"http://y\", \"model\": \"n\"}}}");
+    const dh = engines.find_by_model("m").?;
+    const defaults = dh.default_body_fields.?;
+    try std.testing.expectEqual(@as(usize, 2), defaults.count());
+    try std.testing.expect(defaults.get("enable_thinking").?.bool == false);
+    try std.testing.expect(engines.find_by_model("n").?.default_body_fields == null);
+}
+
+test "completionsUrl same convention" {
+    const alloc = std.testing.allocator;
+    const a = try completionsUrl(alloc, "http://127.0.0.1:8090/v1");
+    defer alloc.free(a);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8090/v1/completions", a);
+}
+
+// ---------------------------------------------------------------- serve ----
+// The multi-engine passthrough loop. One arena per connection; the access
+// log prints one line per request (the gap the dogfood cutover found).
+
+const AccessLine = struct {
+    ts_us: i128,
+    method: []const u8,
+    path: []const u8,
+    model: []const u8,
+    engine: []const u8,
+    status: u16,
+    wall_us: i128,
+    /// Paired workload telemetry (zero-overhead: one tail scan of an
+    /// already-buffered reply, no extra upstream call). -1 = not measured.
+    ttft_us: i128 = -1, // first upstream head (buffered) or first SSE frame
+    completion_toks: i64 = -1, // usage.completion_tokens / timings.predicted_n
+    chunks: i64 = 0, // SSE data frames forwarded (approx. tokens)
+    decode_tok_s: f64 = 0, // upstream predicted_per_second, else toks/decode_s
+    hit_rate: f64 = -1, // upstream draft_accepted/draft_n or hit_rate field
+};
+
+/// Finds `"key"` and parses the numeric value after the colon. O(n) over an
+/// already-held reply body — no allocation, no JSON DOM.
+fn scanJsonInt(body: []const u8, key: []const u8) ?i64 {
+    var pat: [72]u8 = undefined;
+    if (key.len + 2 > pat.len) return null;
+    pat[0] = '"';
+    @memcpy(pat[1 .. key.len + 1], key);
+    pat[key.len + 1] = '"';
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, body, at, pat[0 .. key.len + 2])) |hit| {
+        var i = hit + key.len + 2;
+        while (i < body.len and (body[i] == ':' or body[i] == ' ' or body[i] == '\t' or body[i] == '\n' or body[i] == '\r')) i += 1;
+        if (i >= body.len) return null;
+        var j = i;
+        if (body[j] == '-' or body[j] == '+') j += 1;
+        const s = j;
+        while (j < body.len and body[j] >= '0' and body[j] <= '9') j += 1;
+        if (j == s) {
+            at = hit + 1;
+            continue; // a string/object value or a same-prefix key - keep looking
+        }
+        return std.fmt.parseInt(i64, body[i..j], 10) catch null;
+    }
+    return null;
+}
+
+fn scanJsonFloat(body: []const u8, key: []const u8) ?f64 {
+    var pat: [72]u8 = undefined;
+    if (key.len + 2 > pat.len) return null;
+    pat[0] = '"';
+    @memcpy(pat[1 .. key.len + 1], key);
+    pat[key.len + 1] = '"';
+    const at = std.mem.indexOf(u8, body, pat[0 .. key.len + 2]) orelse return null;
+    var i = at + key.len + 2;
+    while (i < body.len and (body[i] == ':' or body[i] == ' ' or body[i] == '\t' or body[i] == '\n' or body[i] == '\r')) i += 1;
+    var j = i;
+    while (j < body.len and (std.ascii.isDigit(body[j]) or body[j] == '-' or body[j] == '+' or body[j] == '.' or body[j] == 'e' or body[j] == 'E')) j += 1;
+    if (j == i) return null;
+    return std.fmt.parseFloat(f64, body[i..j]) catch null;
+}
+
+/// Mechanism hit rate from whatever the upstream reports: an explicit
+/// hit_rate field, or llama.cpp speculative timings draft_accepted/draft_n.
+fn upstreamHitRate(body: []const u8) f64 {
+    if (scanJsonFloat(body, "hit_rate")) |h| return h;
+    const accepted = scanJsonInt(body, "draft_accepted") orelse return -1;
+    const offered = scanJsonInt(body, "draft_n") orelse return -1;
+    if (offered <= 0) return -1;
+    return @as(f64, @floatFromInt(accepted)) / @as(f64, @floatFromInt(offered));
+}
+
+fn writeJson(req: *std.http.Server.Request, status: std.http.Status, body: []const u8) !void {
+    try req.respond(body, .{ .status = status, .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }} });
+}
+
+fn nowUs() i128 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
+}
+
+fn realUs() i128 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.REALTIME, &ts);
+    return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
+}
+
+var log_mutex: std.Io.Mutex = .init;
+var telem_mutex: std.Io.Mutex = .init;
+
+fn printAccess(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, telem_fd: ?std.posix.fd_t, line: AccessLine) void {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const text = accessLineBody(arena.allocator(), line) catch return;
+    log_mutex.lock(io) catch return;
+    defer log_mutex.unlock(io);
+    out.print("{s}\n", .{text}) catch {};
+    out.flush() catch {};
+    if (telem_fd) |fd| {
+        const json = accessLineJson(arena.allocator(), line) catch return;
+        telem_mutex.lock(io) catch return;
+        defer telem_mutex.unlock(io);
+        var nl: [1]u8 = .{'\n'};
+        var bufs = [_]std.posix.iovec_const{
+            .{ .base = json.ptr, .len = json.len },
+            .{ .base = &nl, .len = 1 },
+        };
+        _ = std.os.linux.writev(fd, @ptrCast(&bufs), bufs.len);
+    }
+}
+
+pub const ServeConfig = struct {
+    route_json_path: []const u8,
+    listen: []const u8 = "0.0.0.0",
+    port: u16 = 18092,
+    /// Optional JSONL file (O_APPEND, one object per request): the paired
+    /// workload telemetry Joshua #12285/#12286 needs for fleet capacity
+    /// proofs. Unset = zero file I/O on the hot path.
+    telemetry_path: ?[]const u8 = null,
+};
+
+pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeConfig, log: *std.Io.Writer) !void {
+    const telem_fd: ?std.posix.fd_t = if (cfg.telemetry_path) |p| blk: {
+        const fd = std.posix.openat(std.posix.AT.FDCWD, p, .{
+            .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true,
+        }, 0o644) catch |e| {
+            log.print("engine-door: telemetry open {s}: {s} — continuing without it\n", .{ p, @errorName(e) }) catch {};
+            break :blk null;
+        };
+        break :blk fd;
+    } else null;
+    defer if (telem_fd) |fd| {
+        _ = std.os.linux.close(fd);
+    };
+    var route_file = try std.Io.Dir.cwd().openFile(io, cfg.route_json_path, .{});
+    defer route_file.close(io);
+    var fr = route_file.reader(io, &.{});
+    const route_json = fr.interface.allocRemaining(alloc, .limited(8 << 20)) catch |e| {
+        log.print("engine-door: cannot read {s}: {s}\n", .{ cfg.route_json_path, @errorName(e) }) catch {};
+        return e;
+    };
+    defer alloc.free(route_json);
+    var routes = std.heap.ArenaAllocator.init(alloc);
+    defer routes.deinit();
+    const engines = try loadEngines(routes.allocator(), route_json);
+    var connections = std.atomic.Value(u32).init(0);
+    const addr = try std.Io.net.IpAddress.parseIp4(cfg.listen, cfg.port);
+    var server = try addr.listen(io, .{ .reuse_address = true });
+    log.print("engine-door serving {d} engines on {s}:{d}\n", .{
+        engines.list.len, cfg.listen, cfg.port,
+    }) catch {};
+    while (true) {
+        const stream = server.accept(io) catch continue;
+        if (connections.fetchAdd(1, .monotonic) >= 32) {
+            _ = connections.fetchSub(1, .monotonic);
+            stream.close(io);
+            continue;
+        }
+        const t = std.Thread.spawn(.{}, connThreadME, .{ alloc, io, &engines, stream, log, telem_fd, &connections }) catch {
+            _ = connections.fetchSub(1, .monotonic);
+            stream.close(io);
+            continue;
+        };
+        t.detach();
+    }
+}
+
+fn connThreadME(alloc: std.mem.Allocator, io: std.Io, engines: *const Engines, stream: std.Io.net.Stream, log: *std.Io.Writer, telem_fd: ?std.posix.fd_t, connections: *std.atomic.Value(u32)) void {
+    defer _ = connections.fetchSub(1, .monotonic);
+    defer stream.close(io);
+    const idle: std.c.timeval = .{ .sec = 30, .usec = 0 };
+    inline for (.{ std.posix.SO.RCVTIMEO, std.posix.SO.SNDTIMEO }) |option| {
+        std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, option, std.mem.asBytes(&idle)) catch return;
+    }
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var rbuf: [32 * 1024]u8 = undefined;
+    var wbuf: [16 * 1024]u8 = undefined;
+    var reader = stream.reader(io, &rbuf);
+    var writer = stream.writer(io, &wbuf);
+    var hs = std.http.Server.init(&reader.interface, &writer.interface);
+    while (true) {
+        var req = hs.receiveHead() catch return;
+        handleReqME(arena.allocator(), io, engines, log, telem_fd, &req) catch return;
+        _ = arena.reset(.free_all);
+        if (!req.head.keep_alive) return;
+    }
+}
+
+/// The routing decision, extracted so the tests pin it without a live
+/// listener: the engine, the wire URL, and the model id the engine sees.
+pub const Route = struct {
+    engine_name: []const u8,
+    url: []const u8,
+    wire_model: []const u8,
+    engine: *const Engine,
+};
+
+pub const RouteError = error{UnknownModel};
+
+pub fn resolveRoute(
+    alloc: std.mem.Allocator,
+    engines: *const Engines,
+    caller_model: []const u8,
+    is_chat: bool,
+) !Route {
+    const engine = engines.find_by_model(caller_model) orelse return RouteError.UnknownModel;
+    const url = if (is_chat) try chatUrl(alloc, engine.url) else try completionsUrl(alloc, engine.url);
+    return .{ .engine_name = engine.name, .url = url, .wire_model = engine.model, .engine = engine };
+}
+
+pub fn modelsBody(alloc: std.mem.Allocator, engines: *const Engines) ![]const u8 {
+    var b = std.Io.Writer.Allocating.init(alloc);
+    try b.writer.writeAll("{\"object\":\"list\",\"data\":[");
+    var first = true;
+    for (engines.list) |e| {
+        if (e.model.len == 0) continue;
+        if (!first) try b.writer.writeAll(",");
+        first = false;
+        try b.writer.print("{{\"id\":{f},\"object\":\"model\",\"owned_by\":\"engine-door\"}}", .{std.json.fmt(e.model, .{})});
+        for (e.aliases) |a| {
+            try b.writer.writeAll(",");
+            try b.writer.print("{{\"id\":{f},\"object\":\"model\",\"owned_by\":\"engine-door\",\"alias_of\":{f}}}", .{ std.json.fmt(a, .{}), std.json.fmt(e.model, .{}) });
+        }
+    }
+    try b.writer.writeAll("]}");
+    return b.written();
+}
+
+pub fn accessLineBody(alloc: std.mem.Allocator, line: AccessLine) ![]const u8 {
+    const sec: i64 = @intCast(@divTrunc(line.ts_us, 1_000_000));
+    var buf: [32]u8 = undefined;
+    const ts = std.time.epoch.EpochSeconds{ .secs = @intCast(sec) };
+    const day = ts.getEpochDay().calculateYearDay();
+    const md = day.calculateMonthDay();
+    const dsec = ts.getDaySeconds();
+    const tstr = std.fmt.bufPrint(&buf, "{:0>2}-{:0>2}-{:0>2}T{:0>2}:{:0>2}:{:0>2}", .{
+        day.year, md.month.numeric(), md.day_index + 1,
+        dsec.getHoursIntoDay(), dsec.getMinutesIntoHour(), dsec.getSecondsIntoMinute(),
+    }) catch return "";
+    return std.fmt.allocPrint(alloc, "{s} {s} {s} model={s} engine={s} status={d} wall_us={d} ttft_us={d} ctoks={d} chunks={d} dtok={d:.2} hit={d:.3}", .{
+        tstr, line.method, line.path, line.model, line.engine, line.status, line.wall_us,
+        line.ttft_us, line.completion_toks, line.chunks, line.decode_tok_s, line.hit_rate,
+    });
+}
+
+/// JSONL variant of the access line, written to --telemetry <path> when set.
+fn accessLineJson(alloc: std.mem.Allocator, line: AccessLine) ![]const u8 {
+    return std.fmt.allocPrint(alloc,
+        "{{\"ts_us\":{d},\"method\":{f},\"path\":{f},\"model\":{f},\"engine\":{f},\"status\":{d},\"wall_us\":{d},\"ttft_us\":{d},\"completion_toks\":{d},\"chunks\":{d},\"decode_tok_s\":{d:.2},\"hit_rate\":{d:.3}}}",
+        .{ line.ts_us, std.json.fmt(line.method, .{}), std.json.fmt(line.path, .{}),
+           std.json.fmt(line.model, .{}), std.json.fmt(line.engine, .{}), line.status,
+           line.wall_us, line.ttft_us, line.completion_toks, line.chunks,
+           line.decode_tok_s, line.hit_rate },
+    );
+}
+
+const Readiness = struct {
+    ready: bool,
+    runnable: []const []const u8,
+    engines: usize,
+    engine_names: []const []const u8,
+};
+
+fn readiness(alloc: std.mem.Allocator, engines: *const Engines) !Readiness {
+    const names = try alloc.alloc([]const u8, engines.list.len);
+    var runnable = std.ArrayList([]const u8).empty;
+    for (engines.list, names) |e, *name| {
+        name.* = e.name;
+        if (e.model.len != 0) try runnable.append(alloc, try std.fmt.allocPrint(alloc, "single:{s}", .{e.name}));
+    }
+    return .{ .ready = runnable.items.len > 0, .runnable = runnable.items, .engines = names.len, .engine_names = names };
+}
+
+fn handleReqME(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    engines: *const Engines,
+    log: *std.Io.Writer,
+    telem_fd: ?std.posix.fd_t,
+    req: *std.http.Server.Request,
+) !void {
+    const started = nowUs();
+    const path = try alloc.dupe(u8, req.head.target);
+    const method = @tagName(req.head.method);
+    if (req.head.method == .GET and std.mem.eql(u8, path, "/health")) {
+        try writeJson(req, .ok, "{\"status\":\"ok\",\"door\":\"engine\"}");
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 200, .wall_us = nowUs() - started });
+        return;
+    }
+    if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/splice/ready")) {
+        const state = try readiness(alloc, engines);
+        const ok = state.ready;
+        try writeJson(req, if (ok) .ok else .service_unavailable, try std.json.Stringify.valueAlloc(alloc, state, .{}));
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = if (ok) 200 else 503, .wall_us = nowUs() - started });
+        return;
+    }
+    if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/models")) {
+        try writeJson(req, .ok, try modelsBody(alloc, engines));
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 200, .wall_us = nowUs() - started });
+        return;
+    }
+    const is_chat = std.mem.eql(u8, path, "/v1/chat/completions");
+    const is_comp = std.mem.eql(u8, path, "/v1/completions");
+    if (!(is_chat or is_comp)) {
+        try writeJson(req, .not_found, "{\"error\":{\"message\":\"not found\"}}");
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 404, .wall_us = nowUs() - started });
+        return;
+    }
+    if (req.head.method != .POST) {
+        try writeJson(req, .method_not_allowed, "{\"error\":{\"message\":\"post only\"}}");
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 405, .wall_us = nowUs() - started });
+        return;
+    }
+
+    // Reading the body invalidates header slices. Forward only this request's credential.
+    var authorization: ?[]const u8 = null;
+    var headers = req.iterateHeaders();
+    while (headers.next()) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "authorization")) continue;
+        if (authorization != null) return writeJson(req, .bad_request, "{\"error\":{\"message\":\"duplicate authorization\"}}");
+        authorization = try alloc.dupe(u8, header.value);
+    }
+
+    var body_buf: [8192]u8 = undefined;
+    const rd = req.readerExpectNone(&body_buf);
+    const body = rd.allocRemaining(alloc, .limited(1 << 20)) catch {
+        try writeJson(req, .bad_request, "{\"error\":{\"message\":\"body read\"}}");
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 400, .wall_us = nowUs() - started });
+        return;
+    };
+
+    // the wire model: parse just the model field from the raw body
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, alloc, body, .{
+        .max_value_len = body.len,
+    }) catch {
+        try writeJson(req, .bad_request, "{\"error\":{\"message\":\"bad json\"}}");
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 400, .wall_us = nowUs() - started });
+        return;
+    };
+    var caller_model: []const u8 = "";
+    var wants_stream = false;
+    if (parsed == .object) {
+        if (parsed.object.get("model")) |mv| {
+            if (mv == .string) caller_model = mv.string;
+        }
+        if (parsed.object.get("stream")) |sv| {
+            wants_stream = sv == .bool and sv.bool;
+        }
+    }
+    const route = resolveRoute(alloc, engines, caller_model, is_chat) catch |e| switch (e) {
+        RouteError.UnknownModel => {
+            var b = std.Io.Writer.Allocating.init(alloc);
+            const message = try std.fmt.allocPrint(alloc, "unknown model {s}; use a served model id", .{caller_model});
+            try std.json.Stringify.value(.{ .@"error" = .{ .message = message } }, .{}, &b.writer);
+            try writeJson(req, .not_found, b.written());
+            printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = caller_model, .engine = "-", .status = 404, .wall_us = nowUs() - started });
+            return;
+        },
+        else => return e,
+    };
+
+    // forward the body with the model rewritten to the engine's own id and
+    // any route.json default_body_fields the caller left out
+    var forward = std.Io.Writer.Allocating.init(alloc);
+    if (parsed == .object) {
+        var obj = parsed;
+        if (obj.object.getPtr("model")) |mv| mv.* = .{ .string = route.wire_model };
+        if (wants_stream) obj.object.put(alloc, "stream", .{ .bool = true }) catch {};
+        if (route.engine.default_body_fields) |defaults| {
+            var dit = defaults.iterator();
+            while (dit.next()) |d| {
+                if (!obj.object.contains(d.key_ptr.*)) {
+                    obj.object.put(alloc, d.key_ptr.*, d.value_ptr.*) catch {};
+                }
+            }
+        }
+        try std.json.Stringify.value(obj, .{}, &forward.writer);
+    } else {
+        try forward.writer.writeAll(body);
+    }
+
+    const res = relayResponse(alloc, io, req, route, forward.written(), wants_stream, authorization, started) catch |err| switch (err) {
+        error.PreResponse => blk: {
+            try writeJson(req, .bad_gateway, "{\"error\":{\"message\":\"engine unreachable\"}}");
+            break :blk RelayResult{};
+        },
+        else => return err,
+    };
+    printAccess(alloc, io, log, telem_fd, .{
+        .ts_us = realUs(), .method = method, .path = path, .model = caller_model,
+        .engine = route.engine_name, .status = res.status, .wall_us = nowUs() - started,
+        .ttft_us = res.ttft_us, .completion_toks = res.completion_toks,
+        .chunks = res.chunks, .decode_tok_s = res.decode_tok_s, .hit_rate = res.hit_rate,
+    });
+}
+
+/// Per-request metrics relayResponse measures on the wire it already owns.
+pub const RelayResult = struct {
+    status: u16 = 502,
+    ttft_us: i128 = -1,
+    completion_toks: i64 = -1,
+    chunks: i64 = 0,
+    decode_tok_s: f64 = 0,
+    hit_rate: f64 = -1,
+};
+
+/// Buffers upstream bytes until an SSE frame boundary (blank line), then
+/// forwards whole frames downstream with a flush per frame.
+const FrameRelay = struct {
+    down: *std.Io.Writer,
+    gpa: std.mem.Allocator,
+    done: bool = false,
+    feed_buf: std.ArrayList(u8) = .empty,
+    start_us: i128 = 0, // request start for first-frame TTFT
+    first_us: i128 = 0, // µs since start of first completed data frame
+    frames: i64 = 0, // data frames forwarded ([DONE] excluded)
+    usage_tail: [4096]u8 = undefined, // last frame carrying "usage" for token scan
+    usage_len: usize = 0,
+
+    fn feed(self: *FrameRelay, bytes: []const u8) !void {
+        for (bytes) |c| {
+            if (self.done) return;
+            try self.feed_buf.append(self.gpa, c);
+            if (c != '\n') continue;
+            const frame = self.feed_buf.items;
+            if (complete(frame)) {
+                try self.flushTail();
+            }
+        }
+    }
+
+    fn complete(frame: []const u8) bool {
+        return std.mem.endsWith(u8, frame, "\n\n") or std.mem.endsWith(u8, frame, "\n\r\n");
+    }
+
+    fn flushTail(self: *FrameRelay) !void {
+        if (self.feed_buf.items.len > 0) {
+            const frame = self.feed_buf.items;
+            self.done = std.mem.startsWith(u8, frame, "data:") and
+                std.mem.eql(u8, std.mem.trim(u8, frame[5..], " \t\r\n"), "[DONE]");
+            try self.down.writeAll(frame);
+            if (!complete(frame)) {
+                try self.down.writeAll("\n\n");
+            }
+            try self.down.flush();
+            if (std.mem.startsWith(u8, frame, "data:") and !self.done) {
+                if (self.first_us == 0) self.first_us = nowUs() - self.start_us;
+                self.frames += 1;
+                if (std.mem.indexOf(u8, frame, "\"usage\"") != null) {
+                    const n = @min(frame.len, self.usage_tail.len);
+                    @memcpy(self.usage_tail[0..n], frame[0..n]);
+                    self.usage_len = n;
+                }
+            }
+            self.feed_buf.clearRetainingCapacity();
+        }
+    }
+
+    fn deinit(self: *FrameRelay) void {
+        self.feed_buf.deinit(self.gpa);
+    }
+};
+
+/// Both modes use the same redirect policy and bounded JSON path before any SSE.
+fn relayResponse(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    req: *std.http.Server.Request,
+    route: Route,
+    forward_body: []u8,
+    wants_stream: bool,
+    authorization: ?[]const u8,
+    start_us: i128,
+) !RelayResult {
+    var result = RelayResult{};
+    // errors before respondStreaming carry error.PreResponse (the caller
+    // answers 502 JSON); after it, the SSE is closed with an error frame
+    // and the caller only logs
+    var client: std.http.Client = .{ .io = io, .allocator = alloc };
+    defer client.deinit();
+
+    const uri = std.Uri.parse(route.url) catch return error.PreResponse;
+    var up_req = client.request(.POST, uri, .{
+        .headers = .{
+            .content_type = .{ .override = "application/json" },
+            .accept_encoding = .{ .override = "identity" },
+            .authorization = if (authorization) |value| .{ .override = value } else .default,
+        },
+        .redirect_behavior = .not_allowed,
+        .keep_alive = false,
+    }) catch return error.PreResponse;
+    defer up_req.deinit();
+    up_req.sendBodyComplete(forward_body) catch return error.PreResponse;
+    var resp = up_req.receiveHead(&.{}) catch return error.PreResponse;
+    result.ttft_us = nowUs() - start_us;
+    const up_status: u16 = @intFromEnum(resp.head.status);
+    result.status = up_status;
+    var transfer_buffer: [16 * 1024]u8 = undefined;
+    const up_reader = resp.reader(&transfer_buffer);
+    if (!wants_stream or resp.head.status.class() != .success) {
+        const limit: usize = if (resp.head.status.class() == .success) 8 << 20 else 1 << 20;
+        const body = up_reader.allocRemaining(alloc, .limited(limit)) catch return error.PreResponse;
+        try writeJson(req, resp.head.status, body);
+        // upstream-reported tokens + rate preferred over wall math
+        result.completion_toks = scanJsonInt(body, "completion_tokens")
+            orelse scanJsonInt(body, "predicted_n") orelse -1;
+        if (scanJsonFloat(body, "predicted_per_second")) |pps| {
+            result.decode_tok_s = pps;
+        } else if (result.completion_toks > 0) {
+            const decode_s = @as(f64, @floatFromInt(nowUs() - start_us - result.ttft_us)) / 1e6;
+            if (decode_s > 0) result.decode_tok_s = @as(f64, @floatFromInt(result.completion_toks)) / decode_s;
+            if (scanJsonInt(body, "predicted_ms")) |ms| {
+                if (ms > 0) result.decode_tok_s = @as(f64, @floatFromInt(result.completion_toks)) / (@as(f64, @floatFromInt(ms)) / 1e3);
+            }
+        }
+        result.hit_rate = upstreamHitRate(body);
+        return result;
+    }
+
+    // past this point the SSE response is committed; any failure closes
+    // the stream with an error frame + [DONE] (never a bare drop)
+    var sbuf: [8 * 1024]u8 = undefined;
+    var bw = req.respondStreaming(&sbuf, .{ .respond_options = .{
+        .extra_headers = &.{
+            .{ .name = "content-type", .value = "text/event-stream" },
+            .{ .name = "cache-control", .value = "no-cache" },
+        },
+    } }) catch return error.PreResponse;
+    var relay = FrameRelay{ .down = &bw.writer, .gpa = alloc, .start_us = start_us };
+    defer relay.deinit();
+    var fed = false;
+    while (!relay.done) {
+        up_reader.fill(1) catch |err| switch (err) {
+            error.EndOfStream => {
+                try relay.flushTail();
+                if (!fed) try bw.writer.writeAll("data: {\"error\":{\"message\":\"upstream closed without frames\"}}\n\n");
+                break;
+            },
+            error.ReadFailed => {
+                try bw.writer.writeAll("data: {\"error\":{\"message\":\"relay failed mid-stream\"}}\n\n");
+                break;
+            },
+        };
+        fed = true;
+        try relay.feed(up_reader.buffered());
+        up_reader.tossBuffered();
+        try bw.flush();
+    }
+    if (!relay.done) try bw.writer.writeAll("data: [DONE]\n\n");
+    try bw.end();
+    result.ttft_us = if (relay.first_us != 0) relay.first_us else result.ttft_us;
+    result.chunks = relay.frames;
+    if (relay.usage_len > 0) {
+        const tail = relay.usage_tail[0..relay.usage_len];
+        result.completion_toks = scanJsonInt(tail, "completion_tokens") orelse -1;
+        result.hit_rate = upstreamHitRate(tail);
+    }
+    const decode_s = @as(f64, @floatFromInt(nowUs() - start_us - result.ttft_us)) / 1e6;
+    const counted: f64 = @floatFromInt(if (result.completion_toks > 0) result.completion_toks else relay.frames);
+    if (decode_s > 0 and counted > 0) result.decode_tok_s = counted / decode_s;
+    return result;
+}
+
+pub fn main(init: std.process.Init) !void {
+    const alloc = std.heap.page_allocator;
+    const io = init.io;
+    const args = init.minimal.args.vector;
+    if (args.len < 4) {
+        std.Io.File.stderr().writeStreamingAll(io, "usage: splice-engine-door <route.json> <listen> <port> [--telemetry <path.jsonl>]\n") catch {};
+        return error.MissingArgs;
+    }
+    var log_buf: [4096]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writer(io, &log_buf);
+    var cfg = ServeConfig{
+        .route_json_path = std.mem.span(args[1]),
+        .listen = std.mem.span(args[2]),
+        .port = std.fmt.parseInt(u16, std.mem.span(args[3]), 10) catch 18092,
+    };
+    if (args.len >= 6 and std.mem.eql(u8, std.mem.span(args[4]), "--telemetry")) {
+        cfg.telemetry_path = std.mem.span(args[5]);
+    }
+    try serveMultiEngine(alloc, io, &cfg, &stdout_writer.interface);
+    try stdout_writer.interface.flush();
+}
+
+test "resolveRoute pins the served engine and 404s the unknown" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const engines = try loadEngines(alloc,
+        "{\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\"}}}");
+    const r = try resolveRoute(alloc, &engines, "swift-g32", true);
+    try std.testing.expectEqualStrings("spark", r.engine_name);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8090/v1/chat/completions", r.url);
+    try std.testing.expectEqualStrings("swift-g32", r.wire_model);
+    try std.testing.expectError(RouteError.UnknownModel, resolveRoute(alloc, &engines, "", true));
+    try std.testing.expectError(RouteError.UnknownModel, resolveRoute(alloc, &engines, "nobody", true));
+}
+
+test "modelsBody lists every served model" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const engines = try loadEngines(alloc,
+        "{\"engines\": {\"a\": {\"url\": \"http://x\", \"model\": \"m1\"}, \"b\": {\"url\": \"http://y\", \"model\": \"m2\"}}}");
+    const body = try modelsBody(alloc, &engines);
+    try std.testing.expect(std.mem.indexOf(u8, body, "\"id\":\"m1\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "\"id\":\"m2\"") != null);
+}
+
+test "discovery lists only loaded models and preserves their exact IDs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var list = [_]Engine{
+        .{ .name = "offline", .url = "http://x", .model = "" },
+        .{ .name = "local", .url = "http://y", .model = "m\"1" },
+    };
+    const body = try modelsBody(alloc, &.{ .list = &list });
+    const models = (try std.json.parseFromSliceLeaky(std.json.Value, alloc, body, .{})).object.get("data").?.array;
+    try std.testing.expectEqual(1, models.items.len);
+    try std.testing.expectEqualStrings("m\"1", models.items[0].object.get("id").?.string);
+}
+
+test "accessLineBody shapes the contract fields" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // 2026-12-13T20:50:14Z = 1797195014 s
+    const line = try accessLineBody(alloc, .{
+        .ts_us = 1797195014 * 1_000_000, .method = "POST",
+        .path = "/v1/chat/completions", .model = "swift-g32",
+        .engine = "spark", .status = 200, .wall_us = 908690,
+        .ttft_us = 301_442, .completion_toks = 96, .chunks = 96,
+        .decode_tok_s = 17.8, .hit_rate = 0.625,
+    });
+    try std.testing.expectEqualStrings(
+        "2026-12-13T20:50:14 POST /v1/chat/completions model=swift-g32 engine=spark status=200 wall_us=908690 ttft_us=301442 ctoks=96 chunks=96 dtok=17.80 hit=0.625",
+        line,
+    );
+}
+
+test "scanJsonInt and upstreamHitRate read the metrics keys" {
+    const body = "{\"usage\":{\"completion_tokens\":42},\"timings\":{\"predicted_n\":40,\"predicted_ms\":2000}}";
+    try std.testing.expectEqual(@as(?i64, 42), scanJsonInt(body, "completion_tokens"));
+    try std.testing.expectEqual(@as(?i64, 40), scanJsonInt(body, "predicted_n"));
+    try std.testing.expectEqual(@as(?i64, null), scanJsonInt(body, "missing"));
+    try std.testing.expectEqual(@as(f64, -1), upstreamHitRate(body));
+    const spec = "{\"timings\":{\"draft_n\":8,\"draft_accepted\":5}}";
+    try std.testing.expectApproxEqAbs(@as(f64, 0.625), upstreamHitRate(spec), 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), upstreamHitRate("{\"hit_rate\":0.5}"), 1e-9);
+}
+
+test "accessLineJson emits the telemetry contract" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const json = try accessLineJson(alloc, .{
+        .ts_us = 1797195014 * 1_000_000, .method = "POST",
+        .path = "/v1/chat/completions", .model = "swift-g32",
+        .engine = "spark", .status = 200, .wall_us = 908690,
+        .ttft_us = 301_442, .completion_toks = 96, .chunks = 96,
+        .decode_tok_s = 17.8, .hit_rate = 0.625,
+    });
+    try std.testing.expectEqualStrings(
+        "{\"ts_us\":1797195014000000,\"method\":\"POST\",\"path\":\"/v1/chat/completions\",\"model\":\"swift-g32\",\"engine\":\"spark\",\"status\":200,\"wall_us\":908690,\"ttft_us\":301442,\"completion_toks\":96,\"chunks\":96,\"decode_tok_s\":17.80,\"hit_rate\":0.625}",
+        json,
+    );
+}
+
+
+test "FrameRelay forwards whole frames verbatim across split feeds" {
+    var down = std.Io.Writer.Allocating.init(std.testing.allocator);
+    var relay = FrameRelay{ .down = &down.writer, .gpa = std.testing.allocator };
+    const frames = "data: {\"a\":1}\n\ndata: {\"b\":2}\n\ndata: [DONE]\n\n";
+    try relay.feed(frames[0..9]);
+    try relay.feed(frames[9..23]);
+    try relay.feed(frames[23..]);
+    try relay.flushTail();
+    try std.testing.expectEqualStrings(frames, down.written());
+    relay.deinit();
+    down.deinit();
+}
+
+test "FrameRelay flushes per frame before the next frame arrives" {
+    var down = std.Io.Writer.Allocating.init(std.testing.allocator);
+    var relay = FrameRelay{ .down = &down.writer, .gpa = std.testing.allocator };
+    try relay.feed("data: {\"x\":1}\n\n");
+    try std.testing.expectEqualStrings("data: {\"x\":1}\n\n", down.written());
+    try relay.feed("data: [DONE]\n\n");
+    try relay.flushTail();
+    try std.testing.expectEqualStrings("data: {\"x\":1}\n\ndata: [DONE]\n\n", down.written());
+    relay.deinit();
+    down.deinit();
+}
+
+test "FrameRelay holds a partial frame until its boundary" {
+    var down = std.Io.Writer.Allocating.init(std.testing.allocator);
+    var relay = FrameRelay{ .down = &down.writer, .gpa = std.testing.allocator };
+    try relay.feed("data: {\"par");
+    try std.testing.expectEqual(@as(usize, 0), down.written().len);
+    try relay.feed("tial\":1}\n\n");
+    try std.testing.expectEqualStrings("data: {\"partial\":1}\n\n", down.written());
+    relay.deinit();
+    down.deinit();
+}
+
+test "ready payload builder shape" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const engines = try loadEngines(alloc,
+        "{\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\"}, \"bare\": {\"url\": \"http://127.0.0.1:9\"}}}");
+    const state = try readiness(alloc, &engines);
+    try std.testing.expectEqualStrings(
+        "{\"ready\":true,\"runnable\":[\"single:spark\"],\"engines\":2,\"engine_names\":[\"spark\",\"bare\"]}",
+        try std.json.Stringify.valueAlloc(alloc, state, .{}),
+    );
+}

@@ -1,0 +1,219 @@
+"""llama.cpp sequence state (llama_state_seq_get_data / _set_data) <-> EncodedTensor.
+
+Layout at llama.cpp aa16847d7c49 (2026-12-07), all little-endian:
+
+  u32 io_magic 0xaf143cd8, i32 seq_id            (llama-context.cpp state_seq_get_data)
+  u32 n_stream; per stream: u32 cell_count        (llama-kv-cache.cpp state_write)
+    cell_count x { i32 pos, u32 n_seq_id, [ext], n_seq_id x i32 seq_id }   (state_write_meta)
+      ext = llama_kv_cell_ext { i32 x, i32 y, i32 tok }, only for M-RoPE / PLE models
+    u32 v_trans, u32 n_layer, u32 n_rot_k, u32 n_rot_v                     (state_write_data)
+    n_layer x { i32 k_type, u64 k_row_bytes, cell_count rows }
+    v_trans == 0: n_layer x { i32 v_type, u64 v_row_bytes, cell_count rows }
+    v_trans == 1: n_layer x { i32 v_type, u32 v_elem_bytes, u32 n_embd_v_gqa,
+                              n_embd_v_gqa x cell_count elements }
+A row is one token's n_embd_gqa = H_kv * D values, head-major (ggml ne0 = D).
+"""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .. import codecs, rope
+from ..tensor import BF16, F16, F32, Q8_0, EncodedTensor
+
+IO_MAGIC = 0xAF143CD8
+GGML_TYPES = {0: F32, 1: F16, 8: Q8_0, 30: BF16}
+GGML_TYPE_IDS = {v: k for k, v in GGML_TYPES.items()}
+_ELEM = {F32: np.dtype("<f4"), F16: np.dtype("<f2"), BF16: np.dtype("<u2")}
+
+
+@dataclass(frozen=True)
+class DeltaNet:
+    """The linear-attention layers of a gated delta-net hybrid (qwen3_5) and their state shapes."""
+
+    layers: tuple[int, ...]  # model layer indices
+    hk: int
+    hv: int
+    dk: int
+    dv: int
+    kernel: int  # conv kernel width
+
+    @property
+    def shapes(self) -> dict[str, list[int]]:
+        """MLX's layout: conv [kernel - 1, channels], delta [Hv, Dv, Dk]; channels are Q, K, V in HF order."""
+        return {
+            "conv": [self.kernel - 1, 2 * self.hk * self.dk + self.hv * self.dv],
+            "delta": [self.hv, self.dv, self.dk],
+        }
+
+
+@dataclass
+class GgmlSeqState:
+    seq_id: int
+    positions: np.ndarray  # int32 [S]
+    v_trans: bool
+    n_rot_k: int
+    n_rot_v: int
+    k: list[EncodedTensor]
+    v: list[EncodedTensor]
+    cell_ext: np.ndarray | None = None  # int32 [S, 3]: x, y, tok
+    states: list[tuple[int, str, np.ndarray]] = field(default_factory=list)  # (layer, kind, float32 array)
+
+
+class _Reader:
+    def __init__(self, buf: bytes):
+        self.b, self.o = memoryview(buf), 0
+
+    def take(self, fmt: str) -> tuple[int, ...]:
+        vals = struct.unpack_from("<" + fmt, self.b, self.o)
+        self.o += struct.calcsize("<" + fmt)
+        return vals
+
+    def one(self, fmt: str) -> int:
+        return self.take(fmt)[0]
+
+    def raw(self, n: int) -> memoryview:
+        out = self.b[self.o : self.o + n]
+        if len(out) != n:
+            raise ValueError("truncated llama.cpp state")
+        self.o += n
+        return out
+
+
+def _rows_to_tensor(raw, ty: str, s: int, h: int, d: int, dim_order: str, rot: int) -> EncodedTensor:
+    if ty == Q8_0:
+        dd, qs = codecs.q8_0_unpack(raw, (s, h), d)
+        data = {"d": np.ascontiguousarray(dd.transpose(1, 0, 2)), "qs": np.ascontiguousarray(qs.transpose(1, 0, 2, 3))}
+    else:
+        x = np.frombuffer(raw, dtype=_ELEM[ty], count=s * h * d).reshape(s, h, d)
+        data = {"x": np.ascontiguousarray(x.transpose(1, 0, 2))}
+    return EncodedTensor(ty, (h, s, d), dim_order, rot, data)
+
+
+def parse(
+    buf: bytes,
+    n_head_kv: int,
+    head_dim: int,
+    head_dim_v: int | None = None,
+    k_dim_order: str = rope.HF,
+    has_cell_ext: bool = False,
+    delta: DeltaNet | None = None,
+) -> GgmlSeqState:
+    """Parse one sequence's state. k_dim_order: rope.GGML_LLAMA_PERMUTED for
+    architectures whose converter permutes Q/K (LLaMA family), else rope.HF.
+    delta: a hybrid's linear-attention layers, whose recurrent state follows the KV."""
+    head_dim_v = head_dim_v or head_dim
+    r = _Reader(buf)
+    magic, seq_id = r.take("Ii")
+    if magic != IO_MAGIC:
+        raise ValueError(f"bad llama.cpp state magic {magic:#x}")
+    n_stream = r.one("I")
+    if n_stream != 1:
+        raise NotImplementedError("multi-stream (non-unified) KV state")
+    s = r.one("I")
+    pos = np.empty(s, dtype=np.int32)
+    ext = np.empty((s, 3), dtype=np.int32) if has_cell_ext else None
+    for i in range(s):
+        pos[i], n_seq = r.take("iI")
+        if ext is not None:
+            ext[i] = r.take("iii")
+        r.raw(4 * n_seq)
+    v_trans, n_layer, n_rot_k, n_rot_v = r.take("IIII")
+    h, d, dv = n_head_kv, head_dim, head_dim_v
+    ks, vs = [], []
+    for _ in range(n_layer):
+        ty, row = r.take("iQ")
+        ty = GGML_TYPES[ty]
+        ks.append(_rows_to_tensor(r.raw(row * s), ty, s, h, d, k_dim_order, n_rot_k))
+    for _ in range(n_layer):
+        if not v_trans:
+            ty, row = r.take("iQ")
+            ty = GGML_TYPES[ty]
+            vs.append(_rows_to_tensor(r.raw(row * s), ty, s, h, dv, rope.HF, n_rot_v))
+        else:
+            ty, el, n_embd = r.take("iII")
+            ty = GGML_TYPES[ty]
+            x = np.frombuffer(r.raw(el * n_embd * s), dtype=_ELEM[ty]).reshape(h, dv, s)
+            vs.append(
+                EncodedTensor(ty, (h, s, dv), rope.HF, n_rot_v, {"x": np.ascontiguousarray(x.transpose(0, 2, 1))})
+            )
+    states = _delta_states(r, delta) if delta else []
+    if r.o != len(r.b):
+        raise ValueError(f"{len(r.b) - r.o} trailing bytes in llama.cpp state")
+    return GgmlSeqState(seq_id, pos, bool(v_trans), n_rot_k, n_rot_v, ks, vs, ext, states)
+
+
+def _delta_states(r: _Reader, dn: DeltaNet) -> list[tuple[int, str, np.ndarray]]:
+    """llama-memory-recurrent.cpp state_write: u32 cell_count, cells x { i32 pos, u32 n_seq_id, seq ids },
+    u32 s_trans, u32 n_layer, then per linear layer { i32 type, u64 row_bytes, conv row }, then the same for
+    the delta-rule state. A conv row is ggml [kernel - 1, channels] (time fastest); a state row is
+    [Hv, Dv, Dk] (Dk fastest). The converter stores V heads tiled ([r, Hk]); HF and MLX group them ([Hk, r])."""
+    if r.one("I") != 1:
+        raise NotImplementedError("a recurrent state of more than one cell")
+    _, n_seq = r.take("iI")
+    r.raw(4 * n_seq)
+    s_trans, _ = r.take("II")
+    if s_trans:
+        raise NotImplementedError("transposed recurrent state")
+    kv = 2 * dn.hk * dn.dk
+    out = []
+    for kind in ("conv", "delta"):
+        shape = dn.shapes[kind]
+        for layer in dn.layers:
+            ty, row = r.take("iQ")
+            if GGML_TYPES.get(ty) != F32 or row != 4 * int(np.prod(shape)):
+                raise ValueError(f"layer {layer} {kind} state: type {ty}, {row} bytes; expected f32 {shape}")
+            x = np.frombuffer(r.raw(row), "<f4")
+            if kind == "conv":
+                x = x.reshape(shape[1], shape[0]).T.copy()
+                x[:, kv:] = _group_v(x[:, kv:].reshape(shape[0], dn.hv, dn.dv), 1, dn).reshape(shape[0], -1)
+            else:
+                x = _group_v(x.reshape(shape), 0, dn)
+            out.append((layer, kind, x))
+    return out
+
+
+def _group_v(x: np.ndarray, axis: int, dn: DeltaNet) -> np.ndarray:
+    """V heads along axis from the converter's tiled order [r, Hk] to HF's grouped order [Hk, r]."""
+    s = x.shape
+    x = x.reshape(*s[:axis], dn.hv // dn.hk, dn.hk, *s[axis + 1 :])
+    return np.ascontiguousarray(np.swapaxes(x, axis, axis + 1)).reshape(s)
+
+
+def _tensor_rows(t: EncodedTensor) -> bytes:
+    if t.encoding == Q8_0:
+        return codecs.q8_0_pack(t.data["d"].transpose(1, 0, 2), t.data["qs"].transpose(1, 0, 2, 3))
+    return np.ascontiguousarray(t.data["x"].transpose(1, 0, 2)).astype(_ELEM[t.encoding]).tobytes()
+
+
+def emit(st: GgmlSeqState) -> bytes:
+    return b"".join(emit_parts(st))
+
+
+def emit_parts(st: GgmlSeqState):
+    """Serialize a state that llama_state_seq_set_data accepts. Every tensor must
+    already be in the target context's type, dim order, and rotation."""
+    s = len(st.positions)
+    yield struct.pack("<IiII", IO_MAGIC, st.seq_id, 1, s)
+    for i, p in enumerate(st.positions):
+        ext = b"" if st.cell_ext is None else struct.pack("<iii", *map(int, st.cell_ext[i]))
+        yield struct.pack("<iI", int(p), 1) + ext + struct.pack("<i", st.seq_id)
+    yield struct.pack("<IIII", int(st.v_trans), len(st.k), st.n_rot_k, st.n_rot_v)
+    for t in st.k:
+        h, _, d = t.shape
+        row = h * d * 34 // 32 if t.encoding == Q8_0 else h * d * _ELEM[t.encoding].itemsize
+        yield struct.pack("<iQ", GGML_TYPE_IDS[t.encoding], row)
+        yield _tensor_rows(t)
+    for t in st.v:
+        h, _, d = t.shape
+        if not st.v_trans:
+            row = h * d * 34 // 32 if t.encoding == Q8_0 else h * d * _ELEM[t.encoding].itemsize
+            yield struct.pack("<iQ", GGML_TYPE_IDS[t.encoding], row)
+            yield _tensor_rows(t)
+        else:
+            el = _ELEM[t.encoding]
+            yield struct.pack("<iII", GGML_TYPE_IDS[t.encoding], el.itemsize, h * d)
+            yield np.ascontiguousarray(t.data["x"].transpose(0, 2, 1)).astype(el).tobytes()

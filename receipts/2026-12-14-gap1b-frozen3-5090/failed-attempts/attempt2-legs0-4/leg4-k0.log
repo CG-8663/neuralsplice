@@ -1,0 +1,14 @@
+[splice] qwen4exp: MoE 34.3B/2.3B -> monolith on llamacpp
+[splice] tokenizer pid=8049: NSBENCH/build239/bin/llama-server -m NSBENCH/models/qwen4-35b-a3b-iq3xxs-00001-of-00002.gguf --port 42470 --ctx-size 2048 --n-gpu-
+[splice] door pid=8083: NSBENCH/splice-core-eog serve --session splice8048 --in drv2a --out b2drv --chans drv2a:u32:1x8192;b2drv:u32:1x1x248320 --listen 127.0.
+[splice] stage0 pid=8088: NSBENCH/runtime/bin/ls-worker-llamacpp --model NSBENCH/models/qwen4-35b-a3b-iq3xxs-00001-of-00002.gguf --layers 0:41 --session spl
+
+  splice serve
+  model:      qwen4exp MoE 34.3B total / 2.3B active
+  route:      monolith on llamacpp
+  session:    splice8048
+  door:       http://127.0.0.1:42469  (OpenAI-compatible /v1/chat/completions, /v1/models, /health)
+  tokenizer:  llama-server on :42470
+  control:    watchdog+intervene, metacontroller=on, respawn armed (max 2x, settle 30s)
+  splm:       NSBENCH/oracle/force-k0.bin
+

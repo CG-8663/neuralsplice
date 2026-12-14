@@ -1,0 +1,35 @@
+[project]
+name = "layersplice"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "Per-layer heterogeneous engine swapping over a zero-copy SHM activation mailbox"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8", "numpy>=1.26"]
+
+[project.scripts]
+layersplice_plan = "layersplice.cli:main"
+splice-door = "layersplice.splice_cli:main"
+
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["layersplice", "layersplice.engines"]
+
+[tool.setuptools.package-data]
+"layersplice.engines" = ["*.engine.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["timeout(seconds): runtime limit when pytest-timeout is installed"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]

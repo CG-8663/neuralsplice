@@ -1,0 +1,259 @@
+import json
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from hccomposer.hardware import Accelerator, probe_host
+from hccomposer.system import run_command
+
+NOW = "2026-12-07T00:00:00+00:00"
+
+
+def fake_run(outputs: dict[tuple[str, ...], str]):
+    def run(argv):
+        key = tuple(argv)
+        if key not in outputs:
+            raise FileNotFoundError(argv[0])
+        return outputs[key]
+
+    return run
+
+
+def make_pci_gpu(
+    root: Path,
+    addr: str,
+    driver: str,
+    vendor: str | None = None,
+    device: str | None = None,
+    vram: str | None = None,
+    render: str = "renderD128",
+) -> None:
+    dev = root / f"sys/devices/pci0000:00/{addr}"
+    (root / f"sys/bus/pci/drivers/{driver}").mkdir(parents=True)
+    dev.mkdir(parents=True)
+    (dev / "driver").symlink_to(root / f"sys/bus/pci/drivers/{driver}")
+    if vendor:
+        (dev / "vendor").write_text(f"{vendor}\n")
+    if device:
+        (dev / "device").write_text(f"{device}\n")
+    if vram:
+        (dev / "mem_info_vram_total").write_text(f"{vram}\n")
+    node = root / f"sys/class/drm/{render}"
+    node.mkdir(parents=True)
+    (node / "device").symlink_to(dev)
+
+
+def make_platform_gpu(root: Path, plat: str, driver: str) -> None:
+    dev = root / f"sys/devices/platform/{plat}"
+    (root / f"sys/bus/platform/drivers/{driver}").mkdir(parents=True)
+    dev.mkdir(parents=True)
+    (dev / "driver").symlink_to(root / f"sys/bus/platform/drivers/{driver}")
+    render = root / "sys/class/drm/renderD129"
+    render.mkdir(parents=True)
+    (render / "device").symlink_to(dev)
+
+
+def make_accel(root: Path, driver: str) -> None:
+    dev = root / "sys/devices/platform/accel-dev"
+    (root / f"sys/bus/platform/drivers/{driver}").mkdir(parents=True)
+    dev.mkdir(parents=True)
+    (dev / "driver").symlink_to(root / f"sys/bus/platform/drivers/{driver}")
+    accel = root / "sys/class/accel/accel0"
+    accel.mkdir(parents=True)
+    (accel / "device").symlink_to(dev)
+
+
+def make_linux_base(root: Path, cpu_model: str = "Test CPU 9000") -> None:
+    (root / "proc").mkdir()
+    (root / "proc/meminfo").write_text("MemTotal:       32614400 kB\nOther: 1\n")
+    (root / "proc/cpuinfo").write_text(f"model name\t: {cpu_model}\nflags\t: fpu\n")
+
+
+def probe(root: Path, outputs: dict[tuple[str, ...], str], system: str = "linux"):
+    return probe_host(
+        system=system,
+        root=root,
+        run=fake_run(outputs),
+        now=lambda: datetime.fromisoformat(NOW),
+    )
+
+
+def test_linux_apple_silicon_laptop(tmp_path: Path):
+    root = tmp_path
+    make_linux_base(root)
+    # Apple SoC GPU under the Omarchy M kernel's DRM driver; Mesa reports a Khronos vendor id, not a PCI one
+    make_platform_gpu(root, "406400000.gpu", "aurora")
+    # Intel B60 eGPU matched by Vulkan PCI ids
+    make_pci_gpu(root, "0000:01:00.0", "xe", vendor="0x8086", device="0xe211")
+    # NVIDIA RTX 5060 Ti eGPU in domain 0001
+    make_pci_gpu(root, "0001:09:00.0", "nvidia", vendor="0x10de", device="0x2f16", render="renderD130")
+    # ANE
+    make_accel(root, "ane_t6021")
+
+    outputs = {
+        ("nvidia-smi", "--query-gpu=pci.bus_id,name,memory.total,driver_version", "--format=csv,noheader,nounits"): (
+            "00000001:09:00.0, NVIDIA GeForce RTX 5060 Ti, 16311, 580.105.08\n"
+        ),
+        ("vulkaninfo", "--summary"): (
+            "Devices:\n"
+            "========\n"
+            "GPU0:\n"
+            "\tapiVersion         = 1.4.305\n"
+            "\tdriverVersion      = 25.0.99\n"
+            "\tvendorID           = 0x8086\n"
+            "\tdeviceID           = 0xe211\n"
+            "\tdeviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\n"
+            "\tdeviceName         = Intel(R) Graphics (BMG G21)\n"
+            "\tdriverID           = DRIVER_ID_INTEL_OPEN_SOURCE_MESA\n"
+            "\tdriverName         = Intel open-source Mesa driver\n"
+            "\tdriverInfo         = Mesa 25.1.0-devel\n"
+            "GPU1:\n"
+            "\tvendorID           = 0x10005\n"
+            "\tdeviceID           = 0x6001\n"
+            "\tdeviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU\n"
+            "\tdeviceName         = Apple M1 Max (G13C C0)\n"
+            "\tdriverName         = Borealis\n"
+            "\tdriverInfo         = Mesa 26.3.0-devel, Borealis\n"
+        ),
+    }
+    inv = probe(root, outputs)
+
+    assert inv.cpu_model == "Test CPU 9000"
+    assert inv.ram_bytes == 32614400 * 1024
+    assert len(inv.accelerators) == 4
+
+    apple, intel, nv, ane = inv.accelerators
+    assert apple == Accelerator(
+        kind="gpu",
+        vendor="apple",
+        name="Apple M1 Max (G13C C0)",
+        driver="aurora",
+        driver_version="Mesa 26.3.0-devel, Borealis",
+        dedicated_memory_bytes=None,
+        unified_memory=True,
+        bus="406400000.gpu",
+        sources=("sysfs", "vulkan"),
+    )
+    assert intel == Accelerator(
+        kind="gpu",
+        vendor="intel",
+        name="Intel(R) Graphics (BMG G21)",
+        driver="xe",
+        driver_version="Mesa 25.1.0-devel",
+        dedicated_memory_bytes=None,
+        unified_memory=False,
+        bus="0000:01:00.0",
+        pci_id="8086:e211",
+        sources=("sysfs", "vulkan"),
+    )
+    assert nv == Accelerator(
+        kind="gpu",
+        vendor="nvidia",
+        name="NVIDIA GeForce RTX 5060 Ti",
+        driver="nvidia",
+        driver_version="580.105.08",
+        dedicated_memory_bytes=16311 * 1024**2,
+        unified_memory=None,
+        bus="0001:09:00.0",
+        pci_id="10de:2f16",
+        sources=("sysfs", "nvidia-smi"),
+    )
+    assert ane == Accelerator(
+        kind="npu",
+        vendor="apple",
+        name="Apple Neural Engine",
+        driver="ane_t6021",
+        unified_memory=True,
+        bus="accel-dev",
+        sources=("sysfs",),
+    )
+    assert inv.notes == ()
+
+
+def test_linux_gb10_na_memory(tmp_path: Path):
+    root = tmp_path
+    make_linux_base(root)
+    make_pci_gpu(root, "0000:01:00.0", "nvidia", vendor="0x10de", device="0x0000")
+    outputs = {
+        ("nvidia-smi", "--query-gpu=pci.bus_id,name,memory.total,driver_version", "--format=csv,noheader,nounits"): (
+            "00000000:01:00.0, NVIDIA GB10, [N/A], 580.95.05\n"
+        ),
+    }
+    inv = probe(root, outputs)
+    (gpu,) = inv.accelerators
+    assert gpu.name == "NVIDIA GB10"
+    assert gpu.vendor == "nvidia"
+    assert gpu.dedicated_memory_bytes is None
+    assert gpu.unified_memory is None
+    assert gpu.driver_version == "580.95.05"
+    assert gpu.sources == ("sysfs", "nvidia-smi")
+
+
+def test_linux_no_gpu_all_tools_missing(tmp_path: Path):
+    root = tmp_path
+    make_linux_base(root)
+    inv = probe(root, {})
+    assert inv.accelerators == ()
+    assert inv.notes == ("nvidia-smi: not installed", "vulkaninfo: not installed")
+    assert inv.cpu_model == "Test CPU 9000"
+    assert inv.ram_bytes == 32614400 * 1024
+
+
+def test_macos_apple_silicon(tmp_path: Path):
+    outputs = {
+        ("sysctl", "-n", "machdep.cpu.brand_string"): "Apple M1 Ultra\n",
+        ("sysctl", "-n", "hw.memsize"): "107374182400\n",
+        ("sysctl", "-n", "hw.optional.arm64"): "1\n",
+        ("system_profiler", "SPDisplaysDataType", "-json"): json.dumps(
+            {
+                "SPDisplaysDataType": [
+                    {
+                        "_name": "Apple M1 Ultra",
+                        "sppci_model": "Apple M1 Ultra",
+                        "sppci_cores": "64",
+                        "spdisplays_mtlgpufamilysupport": "spdisplays_metal3",
+                        "spdisplays_vendor": "sppci_vendor_Apple",
+                    }
+                ]
+            }
+        ),
+    }
+    inv = probe(tmp_path, outputs, system="darwin")
+    gpu, ane = inv.accelerators
+    assert gpu == Accelerator(
+        kind="gpu",
+        vendor="apple",
+        name="Apple M1 Ultra GPU (64-core)",
+        driver="metal",
+        driver_version="Metal 3",
+        dedicated_memory_bytes=None,
+        unified_memory=True,
+        sources=("system_profiler",),
+    )
+    assert ane == Accelerator(
+        kind="npu",
+        vendor="apple",
+        name="Apple Neural Engine",
+        driver="coreml",
+        unified_memory=True,
+        sources=("sysctl",),
+    )
+    assert inv.cpu_model == "Apple M1 Ultra"
+    assert inv.ram_bytes == 107374182400
+    assert inv.os == "darwin"
+
+
+def test_unsupported_os(tmp_path: Path):
+    inv = probe(tmp_path, {}, system="plan9")
+    assert inv.accelerators == ()
+    assert inv.notes == ("unsupported os: plan9",)
+    assert inv.os == "plan9"
+
+
+def test_run_command_missing_tool_raises():
+    with pytest.raises(FileNotFoundError):
+        run_command(["no-such-tool-xyz", "--version"])
+    with pytest.raises(subprocess.CalledProcessError):
+        run_command(["false"])

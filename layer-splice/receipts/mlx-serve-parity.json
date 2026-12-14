@@ -1,0 +1,26 @@
+{
+  "engine": "mlx-serve",
+  "row": 4,
+  "host": "Mac Studio (Apple M1 Ultra, arm64, macOS 26.6.2, Metal)",
+  "build": "ddalcu/mlx-serve @ 1b323d5f + layer-splice/native/mlx-serve-ls.patch (5 files: build.zig, build/macos.zig, src/ls_worker.zig, src/ls/lsp1.{h,c} vendored); ./.zig-toolchain/zig build ls-worker -Doptimize=ReleaseFast (Zig 0.17, prebuilt lib/mlx)",
+  "model": "Qwen3-4B-4bit (Qwen3-4B-4bit, MLX safetensors 4-bit), n_layer=36, n_embd=2560, model_type=qwen3 (dense body)",
+  "monolithic_ref": "two independent references: (a) single ls-worker-mlxserve --layers 0:36 --first --last (same worker seam, full span), (b) mlx_lm (MLX environment, mlx 0.31.1) generate_step greedy on the same prompt as an out-of-tree check",
+  "prompt": "The capital of France is",
+  "prompt_ids": [785, 6722, 315, 9625, 374],
+  "harness": "native/test_mlxserve_parity.py (layersplice.mailbox ChannelWriter/ChannelReader API)",
+  "capabilities": {
+    "embed": true, "layer_range": true, "attn": true, "mlp": true,
+    "norm": false, "shared_expert": false, "routed_experts": false,
+    "lm_head": true, "kv_export": false, "kv_import": false,
+    "draft": false, "verify": false, "commit": false, "sample": "greedy"
+  },
+  "arms": {
+    "mlxlm_baseline": [12095, 13, 576, 6722, 315, 32961, 374, 37169],
+    "mono":         [12095, 13, 576, 6722, 315, 32961, 374, 37169],
+    "span18":       [12095, 13, 576, 6722, 315, 32961, 374, 37169],
+    "span12":       [12095, 13, 576, 6722, 315, 32961, 374, 37169],
+    "hop_attn_mlp": [12095, 13, 576, 6722, 315, 32961, 374, 37169]
+  },
+  "result": "PASS — 8/8 greedy tokens identical across mlx_lm baseline, monolithic worker, layer splits K=18 and K=12, and the attn/mlp hop ring (tokens decode to ' Paris. The capital of France is also' continuation ids 12095 13 576 6722 315 32961 374 37169)",
+  "notes": "run on the Mac Studio; span12 arm re-verified against the K=18 expectation via --expect"
+}

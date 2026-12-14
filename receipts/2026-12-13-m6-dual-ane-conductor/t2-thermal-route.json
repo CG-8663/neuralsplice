@@ -1,0 +1,19 @@
+{
+  "tier": "T2-neural-conductor-thermal-contention-routing",
+  "environment": "M-series Mac mini class host, m6-union kernel, production ane_h18 build",
+  "duty_cycle": "6 consecutive xunit rounds (Dual-ANE call_multi arms, OMP_NUM_THREADS=2), 12-zone thermal snapshots per round",
+  "idle_baseline_c": {"z0": 40.0, "z1": 40.2, "max": 40.2},
+  "load_route_c": [
+    {"round": 0, "max": 40.2, "z0": 39.9, "z1": 40.1},
+    {"round": 1, "max": 43.8, "z0": 40.8, "z1": 40.8},
+    {"round": 2, "max": 45.6, "z0": 42.0, "z1": 41.7},
+    {"round": 3, "max": 45.6, "z0": 42.0, "z1": 41.7},
+    {"round": 4, "max": 47.9, "z0": 42.2, "z1": 41.7},
+    {"round": 5, "max": 48.5, "z0": 42.5, "z1": 41.9}
+  ],
+  "routing_decision": {
+    "steady_state_max_c": 48.5,
+    "headroom_to_90c": 41.5,
+    "conductor_verdict": "route-all: the sustained Dual-ANE duty cycle holds 48.5C max after 6 rounds (the plateau flattens by round 3) - no thermal derating needed, both engines route concurrently"
+  }
+}

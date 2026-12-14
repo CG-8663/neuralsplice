@@ -1,0 +1,3 @@
+5d12a32220566bacf4aa960932b2d83e3f4fc4c732dd103c63affac3072b9fcb  /tmp/nsbench/layer-splice/native/test_cuda_verify
+4db892372fdfbd33f7e0c1b961d0072d9fbe15625b833dce396e8ba887292db4  verify-build/bin/libggml-cuda.so
+92ba5d9592519f973f1584b86ad17f1814117bf2cf76f937c8ecabab76ee6a02  hc-src.tgz

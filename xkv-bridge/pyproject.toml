@@ -1,0 +1,28 @@
+[project]
+name = "xkv"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "Cross-engine KV-cache wire format and translators"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+mlx = ["mlx>=0.32", "mlx-lm>=0.32"]
+test = ["pytest>=8", "gguf"]
+
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["xkv", "xkv.engines"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]

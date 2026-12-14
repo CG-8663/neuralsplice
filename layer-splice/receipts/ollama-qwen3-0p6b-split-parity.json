@@ -1,0 +1,26 @@
+{
+  "engine": "Ollama (vendored llama.cpp @ b13085 / aa16847d)",
+  "host": "M1 Max (linux/aarch64, CPU preset)",
+  "model": "Qwen3-0.6B-Q4_0.gguf",
+  "n_layer": 28,
+  "n_embd": 1024,
+  "prompt_ids": [785, 6722, 315, 9625, 374],
+  "prompt_text": "The capital of France is",
+  "decode_steps": 8,
+  "arms": {
+    "full_0_28": {
+      "stages": [{"layers": "0:28", "flags": ["--first", "--last"]}],
+      "tokens": [785, 6722, 315, 9625, 374, 12095, 11, 323, 279, 6722, 315, 15344, 374]
+    },
+    "split2_0_14__14_28": {
+      "stages": [
+        {"layers": "0:14", "flags": ["--first"], "out": "mid"},
+        {"layers": "14:28", "flags": ["--last"], "in": "mid", "out": "out"}
+      ],
+      "tokens": [785, 6722, 315, 9625, 374, 12095, 11, 323, 279, 6722, 315, 15344, 374]
+    }
+  },
+  "greedy_match": true,
+  "notes": "llama-ls-partial.patch (live upstream port incl. KV io) applies cleanly to Ollama's materialized llama_cpp-src on top of llama/compat. Worker is ls_worker_llamacpp.cpp built against Ollama's bin libs; GGML_BACKEND_DL splits CPU variants into libggml-cpu-*.so, shimmed by symlinking them next to the worker (see Makefile ls-worker-ollama). patch: native/ollama-ls-partial.patch.",
+  "date": "2026-12-11"
+}

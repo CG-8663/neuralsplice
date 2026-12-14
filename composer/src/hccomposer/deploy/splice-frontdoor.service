@@ -1,0 +1,38 @@
+# NeuralSplice front door — the unified OpenAI port over the composed fabric.
+# systemd USER unit: install to ~/.config/systemd/user/, then
+#   splice discover --bench        # populate ~/.local/state/splice/topology.json
+#   splice render                  # render route.json + plan.json next to it
+#   systemctl --user daemon-reload && systemctl --user enable --now splice-frontdoor
+[Unit]
+Description=NeuralSplice front door (unified OpenAI port)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+StateDirectory=splice
+# route.json and plan.json are rendered into the state dir by `splice render`.
+# Bind stays loopback: callers (LiteLLM, local tools) reach the
+# door through their own hop, not a raw LAN socket.
+ExecStart=%h/.local/bin/splice serve %S/splice/route.json --bind 127.0.0.1 --port 18092
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+# hardening: the door only needs to read the state dir and call out to
+# engine HTTP endpoints; nothing else
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%S/splice
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=default.target

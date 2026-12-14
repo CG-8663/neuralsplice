@@ -1,0 +1,390 @@
+diff --git a/build.zig b/build.zig
+index 3a6b54e53..e921a6885 100644
+--- a/build.zig
++++ b/build.zig
+@@ -295,6 +295,23 @@ pub fn build(b: *std.Build) void {
+     // the chat template's nesting, step, stack and memory limits (zig/src/core/template/limits_test.zig), on every host
+     const template_limits = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
+     b.step("test-template-limits-host", "Chat template nesting, render steps, stack and memory limits without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = template_limits, .filters = &.{"security:"} })).step);
++    // tensorfold-ls-partial: the LayerSplice worker's static lib (macOS Metal only).
++    if (target.result.os.tag == .macos) {
++        const ls_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = target, .optimize = optimize, .link_libc = true });
++        ls_metal.linkFramework("Metal", .{});
++        ls_metal.linkFramework("Foundation", .{});
++        ls_metal.linkFramework("IOSurface", .{});
++        ls_metal.linkSystemLibrary("objc", .{});
++        const ls_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
++        const ls_empty = b.addWriteFiles().add("tf-ls-compile-only.metallib", "");
++        ls_sources.addImport("nemotron_packed_metallib", metal_build.embedded(b, ls_empty, "nemotron_packed.metallib"));
++        const ls_mod = b.createModule(.{ .root_source_file = b.path("zig/src/ls_partial.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = ls_metal }, .{ .name = "kernel_sources", .module = ls_sources } } });
++        ls_mod.addImport("core", ls_mod);
++        ls_mod.sanitize_c = .off;
++        const tf_ls = b.addLibrary(.{ .linkage = .static, .name = "tf_ls", .root_module = ls_mod });
++        tf_ls.bundle_compiler_rt = true;
++        b.step("tf-ls", "LayerSplice partial-forward static lib (Qwen3.5 Metal)").dependOn(&b.addInstallArtifact(tf_ls, .{}).step);
++    }
+     sys_build.wire(b);
+     @import("zig/build/checkpoint_config.zig").tests(b);
+     @import("zig/build/checkpoint_config.zig").wire(b);
+diff --git a/zig/src/families/qwen3_5/forward.zig b/zig/src/families/qwen3_5/forward.zig
+index 18c5839c2..4605d1c40 100644
+--- a/zig/src/families/qwen3_5/forward.zig
++++ b/zig/src/families/qwen3_5/forward.zig
+@@ -310,3 +310,101 @@ fn paging(e: mtl.ComputeEncoder, p: st.Paged, slot: usize) void {
+     e.setBuffer(p.pages.tables.buf.?, p.pages.tables.offset(p.lane), slot);
+     e.setValue(@as(u64, p.pages.arena.page_bytes), slot + 1);
+ }
++
++// tensorfold-ls-partial: split-worker forward over blocks[lo..hi).
++// One segment only. When `embed`, tokens[0..seg.rows) are embedded into s.h;
++// else s.h already holds the incoming bf16 hidden rows (uploaded by the
++// caller) and `tokens` must be empty. The first owned block's input norm gets
++// no pending residual — the wire h is already post-residual through the
++// upstream stage — and the shared final norm folds the last owned block's
++// MLP delta into s.h, so s.h is a clean handoff even when the head is not
++// emitted. `parts`: bit0 mixer (delta/attention), bit1 MLP — a worker can own
++// just one half of each block. `emit_head` projects the last row's logits
++// into seg.cache.logits. cache.len advances by seg.rows only when `advance`
++// — a hop worker replays positions across cursors and advances on the tail.
++pub const PARTS_MIXER: u8 = 1;
++pub const PARTS_MLP: u8 = 2;
++
++pub fn runSlice(m: *Model, s: *st.Scratch, seg: Segment, tokens: []const u32, embed: bool, lo: usize, hi: usize, parts: u8, emit_head: bool, advance: bool) !void {
++    if (seg.rows == 0 or seg.rows > s.rows or seg.cache.len + seg.rows > seg.cache.capacity) return error.QwenContextFull;
++    if (embed and (tokens.len != seg.rows or lo != 0)) return error.InvalidQwenSegments;
++    if (!embed and tokens.len != 0) return error.InvalidQwenSegments;
++    // hi == lo is the norm/head-only stage: no blocks, just the shared
++    // final norm + head projection over the incoming hidden rows.
++    if (hi < lo or hi > m.weights.blocks.len) return error.InvalidQwenRange;
++    if (emit_head and hi != m.weights.blocks.len) return error.InvalidQwenRange;
++    if (hi == lo and !emit_head) return error.InvalidQwenRange;
++    const do_mixer = parts & PARTS_MIXER != 0;
++    const do_mlp = parts & PARTS_MLP != 0;
++    if (!do_mixer and !do_mlp and hi != lo) return error.InvalidQwenRange;
++    if (embed) {
++        for (tokens) |id| if (id >= c.vocab) return error.InvalidQwenToken;
++        @memcpy(s.ids.slice(u32, seg.rows), tokens);
++    }
++    const windows = s.windows.slice(i32, seg.rows * c.conv_taps);
++    for (0..seg.rows) |r| for (0..c.conv_taps) |tap| {
++        windows[r * c.conv_taps + tap] = @intCast(r + tap);
++    };
++    const pool = mtl.objc.Pool.push();
++    defer pool.pop();
++    const cb = m.queue.commandBuffer();
++    const enc = Encoder{ .e = cb.compute(.serial), .m = m };
++    const e = enc.e;
++    if (embed) {
++        enc.pipe("qwen35_embed");
++        e.setBuffer(s.ids, 0, 0);
++        enc.tensor(m.weights.embedding.weight, 1);
++        enc.tensor(m.weights.embedding.scales, 2);
++        enc.tensor(m.weights.embedding.biases, 3);
++        e.setBuffer(s.h, 0, 4);
++        enc.run(.{ 1024, seg.rows, 1 }, .{ 256, 1, 1 });
++    }
++    for (m.weights.blocks[lo..hi], lo..) |block, i| {
++        // The pending-delta chain: a residual sits in s.r only for a previous
++        // block's down projection (this stage must own MLP for that). When
++        // MLP is off, each block's mixer delta is folded by its own
++        // post_norm and nothing crosses the block boundary.
++        const pending_prev = do_mlp and i > lo;
++        if (do_mixer) {
++            enc.norm(s.h, if (pending_prev) s.r else null, block.input_norm, s.x, seg.rows);
++            switch (block.mixer) {
++                .delta => |d| delta(enc, s, d, i, &.{seg}, false, seg.rows),
++                .attention => |a| attention(enc, s, a, i, &.{seg}, seg.rows),
++            }
++        }
++        enc.norm(s.h, if (do_mixer or pending_prev) s.r else null, block.post_norm, s.x, seg.rows);
++        if (do_mlp) {
++            enc.projection(block.gate, s.x, 0, s.gate, 0, seg.rows);
++            enc.projection(block.up, s.x, 0, s.up, 0, seg.rows);
++            enc.pipe("mlp_act");
++            e.setBuffer(s.gate, 0, 0);
++            e.setBuffer(s.up, 0, 1);
++            e.setBuffer(s.act, 0, 2);
++            enc.run(.{ c.intermediate, seg.rows, 1 }, .{ 256, 1, 1 });
++            enc.projection(block.down, s.act, 0, s.r, 0, seg.rows);
++        }
++    }
++    enc.norm(s.h, if (do_mlp and hi > lo) s.r else null, m.weights.norm, s.x, seg.rows);
++    if (emit_head) enc.projection(m.weights.head(), s.x, (seg.rows - 1) * c.hidden * 2, s.logits, 0, 1);
++    e.end();
++    cb.commit();
++    cb.wait();
++    if (cb.failure()) |msg| {
++        std.debug.print("Qwen partial forward: {s}\n", .{msg});
++        return error.GpuFailed;
++    }
++    if (emit_head)
++        @memcpy(seg.cache.logits.contents()[0 .. c.vocab * 2], s.logits.contents()[0 .. c.vocab * 2]);
++    if (advance) seg.cache.commitRange(s, 0, seg.rows, false, lo, hi) else {
++        // Owned delta states were still produced this call; commit them
++        // without moving the stream position so the next cursor replays
++        // from the same base.
++        for (seg.cache.blocks[lo..hi], s.snapshots[lo..hi]) |*b, snapshot| {
++            if (b.* == .delta) {
++                const d = b.delta;
++                @memcpy(d.recurrence.contents()[0..st.delta_bytes], (snapshot.?.recurrence.contents())[0..st.delta_bytes]);
++                @memcpy(d.conv.contents()[0..st.conv_bytes], (snapshot.?.conv.contents() + (seg.rows - 1) * st.conv_bytes)[0..st.conv_bytes]);
++            }
++        }
++    }
++}
+diff --git a/zig/src/families/qwen3_5/state.zig b/zig/src/families/qwen3_5/state.zig
+index e38478f37..069ebc2e7 100644
+--- a/zig/src/families/qwen3_5/state.zig
++++ b/zig/src/families/qwen3_5/state.zig
+@@ -106,7 +106,13 @@ pub const Cache = struct {
+     }
+ 
+     pub fn commit(self: *Cache, scratch: *const Scratch, base: usize, rows: usize, record: bool) void {
+-        for (&self.blocks, scratch.snapshots) |*b, snapshot| {
++        self.commitRange(scratch, base, rows, record, 0, c.layers);
++    }
++
++    // tensorfold-ls-partial: a split worker only owns blocks[lo..hi); the other
++    // layers' snapshots hold stale or untouched state and must not be committed.
++    pub fn commitRange(self: *Cache, scratch: *const Scratch, base: usize, rows: usize, record: bool, lo: usize, hi: usize) void {
++        for (self.blocks[lo..hi], scratch.snapshots[lo..hi]) |*b, snapshot| {
+             if (b.* == .delta) {
+                 const d = b.delta;
+                 const saved = if (record) base + rows - 1 else 0;
+diff --git a/zig/src/ls_partial.zig b/zig/src/ls_partial.zig
+new file mode 100644
+index 000000000..3a40a924c
+--- /dev/null
++++ b/zig/src/ls_partial.zig
+@@ -0,0 +1,231 @@
++//! tensorfold-ls-partial: LayerSplice C ABI over the Qwen3.5 Metal forward.
++//! A worker owns blocks[lo..hi) of one stream; the wire tensor is the bf16
++//! residual stream s.h carried as fp32 (lossless: the values are bf16-exact).
++//! tokens enter only on the first stage (lo==0, embed); the last stage emits
++//! the final row's bf16 logits. Delta layers keep recurrence+conv state in
++//! the segment cache; attention layers keep paged-shaped KV buffers.
++
++const std = @import("std");
++const mtl = @import("metal");
++const Model = @import("families/qwen3_5/model.zig").Model;
++// "core" self-imports for transitive files (checkpoint_metal et al.)
++// that take it from the server graph as an alias — here it is this module.
++pub const safetensors = @import("core/safetensors.zig");
++pub const checkpoint_file_cache = @import("core/checkpoint_file_cache.zig");
++const st = @import("families/qwen3_5/state.zig");
++const fwd = @import("families/qwen3_5/forward.zig");
++const c = @import("families/qwen3_5/config.zig");
++
++var err_buf: [256]u8 = undefined;
++
++fn setErr(comptime fmt: []const u8, args: anytype) void {
++    const s = std.fmt.bufPrint(err_buf[0 .. err_buf.len - 1], fmt, args) catch {
++        err_buf[0] = 0;
++        return;
++    };
++    err_buf[s.len] = 0;
++}
++
++const TfLs = struct {
++    gpa: std.mem.Allocator,
++    model: *Model,
++    scratch: st.Scratch,
++    cache: *st.Cache,
++    seg: fwd.Segment,
++    toks: [st.batch_rows]u32 = undefined,
++};
++
++fn f32ToBf16(x: f32) u16 {
++    const bits: u32 = @bitCast(x);
++    const lsb: u32 = (bits >> 16) & 1;
++    return @intCast(@min(0xffff, (bits + 0x7fff + lsb) >> 16));
++}
++
++fn bf16ToF32(x: u16) f32 {
++    return @bitCast(@as(u32, x) << 16);
++}
++
++export fn tf_ls_open(dir: [*:0]const u8, n_ctx: u32, max_rows: u32) ?*TfLs {
++    const gpa = std.heap.c_allocator;
++    const h = gpa.create(TfLs) catch return null;
++    h.* = .{ .gpa = gpa, .model = undefined, .scratch = undefined, .cache = undefined, .seg = undefined };
++    const io = std.Io.Threaded.global_single_threaded.io();
++    const model = Model.load(gpa, io, std.mem.span(dir)) catch |e| {
++        setErr("tf_ls_open model: {s}", .{@errorName(e)});
++        gpa.destroy(h);
++        return null;
++    };
++    h.model = model;
++    h.scratch = st.Scratch.init(gpa, model.device, @max(max_rows, 1), @max(n_ctx, 1)) catch |e| {
++        setErr("tf_ls_open scratch: {s}", .{@errorName(e)});
++        model.deinit();
++        gpa.destroy(h);
++        return null;
++    };
++    h.cache = gpa.create(st.Cache) catch {
++        model.deinit();
++        gpa.destroy(h);
++        return null;
++    };
++    h.cache.* = st.Cache.init(gpa, model.device, @max(n_ctx, 1)) catch |e| {
++        setErr("tf_ls_open cache: {s}", .{@errorName(e)});
++        model.deinit();
++        gpa.destroy(h);
++        return null;
++    };
++    h.seg = .{ .cache = h.cache, .rows = 0 };
++    return h;
++}
++
++export fn tf_ls_close(h: ?*TfLs) void {
++    const x = h orelse return;
++    x.cache.deinit();
++    x.gpa.destroy(x.cache);
++    x.scratch.deinit();
++    x.model.deinit();
++    x.gpa.destroy(x);
++}
++
++export fn tf_ls_n_embd(_: ?*TfLs) u32 {
++    return c.hidden;
++}
++
++export fn tf_ls_n_vocab(_: ?*TfLs) u32 {
++    return c.vocab;
++}
++
++export fn tf_ls_n_layers(_: ?*TfLs) u32 {
++    return c.layers;
++}
++
++export fn tf_ls_n_experts(_: ?*TfLs) u32 {
++    return 0; // dense blocks: gate/up/down, no routed or shared experts
++}
++
++export fn tf_ls_reset(h: ?*TfLs) void {
++    const x = h orelse return;
++    x.cache.len = 0;
++    x.cache.last = null;
++}
++
++// The scratch h row count is fixed at open; the wire is fp32 [rows][hidden].
++export fn tf_ls_set_hidden(h: ?*TfLs, src: ?[*]const f32, n: usize) void {
++    const x = h orelse return;
++    const s = src orelse return;
++    const dst: [*]u16 = @ptrCast(@alignCast(x.scratch.h.contents()));
++    for (0..n) |i| dst[i] = f32ToBf16(s[i]);
++}
++
++export fn tf_ls_get_hidden(h: ?*TfLs, dst: ?[*]f32, n: usize) void {
++    const x = h orelse return;
++    const d = dst orelse return;
++    const src: [*]const u16 = @ptrCast(@alignCast(x.scratch.h.contents()));
++    for (0..n) |i| d[i] = bf16ToF32(src[i]);
++}
++
++// parts: 1 mixer-only, 2 mlp-only, 3 both. tokens non-null only on the first
++// stage (embeds into s.h; requires lo==0). emit projects the last row's
++// logits into the segment cache. advance commits stream position; a hop
++// worker passes false on non-tail cursors so position replays.
++export fn tf_ls_step(h: ?*TfLs, tokens: ?[*]const u32, n_rows: u32, lo: u32, hi: u32, parts: u8, emit: c_int, advance: c_int) c_int {
++    const x = h orelse return -1;
++    if (n_rows == 0) return 0;
++    x.seg.rows = n_rows;
++    const toks = tokens orelse {
++        fwd.runSlice(x.model, &x.scratch, x.seg, &.{}, false, lo, hi, parts, emit != 0, advance != 0) catch |e| {
++            setErr("tf_ls_step: {s}", .{@errorName(e)});
++            return -1;
++        };
++        return 0;
++    };
++    fwd.runSlice(x.model, &x.scratch, x.seg, toks[0..n_rows], true, lo, hi, parts, emit != 0, advance != 0) catch |e| {
++        setErr("tf_ls_step: {s}", .{@errorName(e)});
++        return -1;
++    };
++    return 0;
++}
++
++// Argmax over the last emitted bf16 logits; optionally copies fp32 logits out.
++export fn tf_ls_argmax(h: ?*TfLs, logits_out: ?[*]f32) u32 {
++    const x = h orelse return 0;
++    const src: [*]const u16 = @ptrCast(@alignCast(x.cache.logits.contents()));
++    var best: usize = 0;
++    var bv = bf16ToF32(src[0]);
++    for (1..c.vocab) |i| {
++        const v = bf16ToF32(src[i]);
++        if (v > bv) {
++            bv = v;
++            best = i;
++        }
++    }
++    if (logits_out) |d| for (0..c.vocab) |i| {
++        d[i] = bf16ToF32(src[i]);
++    };
++    return @intCast(best);
++}
++
++// Cache state cut-points. `which`: 0 = recurrence (delta) / keys (attention),
++// 1 = conv window (delta) / values (attention). Full-capacity buffers: the
++// layout is engine-internal but identical across same-config peers.
++export fn tf_ls_state_bytes(h: ?*TfLs, layer: u32, which: u32) usize {
++    const x = h orelse return 0;
++    if (layer >= c.layers or which > 1) return 0;
++    return switch (x.cache.blocks[layer]) {
++        .delta => if (which == 0) st.delta_bytes else st.conv_bytes,
++        .attention => x.cache.capacity * c.kv_heads * c.head_dim * 2,
++    };
++}
++
++export fn tf_ls_state_export(h: ?*TfLs, layer: u32, which: u32, dst: ?[*]u8) usize {
++    const x = h orelse return 0;
++    const d = dst orelse return 0;
++    if (layer >= c.layers or which > 1) return 0;
++    const n = tf_ls_state_bytes(h, layer, which);
++    const src = switch (x.cache.blocks[layer]) {
++        .delta => |dl| (if (which == 0) dl.recurrence else dl.conv).contents(),
++        .attention => |a| (if (which == 0) a.keys else a.values).contents(),
++    };
++    @memcpy(d[0..n], src[0..n]);
++    return n;
++}
++
++export fn tf_ls_state_import(h: ?*TfLs, layer: u32, which: u32, src: ?[*]const u8) usize {
++    const x = h orelse return 0;
++    const s = src orelse return 0;
++    if (layer >= c.layers or which > 1) return 0;
++    const n = tf_ls_state_bytes(h, layer, which);
++    const dst = switch (x.cache.blocks[layer]) {
++        .delta => |dl| (if (which == 0) dl.recurrence else dl.conv).contents(),
++        .attention => |a| (if (which == 0) a.keys else a.values).contents(),
++    };
++    @memcpy(dst[0..n], s[0..n]);
++    return n;
++}
++
++const MANIFEST: [:0]const u8 =
++    \\engine=tensorfold
++    \\abi=lsp1.1
++    \\engine_bind=libtf_ls.a (runSlice C shim, Qwen3.5 Metal family)
++    \\cap=layer_range supported
++    \\cap=embed supported
++    \\cap=attn supported (mixer: delta-recurrence | attention blocks)
++    \\cap=mlp supported
++    \\cap=shared_expert absent (dense blocks)
++    \\cap=routed_experts absent
++    \\cap=norm_tail supported
++    \\cap=lm_head supported
++    \\cap=kv_export supported (attn keys+values; delta recurrence+conv)
++    \\cap=kv_import supported
++    \\cap=draft_verify absent (MTP head unwired)
++    \\cap=sample argmax
++    \\cap=hop supported
++    \\wire=hidden [1,S,D] f32 (bf16-as-fp32; D=hidden); tokens [1,S] u32
++;
++
++export fn tf_ls_manifest() [*:0]const u8 {
++    return MANIFEST.ptr;
++}
++
++export fn tf_ls_last_error() [*:0]const u8 {
++    return @ptrCast(&err_buf);
++}

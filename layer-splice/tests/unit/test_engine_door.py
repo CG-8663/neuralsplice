@@ -1,0 +1,127 @@
+"""Run after zig build in native/splice-core; exercise the installed HTTP binary."""
+import http.client
+import json
+import socket
+import subprocess
+import threading
+import time
+from contextlib import suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+BINARY = Path(__file__).resolve().parents[2] / 'native/splice-core/zig-out/bin/splice-engine-door'
+
+
+@pytest.fixture(scope='module')
+def door(tmp_path_factory):
+    if not BINARY.exists():
+        pytest.skip('build splice-engine-door first')
+    received = threading.Event()
+
+    class Engine(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            mode = body['prompt']
+            if mode == 'auth':
+                if self.headers.get_all('Authorization') != ['Bearer example']:
+                    self.send_error(401)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'data: accepted\n\n' if body['stream'] else b'{"ok":true}')
+            elif mode == 'redirect':
+                self.send_response(307)
+                self.send_header('Location', '/followed')
+                self.end_headers()
+            elif mode == 'large':
+                self.send_response(400 if body['stream'] else 200)
+                self.send_header('Content-Length', str(9 << 20))
+                self.end_headers()
+                with suppress(ConnectionError):
+                    self.wfile.write(b'x' * (9 << 20))
+            elif body['stream']:
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                self.wfile.write(b'data: first\r\n\r\n')
+                if received.wait(5):
+                    self.wfile.write(b'data: second\n\n')
+                self.wfile.write(b'data: [DONE]\n\ndata: [DONE]\n\n')
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Engine) as engine, socket.socket() as unavailable:
+        unavailable.bind(('127.0.0.1', 0))
+        route = tmp_path_factory.mktemp('engine') / 'route.json'
+        route.write_text(json.dumps({'engines': {
+            'local': {'url': f'http://127.0.0.1:{engine.server_port}', 'model': 'test'},
+            'down': {'url': f'http://127.0.0.1:{unavailable.getsockname()[1]}', 'model': 'offline'},
+        }}))
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        threading.Thread(target=engine.serve_forever, daemon=True).start()
+        with subprocess.Popen([BINARY, route, '127.0.0.1', str(port)]) as proc:
+            try:
+                for _ in range(100):
+                    try:
+                        with socket.create_connection(('127.0.0.1', port), timeout=1):
+                            break
+                    except ConnectionRefusedError:
+                        time.sleep(0.02)
+                yield port, received
+            finally:
+                proc.terminate()
+                engine.shutdown()
+
+
+def request(door, model: str | None = 'test', prompt='ok', stream=False, headers=None):
+    conn = http.client.HTTPConnection('127.0.0.1', door[0], timeout=3)
+    try:
+        if model is None:
+            conn.request('GET', '/v1/splice/ready')
+        else:
+            body = json.dumps(dict(model=model, prompt=prompt, stream=stream))
+            conn.request('POST', '/v1/completions', body, headers or {})
+        resp = conn.getresponse()
+        if prompt == 'ok' and stream and resp.status == 200:
+            assert resp.readline() == b'data: first\r\n'
+            door[1].set()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
+def test_json_and_ready(door):
+    status, body = request(door, None)
+    assert status == 200 and json.loads(body)['ready']
+    assert json.loads(body)['engine_names'] == ['local', 'down']
+    status, body = request(door, 'unknown"id')
+    assert status == 404 and 'unknown"id' in json.loads(body)['error']['message']
+    status, body = request(door, 'offline', stream=True)
+    assert status == 502 and json.loads(body)['error']
+    assert request(door) == (200, b'{"ok":true}')
+
+
+@pytest.mark.parametrize('stream', [False, True])
+def test_authorization_is_per_request(door, stream):
+    result = request(door, prompt='auth', stream=stream, headers={'aUtHoRiZaTiOn': 'Bearer example'})
+    assert result == (200, b'data: accepted\n\ndata: [DONE]\n\n' if stream else b'{"ok":true}')
+    assert request(door, prompt='auth', stream=stream)[0] == 401
+    duplicate = {'Authorization': 'Bearer a', 'authorization': 'Bearer b'}
+    assert request(door, prompt='auth', stream=stream, headers=duplicate)[0] == 400
+
+
+def test_stream_before_eof_and_one_terminal(door):
+    assert request(door, stream=True) == (200, b'\r\ndata: second\n\ndata: [DONE]\n\n')
+
+
+@pytest.mark.parametrize('stream', [False, True])
+def test_upstream_limits(door, stream):
+    assert request(door, prompt='redirect', stream=stream)[0] in (307, 502)
+    status, body = request(door, prompt='large', stream=stream)
+    assert status == 502 and json.loads(body)['error']

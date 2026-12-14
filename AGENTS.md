@@ -1,0 +1,77 @@
+# NeuralSplice: first run for a coding agent
+
+Work from the checkout root. Use a user-approved model and local endpoints only.
+Ask before installing drivers, downloading weights or replacing a running service.
+
+## Detect and build
+
+On Linux or macOS, use Python 3.11+, `make` and a C compiler. Start with a fresh environment:
+
+```sh
+python3 -m venv .venv && . .venv/bin/activate
+python -m pip install -e ./composer './layer-splice[test]' ./spec-fabric ./xkv-bridge
+splice engines recommend
+```
+
+Report the detected accelerator, memory available and recommended engine. Check
+`nvidia-smi` on CUDA hosts or `system_profiler SPHardwareDataType SPDisplaysDataType`
+on macOS. Recommendations do not install anything. Use CPU if no accelerator is usable.
+
+`splice up` uses `splice-engine-door` from PATH or builds it from this checkout.
+For a source build, download the **0.17.1** archive
+for `uname -sm` from the [Zig index](https://ziglang.org/download/index.json),
+verify its `shasum` (SHA-256), unpack it and prepend the directory containing `zig` to `PATH`.
+
+```sh
+make -C layer-splice/native
+(cd layer-splice/native/splice-core && test "$(zig version)" = 0.17.1 && zig build -Doptimize=ReleaseFast && zig build test -Doptimize=ReleaseFast)
+python -m pytest -q layer-splice/tests/unit/test_engine_door.py
+```
+
+## Route and verify
+
+Run `splice up`. If it finds no model, `splice engines install` selects the recommended
+installer and asks for confirmation. Start the engine with an approved model and retry.
+For the CPU smoke below, set `TARGET` to an absolute GGUF path and start
+`llama-server -m "$TARGET" -a local --host 127.0.0.1 --port 8080 -ngl 0`.
+Wait for `/health` to return 200. In a second terminal:
+
+```sh
+. .venv/bin/activate
+splice up
+```
+
+In another terminal, compare the same greedy prompt directly, routed and streamed:
+
+```sh
+.venv/bin/splice doctor
+for port in 8080 18092; do
+  curl -fsS "http://127.0.0.1:$port/v1/completions" -H 'Content-Type: application/json' -d '{"model":"local","prompt":"List five primes:","temperature":0,"max_tokens":16}'
+  echo
+done
+curl -fsSN http://127.0.0.1:18092/v1/completions -H 'Content-Type: application/json' -d '{"model":"local","prompt":"List five primes:","temperature":0,"max_tokens":16,"stream":true}'
+```
+
+Require readiness, identical nonempty `choices[0].text` (concatenate streamed deltas)
+and one terminal `[DONE]`. This checks text, not token IDs. Point clients at
+`http://127.0.0.1:18092/v1` using the exact model ID from `/v1/models`. Stop only your own processes with Ctrl-C.
+This is single-engine routing; do not claim speculative acceleration from this smoke.
+
+## Blackwell verification
+
+Keep the reference server stock. Use a **separate**, clean llama.cpp checkout
+(`LLAMA_SRC`, absolute path) at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`,
+a CUDA toolchain, one SM120 GPU and a supported dense Qwen3 Q4_K_M `TARGET`.
+
+```sh
+export LLAMA_SRC LLAMA_BUILD="$LLAMA_SRC/build-ls"
+git -C "$LLAMA_SRC" apply --check "$PWD/layer-splice/native/llama-cuda-verify.patch" && git -C "$LLAMA_SRC" apply "$PWD/layer-splice/native/llama-cuda-verify.patch"
+cmake -S "$LLAMA_SRC" -B "$LLAMA_BUILD" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DCMAKE_BUILD_TYPE=Release
+cmake --build "$LLAMA_BUILD" --target llama -j4
+make -C layer-splice/native ls-worker-llamacpp test_cuda_verify
+layer-splice/native/test_cuda_verify "$TARGET"
+```
+
+Eligible patched workers calibrate automatically. Require **36/36** bit-identical rows
+in this test. Stop on failure. Set `LS_CUDA_VERIFY=0` before worker startup to force
+serial CUDA verification. See [verification limits](docs/BENCHMARKS.md#verify).

@@ -1,0 +1,115 @@
+{
+  "bench": "astra-10x #5 shared-page gather, real-hardware ABBA",
+  "config": {
+    "width": 4,
+    "heads": 8,
+    "head_dim": 128,
+    "block_size": 16,
+    "block_bytes": 65536,
+    "shared_blocks": 8192,
+    "tail_blocks": 64,
+    "n_blocks": 8448,
+    "layer_bytes": 553648128,
+    "reps": 3,
+    "dtype": "float16"
+  },
+  "parity": {
+    "tile_rows_bitwise_equal": true,
+    "live_rows_bitwise_equal": true,
+    "attention_outputs_equal": true,
+    "tile_naive_fetches": 33024,
+    "tile_shared_fetches": 8448,
+    "expected_naive_reads": 33024,
+    "expected_shared_reads": 8448
+  },
+  "tile_abba": {
+    "naive_ms": [
+      250.41455891914666,
+      251.03593384847045,
+      249.4695212226361,
+      252.54888995550573,
+      253.44991078600287,
+      250.0341439153999
+    ],
+    "shared_ms": [
+      149.48759810067713,
+      147.97532907687128,
+      148.49607995711267,
+      148.1928809080273,
+      147.41531503386796,
+      146.88669214956462
+    ],
+    "naive_median_ms": 250.72524638380855,
+    "shared_median_ms": 148.08410499244928,
+    "speedup": 1.6931273373100568,
+    "note": "end-to-end gather is bounded by identical serve-side writes in both arms; see fetch_abba for the mechanism's actual DRAM-read saving"
+  },
+  "fetch_abba": {
+    "naive_ms": [
+      135.62507112510502,
+      131.18354603648186,
+      134.8281758837402,
+      133.46581207588315,
+      137.09828397259116,
+      139.92870901711285
+    ],
+    "shared_ms": [
+      33.63974392414093,
+      34.86550087109208,
+      33.49299286492169,
+      34.827132942155,
+      36.03141801431775,
+      36.18754609487951
+    ],
+    "naive_median_ms": 135.2266235044226,
+    "shared_median_ms": 34.84631690662354,
+    "speedup": 3.8806575704050634,
+    "note": "the real DRAM->tile fetch stream the mechanism claims to shrink; floor = unique blocks"
+  },
+  "serving_abba": {
+    "naive_ms": [
+      911.8518240284175,
+      920.485164038837,
+      927.4757071398199,
+      923.4496529679745,
+      923.8801950123161,
+      911.7997600696981
+    ],
+    "shared_ms": [
+      682.7923350501806,
+      678.6193680018187,
+      678.8495280779898,
+      682.6402700971812,
+      683.8106678333133,
+      688.6944330763072
+    ],
+    "naive_median_ms": 921.9674085034057,
+    "shared_median_ms": 682.7163025736809,
+    "speedup": 1.3504400071124771,
+    "note": "the live multi-request path: pool.gather() vs per-request private gathers"
+  },
+  "live_view_abba": {
+    "naive_ms": [
+      914.2356258817017,
+      908.3314321469516,
+      918.1709289550781,
+      911.4861281123012,
+      915.3778639156371,
+      910.8940020669252
+    ],
+    "shared_ms": [
+      763.7676950544119,
+      676.651804940775,
+      680.3890441078693,
+      677.8333068359643,
+      676.3566059526056,
+      677.146395901218
+    ],
+    "naive_median_ms": 912.8608769970015,
+    "shared_median_ms": 677.4898513685912,
+    "speedup": 1.347416312071597
+  },
+  "verdict": "mechanism holds: certified fetch stream reaches the physical floor with measured wall-clock gain, rows 0-ULP",
+  "host": "spark (GB10, 121GiB, numpy 2.5.5, aarch64-linux)",
+  "serving_path": "xkv.paged_batch.PagedBatch.gather() -> shared_paged.batch_gather"
+}

@@ -1,0 +1,236 @@
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -1365,6 +1365,8 @@ struct ggml_cuda_device_info {
+ };
+
+ const ggml_cuda_device_info & ggml_cuda_info();
++bool ggml_cuda_splice_verify();
++bool ggml_cuda_splice_q4();
+
+ void ggml_cuda_set_device(int device);
+ int ggml_cuda_get_device();
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -595,6 +595,16 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     return nullptr;
+ }
+
++static bool splice_verify_rows(const ggml_tensor * dst) {
++    const ggml_tensor * q = dst->src[0];
++    const ggml_tensor * mask = dst->src[3];
++    return q->ne[1] > 1 && q->ne[1] <= 4 && q->ne[3] == 1 &&
++           (q->ne[0] == 128 || (q->ne[0] == 256 && ggml_cuda_splice_q4())) &&
++           dst->src[1]->type == GGML_TYPE_F16 && dst->src[2]->type == GGML_TYPE_F16 &&
++           mask && mask->ne[1] >= q->ne[1] && mask->ne[2] == 1 && !dst->src[5] &&
++           !ggml_flash_attn_ext_bias_is_indexed(dst) && ggml_cuda_splice_verify();
++}
++
+ static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const ggml_tensor * Q = dst->src[0];
+     const ggml_tensor * K = dst->src[1];
+@@ -921,6 +931,22 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     ggml_cuda_set_device(ctx.device);
++    // Partition verify batches per query; each row then runs the exact kernel a
++    // single-row decode picks on this arch (MMA_F16 on Ampere, vec on Ada+).
++    if (splice_verify_rows(dst)) {
++        const ggml_tensor * Q = dst->src[0], * mask = dst->src[3];
++        for (int i = 0; i < Q->ne[1]; ++i) {
++            ggml_tensor q = *Q, m = *mask, out = *dst;
++            q.data = (char *)q.data + i*q.nb[1];
++            m.data = (char *)m.data + i*m.nb[1];
++            out.data = (char *)out.data + i*out.nb[2];
++            q.ne[1] = m.ne[1] = out.ne[2] = 1;
++            out.src[0] = &q;
++            out.src[3] = &m;
++            ggml_cuda_flash_attn_ext(ctx, &out);
++        }
++        return;
++    }
+     switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
+         case BEST_FATTN_KERNEL_NONE:
+             GGML_ABORT("fatal error");
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -160,6 +160,22 @@ static bool ggml_cuda_env_set(const char * name) {
+     return getenv(name) != nullptr;
+ }
+
++// 0: ordinary dispatch, -1: native checkpoint tail, 1: Qwen4 verification.
++static thread_local int splice_mode;
++static int splice_set_mode(int mode) {
++    const int prev = splice_mode;
++    splice_mode = mode;
++    return prev;
++}
++bool ggml_cuda_splice_q4() { return splice_mode == 1; }
++
++bool ggml_cuda_splice_verify() {
++    if (splice_mode < 0) return false;
++    static const bool off = ggml_cuda_env_set("LS_CUDA_VERIFY") && strcmp(getenv("LS_CUDA_VERIFY"), "0") == 0;
++    return !off && ggml_cuda_info().device_count == 1 &&
++           ggml_cuda_info().devices[0].cc >= GGML_CUDA_CC_AMPERE;
++}
++
+ static bool ggml_cuda_unified_memory_enabled() {
+     static const bool enabled = ggml_cuda_env_flag("GGML_CUDA_ENABLE_UNIFIED_MEMORY");
+     return enabled;
+@@ -2243,6 +2259,20 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+     const int cc        = ggml_cuda_info().devices[ctx.device].cc;
+     const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
+
++    // Keep greedy reductions for BF16 projections and four-row F32 routers.
++    if (ggml_cuda_splice_q4() && src1->type == GGML_TYPE_F32 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
++        ((src0->type == GGML_TYPE_BF16 && ne11 > 1 && ne11 <= 4) || (src0->type == GGML_TYPE_F32 && ne11 == 4)) &&
++        ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, 1, false)) {
++        ggml_tensor x = *src1, out = *dst;
++        x.ne[1] = out.ne[1] = 1;
++        out.src[1] = &x;
++        for (int64_t row = 0; row < ne11; ++row) {
++            x.data = (char *) src1->data + row * src1->nb[1];
++            out.data = (char *) dst->data + row * dst->nb[1];
++            ggml_cuda_mul_mat_vec_f(ctx, src0, &x, nullptr, &out);
++        }
++        return false;
++    }
+     if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11, /*mul_mat_id =*/ false)) {
+         // The custom vector kernel can be used over batched cuBLAS GEMM.
+         // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
+@@ -4856,6 +4886,11 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+
+ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     GGML_UNUSED(reg);
++    if (strcmp(name, "ggml_cuda_splice_q4_v1") == 0 && ggml_cuda_splice_verify() &&
++        ggml_cuda_info().devices[0].cc == GGML_CUDA_CC_BLACKWELL) return (void *) splice_set_mode;
++    if (strcmp(name, "ggml_cuda_splice_verify_v1") == 0) {
++        return (void *)ggml_cuda_splice_verify;
++    }
+     if (strcmp(name, "ggml_backend_comm_init") == 0) {
+         return (void *)ggml_backend_cuda_comm_init;
+     }
+--- a/ggml/src/ggml-cuda/mmq-few.cu
++++ b/ggml/src/ggml-cuda/mmq-few.cu
+@@ -1543,6 +1543,10 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const
+
+ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, const int cc) {
+     const int64_t   ncols          = ids ? ids->ne[1] : src1->ne[1];
++    // At four columns MMQ-few changes the reduction relative to greedy MMVQ.
++    if (!ids && ncols == 4 && (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q6_K) && ggml_cuda_splice_verify()) {
++        return false;
++    }
+     const ggml_prec prec_requested = ggml_prec_get_src(dst, 1);
+     // NVFP4: src1 precisions that MMQ does not take (e.g. F16 without GGML_CUDA_MMQ_PREC) stay with MMVQ and MMQ, like without few-row
+     if (src0->type == GGML_TYPE_NVFP4 && !ggml_cuda_mmq_prec_src1_supported(prec_requested)) {
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -748,6 +748,13 @@ static __global__ void mul_mat_vec_q(
+         stride_col_dst = fusion.shared_stride_col_dst;
+     }
+
++    // Each z-plane is a greedy token. Keep biases and weights shared across the planes.
++    if (ids && stride_sample_dst == 0) {
++        ids += blockIdx.z * ids_stride;
++        vy = (const block_q8_1 *) vy + blockIdx.z * stride_col_y;
++        dst += blockIdx.z * stride_col_dst;
++    }
++
+     uint32_t channel_x;
+     uint32_t channel_y;
+     uint32_t sample_dst;
+@@ -1672,11 +1679,14 @@ void ggml_cuda_mul_mat_vec_q(
+
+     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
+
++    // The batched expert kernel reduces in a different order from greedy MMVQ.
++    const bool verify_rows = ids && ncols_dst > 1 && ncols_dst <= 4 && ne03 == 1 && ne3 == 1 &&
++                             ggml_cuda_splice_q4();
+     mul_mat_vec_q_switch_type(
+         src0->data, src0->type, src1_q8_1.get(), ids_d, fusion_local, dst_d, ne00,
+-        ne01,              ncols_dst,     s01, stride_col_y,     stride_col_dst,
++        ne01, verify_rows ? 1 : ncols_dst, s01, stride_col_y, stride_col_dst,
+         ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
+-        ne03,              ne3,           s03, s13,              s3,               ids_stride, stream);
++        ne03, verify_rows ? ncols_dst : ne3, s03, verify_rows ? 0 : s13, verify_rows ? 0 : s3, ids_stride, stream);
+ }
+
+ void ggml_cuda_op_mul_mat_vec_q(
+--- a/ggml/src/ggml-cuda/rope.cu
++++ b/ggml/src/ggml-cuda/rope.cu
+@@ -910,15 +910,17 @@ static void rms_norm_mul_rope_cuda(
+         }
+     };
+
+-    // Keep the wider launch and compile out multi-axis indexing for single-token NEOX.
+-    if (is_neox && !is_mrope && nchannels == 1 && nsamples == 1 && ncols <= 8 * WARP_SIZE) {
++    // Keep the scalar RMS reduction tree for small NEOX verify batches.
++    if (is_neox && !is_mrope && nsamples == 1 && ncols <= 8 * WARP_SIZE &&
++        (nchannels == 1 || (nchannels <= 4 && ncols == 128 && ggml_cuda_splice_verify()))) {
+         launch_block(std::integral_constant<int, 256>{}, std::false_type{});
+     } else if (ncols <= 2 * WARP_SIZE) {
+         launch_block(std::integral_constant<int, WARP_SIZE>{}, std::true_type{});
+     } else if (ncols <= 4 * WARP_SIZE) {
+         launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});
+     } else if (ncols <= 8 * WARP_SIZE) {
+-        if (nchannels == 1 && nsamples == 1) {
++        if (nsamples == 1 &&
++                (nchannels == 1 || (is_imrope && ncols == 256 && nchannels <= 4 && ggml_cuda_splice_q4()))) {
+             launch_block(std::integral_constant<int, 256>{}, std::true_type{});
+         } else {
+             launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});
+--- a/src/llama-batch.cpp
++++ b/src/llama-batch.cpp
+@@ -727,6 +727,11 @@
+ }
+
+ llama_ubatch llama_batch_allocr::split_equal(uint32_t n_ubatch, bool sequential, uint32_t n_keep_tail) {
++    // A single sequence can fill the rollback window exactly. Emit only its prefix first.
++    if (n_keep_tail && n_ubatch == n_keep_tail && seq_id_unq.size() == 1) {
++        const uint32_t left = get_n_tokens() - get_n_used();
++        return split_seq(left > n_keep_tail ? std::min(n_ubatch, left - n_keep_tail) : n_ubatch);
++    }
+     if (sequential && has_cpl) {
+         LLAMA_LOG_ERROR("%s: sequential split is not supported when there are coupled sequences in the input batch (you may need to use the -kvu flag)\n", __func__);
+
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -2227,6 +2227,30 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+     const uint32_t n_tokens_all  = balloc->get_n_tokens();
+     const uint32_t n_outputs_all = balloc->get_n_outputs();
+
++    // A checkpoint tail has four rows but only the last logit. Never change its prefill arithmetic.
++    struct q4_scope {
++        using setter = int (*)(int);
++        setter set = nullptr;
++        int prev = 0;
++        ~q4_scope() { if (set) set(prev); }
++    } scope;
++    uint32_t physical_batch = cparams.n_ubatch;
++    if (model.arch == LLM_ARCH_QWEN4EXP && n_tokens_all > 1 && n_tokens_all <= 9) {
++        auto reg = ggml_backend_reg_by_name("CUDA");
++        if (reg) scope.set = (q4_scope::setter) ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1");
++        if (scope.set) {
++            const char * flag = std::getenv("LS_Q4_SPLIT_VERIFY");
++            const auto & rows = batch_inp.tokens;
++            const bool verify = flag && !strcmp(flag, "1") && !embd_all && !balloc->has_spans() &&
++                n_outputs_all == n_tokens_all && physical_batch >= 4 && cparams.n_rs_seq < 4 &&
++                rows.front().seq_ids.size() == 1 && std::all_of(rows.begin(), rows.end(),
++                    [&](const auto & row) { return row.seq_ids == rows.front().seq_ids; });
++            scope.prev = scope.set(verify ? 1 : -1);
++            // Keep every proposed token and logit; only split physical execution.
++            if (verify) physical_batch = std::min(4u, physical_batch);
++        }
++    }
++
+     if (output_all) {
+         // require that all tokens are output
+         if (n_outputs_all != n_tokens_all) {
+@@ -2286,7 +2310,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+     llama_memory_context_ptr mctx;
+
+     while (true) {
+-        mctx = memory->init_batch(*balloc, cparams.n_ubatch, embd_all);
++        mctx = memory->init_batch(*balloc, physical_batch, embd_all);
+         if (!mctx) {
+             return -2;
+         }

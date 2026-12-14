@@ -1,0 +1,41 @@
+{
+  "engine": "emmy",
+  "engine_version": "0.1.14 (cloudrift-ai/emmy, in-container install on lmsysorg/sglang:qwen4)",
+  "host": "spark (NVIDIA GB10, sm_121, aarch64)",
+  "date": "2026-12-11",
+  "model": "Qwen3-0.6B (snapshot c1899de2, 28 layers, bf16)",
+  "prompt": "The capital of France is",
+  "prompt_ids": [785, 6722, 315, 9625, 374],
+  "steps": 12,
+  "seam": "single-plane carrier [1,S,D]; bf16->fp32->bf16 lossless round-trip",
+  "parity_claim": {
+    "verdict": "GREEN",
+    "definition": "LayerSplice seam parity: chained stage output vs the same emmy runner path unsplit — the property the ABI guarantees",
+    "inproc_full_vs_chained": {
+      "verdict": "12/12 BITWISE-EQUAL",
+      "detail": "Full(0:28) vs A(0:14)+B(14:28) chained through encode/decode_hidden: hidden records bitwise-equal on all 12 steps, tokens identical",
+      "tokens": [12095, 13, 576, 6722, 315, 15344, 374, 21718, 13, 576, 6722, 315]
+    },
+    "mailbox_split": {
+      "verdict": "12/12",
+      "detail": "two ls_worker_gpu --engine emmy subprocesses over real lsp1 SHM mailboxes; tokens identical to the inproc run",
+      "tokens": [12095, 13, 576, 6722, 315, 15344, 374, 21718, 13, 576, 6722, 315]
+    }
+  },
+  "cross_engine_check": {
+    "verdict": "10/12",
+    "definition": "INDEPENDENT reference — HF transformers 5.19 greedy decode (different kernels, not the seam claim)",
+    "detail": "matches emmy tokens at steps 0-4,6,8-11; near-tie argmax flips at steps 5 (15344 vs 9625) and 7 (21718 vs 1083) attributable to emmy-compiled vs HF-eager kernel numerics — same class of divergence as any two engines",
+    "tokens": [12095, 13, 576, 6722, 315, 9625, 374, 1083, 279, 6722, 315, 279]
+  },
+  "emmy_monolith_baseline": {
+    "verdict": "NOT_FEASIBLE at this model size",
+    "detail": "emmy's own _CompiledLM whole-model path (the 'standalone engine' reference) is CPU-bound trace+compile: attempt 1 timed out at 40min, attempt 2 (90min cap, background) died after weight load with no decoded output — at 28 layers the monolithic compile does not complete on GB10. The chained-vs-full bitwise claim (parity_claim) and the independent HF cross-check (cross_engine_check) stand as the evidence."
+  },
+  "notes": [
+    "requires patches/emmy-ptxas-sm121.patch applied to emmy/compiler/backend/cuda/ptxas.py (PTX .version 8.7 -> 9.0, scoped to sm_121 only)",
+    "EmmyGenRunner.create ~100s on Qwen3-0.6B; M=1 decode twins dropped (rides bucket-16 twins); untuned-kernel roofline warnings are cosmetic",
+    "runner has no vLLM dep; attention is caller-stitched (documented emmy seam): HF RoPE + torch SDPA + per-layer KV buffers",
+    "--parts attn emits [1,S,D_attn+D] = cat(attn_out, carrier); mlp consumes it; full-layer records are [1,S,D] — see ABI.md"
+  ]
+}

@@ -1,0 +1,10 @@
+=== WIDTH-INVARIANCE MATRIX ===
+shared B=2: first-divergence positions [43, 45, 8, None]
+shared B=4: first-divergence positions [40, None, 19, None]
+distinct B=2: first-divergence positions [7, 19, 13, 20]
+distinct B=4: first-divergence positions [7, 19, 15, 20]
+shared B=4 rerun vs run1: [40, 42, 7, None]
+shared B=2 rerun check vs serial: [43, 45, 8, None]
+ub1 shared: [19, 0, 40, None]
+ub1 distinct: [7, 19, 13, 20]
+MATRIX-DONE

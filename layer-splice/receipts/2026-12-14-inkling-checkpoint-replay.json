@@ -1,0 +1,1245 @@
+{
+  "scope": "Diagnostic replay after observing failures, not an unseen performance test. Unpinned shared CPU, 24 tokens per request, no independent draft-simple, no accelerator or MTP. Not promoted.",
+  "promoted": false,
+  "protocol_and_reference": "2026-12-14-inkling-lookup-cpu.json",
+  "reference_sha256": "6d85958e1cfdce6dafa92be2cc2ae9dbe7c9020b5450203764c4409ec4fa86c1",
+  "worker_sha256": "54ff774b9995398404472e8a8dce590a3598253ae9b4aef1e0f78fa75ef9ed3f",
+  "change": "Only worker binary differs in frozen pins. Default standalone checkpoints unchanged. Each dual leg uses the same NumPy user base as the retried original. No refit.",
+  "encoding": "Every leg uses all input_ids and token_ids in reference legs[0].samples in order, except explicit override_token_ids by request name. wall_ms in that order. Controller stats include warmup. Rates in tok/s [forward, reverse, combined].",
+  "counts": {
+    "plain": [
+      288,
+      288,
+      12
+    ],
+    "ngram-simple": [
+      288,
+      288,
+      12
+    ],
+    "k0": [
+      288,
+      288,
+      12
+    ],
+    "k1": [
+      288,
+      288,
+      12
+    ],
+    "k2": [
+      288,
+      288,
+      12
+    ],
+    "k3": [
+      288,
+      288,
+      12
+    ],
+    "k4": [
+      288,
+      288,
+      12
+    ],
+    "k5": [
+      288,
+      288,
+      12
+    ],
+    "k6": [
+      288,
+      288,
+      12
+    ],
+    "k7": [
+      288,
+      288,
+      12
+    ],
+    "k8": [
+      288,
+      288,
+      12
+    ],
+    "k13": [
+      288,
+      288,
+      12
+    ],
+    "online": [
+      288,
+      288,
+      12
+    ],
+    "learned": [
+      288,
+      288,
+      12
+    ],
+    "dual": [
+      288,
+      288,
+      12
+    ]
+  },
+  "results": {
+    "plain": {
+      "all": [
+        1.329931006538103,
+        1.9701646251076768,
+        1.587943693382312
+      ],
+      "noncopy": [
+        1.2898453751231884,
+        1.886803730635821,
+        1.5322341150703214
+      ],
+      "copy": [
+        1.5746082672428887,
+        2.5287862859047587,
+        1.940757945794738
+      ]
+    },
+    "ngram-simple": {
+      "all": [
+        3.4679853892720707,
+        3.428097859298046,
+        3.4479262678580778
+      ],
+      "noncopy": [
+        3.5803500060567663,
+        3.4079444777303993,
+        3.4920205666177733
+      ],
+      "copy": [
+        2.9976056624770964,
+        3.532549106244418,
+        3.2431663808574154
+      ]
+    },
+    "k0": {
+      "all": [
+        4.2850466607784545,
+        4.170869259876741,
+        4.227187110723664
+      ],
+      "noncopy": [
+        4.423443362656277,
+        4.221484987611005,
+        4.320105151229777
+      ],
+      "copy": [
+        3.705391883104745,
+        3.934967392672178,
+        3.816730525569867
+      ]
+    },
+    "k1": {
+      "all": [
+        1.9500217813898568,
+        2.9639770412963973,
+        2.3523895705403848
+      ],
+      "noncopy": [
+        2.1532027371720623,
+        2.8948704805506167,
+        2.469553341895534
+      ],
+      "copy": [
+        1.3249131548630282,
+        3.365709344780044,
+        1.9013564134328982
+      ]
+    },
+    "k2": {
+      "all": [
+        1.8112256942792948,
+        4.133197778812877,
+        2.5187149100028177
+      ],
+      "noncopy": [
+        1.9153819532781156,
+        4.1958930224193525,
+        2.6301345643869927
+      ],
+      "copy": [
+        1.424037987025955,
+        3.845871738518988,
+        2.078467273294427
+      ]
+    },
+    "k3": {
+      "all": [
+        2.4557221268764775,
+        4.000999762818983,
+        3.043446446985048
+      ],
+      "noncopy": [
+        2.4664639313708103,
+        4.046786347875588,
+        3.0649068090636327
+      ],
+      "copy": [
+        2.4033866573225025,
+        3.7867760214454806,
+        2.9405000923246276
+      ]
+    },
+    "k4": {
+      "all": [
+        2.9090976560817636,
+        3.8569784599102173,
+        3.3166422620528384
+      ],
+      "noncopy": [
+        3.2749688194790005,
+        4.198923291095081,
+        3.6798344558025136
+      ],
+      "copy": [
+        1.8664965093374117,
+        2.7409245235538036,
+        2.2207330387430098
+      ]
+    },
+    "k5": {
+      "all": [
+        2.651190790198491,
+        3.357510690875374,
+        2.962836962255252
+      ],
+      "noncopy": [
+        2.7668492035872303,
+        3.3360866714583306,
+        3.0249207722352307
+      ],
+      "copy": [
+        2.192865572237624,
+        3.468895204430161,
+        2.6870866387866243
+      ]
+    },
+    "k6": {
+      "all": [
+        1.0585130840556947,
+        3.4239851165971467,
+        1.6171040715653549
+      ],
+      "noncopy": [
+        0.9998329018014744,
+        3.350462810847557,
+        1.5400805719056632
+      ],
+      "copy": [
+        1.4981430946122083,
+        3.845962709203281,
+        2.1563205095285527
+      ]
+    },
+    "k7": {
+      "all": [
+        2.6619394266348935,
+        3.9760992705583242,
+        3.188934531818492
+      ],
+      "noncopy": [
+        2.866547274332495,
+        3.9548641131238402,
+        3.3238883567929696
+      ],
+      "copy": [
+        1.961795985950498,
+        4.085790010408729,
+        2.6508052788937526
+      ]
+    },
+    "k8": {
+      "all": [
+        3.811137329726858,
+        2.638311924558875,
+        3.1180861083504756
+      ],
+      "noncopy": [
+        4.103278162324627,
+        2.515986835041102,
+        3.1193172779844804
+      ],
+      "copy": [
+        2.8106050063355243,
+        3.4856609216398398,
+        3.111944809452897
+      ]
+    },
+    "k13": {
+      "all": [
+        3.2092011249352304,
+        4.048390759195241,
+        3.5802785237884276
+      ],
+      "noncopy": [
+        3.1825719435798123,
+        4.068935008944283,
+        3.5715827026017655
+      ],
+      "copy": [
+        3.349323229440367,
+        3.9487047523660386,
+        3.624400615144689
+      ]
+    },
+    "online": {
+      "all": [
+        2.4496063249897624,
+        3.27542291064638,
+        2.80295395838069
+      ],
+      "noncopy": [
+        2.457070893671281,
+        3.4844247293463226,
+        2.8819270860009563
+      ],
+      "copy": [
+        2.412953621802291,
+        2.5197331576758755,
+        2.4651876434094344
+      ]
+    },
+    "learned": {
+      "all": [
+        2.6603967011170693,
+        3.1618962219768973,
+        2.8895482894226423
+      ],
+      "noncopy": [
+        2.5482770979408866,
+        3.5509687523838793,
+        2.967203673785912
+      ],
+      "copy": [
+        3.41072562773469,
+        2.0427797846203375,
+        2.555186375148079
+      ]
+    },
+    "dual": {
+      "all": [
+        2.4787573883754717,
+        2.777285967792465,
+        2.619543883411275
+      ],
+      "noncopy": [
+        2.3570794588187436,
+        2.6149118800992617,
+        2.4793104649874036
+      ],
+      "copy": [
+        3.341146089297897,
+        4.027837577063704,
+        3.6524965662132156
+      ]
+    }
+  },
+  "legs": [
+    {
+      "arm": "plain",
+      "wall_ms": [
+        13220.232771,
+        12049.773175,
+        15241.886188,
+        31735.735245,
+        14390.704815,
+        21637.961307
+      ],
+      "override_token_ids": {}
+    },
+    {
+      "arm": "ngram-simple",
+      "wall_ms": [
+        7373.354602,
+        6086.729388,
+        8006.39,
+        4563.038949,
+        7462.402525,
+        8030.750821
+      ],
+      "override_token_ids": {},
+      "native_accept_generated": [
+        [
+          12,
+          12
+        ]
+      ]
+    },
+    {
+      "arm": "k0",
+      "wall_ms": [
+        6012.111157,
+        5700.530133,
+        6477.047707,
+        4198.152941,
+        5602.94189,
+        5614.451167
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 145,
+        "mean_k": 0.0,
+        "k_range": [
+          0,
+          0
+        ],
+        "mean_decide_us": 2.2,
+        "monolith_steps": 145,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 0,
+        "accepted": 0
+      }
+    },
+    {
+      "arm": "k1",
+      "wall_ms": [
+        4747.477172,
+        4622.619352,
+        18114.394828,
+        12541.463222,
+        9605.04287,
+        24214.331554
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 115,
+        "mean_k": 0.5,
+        "k_range": [
+          0,
+          1
+        ],
+        "mean_decide_us": 2.0,
+        "monolith_steps": 23,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 57,
+        "accepted": 30
+      }
+    },
+    {
+      "arm": "k2",
+      "wall_ms": [
+        16234.840896,
+        12269.044316,
+        16853.482996,
+        12050.923937,
+        11121.119826,
+        10974.76051
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 107,
+        "mean_k": 0.86,
+        "k_range": [
+          0,
+          2
+        ],
+        "mean_decide_us": 2.2,
+        "monolith_steps": 25,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 92,
+        "accepted": 38
+      }
+    },
+    {
+      "arm": "k3",
+      "wall_ms": [
+        7799.452848,
+        10869.211971,
+        9985.908812,
+        7069.585706,
+        8812.196971,
+        14102.199913
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 102,
+        "mean_k": 1.21,
+        "k_range": [
+          0,
+          3
+        ],
+        "mean_decide_us": 2.1,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 123,
+        "accepted": 43
+      }
+    },
+    {
+      "arm": "k4",
+      "wall_ms": [
+        10090.658727,
+        4977.893149,
+        12858.314966,
+        5854.731562,
+        8182.6484,
+        7535.638392
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 100,
+        "mean_k": 1.46,
+        "k_range": [
+          0,
+          4
+        ],
+        "mean_decide_us": 2.2,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 146,
+        "accepted": 45
+      }
+    },
+    {
+      "arm": "k5",
+      "wall_ms": [
+        7785.071705,
+        6388.324906,
+        10944.583336,
+        10574.536227,
+        10952.951978,
+        7669.747687
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 97,
+        "mean_k": 1.63,
+        "k_range": [
+          0,
+          5
+        ],
+        "mean_decide_us": 2.1,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 158,
+        "accepted": 48
+      }
+    },
+    {
+      "arm": "k6",
+      "wall_ms": [
+        15345.283026,
+        14328.503066,
+        16019.831541,
+        52499.275363,
+        22678.622659,
+        15168.371021
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 97,
+        "mean_k": 1.81,
+        "k_range": [
+          0,
+          6
+        ],
+        "mean_decide_us": 2.1,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 176,
+        "accepted": 48
+      }
+    },
+    {
+      "arm": "k7",
+      "wall_ms": [
+        13055.414577,
+        9573.405788,
+        12233.687994,
+        5928.744487,
+        6842.208991,
+        6462.434771
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 96,
+        "mean_k": 2.02,
+        "k_range": [
+          0,
+          7
+        ],
+        "mean_decide_us": 2.2,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 194,
+        "accepted": 49
+      }
+    },
+    {
+      "arm": "k8",
+      "wall_ms": [
+        7020.848723,
+        5311.767364,
+        8539.086761,
+        3971.050587,
+        6861.98323,
+        6079.259959
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 96,
+        "mean_k": 2.18,
+        "k_range": [
+          0,
+          8
+        ],
+        "mean_decide_us": 2.1,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 209,
+        "accepted": 49
+      }
+    },
+    {
+      "arm": "k13",
+      "wall_ms": [
+        8099.277831,
+        6328.122047,
+        7165.626712,
+        4567.649668,
+        6921.850262,
+        11788.453638
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 100,
+        "mean_k": 1.46,
+        "k_range": [
+          0,
+          4
+        ],
+        "mean_decide_us": 2.0,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 146,
+        "accepted": 45
+      }
+    },
+    {
+      "arm": "online",
+      "wall_ms": [
+        9845.839485,
+        11975.904968,
+        9946.316325,
+        6885.532128,
+        9583.306678,
+        10548.056403
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "online",
+        "steps": 110,
+        "mean_k": 0.58,
+        "k_range": [
+          0,
+          4
+        ],
+        "mean_decide_us": 1.2,
+        "monolith_steps": 92,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 64,
+        "accepted": 35
+      }
+    },
+    {
+      "arm": "learned",
+      "wall_ms": [
+        8344.244342,
+        10079.817095,
+        7036.625815,
+        7285.123436,
+        10515.770336,
+        10865.685011
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 133,
+        "mean_k": 0.44,
+        "k_range": [
+          0,
+          6
+        ],
+        "mean_decide_us": 2.6,
+        "monolith_steps": 92,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 59,
+        "accepted": 12
+      }
+    },
+    {
+      "arm": "dual",
+      "wall_ms": [
+        9576.048577,
+        19466.631897,
+        7183.163908,
+        7669.445579,
+        6588.828239,
+        7609.505918
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 135,
+        "mean_k": 0.46,
+        "k_range": [
+          0,
+          6
+        ],
+        "mean_decide_us": 4.4,
+        "monolith_steps": 91,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0,
+        "tier2_polls": 135,
+        "tier2_stale": 6,
+        "tier2_overrides": 0
+      },
+      "spec": {
+        "offered": 62,
+        "accepted": 10
+      },
+      "processed": 135
+    },
+    {
+      "arm": "dual",
+      "wall_ms": [
+        16321.34169,
+        11545.577001,
+        5958.532225,
+        5644.477278,
+        5811.813602,
+        6567.438184
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 135,
+        "mean_k": 0.47,
+        "k_range": [
+          0,
+          6
+        ],
+        "mean_decide_us": 3.3,
+        "monolith_steps": 91,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0,
+        "tier2_polls": 135,
+        "tier2_stale": 6,
+        "tier2_overrides": 0
+      },
+      "spec": {
+        "offered": 63,
+        "accepted": 10
+      },
+      "processed": 135
+    },
+    {
+      "arm": "learned",
+      "wall_ms": [
+        6867.366926,
+        9105.28337,
+        11748.696644,
+        5507.927822,
+        6530.669345,
+        5782.347572
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 135,
+        "mean_k": 0.38,
+        "k_range": [
+          0,
+          6
+        ],
+        "mean_decide_us": 2.3,
+        "monolith_steps": 96,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 51,
+        "accepted": 10
+      }
+    },
+    {
+      "arm": "online",
+      "wall_ms": [
+        6649.980591,
+        5390.108924,
+        9524.818105,
+        5309.548001,
+        9371.242809,
+        7718.090042
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "online",
+        "steps": 110,
+        "mean_k": 0.58,
+        "k_range": [
+          0,
+          4
+        ],
+        "mean_decide_us": 2.2,
+        "monolith_steps": 92,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 64,
+        "accepted": 35
+      }
+    },
+    {
+      "arm": "k13",
+      "wall_ms": [
+        4844.437288,
+        4636.040639,
+        6077.94239,
+        5636.622412,
+        7656.143848,
+        6718.50236
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 100,
+        "mean_k": 1.46,
+        "k_range": [
+          0,
+          4
+        ],
+        "mean_decide_us": 2.0,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 146,
+        "accepted": 45
+      }
+    },
+    {
+      "arm": "k8",
+      "wall_ms": [
+        23243.100753,
+        5027.204465,
+        6885.351312,
+        5334.721325,
+        7331.939067,
+        6758.037531
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 96,
+        "mean_k": 2.18,
+        "k_range": [
+          0,
+          8
+        ],
+        "mean_decide_us": 1.9,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 209,
+        "accepted": 49
+      }
+    },
+    {
+      "arm": "k7",
+      "wall_ms": [
+        5649.207499,
+        5716.315271,
+        5874.017005,
+        5662.364521,
+        6000.188525,
+        7314.306771
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 96,
+        "mean_k": 2.02,
+        "k_range": [
+          0,
+          7
+        ],
+        "mean_decide_us": 2.1,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 194,
+        "accepted": 49
+      }
+    },
+    {
+      "arm": "k6",
+      "wall_ms": [
+        6861.866513,
+        5410.825565,
+        6240.310116,
+        4378.129782,
+        9109.074834,
+        10056.050766
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 97,
+        "mean_k": 1.81,
+        "k_range": [
+          0,
+          6
+        ],
+        "mean_decide_us": 2.4,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 176,
+        "accepted": 48
+      }
+    },
+    {
+      "arm": "k5",
+      "wall_ms": [
+        10510.950794,
+        7177.853264,
+        6918.6293,
+        4281.699749,
+        7662.270111,
+        6337.514572
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 97,
+        "mean_k": 1.63,
+        "k_range": [
+          0,
+          5
+        ],
+        "mean_decide_us": 2.0,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 158,
+        "accepted": 48
+      }
+    },
+    {
+      "arm": "k4",
+      "wall_ms": [
+        5607.4726,
+        5218.95431,
+        8756.169604,
+        3502.878494,
+        7525.19135,
+        6724.258246
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 100,
+        "mean_k": 1.46,
+        "k_range": [
+          0,
+          4
+        ],
+        "mean_decide_us": 1.9,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 146,
+        "accepted": 45
+      }
+    },
+    {
+      "arm": "k3",
+      "wall_ms": [
+        6295.543905,
+        4429.133616,
+        6337.845139,
+        5637.238527,
+        6512.625563,
+        6778.617633
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 102,
+        "mean_k": 1.21,
+        "k_range": [
+          0,
+          3
+        ],
+        "mean_decide_us": 2.0,
+        "monolith_steps": 24,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 123,
+        "accepted": 43
+      }
+    },
+    {
+      "arm": "k2",
+      "wall_ms": [
+        5876.607783,
+        4650.366711,
+        6240.457725,
+        4315.875959,
+        6685.922519,
+        7070.621569
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 107,
+        "mean_k": 0.86,
+        "k_range": [
+          0,
+          2
+        ],
+        "mean_decide_us": 2.0,
+        "monolith_steps": 25,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 92,
+        "accepted": 38
+      }
+    },
+    {
+      "arm": "k1",
+      "wall_ms": [
+        5194.045693,
+        6989.310823,
+        7130.740519,
+        5865.449985,
+        5959.822924,
+        17444.002327
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 115,
+        "mean_k": 0.5,
+        "k_range": [
+          0,
+          1
+        ],
+        "mean_decide_us": 1.9,
+        "monolith_steps": 23,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 57,
+        "accepted": 30
+      }
+    },
+    {
+      "arm": "k0",
+      "wall_ms": [
+        5057.347359,
+        5283.061597,
+        6099.161087,
+        4489.073037,
+        5653.99691,
+        7942.537144
+      ],
+      "override_token_ids": {},
+      "mc": {
+        "mode": "on",
+        "steps": 145,
+        "mean_k": 0.0,
+        "k_range": [
+          0,
+          0
+        ],
+        "mean_decide_us": 1.9,
+        "monolith_steps": 145,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 0
+      },
+      "spec": {
+        "offered": 0,
+        "accepted": 0
+      }
+    },
+    {
+      "arm": "ngram-simple",
+      "wall_ms": [
+        6264.294429,
+        6009.835645,
+        6793.960757,
+        7009.111671,
+        9080.476478,
+        6848.123045
+      ],
+      "override_token_ids": {},
+      "native_accept_generated": [
+        [
+          12,
+          12
+        ]
+      ]
+    },
+    {
+      "arm": "plain",
+      "wall_ms": [
+        38285.084401,
+        6981.014281,
+        9490.71898,
+        5366.136359,
+        6838.409495,
+        6128.975314
+      ],
+      "override_token_ids": {}
+    }
+  ]
+}

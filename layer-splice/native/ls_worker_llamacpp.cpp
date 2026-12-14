@@ -1,0 +1,1188 @@
+// ls-worker-llamacpp: LayerSplice worker on llama.cpp. One process owns a
+// contiguous transformer-layer range on one llama.cpp context; activations
+// cross via LSP1 SHM channels (frozen ABI v1, post-residual fp32 stream).
+//
+// Input payloads (mirrors worker_mlx.py):
+//   --first   -> token ids  [1,S]  u32   (embedded here via tok_embd)
+//   otherwise -> hidden     [1,S,D] fp32 (injected via ubatch.embd)
+// Output payloads:
+//   non-last  -> hidden     [1,S,D] fp32
+//   --last    -> argmax id  [1,1]  u32; with SEND_LOGITS, an extra [1,1,V] fp16
+// END_OF_SESSION on the last input record ends the worker.
+//
+// Requires the layersplice partial-decode patch (llama_ls_set_layer_range).
+
+#include "lsp1.h"
+#include "cuda_verify.h"
+#include "draft_pick.h"
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
+static void die(const char * msg) {
+    fprintf(stderr, "ls-worker-llamacpp: %s\n", msg);
+    exit(1);
+}
+
+// Observe only the committed anchor, never future proposals. Graph tensors are
+// valid during the callback; no tensor pointer survives a graph rebuild.
+struct ExpertHeat {
+    bool collect = false;
+    uint32_t slots = 0;
+    std::vector<uint32_t> plan, report;
+    std::vector<bool> seen;
+
+    void prefetch(const ggml_tensor * w, size_t layer) {
+        // Repacked backend-private weights need not have a host-addressable expert stride.
+        if (!w->buffer || !ggml_backend_buffer_is_host(w->buffer) || !w->data ||
+            w->ne[2] <= 1 || !w->nb[2] || layer >= plan.size() / slots) return;
+        static const long page = sysconf(_SC_PAGESIZE);
+        if (page <= 0) return;
+        for (size_t i = 0; i < slots; ++i) {
+            const auto id = plan[layer * slots + i];
+            if (id >= w->ne[2] || id >= ggml_nbytes(w) / w->nb[2]) continue;
+            const auto addr = (uintptr_t) w->data + id * w->nb[2];
+            const auto off = addr % page;
+            if (madvise((void *)(addr - off), w->nb[2] + off, MADV_WILLNEED) == 0) report[0]++;
+        }
+    }
+
+    static bool eval(ggml_tensor * t, bool ask, void * data) {
+        auto & h = *static_cast<ExpertHeat *>(data);
+        if (!h.collect || t->op != GGML_OP_MUL_MAT_ID) return !ask;
+        const auto * w = t->src[0];
+        const auto * ids = t->src[2];
+        unsigned layer;
+        if (sscanf(w->name, "blk.%u.", &layer) != 1 || layer >= h.seen.size()) return !ask;
+        if (ask) {
+            if (h.slots) h.prefetch(w, layer);
+            return !h.seen[layer] && ids->type == GGML_TYPE_I32 && ids->ne[0] > 0 &&
+                   ids->ne[0] <= 4096 && ids->nb[0] == sizeof(uint32_t);
+        }
+        h.seen[layer] = true;
+        h.report.push_back(layer);
+        h.report.push_back((uint32_t) ids->ne[0]);
+        const size_t start = h.report.size();
+        h.report.resize(start + ids->ne[0]);
+        ggml_backend_tensor_get(ids, h.report.data() + start, 0, ids->ne[0] * sizeof(uint32_t));
+        return true;
+    }
+};
+
+// A stock CUDA backend changes reduction trees even at two rows. Never trust an env flag alone.
+static int cuda_verify_limit(ggml_backend_dev_t gpu, const llama_model * model,
+                             llama_context * ctx, llama_batch_ext * batch, int vocab) {
+    using Enabled = bool (*)();
+    auto enabled = reinterpret_cast<Enabled>(ggml_backend_reg_get_proc_address(
+        ggml_backend_dev_backend_reg(gpu), "ggml_cuda_splice_verify_v1"));
+    if (!enabled || !enabled()) return 1;
+
+    char arch[64] = {}, type[32] = {};
+    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+    llama_model_meta_val_str(model, "general.file_type", type, sizeof(type));
+    if (strcmp(arch, "qwen3") || std::to_string(LLAMA_FTYPE_MOSTLY_Q4_K_M) != type ||
+        llama_model_n_head_kv(model) != 8) return 1;
+    for (const char * key : {"qwen3.attention.key_length", "qwen3.attention.value_length"}) {
+        char dim[16] = {};
+        llama_model_meta_val_str(model, key, dim, sizeof(dim));
+        if (strcmp(dim, "128")) return 1;
+    }
+    // Probe both sides of the attention tile boundary before admitting the first request.
+    const int failures = cuda_verify_failures(ctx, batch, vocab, {48, 255});
+    llama_memory_clear(llama_get_memory(ctx), true);
+    llama_batch_ext_clear(batch);
+    fprintf(stderr, "ls-worker-llamacpp: CUDA full-logit calibration %s\n", failures ? "failed" : "passed");
+    return failures == 0 ? CUDA_VERIFY_ROWS : 1;
+}
+
+// argmax over a fp32 logits row: strictly-greater compare, so ties keep
+// the lowest index — identical to the scalar loop this replaces. The
+// branchy scan tops out ~6-12ms on a 248K vocab; NEON runs it ~10x down.
+static int32_t argmax_f32(const float * x, int32_t n) {
+#if defined(__ARM_NEON)
+    int32_t i = 0;
+    if (n >= 4) {
+    float32x4_t vmax = vld1q_f32(x);
+    int32x4_t  vidx = {0, 1, 2, 3};
+    int32x4_t  cur = {4, 5, 6, 7};
+    const int32x4_t step = vdupq_n_s32(4);
+    for (i = 4; i + 4 <= n; i += 4) {
+        float32x4_t xv = vld1q_f32(x + i);
+        uint32x4_t  m = vcgtq_f32(xv, vmax);      // NaN-safe: false on NaN
+        vmax = vbslq_f32(m, xv, vmax);
+        vidx = vbslq_s32(m, cur, vidx);
+        cur = vaddq_s32(cur, step);
+    }
+    // reduce 4 lanes: best value, lowest index on ties
+    float bv[4]; int32_t bi[4];
+    vst1q_f32(bv, vmax); vst1q_s32(bi, vidx);
+    int32_t best = bi[0]; float bvf = bv[0];
+    for (int j = 1; j < 4; j++)
+        if (bv[j] > bvf || (bv[j] == bvf && bi[j] < best)) {
+            bvf = bv[j]; best = bi[j];
+        }
+    for (; i < n; i++)
+        if (x[i] > bvf) { bvf = x[i]; best = i; }
+    return best;
+    }
+#endif
+    return draft_pick(x, n).id;
+}
+
+// fp32 -> fp16 (round-to-nearest-even, flush denorms); SEND_LOGITS payloads
+static uint16_t f32_to_f16(float x) {
+    uint32_t b;
+    memcpy(&b, &x, 4);
+    uint32_t sign = (b >> 16) & 0x8000u;
+    int e = (int) ((b >> 23) & 0xff) - 112;
+    uint32_t m = b & 0x7fffffu;
+    if (e <= 0)   return (uint16_t) sign;
+    if (e >= 31)  return (uint16_t) (sign | 0x7bffu);
+    return (uint16_t) (sign | ((e << 10) +
+            ((m + 0xfffu + (m >> 13 & 1)) >> 13)));
+}
+
+// fp32 -> bf16 (round-to-nearest-even); wire KV records carry bf16 bits
+static uint16_t f32_to_bf16(float x) {
+    uint32_t b;
+    memcpy(&b, &x, 4);
+    return (uint16_t) ((b + 0x7fffu + ((b >> 16) & 1)) >> 16);
+}
+
+static float bf16_to_f32(uint16_t b) {
+    uint32_t u = (uint32_t) b << 16;
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+
+// Keep the IDs contiguous, including on VERIFY. Never truncate a token.
+static void send_argmax(lsp1_channel * out, const llama_vocab * vocab,
+                        const uint32_t * ids, uint32_t n, uint32_t flags, bool end) {
+    constexpr uint32_t stride = 1 + LSP1_PIECE_BYTES / 4;
+    constexpr uint32_t width = 1 + stride;
+    uint32_t shape[3] = { 1, n, 1 };
+    flags &= ~LSP1_END_OF_SESSION;
+    if ((flags & LSP1_WANT_PIECES) && n <= 16 && n * width * 4 <= lsp1_channel_capacity(out)) {
+        uint32_t packet[16 * width];
+        memcpy(packet, ids, n * 4);
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t * slot = packet + n + i * stride;
+            char * data = reinterpret_cast<char *>(slot + 1);
+            const int len = llama_token_to_piece(vocab, ids[i], data, LSP1_PIECE_BYTES, 0, true);
+            if (len < 0) break;
+            slot[0] = (uint32_t) len;
+            memset(data + len, 0, LSP1_PIECE_BYTES - len);
+            if (i + 1 == n) {
+                shape[2] = width;
+                lsp1_produce(out, packet, n * width * 4, shape, flags | LSP1_HAS_PIECES, end);
+                return;
+            }
+        }
+    }
+    lsp1_produce(out, ids, n * 4, shape, flags, end);
+}
+
+static uint32_t raw_winner(const float * logits, int vocab, uint16_t * gap) {
+    if (!gap) return argmax_f32(logits, vocab);
+    const auto pick = draft_pick(logits, vocab);
+    *gap = f32_to_f16(pick.gap);
+    return pick.id;
+}
+
+#ifdef HAVE_LLAMA_TOP2
+// Device top-k need not be sorted or stable. A tie may hide a lower ID outside the pair.
+static bool read_top2(llama_context * ctx, int row, int vocab, uint32_t & token, uint16_t * gap) {
+    const auto * scores = llama_get_sampled_logits_ith(ctx, row);
+    const auto * ids = llama_get_sampled_candidates_ith(ctx, row);
+    if (!scores || !ids || llama_get_sampled_logits_count_ith(ctx, row) != 2 ||
+        llama_get_sampled_candidates_count_ith(ctx, row) != 2 ||
+        ids[0] < 0 || ids[0] >= vocab || ids[1] < 0 || ids[1] >= vocab || ids[0] == ids[1] ||
+        !std::isfinite(scores[0]) || !std::isfinite(scores[1]) || scores[0] == scores[1])
+        return false;
+    const int best = scores[1] > scores[0];
+    token = ids[best];
+    if (gap) *gap = f32_to_f16(scores[best] - scores[1 - best]);
+    return true;
+}
+#endif
+
+int main(int argc, char ** argv) {
+    std::string model_path, session, chan_in, chan_out, ready_file, report;
+    int lo = -1, hi = -1;
+    bool first = false, last = false;
+    int  parts = 0; // 0=all, 1=attn only, 2=mlp only
+    bool hop_mode = false; // per-record single-layer cursor (component ping-pong)
+    std::string chan_tok, chan_out2, chan_kv, chan_kv_in, loaded_file;
+    int n_ctx = 16384, n_threads = 0, n_gpu_layers = -1, main_gpu = 0;
+    bool expert_heat = false;
+    ExpertHeat heat;
+    // per-seq recurrent-state snapshots for seq_rm rollback on hybrid
+    // models (spec-decode COMMIT); parsed unconditionally so the flag is
+    // accepted on builds without HAVE_LLAMA_RS_SEQ (snapshot-only there)
+    int n_rs_seq = 32;
+
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto need = [&](const char * k) -> const char * {
+            if (i + 1 >= argc) die(k);
+            return argv[++i];
+        };
+        if      (a == "--model")      model_path = need("--model");
+        else if (a == "--layers") {   const char * l = need("--layers");
+                                      if (sscanf(l, "%d:%d", &lo, &hi) != 2) die("--layers lo:hi"); }
+        else if (a == "--first")      first = true;
+        else if (a == "--last")       last = true;
+        else if (a == "--hop")        hop_mode = true;
+        else if (a == "--expert-heat") expert_heat = true;
+        else if (a == "--chan-tok" && i + 1 < argc) chan_tok = argv[++i];
+        else if (a == "--chan-out2" && i + 1 < argc) chan_out2 = argv[++i];
+        else if (a == "--chan-kv" && i + 1 < argc) chan_kv = argv[++i];
+        else if (a == "--chan-kv-in" && i + 1 < argc) chan_kv_in = argv[++i];
+        else if (a == "--loaded-file" && i + 1 < argc) loaded_file = argv[++i];
+        else if (a == "--parts" && i + 1 < argc) {
+            std::string v = argv[++i];
+            if (v == "all")       parts = 0;
+            else if (v == "attn") parts = 1;
+            else if (v == "mlp")  parts = 2;
+            else die("--parts must be all|attn|mlp");
+        }
+        else if (a == "--session")    session = need("--session");
+        else if (a == "--chan-in")    chan_in = need("--chan-in");
+        else if (a == "--chan-out")   chan_out = need("--chan-out");
+        else if (a == "--ready-file") ready_file = need("--ready-file");
+        else if (a == "--report")     report = need("--report");
+        else if (a == "--n-ctx")      n_ctx = atoi(need("--n-ctx"));
+        else if (a == "--n-rs-seq")   n_rs_seq = atoi(need("--n-rs-seq"));
+        else if (a == "--threads")    n_threads = atoi(need("--threads"));
+        else if (a == "--n-gpu-layers") n_gpu_layers = atoi(need("--n-gpu-layers"));
+        else if (a == "--main-gpu") main_gpu = atoi(need("--main-gpu"));
+        else die("unknown arg");
+    }
+    if (model_path.empty() || session.empty() || lo < 0)
+        die("required: --model --session --layers lo:hi");
+
+    llama_backend_init();
+    auto mparams = llama_model_default_params();
+    if (n_gpu_layers >= 0)
+        mparams.n_gpu_layers = n_gpu_layers;
+    mparams.main_gpu = main_gpu;
+    mparams.split_mode = LLAMA_SPLIT_MODE_NONE; // single device only
+    llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
+    if (!model) die("model load failed");
+
+    auto cparams = llama_context_default_params();
+    cparams.n_ctx = (uint32_t) n_ctx;
+    cparams.n_batch = (uint32_t) n_ctx;
+    cparams.n_ubatch = 512;
+#ifdef HAVE_LLAMA_TOP2
+    cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
+#endif
+#ifdef HAVE_LLAMA_RS_SEQ
+    // Recurrent/hybrid models (qwen35/GDN) COMMIT through the snap_state
+    // snapshot+replay path — the seq_rm rollback ring is unreliable at
+    // this cadence ([LIVE] 'commit seq_rm failed' on Qwen3.8-27B,
+    // 2026-12-12: rollback depth outruns retained rs_max snapshots under
+    // rs_replay) and the ring costs (1+n_rs_seq)x recurrent-state memory.
+    cparams.n_rs_seq = (llama_model_is_recurrent(model) ||
+                        llama_model_is_hybrid(model)) ? 0 : (uint32_t) n_rs_seq;
+#endif
+    if (!last || hop_mode) cparams.embeddings = true;   // hidden-emitting stages
+    if (n_threads > 0) {
+        cparams.n_threads = n_threads;
+        cparams.n_threads_batch = n_threads;
+    }
+    if (expert_heat) {
+        if (n_gpu_layers != 0 || !first || !last || hop_mode || parts)
+            die("expert heat requires a full CPU target");
+        heat.seen.resize(llama_model_n_layer(model));
+        cparams.cb_eval = ExpertHeat::eval;
+        cparams.cb_eval_user_data = &heat;
+    }
+    llama_context * ctx = llama_init_from_model(model, cparams);
+    if (!ctx) die("ctx init failed");
+
+    const int32_t n_layers = llama_model_n_layer(model);
+    const int32_t n_embd = llama_model_n_embd(model);
+#ifdef HAVE_LLAMA_LS_ARCH
+    const int32_t ls_sup = llama_ls_arch_split_support(ctx);
+    const int32_t n_resid = llama_ls_resid_width(ctx);
+#else
+    const int32_t n_resid = n_embd;
+    int32_t ls_sup = 0;
+#ifdef HAVE_LLAMA_LS
+    // Only these six graphs implement cuts in the legacy partial-decode patch.
+    char arch[64] = {};
+    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+    for (const char * name : {"llama", "qwen2", "qwen3", "qwen3moe", "gemma3", "deepseek2"})
+        if (!strcmp(arch, name)) ls_sup = 3;
+#endif
+#endif
+    if ((hop_mode || lo > 0 || (hi >= 0 && hi < n_layers)) && !(ls_sup & 1))
+        die("arch does not support layer-range splits - compose whole-model/specsplit");
+    if (parts != 0 && !(ls_sup & 2))
+        die("arch does not support sub-layer parts - use whole-layer splits or whole-model");
+#ifdef HAVE_LLAMA_LS
+    llama_ls_set_layer_range(ctx, lo, hi < 0 ? n_layers : hi);
+    llama_ls_set_parts(ctx, parts);
+#endif
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+    bool model_moe = false;
+    for (int32_t i = 0; i < llama_model_meta_count(model); i++) {
+        char key[256];
+        char val[64];
+        if (llama_model_meta_key_by_index(model, i, key, sizeof(key)) < 0 ||
+            llama_model_meta_val_str_by_index(model, i, val, sizeof(val)) < 0)
+            continue;
+        if ((strstr(key, ".expert_count") || strstr(key, ".expert_used_count")) &&
+            atoi(val) > 0) {
+            model_moe = true;
+            break;
+        }
+    }
+    fprintf(stderr, "ls-worker-llamacpp: model=%s layers=%d:%d n_layers=%d n_embd=%d n_vocab=%d\n",
+            model_path.c_str(), lo, hi, n_layers, n_embd, n_vocab);
+
+    char p_in[LSP1_PATH_MAX], p_out[LSP1_PATH_MAX];
+    lsp1_channel_path(p_in, session.c_str(), chan_in.c_str());
+    lsp1_channel_path(p_out, session.c_str(), chan_out.c_str());
+    lsp1_channel * in = lsp1_channel_open(p_in, false, 300.0);
+    lsp1_channel * out = lsp1_channel_open(p_out, false, 300.0);
+    lsp1_channel * in_tok = nullptr;
+    lsp1_channel * out2 = nullptr;
+    if (!in || !out) die("channel open failed");
+    if (!chan_tok.empty()) {
+        char p[LSP1_PATH_MAX];
+        lsp1_channel_path(p, session.c_str(), chan_tok.c_str());
+        in_tok = lsp1_channel_open(p, false, 300.0);
+        if (!in_tok) die("chan-tok open failed");
+    }
+    if (!chan_out2.empty()) {
+        char p[LSP1_PATH_MAX];
+        lsp1_channel_path(p, session.c_str(), chan_out2.c_str());
+        out2 = lsp1_channel_open(p, false, 300.0);
+        if (!out2) die("chan-out2 open failed");
+    }
+    lsp1_channel * kv_out = nullptr;
+    if (!chan_kv.empty()) {
+        char p[LSP1_PATH_MAX];
+        lsp1_channel_path(p, session.c_str(), chan_kv.c_str());
+        kv_out = lsp1_channel_open(p, false, 300.0);
+        if (!kv_out) die("chan-kv open failed");
+    }
+    lsp1_channel * kv_in = nullptr;
+    if (!chan_kv_in.empty()) {
+        char p[LSP1_PATH_MAX];
+        lsp1_channel_path(p, session.c_str(), chan_kv_in.c_str());
+        kv_in = lsp1_channel_open(p, true, 600.0);
+        if (!kv_in) die("chan-kv-in open failed");
+    }
+
+    llama_batch_ext * batch = llama_batch_ext_init(ctx);
+    llama_pos pos = 0;
+    const bool dbg = getenv("LS_DEBUG") != nullptr;
+#ifdef HAVE_LLAMA_LS
+    llama_ls_set_pos_repeat(batch, hop_mode);
+#else
+    (void) hop_mode;
+#endif
+
+#ifdef HAVE_LLAMA_STATE_SEQ
+    // COMMIT fallback for recurrent/hybrid state that seq_rm cannot
+    // position-trim (qwen35/GDN): one open snapshot window — snap once at
+    // the first uncommitted token, accumulate every ingested/drafted id
+    // until the next COMMIT, restore+replay the kept prefix on trim, then
+    // re-base. A trim may span several records (spec overlap can reach
+    // 2K+1 rows back), so the window must not re-snap per record. Dense
+    // KV models keep the seq_rm path.
+    bool snap_state = !hop_mode &&
+        (llama_model_is_recurrent(model) || llama_model_is_hybrid(model));
+    // NOTE: the older claim that tail-trim COMMITs always work via plain
+    // seq_rm on hybrids is falsified — [LIVE] 2026-12-12 'commit seq_rm
+    // failed' on Qwen3.8-27B GDN when the rollback depth outran retained
+    // rs snapshots. Hybrids now force n_rs_seq=0 at ctx-param time and
+    // stay on the snapshot path.
+    // LS_SNAP_STATE=0 opts back into the cheap seq_rm path (breaks
+    // hybrid COMMITs — escape hatch for dense-model experiments only).
+    if (getenv("LS_SNAP_STATE") && atoi(getenv("LS_SNAP_STATE")) == 0)
+        snap_state = false;
+#ifdef HAVE_LLAMA_RS_SEQ
+    // hybrid/recurrent models already forced n_rs_seq=0 above; dense KV
+    // models never reach snap_state anyway.
+#endif
+    std::vector<uint8_t>  snap_buf;
+    size_t                snap_len = 0;
+    // A watchdog rewind can cross a closed snapshot. Retain IDs, not extra KV copies.
+    std::vector<uint32_t> history;
+    size_t prompt_rows = 0;
+    llama_pos             snap_pos = -1;
+    /* ON_DEVICE keeps tensor payloads device-side — the host buf carries
+       metadata only. A hybrid-model full-seq snapshot is ~23MB of host
+       traffic per spec round otherwise. Taking a device snapshot
+       invalidates prior ones for that seq, which is fine: at most one is
+       live at a time. On unified-memory hosts the device path can LOSE —
+       each snap reallocs + copies the full seq state on-GPU — so the flag
+       is gated on LS_SNAP_ON_DEVICE (default on). */
+#ifdef LLAMA_STATE_SEQ_FLAGS_ON_DEVICE
+    const bool snap_on_device = !getenv("LS_SNAP_ON_DEVICE") ||
+        atoi(getenv("LS_SNAP_ON_DEVICE")) != 0;
+#define LS_SNAP_GET_SIZE(c)          (snap_on_device ? \
+    llama_state_seq_get_size_ext((c), 0, LLAMA_STATE_SEQ_FLAGS_ON_DEVICE) : \
+    llama_state_seq_get_size((c), 0))
+#define LS_SNAP_GET_DATA(c, d, n)    (snap_on_device ? \
+    llama_state_seq_get_data_ext((c), (d), (n), 0, LLAMA_STATE_SEQ_FLAGS_ON_DEVICE) : \
+    llama_state_seq_get_data((c), (d), (n), 0))
+#define LS_SNAP_SET_DATA(c, d, n)    (snap_on_device ? \
+    llama_state_seq_set_data_ext((c), (d), (n), 0, LLAMA_STATE_SEQ_FLAGS_ON_DEVICE) : \
+    llama_state_seq_set_data((c), (d), (n), 0))
+#else
+#define LS_SNAP_GET_SIZE(c)          llama_state_seq_get_size((c), 0)
+#define LS_SNAP_GET_DATA(c, d, n)    llama_state_seq_get_data((c), (d), (n), 0)
+#define LS_SNAP_SET_DATA(c, d, n)    llama_state_seq_set_data((c), (d), (n), 0)
+#endif
+    auto take_snap = [&]() {
+        auto _s0 = std::chrono::steady_clock::now();
+        if (snap_buf.empty())
+            snap_buf.resize(LS_SNAP_GET_SIZE(ctx));
+        // some memories report a smaller size than they serialize
+        // (hybrid meta rows): grow until the copy fits.
+        size_t wr = snap_buf.empty() ? 0 :
+            LS_SNAP_GET_DATA(ctx, snap_buf.data(), snap_buf.size());
+        while (wr == 0 && snap_buf.size() < (size_t) 1 << 30) {
+            snap_buf.resize(snap_buf.size() * 2 + 4096);
+            wr = LS_SNAP_GET_DATA(ctx, snap_buf.data(), snap_buf.size());
+        }
+        if (wr == 0) die("state snapshot failed");
+        snap_len = wr;
+        snap_pos = pos;
+        if (dbg)
+            fprintf(stderr, "SNAP %.2fms bytes=%zu pos=%d\n",
+                    std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - _s0).count(),
+                    snap_len, (int) snap_pos);
+    };
+
+    /* Astra M1 root fork (#12405): an OWNED HOST image of the whole seq,
+     * independent of the COMMIT window's on-device snapshot. Sibling
+     * switches restore it serially; mutating a sibling can never alias
+     * back into the frozen bytes. One root per worker; a new SNAP or a
+     * prefix mutation rotates the generation. */
+    std::vector<uint8_t>  root_buf;
+    size_t              root_len = 0;
+    llama_pos           root_pos = -1;
+    size_t              root_prompt_rows = 0;
+    std::vector<uint32_t> root_history;
+    uint32_t            root_gen = 0;
+#else
+    const bool snap_state = false;
+    (void) snap_state;
+#endif
+
+    // Match llama-server's recurrent checkpoint cuts: changing batch shape changes greedy IDs.
+    const auto prefill_rows = [&](int remaining) {
+        if (!snap_state || !first || !last) return remaining;
+        const int batch_cap = std::min(2048, (int) llama_n_batch(ctx));
+        for (int tail : {4 + (int) llama_n_ubatch(ctx), 4}) {
+            const int offset = std::min(batch_cap, tail);
+            if (remaining > offset) return std::min(batch_cap, remaining - offset);
+        }
+        return remaining;
+    };
+
+    // component split: parts != all + multi-layer range -> each inbound
+    // record is ONE layer's sub-block, hops cycle lo..hi-1 in order.
+    // cursor 0 takes token ids when --first; --last argmaxes on the
+    // final layer's hop only. pos advances once per full layer cycle.
+    const int n_owned = (hi < 0 ? (int) llama_model_n_layer(model) : hi) - lo;
+    const bool component = (hop_mode && n_owned > 1);
+    int hop = 0;
+    bool pending_end = false;
+    const bool resident = getenv("LS_WORKER_RESIDENT") != nullptr;
+
+    // kv-in: decode side of the phase split — consume 2 records per layer
+    // ([n_kv, n_pos, hd] bf16 K then V), import into the cache, then resume
+    // decode at pos = n_pos. Loaded-file fires first so driver bring-up
+    // gating prices model load out of the measured arm.
+    if (kv_in) {
+        if (!loaded_file.empty()) {
+            FILE * f = fopen(loaded_file.c_str(), "w");
+            if (f) { fputc('1', f); fclose(f); }
+        }
+        const int nl = llama_model_n_layer(model);
+        const int exp_kv = llama_model_n_head_kv(model);
+        std::vector<uint16_t> kbuf, vbuf;
+        std::vector<float> kf, vf;
+        uint32_t shape[3], flags;
+        std::vector<uint8_t> kvb(lsp1_channel_capacity(kv_in));
+        for (int il = 0; il < nl; il++) {
+            uint32_t kdims[3] = { 0, 0, 0 };
+            for (int kv = 0; kv < 2; kv++) {
+                int rc = lsp1_consume(kv_in, kvb.data(), kvb.size(), shape, &flags, 600.0);
+                if (rc <= 0) die("kv-in consume timeout");
+                uint32_t dims[3] = { 0, 0, 0 };
+                int nd = 0;
+                for (int d = 0; d < 3; d++) if (shape[d]) dims[nd++] = shape[d];
+                if (nd < 2) die("kv-in record rank < 2");
+                if (dims[0] != (uint32_t) exp_kv) die("kv head count mismatch");
+                const int np   = (int) dims[1];
+                const int hd   = nd > 2 ? (int) dims[2] : 1;
+                const size_t n = (size_t) exp_kv * np * hd;
+                // lsp1_consume returns 1, not bytes: the declared shape IS
+                // the payload size (prod(dims) * elem size), so validate the
+                // dims and copy exactly n elems — never more than declared
+                const size_t wire_n = (size_t) dims[0] * dims[1] * dims[2];
+                if (wire_n != n) die("kv-in record size mismatch");
+                if (kv == 0) {
+                    kdims[0] = dims[0]; kdims[1] = dims[1]; kdims[2] = dims[2];
+                    kbuf.resize(n); kf.resize(n);
+                    memcpy(kbuf.data(), kvb.data(), n * 2);
+                    pos = np;
+                } else {
+                    // V must carry the same dims as K — a mismatched V
+                    // record is a protocol violation, not a layout variant
+                    if (dims[0] != kdims[0] || dims[1] != kdims[1] ||
+                        dims[2] != kdims[2]) die("kv-in V shape != K shape");
+                    vbuf.resize(n); vf.resize(n);
+                    memcpy(vbuf.data(), kvb.data(), n * 2);
+                }
+            }
+            for (size_t i = 0; i < kf.size(); i++) kf[i] = bf16_to_f32(kbuf[i]);
+            for (size_t i = 0; i < vf.size(); i++) vf[i] = bf16_to_f32(vbuf[i]);
+            int32_t wr = -1;
+#ifdef HAVE_LLAMA_LS
+            wr = llama_ls_kv_write(ctx, il, kf.data(), vf.data(), (int32_t) pos);
+            if (wr != 0) die("kv write failed");
+#else
+            die("kv write requires llama_ls patch");
+#endif
+            if (dbg && il == 0) {
+                double sin_ = 0, vin = 0;
+                for (size_t i = 0; i < kf.size(); i++) sin_ += kf[i];
+                for (size_t i = 0; i < vf.size(); i++) vin += vf[i];
+                std::vector<float> rk(kf.size()), rv(vf.size());
+#ifdef HAVE_LLAMA_LS
+                int32_t rr = llama_ls_kv_read(ctx, il, rk.data(), rv.data());
+#else
+                int32_t rr = -1;
+#endif
+                double sout = 0, vout = 0;
+                for (size_t i = 0; i < rk.size(); i++) sout += rk[i];
+                for (size_t i = 0; i < rv.size(); i++) vout += rv[i];
+                fprintf(stderr, "kvdbg il0 write=%d read=%d ksum_in=%f ksum_out=%f vsum_in=%f vsum_out=%f\n",
+                        wr, rr, sin_, sout, vin, vout);
+            }
+        }
+        // drain the EOS sentinel
+        lsp1_consume(kv_in, kvb.data(), kvb.size(), shape, &flags, 60.0);
+        fprintf(stderr, "ls-worker-llamacpp: imported kv for %d layers, pos=%d\n", nl, (int) pos);
+    }
+
+    const bool cpu_only = n_gpu_layers == 0 || !llama_supports_gpu_offload();
+    // CPU repack switches GEMV to GEMM at 4 rows.
+    const auto cuda = cpu_only ? nullptr : ggml_backend_dev_by_name("CUDA0");
+    int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
+    // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
+    if (snap_state) verify_limit = 1;
+    else if (cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
+        n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && !kv_in && !component && n_ctx >= 259 && n_ctx <= 2048) {
+        verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab);
+    }
+    fprintf(stderr, "ls-worker-llamacpp: verify_limit=%d\n", verify_limit);
+    bool reported_stable = false;
+
+    if (!ready_file.empty()) {
+        FILE * f = fopen(ready_file.c_str(), "w");
+        if (f) {
+#ifdef __linux__
+            // The supervisor tracks door-owned replacements by their ready PID.
+            fprintf(f, "%d\n", (int)getpid());
+#else
+            fputc('1', f);
+#endif
+            fclose(f);
+        }
+    }
+
+    std::vector<uint8_t> buf;
+    std::vector<float> h_out;
+    std::vector<uint32_t> vtoks;
+    std::vector<uint16_t> vgaps;
+#ifdef HAVE_LLAMA_TOP2
+    bool compact = verify_limit == CUDA_VERIFY_ROWS;
+    llama_sampler * sampler = nullptr;
+    auto detach = [&] {
+        llama_synchronize(ctx);
+        if (!llama_set_sampler(ctx, 0, nullptr)) die("detach top-k failed");
+        llama_sampler_free(sampler);
+        sampler = nullptr;
+        compact = false;
+    };
+#endif
+    for (;;) {
+        uint32_t shape[3], flags;
+        if (buf.size() < lsp1_channel_capacity(in))
+            buf.resize(lsp1_channel_capacity(in));
+        lsp1_channel * chan_now = in;
+        // cursor is resolved after consume for shape, but hop count is known now
+        if (component && first && (hop % n_owned) == 0 && in_tok)
+            chan_now = in_tok;
+        int rc = lsp1_consume(chan_now, buf.data(), buf.size(), shape, &flags, 600.0);
+        if (rc <= 0) die("consume timeout");
+        pending_end |= !!(flags & LSP1_END_OF_SESSION);
+        if (flags & LSP1_EXPERT_PLAN) {
+            if (!expert_heat || flags != LSP1_EXPERT_PLAN || !shape[0] || shape[0] != heat.seen.size() ||
+                !shape[1] || shape[1] > 4096 || shape[2] || shape[1] > buf.size() / 4 / shape[0])
+                die("invalid expert plan");
+            heat.slots = shape[1];
+            heat.plan.resize((size_t) shape[0] * shape[1]);
+            memcpy(heat.plan.data(), buf.data(), heat.plan.size() * 4);
+            continue;
+        }
+        if (flags & (LSP1_ROOT_SNAP | LSP1_ROOT_RESTORE | LSP1_ROOT_DROP)) {
+#ifdef HAVE_LLAMA_STATE_SEQ
+            auto _r0 = std::chrono::steady_clock::now();
+            uint32_t status = 0;
+            if (flags & LSP1_ROOT_DROP) {
+                root_buf.clear(); root_len = 0; root_pos = -1; root_history.clear();
+            } else if (flags & LSP1_ROOT_SNAP) {
+                /* Host image: flags=NONE keeps the bytes in owned host RAM, so a
+                   later ON_DEVICE COMMIT snapshot can never invalidate it. */
+                size_t need = llama_state_seq_get_size(ctx, 0);
+                if (root_buf.size() < need) root_buf.resize(need);
+                size_t wr = need ? llama_state_seq_get_data(ctx, root_buf.data(), root_buf.size(), 0) : 0;
+                while (wr == 0 && root_buf.size() < (size_t) 1 << 30) {
+                    root_buf.resize(root_buf.size() * 2 + 4096);
+                    wr = llama_state_seq_get_data(ctx, root_buf.data(), root_buf.size(), 0);
+                }
+                if (wr == 0) status = 2;
+                else {
+                    root_len = wr;
+                    root_pos = pos;
+                    root_prompt_rows = prompt_rows;
+                    root_history = history;
+                    root_gen += 1;
+                    /* The live seq must sit exactly on the frozen image for the
+                       next sibling restore to be a no-op. */
+                    snap_pos = -1;
+                }
+            } else { /* ROOT_RESTORE */
+                /* The image is immutable truth: restoring always rewrites the
+                   seq onto it, whatever the live prefix did since SNAP. A
+                   stale/foreign ROOT is a routing-layer (lease) concern. */
+                if (root_pos < 0 || root_len == 0) {
+                    status = 1; /* no live root */
+                } else if (pos == root_pos) {
+                    /* Already parked on the root: free no-op. */
+                } else {
+                    if (llama_state_seq_set_data(ctx, root_buf.data(), root_len, 0) == 0)
+                        status = 4;
+                    else {
+                        pos = root_pos;
+                        prompt_rows = root_prompt_rows;
+                        history = root_history;
+                        snap_pos = -1; /* a restore re-bases the COMMIT window */
+                    }
+                }
+            }
+            const uint32_t reply[2] = { status, (uint32_t) std::max(pos, 0) };
+            const uint32_t rshape[3] = { 1, 2, 1 };
+            if (!lsp1_produce(out, reply, sizeof(reply), rshape,
+                              flags & ~(LSP1_ROOT_SNAP | LSP1_ROOT_RESTORE | LSP1_ROOT_DROP | LSP1_END_OF_SESSION),
+                              pending_end))
+                die("root reply failed");
+            if (dbg)
+                fprintf(stderr, "ROOT op=%u status=%u pos=%d gen=%u %.2fms\n",
+                        flags & (LSP1_ROOT_SNAP | LSP1_ROOT_RESTORE | LSP1_ROOT_DROP),
+                        status, (int) pos, root_gen,
+                        std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - _r0).count());
+            if (pending_end) { if (resident) pending_end = false; else break; }
+            continue; /* control op: emit nothing else */
+#else
+            const uint32_t reply[2] = { 9, 0 };
+            const uint32_t rshape[3] = { 1, 2, 1 };
+            if (!lsp1_produce(out, reply, sizeof(reply), rshape, 0, pending_end))
+                die("root reply failed");
+            if (pending_end) { if (resident) pending_end = false; else break; }
+            continue;
+#endif
+        }
+        if (flags & (LSP1_RESET | LSP1_COMMIT)) {
+            auto _c0 = std::chrono::steady_clock::now();
+            uint64_t nb = 1;
+            for (int i = 0; i < 3; i++)
+                if (shape[i]) nb *= shape[i];
+            nb *= lsp1_channel_dtype_size(chan_now);
+            if (nb < 4) die("commit payload < 4 bytes");
+            const uint32_t n_trim = *(const uint32_t *) buf.data();
+            if ((flags & LSP1_RESET) || n_trim == UINT32_MAX) {
+                auto mem = llama_get_memory(ctx);
+                if (!llama_memory_seq_rm(mem, 0, 0, -1))
+                    llama_memory_clear(mem, true);
+                pos = 0;
+                hop = 0;
+#ifdef HAVE_LLAMA_STATE_SEQ
+                history.clear();
+                prompt_rows = 0;
+                snap_pos = -1;
+                /* A full reset erases the causal prefix the image covered. */
+                root_len = 0; root_pos = -1; root_history.clear();
+#endif
+                // Every linear stage owns KV. Hop channels can form cycles.
+                if (!last && !hop_mode && !lsp1_produce(out, buf.data(), 4, shape, flags, pending_end))
+                    die("forward reset failed");
+                if (dbg) fprintf(stderr, "RESET pos=0\n");
+                if (pending_end) { if (resident) pending_end = false; else break; }
+                continue;
+            }
+            if (n_trim > (uint32_t) pos) die("commit trim underflow");
+            bool trimmed = false;
+#ifdef HAVE_LLAMA_STATE_SEQ
+            if (snap_state && n_trim <= history.size()) {
+                const llama_pos goal = pos - (llama_pos) n_trim;
+                const size_t keep = history.size() - n_trim;
+                if (n_trim && snap_pos >= 0 && goal >= snap_pos) {
+                    if (LS_SNAP_SET_DATA(ctx, snap_buf.data(), snap_len) == 0)
+                        die("commit state restore failed");
+                    pos = snap_pos;
+                } else if (n_trim) {
+                    if (history.size() != (size_t) pos) die("cannot replay imported prefix");
+                    auto mem = llama_get_memory(ctx);
+                    if (!llama_memory_seq_rm(mem, 0, 0, -1)) llama_memory_clear(mem, true);
+                    pos = 0;
+                }
+                while (pos < goal) {
+                    // Match prefill then single-token recurrence, not a different batched reduction.
+                    const size_t rows = (size_t) pos < prompt_rows
+                        ? std::min(keep - pos, (size_t) prefill_rows(prompt_rows - pos)) : 1;
+                    const size_t start = keep - (goal - pos);
+                    llama_batch_ext_clear(batch);
+                    for (size_t i = 0; i < rows; i++) {
+                        int idx = llama_batch_ext_add_token(batch, 0,
+                                (llama_token) history[start + i]);
+                        if (idx < 0) die("batch add failed");
+                        llama_pos p_i = pos + (llama_pos) i;
+                        llama_batch_ext_set_pos(batch, idx, &p_i);
+                    }
+                    if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
+                        die("commit replay failed");
+                    pos += (llama_pos) rows;
+                }
+                history.resize(keep);
+                snap_pos = -1; /* re-base at the resolved boundary */
+                trimmed = true;
+            }
+#endif
+            if (!trimmed) {
+                if (!llama_memory_seq_rm(llama_get_memory(ctx), 0,
+                                         pos - (llama_pos) n_trim, -1))
+                    die("commit seq_rm failed");
+                pos -= (llama_pos) n_trim;
+#ifdef HAVE_LLAMA_STATE_SEQ
+                history.clear();
+                snap_pos = -1;
+#endif
+            }
+            if (!last && !hop_mode && !lsp1_produce(out, buf.data(), 4, shape, flags, pending_end))
+                die("forward commit failed");
+            if (dbg) fprintf(stderr, "hop %d COMMIT trim=%u pos=%d %.2fms\n",
+                             hop, n_trim, (int) pos,
+                             std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - _c0).count());
+            if (pending_end) { if (resident) pending_end = false; else break; }
+            continue; /* control op: emit nothing */
+        }
+#ifdef HAVE_LLAMA_TOP2
+        // Changing sampler bindings rebuilds the CUDA scheduler. Keep it across
+        // greedy prefills/resets; raw-vocab operations make a one-way transition.
+        const bool raw = (flags & LSP1_DRAFT) || (!(flags & LSP1_VERIFY) && (flags & LSP1_SEND_LOGITS));
+        if (sampler && raw) detach();
+        if (compact && !sampler && !raw && (flags & LSP1_VERIFY)) {
+            sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
+            llama_sampler_chain_add(sampler, llama_sampler_init_top_k(2));
+            if (!llama_set_sampler(ctx, 0, sampler)) detach();
+        }
+#endif
+        if (flags & LSP1_DRAFT) {
+            /* spec-decode drafting: payload u32 {anchor, K} runs a
+               K-step greedy autoregression worker-side and emits ONE u32
+               record of K proposed tokens — one mailbox RTT for the whole
+               draft chain instead of K serial ingests. KV keeps anchor +
+               the first K-1 proposals; the driver COMMITs n_trim = K-1-j
+               after j accepts. Full-model mode only. */
+            if (component || !first || !last)
+                die("draft op requires non-component --first --last");
+            uint64_t nb = 1;
+            for (int i = 0; i < 3; i++)
+                if (shape[i]) nb *= shape[i];
+            nb *= lsp1_channel_dtype_size(chan_now);
+            // Also accept pre-separation DRAFT input bit 16 from older drivers.
+            const uint32_t adaptive = LSP1_DRAFT_ADAPTIVE | (1u << 16);
+            const bool pair = flags & LSP1_DRAFT_PAIR;
+            if (nb != (pair ? 12u : 8u) || lsp1_channel_dtype_size(chan_now) != 4 ||
+                (pair && snap_state)) die("bad draft payload");
+            const uint32_t anchor = ((const uint32_t *) buf.data())[0];
+            const uint32_t K = ((const uint32_t *) buf.data())[1];
+            if (K == 0 || K > 512) die("bad draft K");
+            const uint32_t prior = pair ? ((const uint32_t *) buf.data())[2] : 0;
+            if (anchor >= (uint32_t) n_vocab || prior >= (uint32_t) n_vocab ||
+                pos + (llama_pos) K + pair > n_ctx) die("invalid draft token or position");
+            if (!snap_state) flags |= LSP1_DRAFT_PAIR;
+#ifdef HAVE_LLAMA_STATE_SEQ
+            if (snap_state && snap_pos < 0) take_snap();
+#endif
+            std::vector<uint32_t> toks(K);
+            llama_token cur = (llama_token) anchor;
+            for (uint32_t i = 0; i < K; i++) {
+                llama_batch_ext_clear(batch);
+                if (pair && i == 0) {
+                    const int prev = llama_batch_ext_add_token(batch, 0, (llama_token) prior);
+                    if (prev < 0) die("draft prefix add failed");
+                    llama_pos p = pos++;
+                    llama_batch_ext_set_pos(batch, prev, &p);
+                    llama_batch_ext_set_output_logits(batch, prev, false);
+                }
+                int idx = llama_batch_ext_add_token(batch, 0, cur);
+                if (idx < 0) die("batch add failed");
+#ifdef HAVE_LLAMA_STATE_SEQ
+                if (snap_state && snap_pos >= 0)
+                    history.push_back((uint32_t) cur);
+#endif
+                llama_pos p0 = pos;
+                llama_batch_ext_set_pos(batch, idx, &p0);
+                llama_batch_ext_set_output_logits(batch, idx, true);
+                auto _d0 = std::chrono::steady_clock::now();
+                if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
+                    die("llama_process failed");
+                if (dbg)
+                    fprintf(stderr, "draft %u/%u COMPUTE %.2fms pos=%d\n",
+                            i + 1, K,
+                            std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - _d0).count(),
+                            (int) pos);
+                pos += 1;
+                auto _a0 = std::chrono::steady_clock::now();
+                float * logits = llama_get_logits_ith(ctx, -1);
+                auto _a1 = std::chrono::steady_clock::now();
+                // Proposal-only presence penalty. Never modify the target sampler.
+                if ((flags & LSP1_DRAFT_PENALTY) && cur >= 0 && cur < n_vocab) {
+                    logits[cur] -= 1.0f;
+                    flags |= LSP1_PENALTY_APPLIED;
+                }
+                const bool price = (flags & adaptive) && i + 1 < K && n_vocab > 1;
+#ifdef __ARM_NEON
+                const auto pick = price ? draft_pick(logits, n_vocab) : DraftPick{argmax_f32(logits, n_vocab), 0};
+#else
+                const auto pick = draft_pick(logits, n_vocab);
+#endif
+                const int32_t best = pick.id;
+                if (dbg)
+                    fprintf(stderr, "draft %u/%u SYNC %.2fms SCAN %.2fms\n",
+                            i + 1, K,
+                            std::chrono::duration<double, std::milli>(
+                                _a1 - _a0).count(),
+                            std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - _a1).count());
+                toks[i] = (uint32_t) best;
+                cur = (llama_token) best;
+                // Require 4:1 odds over the runner-up before buying another serial draft pass.
+                if (price && !(pick.gap >= 1.38629436f)) {
+                    toks.resize(i + 1);
+                    break;
+                }
+            }
+            flags &= ~adaptive;
+            uint32_t dshape[3] = { 1, (uint32_t) toks.size(), 1 }; /* count in dim1: valid
+               under channel-rank-2 and rank-3 readers */
+            lsp1_channel * out_now = (component && out2) ? out2 : out;
+            auto _p0 = std::chrono::steady_clock::now();
+            lsp1_produce(out_now, toks.data(), toks.size() * 4, dshape,
+                         flags & ~(LSP1_END_OF_SESSION | LSP1_DRAFT),
+                         pending_end);
+            if (dbg)
+                fprintf(stderr, "draft PRODUCE %.2fms\n",
+                        std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - _p0).count());
+            if (pending_end) { if (resident) pending_end = false; else break; }
+            continue;
+        }
+        int S = (int) (shape[1] ? shape[1] : shape[0]);
+        if (dbg) {
+            const int n = shape[2] ? (int) shape[2] : 1;
+            const float * f = (const float *) buf.data();
+            double mn = f[0], mx = f[0], sum = 0;
+            for (int i = 0; i < S * n; i++) {
+                mn = std::min(mn, (double) f[i]); mx = std::max(mx, (double) f[i]); sum += f[i];
+            }
+            fprintf(stderr, "hop %d IN shape=[%u,%u,%u] min=%.4f max=%.4f mean=%.4f\n",
+                    hop, shape[0], shape[1], shape[2], mn, mx, sum / (S * n));
+        }
+
+        const int cursor = component ? (hop % n_owned) : -1;
+        if (component)
+#ifdef HAVE_LLAMA_LS
+            llama_ls_set_layer_range(ctx, lo + cursor, lo + cursor + 1);
+#else
+            die("component mode requires llama_ls patch");
+#endif
+        const bool is_tok = first && (!component || cursor == 0);
+        const bool is_last = last && (!component || cursor == n_owned - 1);
+        const bool verify = flags & LSP1_VERIFY;
+        heat.collect = expert_heat && verify && (flags & LSP1_WANT_EXPERTS);
+        if (heat.collect) {
+            heat.report.assign(1, 0);
+            std::fill(heat.seen.begin(), heat.seen.end(), false);
+        }
+        const uint32_t * ids = (const uint32_t *) buf.data();
+        const float * hidden = (const float *) buf.data();
+        if (S <= 0 || (size_t) S > buf.size() / 4 / (is_tok ? 1 : n_resid))
+            die("invalid input row count");
+        const int width = verify && verify_limit ? verify_limit : S;
+        const bool prefix = verify && (flags & LSP1_VERIFY_PREFIX) && width == 1 &&
+                            is_tok && is_last && !component && !hop_mode;
+#ifdef HAVE_LLAMA_STATE_SEQ
+        if (is_tok && snap_state) {
+            // A scalar prefix leaves no rejected suffix. Only a rewind needs replay.
+            const bool replayable = prefix && !kv_in && history.size() == (size_t) pos &&
+                                    prompt_rows && history.size() > prompt_rows;
+            if (!pos && !verify) prompt_rows = S;
+            else if (snap_pos < 0 && !replayable) take_snap();
+        }
+#endif
+        if (!is_last) h_out.resize((size_t) S * n_resid);
+        if (is_last) {
+            vtoks.resize(verify ? S : 1);
+            if (flags & LSP1_SEND_LOGITS) vgaps.resize(S);
+        }
+        // Changing row count resets CUDA graph warmup. The calibrated causal prefix cannot see right padding.
+        // Legacy VERIFY used bit 15, which has a different meaning on DRAFT.
+        const uint32_t stable = LSP1_VERIFY_STABLE | (1u << 15);
+        const bool pad = verify && (flags & stable) && width == CUDA_VERIFY_ROWS &&
+                         S < width && pos <= n_ctx - width && !snap_state;
+        if (verify) flags &= ~(stable | LSP1_VERIFY_PREFIX);
+        uint32_t eog = 0;
+        auto _t0 = std::chrono::steady_clock::now();
+        const bool prefill = !pos && !verify && snap_state && first && last;
+        for (int base = 0, end; base < S; base = end) {
+            end = prefill ? base + prefill_rows(S - base) : std::min(S, base + width);
+            llama_batch_ext_clear(batch);
+            for (int i = base; i < (pad ? width : end); i++) {
+                int idx;
+                if (is_tok) {
+                    idx = llama_batch_ext_add_token(batch, 0, (llama_token) ids[std::min(i, S - 1)]);
+                } else {
+                    llama_embd e = { hidden + (size_t) i * n_resid, 1, (size_t) n_resid };
+                    idx = llama_batch_ext_add_embd(batch, 0, e);
+                }
+                if (idx < 0) die("batch add failed");
+                llama_pos p_i = pos + (llama_pos) i;
+                llama_batch_ext_set_pos(batch, idx, &p_i);
+                // Only the final prompt row is consumed by a whole-model greedy worker.
+                llama_batch_ext_set_output_logits(batch, idx, !cuda || !first || !last || component || verify || i == S - 1);
+            }
+            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
+                die("llama_process failed");
+            if (prefill && end < S) continue;
+            // Each submit replaces llama's output views. Gather before the next one.
+            if (!is_last) {
+                for (int i = base; i < end; i++) {
+                    float * e = llama_get_embeddings_ith(ctx, i - base);
+                    memcpy(h_out.data() + (size_t) i * n_resid, e, (size_t) n_resid * sizeof(float));
+                }
+            } else {
+                bool have_pairs = false;
+#ifdef HAVE_LLAMA_TOP2
+                if (sampler) {
+                    for (int i = base; i < (verify ? end : 1); ++i) {
+                        if (read_top2(ctx, verify ? i - base : -1, n_vocab, vtoks[i],
+                                      flags & LSP1_SEND_LOGITS ? &vgaps[i] : nullptr)) continue;
+                        // Undo exactly this submit, then replay it once with scalar tie-breaking.
+                        detach();
+                        if (!llama_memory_seq_rm(llama_get_memory(ctx), 0, pos + base, -1) ||
+                            llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
+                            die("top-k replay failed");
+                        fprintf(stderr, "ls-worker-llamacpp: ambiguous top-k, using full logits\n");
+                        break;
+                    }
+                }
+                have_pairs = sampler != nullptr;
+#endif
+                if (!verify) {
+                    if (!have_pairs) vtoks[0] = argmax_f32(llama_get_logits_ith(ctx, -1), n_vocab);
+                    continue;
+                }
+                for (int i = base; i < end; ++i) {
+                    if (!have_pairs)
+                        vtoks[i] = raw_winner(llama_get_logits_ith(ctx, i - base), n_vocab,
+                                              flags & LSP1_SEND_LOGITS ? &vgaps[i] : nullptr);
+                    if (!eog && llama_vocab_is_eog(vocab, vtoks[i]))
+                        eog = (uint32_t)(i + 1) << LSP1_EOG_SHIFT;
+                }
+                // Scalar verification knows the first rejection before touching the rejected suffix.
+                if (prefix && end < S && vtoks[base] != ids[end]) {
+                    S = end;
+                    break;
+                }
+            }
+        }
+#ifdef HAVE_LLAMA_STATE_SEQ
+        if (is_tok && snap_state) history.insert(history.end(), ids, ids + S);
+#endif
+        if (pad) {
+            if (!llama_memory_seq_rm(llama_get_memory(ctx), 0, pos + S, -1))
+                die("failed to discard VERIFY padding");
+            if (!reported_stable) fprintf(stderr, "ls-worker-llamacpp: stable VERIFY %d -> %d\n", S, width);
+            reported_stable = true;
+        }
+        if (!component || cursor == n_owned - 1) pos += S;
+        if (dbg)
+            fprintf(stderr, "hop %d COMPUTE %.2fms\n", hop,
+                    std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - _t0).count());
+
+        if (is_last) {
+            lsp1_channel * out_now = (component && out2) ? out2 : out;
+            if (verify) {
+                if (heat.collect) flags |= LSP1_HAS_EXPERTS;
+                send_argmax(out_now, vocab, vtoks.data(), S, eog | flags, pending_end);
+                if (flags & LSP1_SEND_LOGITS) {
+                    uint32_t vshape[3] = { 1, (uint32_t) S, 1 };
+                    lsp1_produce(out_now, vgaps.data(), (uint64_t) S * 2, vshape, 0, false);
+                }
+                if (heat.collect) {
+                    uint32_t dims[3] = { 1, (uint32_t) heat.report.size(), 0 };
+                    if (!lsp1_produce(out_now, heat.report.data(), heat.report.size() * 4, dims, LSP1_HAS_EXPERTS, false))
+                        die("expert report exceeds output capacity");
+                    heat.collect = false;
+                    heat.slots = 0;
+                }
+            } else {
+                if (llama_vocab_is_eog(vocab, vtoks[0])) flags |= 1u << LSP1_EOG_SHIFT;
+                send_argmax(out_now, vocab, vtoks.data(), 1, flags, pending_end);
+                if (flags & LSP1_SEND_LOGITS) {
+                    const float * logits = llama_get_logits_ith(ctx, -1);
+                    /* ABI.md: logits records are fp16, matching worker_mlx. */
+                    static std::vector<uint16_t> hbuf;
+                    hbuf.resize((size_t) n_vocab);
+                    for (int32_t i = 0; i < n_vocab; i++)
+                        hbuf[i] = f32_to_f16(logits[i]);
+                    uint32_t lshape[3] = { 1, 1, (uint32_t) n_vocab };
+                    lsp1_produce(out_now, hbuf.data(), (uint64_t) n_vocab * 2,
+                                 lshape, 0, false);
+                }
+            }
+        } else {
+            if (dbg) {
+                double mn = h_out[0], mx = h_out[0], sum = 0;
+                for (float v : h_out) { mn = std::min(mn, (double) v); mx = std::max(mx, (double) v); sum += v; }
+                fprintf(stderr, "hop %d OUT min=%.4f max=%.4f mean=%.4f\n", hop, mn, mx, sum / h_out.size());
+            }
+            uint32_t oshape[3] = { 1, (uint32_t) S, (uint32_t) n_resid };
+            if (!lsp1_produce(out, h_out.data(), h_out.size() * 4, oshape,
+                              flags & ~LSP1_END_OF_SESSION,
+                              component && cursor != n_owned - 1 ? false : pending_end))
+                die("hidden output exceeds channel capacity");
+        }
+        if (kv_out && (flags & LSP1_EXPORT_KV)) {
+            // 1-handoff phase split: stream each owned layer's K/V as
+            // [n_kv,S,hd] bf16 records (K then V per layer, layer order),
+            // then an EOS sentinel. Mirrors worker_mlx's --chan-kv export.
+            std::vector<float> kvf, vvf;
+            std::vector<uint16_t> kvb;
+            for (int il = lo; il < lo + n_owned; il++) {
+                int32_t n_kv, n_pos, hd;
+#ifdef HAVE_LLAMA_LS
+                if (llama_ls_kv_shape(ctx, il, &n_kv, &n_pos, &hd) <= 0)
+#else
+                if (true)
+#endif
+                    die("kv export unsupported (memory/layout)");
+                kvf.resize((size_t) n_kv * n_pos * hd);
+                vvf.resize((size_t) n_kv * n_pos * hd);
+                kvb.resize((size_t) n_kv * n_pos * hd);
+#ifdef HAVE_LLAMA_LS
+                if (llama_ls_kv_read(ctx, il, kvf.data(), vvf.data()) <= 0)
+#else
+                if (true)
+#endif
+                    die("kv read failed");
+                uint32_t kshape[3] = { (uint32_t) n_kv, (uint32_t) n_pos,
+                                       (uint32_t) hd };
+                for (size_t e = 0; e < kvb.size(); e++)
+                    kvb[e] = f32_to_bf16(kvf[e]);
+                lsp1_produce(kv_out, kvb.data(), (uint64_t) kvb.size() * 2,
+                             kshape, 0, false);
+                for (size_t e = 0; e < kvb.size(); e++)
+                    kvb[e] = f32_to_bf16(vvf[e]);
+                lsp1_produce(kv_out, kvb.data(), (uint64_t) kvb.size() * 2,
+                             kshape, 0, false);
+            }
+            uint16_t eos = 0;
+            uint32_t eshape[3] = { 1, 0, 0 };
+            lsp1_produce(kv_out, &eos, 2, eshape, LSP1_END_OF_SESSION, true);
+            fprintf(stderr, "ls-worker-llamacpp: kv exported %d layers\n",
+                    n_owned);
+            if (last)
+                break; // consumer role hands off to the decode stage
+        }
+        if (pending_end && (!component || cursor == n_owned - 1)) {
+            if (resident) { pending_end = false; hop++; continue; }
+            break;
+        }
+        hop++;
+    }
+
+    if (!report.empty()) {
+        FILE * f = fopen(report.c_str(), "w");
+        if (f) {
+            const char * range = (ls_sup & 1) ? "true" : "false";
+            const char * sub = (ls_sup & 2) ? "true" : "false";
+            fprintf(f,
+                "{\"engine\":\"llamacpp\",\"layers\":[%d,%d],\"pos\":%d,"
+                "\"model\":{\"n_layers\":%d,\"n_embd\":%d,\"n_vocab\":%d,\"moe\":%s},"
+                "\"capabilities\":{"
+                "\"layer_range\":%s,"
+                "\"embed\":%s,"
+                "\"attn\":%s,"
+                "\"mlp\":%s,"
+                "\"shared_expert\":false,"
+                "\"routed_experts\":false,"
+                "\"lm_head\":%s,"
+                "\"kv_export\":%s,"
+                "\"kv_import\":%s,"
+                "\"norm_tail\":false,"
+                "\"hop\":%s,"
+                "\"draft\":true,"
+                "\"verify\":true,"
+                "\"commit\":true,"
+                "\"sample\":true}}\n",
+                lo, hi, (int) pos, n_layers, n_embd, n_vocab,
+                model_moe ? "true" : "false",
+                range, range, sub, sub, range, range, range, range
+            );
+            fclose(f);
+        }
+    }
+    llama_batch_ext_free(batch);
+    lsp1_channel_close(in);
+    lsp1_channel_close(out);
+    llama_free(ctx);
+#ifdef HAVE_LLAMA_TOP2
+    if (sampler) llama_sampler_free(sampler);
+#endif
+    llama_model_free(model);
+    return 0;
+}

@@ -1,0 +1,196 @@
+# NeuralSplice as a standing service
+
+`splice up` discovers engines and starts the native Zig OpenAI endpoint.
+`splice serve` starts the same endpoint from a saved route. Use the model ID
+shown at startup. The endpoint forwards requests by model ID, not by split plan.
+
+## Serve your own model
+
+`splice up MODEL.gguf` runs the single-model supervisor in the foreground.
+Use a separate llama.cpp source tree at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`
+and set `LLAMA_SRC` to its absolute path. From this checkout with Zig 0.17.1:
+
+```sh
+python -m pip install -e ./composer -e ./layer-splice
+git -C "$LLAMA_SRC" apply "$PWD/layer-splice/native/llama-ls-partial.patch"
+export LLAMA_BUILD="$LLAMA_SRC/build-ls"
+cmake -S "$LLAMA_SRC" -B "$LLAMA_BUILD" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$LLAMA_BUILD" --target llama-common -j4
+make -C layer-splice/native LLAMA_SRC="$LLAMA_SRC" ls-worker-llamacpp ls-tokenizer
+(cd layer-splice/native/splice-core && zig build -Doptimize=ReleaseFast)
+splice up MODEL.gguf
+```
+
+Replace `MODEL.gguf` with your model path. Neural Reflex adapts online.
+A faster standalone server can take over the port after the startup trial.
+To require the managed path, use `--meta-weights FILE` for an explicit SPLM
+policy or `--tier2-shm PATH` for a fresh advisory page. Start the optional
+[Neural Conductor worker](../layer-splice/tier2-ane/README.md) separately on
+that page. Missing or stale advice never blocks decoding. On the managed
+path, check `splice doctor` and `GET /v1/splice/stats` on port 18092.
+
+## What a host runs
+
+Install `splice` with `pip install -e ./composer` and Zig 0.17.1 for a local
+build. With a wheel or pipx, put `splice-engine-door` on PATH first. Build
+before enabling a read-only service.
+
+```
+splice install     # discover + measure + render + install & start the platform service
+```
+
+or to run the door in the foreground without a service:
+
+```
+splice up          # discover + measure + render, then serve the door
+```
+
+If `splice up` finds no loaded model, `splice engines install` selects an
+installer for the detected hardware. Start the engine with your model and
+retry `splice up`. The first foreground probe uses 32, 64 and 128 prompt
+tokens with eight decode tokens. Use `--rediscover` to refresh measurements.
+
+`up`/`install` share the same prepare: engines and links are probed,
+costs measured on first run and carried across snapshots after (a re-run
+is cheap), and `route.json`/`plan.json` land under
+`~/.local/state/splice/`. `install` picks the platform — systemd user
+units on Linux, launchd agents on macOS — copies them into place and
+enables the door plus the readiness watchdog. `--dry-run` on either
+command stops after the render report; `--no-bench` never measures
+(unmeasured engines are reported, not guessed); `--endpoints`/`--peers`
+bound what gets probed.
+
+The longhand equivalent:
+
+```
+splice discover --bench            # probe engines + links, measure costs -> ~/.local/state/splice/topology.json
+splice render                      # snapshot -> ~/.local/state/splice/{route.json,plan.json,parity/}
+systemctl --user enable --now splice-frontdoor.service
+systemctl --user enable --now splice-frontdoor-healthcheck.timer
+```
+
+- **Front door**: `splice-frontdoor.service` runs
+  `splice serve $STATE/route.json --bind 127.0.0.1 --port 18092`
+  with `Restart=on-failure`, a 300 s / 5-restart burst limit, and
+  `NoNewPrivileges`/`ProtectSystem=strict`/`ProtectHome=read-only`
+  hardening (state dir carved out writable via `ReadWritePaths`).
+- **Healthcheck**: `/health` is a liveness ping.
+  `GET /v1/splice/ready` returns 200 when a model ID is configured, 503
+  otherwise. It is not a live upstream probe. `splice-frontdoor-healthcheck.timer`
+  probes it every 60 s; three consecutive failures restart the door via
+  `splice-frontdoor-restart.service` (`try-restart`: a deliberately
+  stopped door stays stopped — an active eval is never hijacked).
+- **Discovery refresh** (`splice-discover.timer`): OPTIONAL, off by
+  default. Re-probes engines/links and re-renders the route file. The
+  running door only reads config at startup, so a refresh is invisible
+  to it; the new topology lands on the next restart. Do not enable on a
+  host mid-eval — the render rewrites route.json under the service.
+- **`splice doctor --url …`** is the same readiness check by hand (exit
+  1 when not ready) — useful in scripts and pre-flight.
+
+## Files
+
+| File | Role |
+|---|---|
+| `composer/src/hccomposer/deploy/splice-frontdoor.service` | the door, hardened, auto-restart |
+| `composer/src/hccomposer/deploy/splice-frontdoor-healthcheck.{service,timer}` | readiness probe every 60 s |
+| `composer/src/hccomposer/deploy/splice-frontdoor-restart.service` | restart on probe failure |
+| `composer/src/hccomposer/deploy/splice-discover.{service,timer}` | optional periodic topology refresh |
+| `composer/src/hccomposer/deploy/splice-healthcheck.sh` | the probe itself (also standalone; the launchd watchdog runs it too) |
+| `deploy/litellm.splice.yaml` | LiteLLM model_list entries |
+| `composer/src/hccomposer/deploy/local.splice.frontdoor.plist` | the door under launchd: RunAtLoad + KeepAlive on crash, logs to the state dir |
+| `composer/src/hccomposer/deploy/local.splice.watchdog.plist` | 60 s readiness probe; `launchctl kickstart -k` on failure |
+| `tools/dogfood.py` | dogfooding harness: agent-shaped traffic vs the strongest single baseline, receipts speedup + parity |
+
+`splice install` does the copying and enabling by platform — it finds the
+templates inside the installed package (`hccomposer/deploy/`), so it works
+from a bare `pip install`; `--deploy` points at another template dir. By hand
+on Linux: copy `composer/src/hccomposer/deploy/*.service`/`*.timer` to
+`~/.config/systemd/user/`, the script to `~/.local/share/splice/deploy/`,
+`systemctl --user daemon-reload`. On macOS: copy
+`composer/src/hccomposer/deploy/local.splice.*.plist` to `~/Library/LaunchAgents/`,
+the script to `~/.local/share/splice/deploy/`, `launchctl bootstrap gui/$(id -u)`
+each plist. `splice` must be on `~/.local/bin` (pipx/`pip install
+--user` of the `composer/` package installs it there); the launchd jobs
+also check `/opt/homebrew/bin` and `/usr/local/bin`.
+
+## What `splice render` does and does not do
+
+`splice render` reads the stored snapshot and writes:
+
+- `plan.json` — one `single:<engine>` mode per **healthy, measured**
+  engine, plus whatever hand-authored modes `--modes FILE` merges
+  (xkv/specfabric modes keep their parity identity requirements; the
+  ledger decides whether they run).
+- `route.json` — every probed engine as an endpoint (down engines stay
+  listed so the failover surface survives), `specfabric_executor` when
+  `--specfabric-executor` is passed.
+
+It does **not** guess: a healthy-but-unmeasured engine is reported as
+skipped and gets no mode (run `splice discover --bench`), and it exits
+1 when no mode survives — the unit would otherwise start a door that
+can only ever answer 503.
+
+## LiteLLM
+
+In `deploy/litellm.splice.yaml`, replace `openai/splice` with `openai/<served-id>`
+using an ID from `/v1/models`. Keep `api_base: http://127.0.0.1:18092/v1`.
+The door forwards the caller's Authorization header to the selected engine.
+
+## OpenAI clients
+
+Point a client that normally uses `llama-server` at the door:
+
+```
+base_url: http://<splice-host>:18092/v1
+model:    <served-id>     # exact ID printed by splice up
+```
+
+The door is loopback-bound by default; when the client runs on another
+host, put LiteLLM in front (`litellm.splice.yaml`) rather than
+re-binding the door — one authenticated hop instead of a raw LAN port.
+
+## Readiness plan / rollout
+
+1. Render + start on one host; `splice doctor` green.
+2. `curl http://127.0.0.1:18092/v1/splice/ready` returns `ready: true`;
+   `/v1/models` lists the configured IDs.
+3. LiteLLM picks up the config; `litellm --test splice` returns a real
+   completion.
+4. Client repointed; one chat round-trip.
+5. Enable the healthcheck timer last — after the first green probe —
+   so a bootstrap hiccup does not look like a crash loop.
+
+Do not enable `splice-discover.timer` during a benchmark: refreshing
+the snapshot is read-only, but the render rewrites the files the door
+started on.
+
+## Planner benchmarks
+
+The following harness targets the planner API, not the model-ID-only native
+door started by `splice up`. It requires AUTO, mode labels and `/v1/splice/status`:
+
+```
+python tools/dogfood.py --door http://127.0.0.1:18092 --repeats 3
+```
+
+Each workload item runs once through `model: "splice"` (AUTO; a
+specfabric leg carries the token-level parity check) and once through
+the planner's strongest runnable `single:*` baseline. The receipt under
+`receipts/` records per-request decode tok/s both ways, the speedup
+(geomean + median), any composer fallback, and the parity verdict —
+token-level when the mode ran specfabric, text equality otherwise. Exit
+1 on any corruption, 2 when the door is unreachable or not ready. A
+`--prompts` jsonl of `{"prompt"|"messages", "max_tokens"}` swaps in real
+capture; `--baseline` pins the comparison mode.
+
+For traffic volume, point an OpenAI client (or LiteLLM via `deploy/litellm.splice.yaml`) at the door and let it run;
+`/v1/splice/status` shows the route each request took and every
+quarantine/fallback the router logged.
+
+## Engine surface notes (first dogfooding pass, 2026-12-11)
+
+- **llama.cpp (`llama-server`)**: full surface — `/tokenize`, `/v1/completions`, `logprobs`, `n_probs`. Speculative legs and the parity gate's token-ids path need these.
+- **Ollama**: OpenAI-compatible chat/completions but no `/tokenize` and no llama.cpp extras. The planner falls back to a `max(1, chars/4)` prompt-token estimate when no engine answers `/tokenize`, so Ollama-only fabrics route fine.
+- **oMLX / MLX-only servers**: some builds serve only `/v1/chat/completions` — `/v1/completions` 404s, so the bench marks them unmeasured and they get no mode. They are discovered and reported as skipped; run chat-shaped traffic or pin them a hand-authored mode once a completions shim exists.
+- The native door returns 502 if the selected engine cannot be reached. It does not substitute another model.

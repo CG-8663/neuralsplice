@@ -1,0 +1,319 @@
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import socket
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from hccomposer.system import CommandRunner, run_command
+
+Vendor = Literal["apple", "nvidia", "amd", "intel", "qualcomm", "unknown"]
+Source = Literal["sysfs", "nvidia-smi", "vulkan", "system_profiler", "sysctl"]
+
+PCI_VENDORS: dict[int, Vendor] = {
+    0x10DE: "nvidia",
+    0x1002: "amd",
+    0x8086: "intel",
+    0x106B: "apple",
+    0x5143: "qualcomm",
+    0x17CB: "qualcomm",
+}
+SOC_GPU_DRIVERS: dict[str, Vendor] = {"asahi": "apple", "aurora": "apple", "msm": "qualcomm"}
+_ANE: tuple[Vendor, str, bool] = ("apple", "Apple Neural Engine", True)
+NPU_DRIVERS: dict[str, tuple[Vendor, str, bool]] = {
+    "ane": _ANE,
+    "ane_t6021": _ANE,
+    "ane_h15": _ANE,
+    "ane_h16": _ANE,
+    "amdxdna": ("amd", "AMD XDNA NPU", True),
+    "intel_vpu": ("intel", "Intel NPU", True),
+    "qaic": ("qualcomm", "Qualcomm Cloud AI 100", False),
+}
+VULKAN_UNIFIED = {"PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU": True, "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU": False}
+NVIDIA_SMI_QUERY = ("--query-gpu=pci.bus_id,name,memory.total,driver_version", "--format=csv,noheader,nounits")
+MACOS_VENDORS: dict[str, Vendor] = {
+    "apple": "apple",
+    "nvidia": "nvidia",
+    "amd": "amd",
+    "radeon": "amd",
+    "intel": "intel",
+}
+
+
+@dataclass(frozen=True)
+class Accelerator:
+    kind: Literal["gpu", "npu"]
+    vendor: Vendor
+    name: str
+    driver: str
+    driver_version: str | None = None
+    dedicated_memory_bytes: int | None = None
+    unified_memory: bool | None = None
+    bus: str | None = None
+    pci_id: str | None = None
+    sources: tuple[Source, ...] = ()
+
+
+@dataclass(frozen=True)
+class HostInventory:
+    hostname: str
+    os: str
+    os_release: str
+    machine: str
+    cpu_model: str | None
+    cpu_count: int
+    ram_bytes: int | None
+    accelerators: tuple[Accelerator, ...]
+    notes: tuple[str, ...]
+    probed_at: str
+
+
+def _run_tool(run: CommandRunner, notes: list[str], *argv: str) -> str:
+    try:
+        return run(argv)
+    except FileNotFoundError:
+        notes.append(f"{argv[0]}: not installed")
+    except subprocess.TimeoutExpired:
+        notes.append(f"{argv[0]}: timed out")
+    except subprocess.CalledProcessError as error:
+        notes.append(f"{argv[0]}: exit {error.returncode}")
+    return ""
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _hex(text: str | None) -> int | None:
+    try:
+        return int(text, 16) if text else None
+    except ValueError:
+        return None
+
+
+def _pci_id(vendor: int | None, device: int | None) -> str | None:
+    return f"{vendor:04x}:{device:04x}" if vendor and vendor <= 0xFFFF and device is not None else None
+
+
+def _pci_address(bus: str | None) -> tuple[int, ...] | None:
+    match = re.fullmatch(r"([0-9a-fA-F]+):([0-9a-fA-F]+):([0-9a-fA-F]+)\.([0-7])", bus or "")
+    return tuple(int(part, 16) for part in match.groups()) if match else None
+
+
+def _merge(accelerator: Accelerator, source: Source, **found: object) -> Accelerator:
+    known = {field: value for field, value in found.items() if value is not None}
+    return replace(accelerator, sources=(*accelerator.sources, source), **known)
+
+
+def _upsert(gpus: list[Accelerator], index: int | None, fresh: Accelerator, source: Source, **found: object) -> None:
+    if index is None:
+        gpus.append(_merge(fresh, source, **found))
+    else:
+        gpus[index] = _merge(gpus[index], source, **found)
+
+
+def _meminfo_ram(root: Path) -> int | None:
+    for line in (_read(root / "proc/meminfo") or "").splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) * 1024
+    return None
+
+
+def _cpu_model(root: Path) -> str | None:
+    for line in (_read(root / "proc/cpuinfo") or "").splitlines():
+        if line.startswith("model name") and ":" in line:
+            return line.split(":", 1)[1].strip()
+    model = _read(root / "sys/firmware/devicetree/base/model")
+    return model.rstrip("\x00") if model else None
+
+
+def _sysfs_device(node: Path) -> tuple[Path, str]:
+    device = (node / "device").resolve()
+    return device, (device / "driver").resolve().name
+
+
+def _sysfs_gpus(root: Path) -> list[Accelerator]:
+    gpus = []
+    for node in sorted((root / "sys/class/drm").glob("renderD*")):
+        device, driver = _sysfs_device(node)
+        vendor_id, vram = _hex(_read(device / "vendor")), _read(device / "mem_info_vram_total")
+        vendor = PCI_VENDORS.get(vendor_id or 0) or SOC_GPU_DRIVERS.get(driver, "unknown")
+        gpus.append(
+            Accelerator(
+                kind="gpu",
+                vendor=vendor,
+                name=f"{vendor} {driver} GPU",
+                driver=driver,
+                dedicated_memory_bytes=int(vram) if vram and vram.isdigit() else None,
+                unified_memory=True if driver in SOC_GPU_DRIVERS else None,
+                bus=device.name,
+                pci_id=_pci_id(vendor_id, _hex(_read(device / "device"))),
+                sources=("sysfs",),
+            )
+        )
+    return gpus
+
+
+def _add_nvidia_smi(gpus: list[Accelerator], run: CommandRunner, notes: list[str]) -> None:
+    for line in _run_tool(run, notes, "nvidia-smi", *NVIDIA_SMI_QUERY).splitlines():
+        fields = [field.strip() for field in line.split(",")]
+        if len(fields) != 4:
+            continue
+        bus, name, memory_mib, version = fields
+        address = _pci_address(bus)
+        index = next((i for i, gpu in enumerate(gpus) if address and _pci_address(gpu.bus) == address), None)
+        _upsert(
+            gpus,
+            index,
+            Accelerator(kind="gpu", vendor="nvidia", name=name, driver="nvidia", bus=bus),
+            "nvidia-smi",
+            name=name,
+            driver_version=version,
+            dedicated_memory_bytes=int(memory_mib) * 2**20 if memory_mib.isdigit() else None,
+        )
+
+
+def _vulkan_devices(summary: str) -> list[dict[str, str]]:
+    devices: list[dict[str, str]] = []
+    for line in summary.partition("Devices:")[2].splitlines():
+        if re.fullmatch(r"GPU\d+:", line):
+            devices.append({})
+        elif devices and line.startswith("\t"):
+            key, _, value = line.partition("=")
+            devices[-1][key.strip()] = value.strip()
+    return devices
+
+
+def _add_vulkan(gpus: list[Accelerator], run: CommandRunner, notes: list[str]) -> None:
+    apple = [i for i, gpu in enumerate(gpus) if gpu.vendor == "apple"]
+    for device in _vulkan_devices(_run_tool(run, notes, "vulkaninfo", "--summary")):
+        device_type = device.get("deviceType", "")
+        if device_type == "PHYSICAL_DEVICE_TYPE_CPU":
+            continue
+        name = device.get("deviceName", "")
+        vendor_id = _hex(device.get("vendorID"))
+        pci_id = _pci_id(vendor_id, _hex(device.get("deviceID")))
+        unmerged = [i for i, gpu in enumerate(gpus) if "vulkan" not in gpu.sources]
+        index = next((i for i in unmerged if pci_id and gpus[i].pci_id == pci_id), None)
+        if index is None and name.startswith("Apple") and len(apple) == 1 and apple[0] in unmerged:
+            index = apple[0]
+        vendor = "apple" if name.startswith("Apple") else PCI_VENDORS.get(vendor_id or 0, "unknown")
+        _upsert(
+            gpus,
+            index,
+            Accelerator(
+                kind="gpu", vendor=vendor, name=name, driver=device.get("driverName", "unknown"), pci_id=pci_id
+            ),
+            "vulkan",
+            name=name,
+            driver_version=device.get("driverInfo") or None,
+            unified_memory=VULKAN_UNIFIED.get(device_type),
+        )
+
+
+def _sysfs_npus(root: Path) -> list[Accelerator]:
+    npus = []
+    for node in sorted((root / "sys/class/accel").glob("accel*")):
+        device, driver = _sysfs_device(node)
+        vendor, name, unified = NPU_DRIVERS.get(driver, ("unknown", driver, None))
+        npus.append(
+            Accelerator(
+                kind="npu",
+                vendor=vendor,
+                name=name,
+                driver=driver,
+                unified_memory=unified,
+                bus=device.name,
+                sources=("sysfs",),
+            )
+        )
+    return npus
+
+
+def _linux_accelerators(root: Path, run: CommandRunner, notes: list[str]) -> list[Accelerator]:
+    gpus = _sysfs_gpus(root)
+    _add_nvidia_smi(gpus, run, notes)
+    _add_vulkan(gpus, run, notes)
+    return gpus + _sysfs_npus(root)
+
+
+def _macos_gpu(entry: dict[str, str]) -> Accelerator:
+    model = entry.get("sppci_model") or entry.get("_name") or "GPU"
+    labels = f"{entry.get('spdisplays_vendor', '')} {model}".lower()
+    found: list[Vendor] = [v for word, v in MACOS_VENDORS.items() if word in labels]
+    vendor: Vendor = found[0] if found else "unknown"
+    metal = re.fullmatch(r"spdisplays_metal(\d+)", entry.get("spdisplays_mtlgpufamilysupport", ""))
+    cores = entry.get("sppci_cores")
+    return Accelerator(
+        kind="gpu",
+        vendor=vendor,
+        name=f"{model} GPU" + (f" ({cores}-core)" if cores else ""),
+        driver="metal",
+        driver_version=f"Metal {metal[1]}" if metal else None,
+        unified_memory=True if vendor == "apple" else None,
+        sources=("system_profiler",),
+    )
+
+
+def _macos_accelerators(run: CommandRunner, notes: list[str]) -> list[Accelerator]:
+    displays = _run_tool(run, notes, "system_profiler", "SPDisplaysDataType", "-json")
+    try:
+        accelerators = [_macos_gpu(entry) for entry in json.loads(displays)["SPDisplaysDataType"]] if displays else []
+    except (ValueError, KeyError):
+        notes.append("system_profiler: unparseable output")
+        accelerators = []
+    if _run_tool(run, notes, "sysctl", "-n", "hw.optional.arm64").strip() == "1":
+        accelerators.append(
+            Accelerator(
+                kind="npu",
+                vendor="apple",
+                name="Apple Neural Engine",
+                driver="coreml",
+                unified_memory=True,
+                sources=("sysctl",),
+            )
+        )
+    return accelerators
+
+
+def probe_host(
+    *,
+    system: str | None = None,
+    root: Path = Path("/"),
+    run: CommandRunner = run_command,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> HostInventory:
+    system = system or platform.system().lower()
+    notes: list[str] = []
+    if system == "linux":
+        cpu, ram, accelerators = _cpu_model(root), _meminfo_ram(root), _linux_accelerators(root, run, notes)
+    elif system == "darwin":
+        cpu = _run_tool(run, notes, "sysctl", "-n", "machdep.cpu.brand_string").strip() or None
+        memsize = _run_tool(run, notes, "sysctl", "-n", "hw.memsize").strip()
+        ram = int(memsize) if memsize.isdigit() else None
+        accelerators = _macos_accelerators(run, notes)
+    else:
+        cpu, ram, accelerators = None, None, []
+        notes.append(f"unsupported os: {system}")
+    return HostInventory(
+        hostname=socket.gethostname(),
+        os=system,
+        os_release=platform.release(),
+        machine=platform.machine(),
+        cpu_model=cpu,
+        cpu_count=os.cpu_count() or 0,
+        ram_bytes=ram,
+        accelerators=tuple(sorted(accelerators, key=lambda a: (a.kind, a.vendor, a.bus or "", a.name))),
+        notes=tuple(notes),
+        probed_at=now().isoformat(),
+    )

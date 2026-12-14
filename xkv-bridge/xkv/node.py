@@ -1,0 +1,393 @@
+"""Disaggregated prefill over XKV: the prefill node, its client, and request timing on the decode node.
+
+A prefill node answers one request per TCP connection: REQUEST (n_tokens,
+tokens_per_chunk), then n_tokens uint32 ids; it replies with one XKV sequence
+whose descriptor carries the first sampled token. A zero count is not a control channel.
+
+A decode engine (llama_serve.LlamaServe, mlx_decode.MlxDecoder) offers
+  remote(seq, n_gen) -> {tokens, margins, step_ms, detail}
+  local(tokens, n_gen) -> {tokens, margins, step_ms, prefill_ms}
+with len(tokens) == n_gen, margins[i] the top-1 minus top-2 logit behind
+tokens[i] (None when unknown), and step_ms[i] the decode step that produced
+tokens[i + 1].
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import socket
+import struct
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+
+from . import admit, costmodel, transport, wire
+from .engines import ggml_state
+
+REQUEST = struct.Struct("<II")  # n_tokens, tokens_per_chunk
+PREFIX_FLAG = 1 << 31  # older nodes reject this count before reading a different request layout
+PREFIX = struct.Struct("<I32s")  # shared token count and digest already held by the receiver
+CHUNK_TOKENS = 1024
+MAX_TOKENS = 1 << 20  # a request above this is refused before its ids are read
+F16 = wire.TensorFormat("f16")
+
+
+class PrefillError(RuntimeError):
+    """The prefill node could not be reached, or its reply was cut short or malformed."""
+
+
+def model_config(path: str) -> dict:
+    """The KV shape of a Hugging Face config.json (its text_config for a vision-language model).
+
+    A gated delta-net hybrid (qwen3_5) keeps KV only in its full-attention layers: n_layer counts
+    those, kv_layers names them, and delta describes the linear-attention layers' recurrent state.
+    mrope: llama.cpp writes M-RoPE cell positions into the state."""
+    cfg = json.loads(Path(path).read_text())
+    t = cfg.get("text_config", cfg)
+    rope_cfg = t.get("rope_parameters") or t.get("rope_scaling") or {}
+    types = t.get("layer_types") or []
+    linear = tuple(i for i, x in enumerate(types) if x == "linear_attention")
+    kv_layers = [i for i in range(t["num_hidden_layers"]) if i not in linear]
+    delta = None
+    if linear:
+        delta = ggml_state.DeltaNet(
+            linear, t["linear_num_key_heads"], t["linear_num_value_heads"], t["linear_key_head_dim"],
+            t["linear_value_head_dim"], t["linear_conv_kernel_dim"],
+        )  # fmt: skip
+    return {
+        "n_layer": len(kv_layers),
+        "kv_layers": kv_layers if linear else [],
+        "n_head_kv": t["num_key_value_heads"],
+        "head_dim": t.get("head_dim") or t["hidden_size"] // t["num_attention_heads"],
+        "rope_theta": float(t.get("rope_theta") or rope_cfg["rope_theta"]),
+        "mrope": "mrope_section" in rope_cfg,
+        "delta": delta,
+    }
+
+
+def descriptor(
+    c: dict,
+    n_tokens: int,
+    model_id: str = "",
+    next_token: int = -1,
+    extra=None,
+    k: wire.TensorFormat = F16,
+    v: wire.TensorFormat | None = None,
+) -> wire.Descriptor:
+    """A split-half descriptor for model_config c, K in format k and V in v (default k)."""
+    d, dn = c["head_dim"], c.get("delta")
+    return wire.Descriptor(
+        model_id, c["n_layer"], c["n_head_kv"], d, d, "split_half", c["rope_theta"], n_tokens, 0, k, v or k,
+        next_token, extra=extra or {}, kv_layers=c.get("kv_layers", []),
+        state_layers=list(dn.layers) if dn else [], state_shapes=dn.shapes if dn else {},
+    )  # fmt: skip
+
+
+def _recv_exact(sock, n: int) -> bytes:
+    buf = bytearray(n)
+    transport._recv_exact(sock, buf)
+    return bytes(buf)
+
+
+def allowed_peers(bind, allow):
+    peers = {ipaddress.ip_address(peer) for peer in allow}
+    if not peers and bind != "localhost" and not ipaddress.ip_address(bind).is_loopback:
+        raise ValueError("non-local bind requires --allow PEER_IP")
+    return peers
+
+
+def peer_allowed(host, peers):
+    addr = ipaddress.ip_address(host)
+    return addr.is_loopback or addr in peers
+
+
+def serve_prefill(engine, config: str, listener: socket.socket, *, allow=(), stop_event=None) -> None:
+    """Answer requests on listener until stopped locally; closes it. A client that drops
+    or truncates its request costs only that request.
+
+    engine.prefill(tokens) -> (reply with next, prefill_ms, export_ms; llama.cpp sequence state)."""
+    with listener:
+        c = model_config(config)
+        peers = allowed_peers(listener.getsockname()[0], allow)
+        if stop_event is not None:
+            listener.settimeout(0.1)
+        while stop_event is None or not stop_event.is_set():
+            try:
+                conn, addr = listener.accept()
+            except TimeoutError:
+                continue
+            with conn:
+                if not peer_allowed(addr[0], peers):
+                    continue
+                conn.settimeout(120)
+                try:
+                    _answer(engine, c, conn)
+                except (OSError, ValueError) as e:
+                    print(f"prefill node: request dropped: {e}", file=sys.stderr, flush=True)
+
+
+def _answer(engine, c: dict, conn) -> None:
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    n, chunk = REQUEST.unpack(_recv_exact(conn, REQUEST.size))
+    extended = n & PREFIX_FLAG
+    n &= ~PREFIX_FLAG
+    if not 0 < n <= MAX_TOKENS or not 0 < chunk <= MAX_TOKENS:
+        raise ValueError(f"refused request: {n} tokens (at most {MAX_TOKENS}), {chunk} tokens per chunk (at least 1)")
+    shared, have = 0, b""
+    if extended:
+        shared, have = PREFIX.unpack(_recv_exact(conn, PREFIX.size))
+        if not 0 < shared <= n:
+            raise ValueError("invalid shared prefix length")
+    tokens = np.frombuffer(_recv_exact(conn, 4 * n), "<u4")
+    r, blob = engine.prefill(tokens)
+    t0 = time.perf_counter()
+    st = ggml_state.parse(blob, c["n_head_kv"], c["head_dim"], has_cell_ext=c["mrope"], delta=c["delta"])
+    extra = {"prefill_ms": r["prefill_ms"], "export_ms": r["export_ms"], "parse_ms": (time.perf_counter() - t0) * 1e3}
+    if getattr(engine, "weight_precision", None):
+        extra["weight_precision"] = engine.weight_precision
+    desc = descriptor(c, n, engine.model_id, r["next"], extra, wire.format_of(st.k[0]), wire.format_of(st.v[0]))
+    if shared:
+        desc = replace(desc, tail_offset_tokens=shared)
+        t1 = time.perf_counter()
+        digest = wire.prefix_digest(desc, tokens, st.k, st.v)
+        hit = digest == have.hex()
+        desc = replace(desc, prefix_hash=digest,
+                       extra={**extra, "prefix_hit": hit, "digest_ms": (time.perf_counter() - t1) * 1e3})
+    transport.send(conn, desc, tokens, zip(st.k, st.v, strict=True), chunk, states=st.states)
+
+
+def _ms(extra: dict, key: str) -> float | None:
+    value = extra.get(key)
+    if type(value) is bool or type(value) not in (int, float) or value < 0:
+        return None
+    return float(value) / 1e3
+
+
+def client_split(t_send: float, t_done: float, extra: dict) -> dict:
+    """Split one client-observed fetch. Producer clocks that exceed the wall are not a split."""
+    span = t_done - t_send
+    pfast, export, parse = _ms(extra, "prefill_ms"), _ms(extra, "export_ms"), _ms(extra, "parse_ms")
+    if parse is None and "parse_ms" not in extra:
+        parse = 0.0
+    consistent = (
+        pfast is not None and export is not None and parse is not None and span >= 0
+        and pfast + export + parse <= span + 0.001
+    )
+    out = {
+        "pfast_s": 0.0 if pfast is None else pfast,
+        "export_s": (0.0 if export is None else export) + (0.0 if parse is None else parse),
+        "wire_s": 0.0,
+        "clocks_consistent": consistent,
+        "span_s": span,
+    }
+    if not consistent or pfast is None:
+        return out
+    wire = span - (pfast + out["export_s"])
+    if wire < 0:  # within the 1 ms clock slack; keep the sum on the client span
+        out["export_s"] = span - pfast
+        return out
+    out["wire_s"] = wire
+    return out
+
+
+def recurrent_ok(seq: wire.Sequence) -> bool:
+    shapes = seq.desc.state_shapes or {}
+    if not shapes:
+        return not seq.desc.state_layers
+    for layer in seq.desc.state_layers:
+        got = seq.states.get(layer) or {}
+        for kind, shape in shapes.items():
+            arr = got.get(kind)
+            if arr is None or list(arr.shape) != [int(n) for n in shape]:
+                return False
+    return True
+
+
+def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
+          prefix_tokens: int = 0, prefix_cache: dict | None = None,
+          proof: dict | None = None, decode_weight_hash: str | None = None,
+          stats: dict | None = None) -> tuple[wire.Sequence, float]:
+    """Request a prefill; returns the sequence and the perf_counter time its descriptor arrived.
+
+    A proof is an exact pair record. Without one this still moves bytes for a
+    caller that has not asked to admit the offload. With one, an unbound pair
+    or a producer clock that does not fit the client wall raises AdmissionError
+    and the sequence is not returned.
+    """
+    marks: list[float] = []
+    ids = np.ascontiguousarray(tokens, "<u4")
+    if ids.ndim != 1 or not 0 < len(ids) <= MAX_TOKENS or not 0 <= prefix_tokens <= len(ids):
+        raise ValueError("invalid token or prefix count")
+    request = REQUEST.pack(len(ids), tokens_per_chunk)
+    pending = None
+    if prefix_tokens:
+        if prefix_cache is None:
+            raise ValueError("prefix reuse requires a receiver cache")
+        pending = prefix_cache.get(addr, {}).copy()
+        have = next((bytes.fromhex(key[1]) for key in pending), b"")
+        request = REQUEST.pack(len(ids) | PREFIX_FLAG, tokens_per_chunk) + PREFIX.pack(prefix_tokens, have)
+    t_send = time.perf_counter()
+    with socket.create_connection(addr, timeout=120) as sock:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.sendall(request + ids.tobytes())
+        seq = transport.receive(sock, on_descriptor=lambda d: marks.append(time.perf_counter()), prefix_cache=pending,
+                                stats=stats)
+    t_done = time.perf_counter()
+    if not marks:
+        raise ValueError("prefill reply carried no descriptor")
+    if not np.array_equal(seq.tokens, ids):
+        raise ValueError("prefill returned different prompt IDs")
+    seq.client_timing = client_split(t_send, t_done, seq.desc.extra)  # type: ignore[attr-defined]
+    if proof is not None:
+        prec = seq.desc.extra.get("weight_precision") or {}
+        reason = admit.binds(proof, {
+            "model_id": seq.desc.model_id,
+            "decode_model_id": proof["pair"]["decode_model_id"],
+            "n_layer": seq.desc.n_layer,
+            "n_head_kv": seq.desc.n_head_kv,
+            "head_dim": seq.desc.head_dim,
+            "head_dim_v": seq.desc.head_dim_v,
+            "rope_style": seq.desc.rope_style,
+            "k_encoding": seq.desc.k.encoding,
+            "v_encoding": seq.desc.v.encoding,
+            "layer_formats": bool(seq.desc.layer_formats),
+            "state_shapes": seq.desc.state_shapes,
+            "weight_hash": prec.get("content_hash"),
+            "decode_weight_hash": decode_weight_hash,
+            "tokens_equal": True,
+            "recurrent_ok": recurrent_ok(seq),
+            "clocks_consistent": seq.client_timing["clocks_consistent"],  # type: ignore[attr-defined]
+        })
+        if reason:
+            raise admit.AdmissionError(reason)
+    if pending is not None:
+        d = seq.desc
+        if d.extra.get("prefix_hit") is not (have.hex() == d.prefix_hash):
+            raise ValueError("inconsistent prefill prefix hit")
+        if d.tail_offset_tokens != prefix_tokens or d.prefix_hash != wire.prefix_digest(d, ids, seq.k, seq.v):
+            raise ValueError("prefill prefix digest mismatch")
+        # Single serving thread, one owned snapshot. Never publish a partial or rejected fetch.
+        key = (d.model_id, d.prefix_hash)
+        prefix_cache.clear()
+        prefix_cache[addr] = {key: pending[key]}
+    return seq, marks[0]
+
+
+def until_token(start: float, end: float, step_ms: list[float], k: int) -> float:
+    """Wall time from start until the engine's reply had token k: its later decode steps come off the end."""
+    return end - start - sum(step_ms[k:]) / 1e3
+
+
+def _weight_hash(engine) -> str | None:
+    prec = getattr(engine, "weight_precision", None) or {}
+    return prec.get("content_hash") or getattr(engine, "weight_content_hash", None)
+
+
+def run_remote(engine, addr, tokens, n_gen: int, *, prefix_tokens: int = 0, prefix_cache=None,
+               proof: dict | None = None, queue_s: float = 0.0, overlap_s: float = 0.0) -> dict:
+    """Prefill on the node at addr, decode here; times on this host's wall clock from the request.
+
+    ttft_s: the descriptor (with the first token) arrives; kv_s: the last KV byte arrives;
+    load_s: from the last KV byte until the engine had token 0 loaded; ready_s: this engine's
+    first own token (token 1), or None when n_gen < 2. A failed fetch raises PrefillError.
+    A proof that does not bind, or a live sum that does not beat both endpoints, raises
+    AdmissionError and returns no tokens.
+    """
+    t0 = time.perf_counter()
+    try:
+        seq, t_desc = fetch(
+            addr, tokens, prefix_tokens=prefix_tokens, prefix_cache=prefix_cache,
+            proof=proof, decode_weight_hash=_weight_hash(engine),
+        )
+    except admit.AdmissionError:
+        raise
+    except (OSError, ValueError) as e:
+        raise PrefillError(f"prefill node {addr[0]}:{addr[1]}: {e}") from e
+    t_kv = time.perf_counter()
+    split = getattr(seq, "client_timing", None) or {}
+    recurrent = recurrent_ok(seq)
+    r = engine.remote(seq, n_gen)
+    desc = seq.desc
+    del seq
+    threshold = getattr(engine, "q8_replay_margin", None)
+    replay = {}
+    if threshold is not None and any(
+        desc.layer_format(which, layer).encoding == wire.Q8_0
+        for layer in range(desc.n_layer) for which in (wire.K, wire.V)
+    ):
+        for i, gap in enumerate(r["margins"]):
+            if gap is not None and not gap > threshold:
+                # The response is buffered. Never replay from a suspect prefix.
+                r = engine.local(tokens, n_gen)
+                replay = {"local_replay_at": i, "prefill_ms": r["prefill_ms"]}
+                break
+    t_end = time.perf_counter()
+    if proof is not None and replay:
+        raise admit.AdmissionError("local replay; offload not admitted")
+    import_s = until_token(t_kv, t_end, r["step_ms"], 0)
+    dfast_s = sum(r["step_ms"]) / 1e3
+    live = {
+        "pfast_s": split.get("pfast_s", 0.0),
+        "export_s": split.get("export_s", 0.0),
+        "wire_s": split.get("wire_s", 0.0),
+        "import_s": import_s,
+        "dfast_s": dfast_s,
+        "queue_s": queue_s,
+        "overlap_s": overlap_s,
+        "client_e2e_s": t_end - t0,
+        "clocks_consistent": split.get("clocks_consistent") is True,
+        "prompt_ids_equal": True,
+        "recurrent_ok": recurrent,
+        "decode_weight_hash": _weight_hash(engine),
+    }
+    if proof is not None:
+        if import_s < 0 or dfast_s < 0 or live["clocks_consistent"] is not True:
+            raise admit.AdmissionError("unverified pair: producer clocks exceed the client wall")
+        reason = admit.refusal(proof, prompt_tokens=len(tokens), live=live, complete=True)
+        if reason:
+            raise admit.AdmissionError(reason)
+        admission = {"admitted": True, "reason": None, "live": live}
+    else:
+        admission = {"admitted": False, "reason": "unverified pair"}
+    return {
+        "tokens": r["tokens"],
+        "margins": r["margins"],
+        "kv_bytes": costmodel.stream_bytes(desc, CHUNK_TOKENS),
+        "desc": desc.to_json().decode(),
+        "admission": admission,
+        "timings": {
+            "ttft_s": until_token(t0, t_end, r["step_ms"], 0) if replay else t_desc - t0,
+            "kv_s": t_kv - t0,
+            "load_s": import_s,
+            "ready_s": until_token(t0, t_end, r["step_ms"], 1) if n_gen > 1 else None,
+            "total_s": t_end - t0,
+            "step_ms": r["step_ms"],
+            "prefill_node": desc.extra,
+            "prefix_hit": bool(desc.wire_start),
+            "engine": r.get("detail", {}),
+            "client": live,
+            **replay,
+        },
+    }
+
+
+def run_local(engine, tokens, n_gen: int) -> dict:
+    """Prefill and decode on this engine; ttft_s is the end of the prefill."""
+    t0 = time.perf_counter()
+    r = engine.local(tokens, n_gen)
+    t_end = time.perf_counter()
+    return {
+        "tokens": r["tokens"],
+        "margins": r["margins"],
+        "timings": {
+            "ttft_s": until_token(t0, t_end, r["step_ms"], 0),
+            "ready_s": until_token(t0, t_end, r["step_ms"], 1) if n_gen > 1 else None,
+            "total_s": t_end - t0,
+            "step_ms": r["step_ms"],
+            "prefill_ms": r["prefill_ms"],
+        },
+    }

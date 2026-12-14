@@ -1,0 +1,1499 @@
+{
+  "status": "measured, not a promotion; no universal zero-regret claim",
+  "date_utc": "2026-12-12/13",
+  "source": {
+    "xkv": "b8756fa635a3fcda3828ea309bc14abc29cc3919",
+    "base": "af6c447e128da9a88198d6cb509b1422ed09d92c",
+    "cpu_and_cuda_before": "50d49dfa45838c84e708782fc96a7e5593d35861",
+    "cuda_after": "57f9e9b41ddb6a5d5ce4b5838fde364e1402ddcd"
+  },
+  "method": [
+    "Private scratch exports, runtime-equivalent source revisions indicated. Tier-2 disabled in speed trials. CPU used no separate draft, CUDA before and after used the same Q4 target/draft files. Before and after independently trained on the same non-evaluation prompt, not a fixed-checkpoint comparison.",
+    "Greedy non-streaming POST /v1/completions; temperature 0; cache_prompt false; warm up before timing. For speed trials only, ABBA generalized to arms forward then reverse. Rate is 256 / sum(wall_s) per arm including prompt, not mean of rates. Two samples; no inference of significance.",
+    "Time excludes cold start, profiling, reload, training and parity replays. Hash is SHA256 of compact JSON integer array. Exact ID arrays retained. Null mismatch means 128/128. Outputs inspected for nonempty, non-loop prose, not factual correctness.",
+    "Controller: 8-token warmup; 2048 context; native llama-server --parallel 1 --temp 0; ngram adds --spec-type ngram-simple; draft adds --spec-type draft-simple --model-draft. Native IDs via separate /completion return_tokens=true replay whose content must equal timed text. Door IDs from timed response.",
+    "Heuristic and SPLM use splice-door serve --splice-only --metacontroller on, latter with --meta-weights. Online is --splice-only --metacontroller online. Train via online --meta-trace on separate prompt, metacontroller_train.py --actions 16. No test-prompt fine-tuning. Controller stats include warmup. Auto removes --splice-only in online mode; /proc/PID/exe checked after readiness. Auto probes in order: plain, ngram-simple, optional draft-simple, door. No Splice stats after exec.",
+    "Single-host XKV: forced public splice serve routes single:apple and xkv:cuda->apple via tcp (same-host loopback), vs plain llama-server. All warmed by 3 output tokens. Parity probes via parity=true outside timing plus separate /v1/decode full ID replays vs native /completion. Not cross-host or proof of automatic route selection.",
+    "XKV code-review prompt includes Python textwrap.TextWrapper._wrap_chunks via inspect.getsource; hash and generated text retained instead of copying Python sources.",
+    "Training parity flags are internal checks, NOT comparison with standalone. Feature counts are distinct values in trace order. Nonzero diversity does not prove reward generalization. The alternate target is not enabled here: no per-layer speedup claim.",
+    "Timed CUDA worker logs confirm 37/37 and 29/29 layers offloaded with n_ctx 2048. CPU used no separate draft. Auto probe order excludes draft-simple on CPU. Mismatches are zero-based."
+  ],
+  "cpu": {
+    "host": "x86_64 CPU, llama.cpp 87fc32a540247fdf74e0f34ed534b6790ed2501b, Qwen3-0.6B-Q8_0, 4 threads",
+    "prompt": {
+      "prompt": "<|im_start|>user\nExplain how a cold front causes thunderstorms. Walk through the physics step by step with an example from the Great Plains. Use plain English and write at least three paragraphs. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+      "temperature": 0,
+      "max_tokens": 128,
+      "cache_prompt": false
+    },
+    "text": "A cold front causes thunderstorms because it brings in warm air from the ocean, which is warmer than the cold air that is moving toward it. As the cold air moves toward the warm air, it rises, creating a region of instability. This instability leads to the formation of thunderstorms. The cold air rises, causing the air to cool and contract, which can lead to the development of thunderstorms.\n\nIn the Great Plains, a cold front can bring in warm air from the ocean, which is warmer than the cold air that is moving toward it. As the cold air rises, it cools and contracts, creating a region of instability",
+    "training_prompt": "<|im_start|>user\nExplain a semaphore and a mutex to a junior developer using a concrete example. Include a short pseudocode example. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+    "training_rows": 127,
+    "training_parity_matches": 127,
+    "feature_unique_counts": [127,12,16,126,125,42,124,121],
+    "weights_sha256": "78ca3afca94467470dfb9d7471ff17f6f37eab4a50d7c8f8befa1304de0d302c",
+    "trace_sha256": "394f541fd404a2bd4fd0b06b219fe82d2dbb965cdee0871324a8c34aedd1d191",
+    "rates_tok_s": {
+      "auto": 30.53822,
+      "heuristic": 14.38445,
+      "native": 17.38165,
+      "ngram": 18.43666,
+      "online": 9.36014,
+      "splm": 12.36349
+    },
+    "ids_by_sha256": {
+      "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845": [32,9255,4065,11137,36843,82009,1576,432,12434,304,8205,3720,504,279,17951,11,892,374,44939,1091,279,9255,3720,429,374,7218,8841,432,13,1634,279,9255,3720,10797,8841,279,8205,3720,11,432,37168,11,6825,264,5537,315,55299,13,1096,55299,11508,311,279,18003,315,36843,82009,13,576,9255,3720,37168,11,14381,279,3720,311,7010,323,5116,11,892,646,2990,311,279,4401,315,36843,82009,382,641,279,8513,62811,11,264,9255,4065,646,4446,304,8205,3720,504,279,17951,11,892,374,44939,1091,279,9255,3720,429,374,7218,8841,432,13,1634,279,9255,3720,37168,11,432,1062,3069,323,17080,11,6825,264,5537,315,55299]
+    },
+    "rows": [
+      {
+        "arm": "native",
+        "wall_s": 9.027964031032752,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true
+      },
+      {
+        "arm": "ngram",
+        "wall_s": 5.123794629005715,
+        "executed": "ngram-simple",
+        "direct": true,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true
+      },
+      {
+        "arm": "heuristic",
+        "wall_s": 11.411072034970857,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 47,
+          "accepted": 21
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 113,
+          "mean_k": 0.74,
+          "k_range": [
+            0,
+            5
+          ],
+          "mean_decide_us": 0.8,
+          "monolith_steps": 75,
+          "route_switches": 0,
+          "last_action_id": 0
+        }
+      },
+      {
+        "arm": "online",
+        "wall_s": 21.907756318047177,
+        "executed": "online",
+        "direct": false,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 74,
+          "accepted": 8
+        },
+        "controller": {
+          "mode": "online",
+          "steps": 126,
+          "mean_k": 2.63,
+          "k_range": [
+            0,
+            12
+          ],
+          "mean_decide_us": 1.5,
+          "monolith_steps": 5,
+          "route_switches": 0,
+          "last_action_id": 1
+        }
+      },
+      {
+        "arm": "splm",
+        "wall_s": 15.790964726009406,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 58,
+          "accepted": 5
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 129,
+          "mean_k": 9.3,
+          "k_range": [
+            4,
+            11
+          ],
+          "mean_decide_us": 3.2,
+          "monolith_steps": 0,
+          "route_switches": 0,
+          "last_action_id": 9
+        }
+      },
+      {
+        "arm": "auto",
+        "wall_s": 4.524396384018473,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true,
+        "probe_order_us": [
+          "34405 us/token parity_ids=128 holdout_us=12594723",
+          "38939 us/token parity_ids=128 holdout_us=6645377",
+          "60106 us/token parity_ids=128 holdout_us=6998284"
+        ]
+      },
+      {
+        "arm": "auto",
+        "wall_s": 3.858542321017012,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true,
+        "probe_order_us": [
+          "36126 us/token parity_ids=128 holdout_us=3908983",
+          "34936 us/token parity_ids=128 holdout_us=5023758",
+          "45362 us/token parity_ids=128 holdout_us=5457589"
+        ]
+      },
+      {
+        "arm": "splm",
+        "wall_s": 4.915164445003029,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 58,
+          "accepted": 5
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 129,
+          "mean_k": 8.28,
+          "k_range": [
+            1,
+            11
+          ],
+          "mean_decide_us": 2.8,
+          "monolith_steps": 0,
+          "route_switches": 0,
+          "last_action_id": 9
+        }
+      },
+      {
+        "arm": "online",
+        "wall_s": 5.442251368018333,
+        "executed": "online",
+        "direct": false,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 63,
+          "accepted": 8
+        },
+        "controller": {
+          "mode": "online",
+          "steps": 126,
+          "mean_k": 2.62,
+          "k_range": [
+            0,
+            12
+          ],
+          "mean_decide_us": 1.5,
+          "monolith_steps": 5,
+          "route_switches": 0,
+          "last_action_id": 1
+        }
+      },
+      {
+        "arm": "heuristic",
+        "wall_s": 6.385920030996203,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 53,
+          "accepted": 23
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 112,
+          "mean_k": 0.79,
+          "k_range": [
+            0,
+            5
+          ],
+          "mean_decide_us": 0.7,
+          "monolith_steps": 72,
+          "route_switches": 0,
+          "last_action_id": 13
+        }
+      },
+      {
+        "arm": "ngram",
+        "wall_s": 8.761584214982577,
+        "executed": "ngram-simple",
+        "direct": true,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true
+      },
+      {
+        "arm": "native",
+        "wall_s": 5.700211199990008,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "5c43ecf4894134126e90c32a23e9ff764743a2f65be03d80677ca7810a81a845",
+        "first_mismatch": null,
+        "text_match": true
+      }
+    ],
+    "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+    "verdict": "All IDs match. Auto exec plain twice; paired wall rate above standalone under variable load despite identical plain executable; no attributable gain. SPLM below heuristic. No promotion."
+  },
+  "xkv": {
+    "hardware": "RTX 5060 Ti 16 GB CUDA prefill, Apple M1 Max MLX Vulkan decode, Qwen3-0.6B HF c1899; GGUF F16 vs BF16 source config (NOT precision matched)",
+    "gguf_sha256": "6ada954c7b77bff09e80572d84ff5440fe044edf4cbd311c35ba89fcae7eae7b",
+    "short_check": {
+      "prompt": "<|im_start|>user\nExplain why a mountain casts a longer shadow at sunset than at noon. Use three concrete examples and explain the geometry in detail, in plain English. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+      "text": "A mountain casts a **longer shadow at sunset than at noon** because of the **angle of the sun and the geometry of the mountain's position relative to the horizon**.\n\n### 1. **Sun's Angle and Shadow Length**  \nAt noon, the sun is **directly above the horizon**, so the light rays are **perpendicular to the ground**. This means the shadow is **short** because the sun is directly overhead.\n\nAt **sunset**, the sun is **low in the sky**, so the light rays are **slanting** toward the horizon. This means the shadow is **longer**.\n\n",
+      "ids": [32,16301,56033,264,3070,4825,261,12455,518,42984,1091,518,37145,334,1576,315,279,3070,4044,315,279,7015,323,279,17047,315,279,16301,594,2309,8674,311,279,34074,334,382,14374,220,16,13,3070,30092,594,36237,323,24298,17287,334,2303,1655,37145,11,279,7015,374,3070,19798,398,3403,279,34074,97219,773,279,3100,44120,525,3070,712,68551,311,279,4910,334,13,1096,3363,279,12455,374,3070,8676,334,1576,279,7015,374,5961,31015,382,1655,3070,82,36804,97219,279,7015,374,3070,10303,304,279,12884,97219,773,279,3100,44120,525,3070,3226,517,287,334,8841,279,34074,13,1096,3363,279,12455,374,3070,4825,261,334,382],
+      "ids_sha256": "983469ca293289ff399fd59cd7390e2789b70905b73eac1ff7125594716b4c35",
+      "parity": {
+        "checked": true,
+        "baseline": "single:apple",
+        "match": true,
+        "tokens": 128
+      },
+      "kv_bytes": 5278696
+    },
+    "excluded_run": "Legacy standalone build-cuda-5060 tokenizer log: CUDA initialization failed and layers ran on CPU. Never count this as a CUDA control.",
+    "matched_lib_sha256": "86d949c2b1267fa2d2489599066b9dc2fa4398fde32aaaf356da49b20ee6a18e",
+    "verdict": "F16 matched all 128 IDs on this prompt but is slower than both controls. Q4_0 failed vs MLX at index 27 and must not be promoted.",
+    "matched_lib": {
+      "native_backend": "CUDA",
+      "prompt_tokens": 912,
+      "prompt_sha256": "a1ab3b0791f6e69d34c8f056b8ccdc5f07f420f6481d84dd0c7fa9eb5c58750b",
+      "weight_precision": {
+        "prefill": {
+          "scheme": "ggml",
+          "type": "F16"
+        },
+        "decode": {
+          "scheme": "float",
+          "type": "BF16"
+        },
+        "matched": false
+      },
+      "text": "The `_wrap_chunks` method in the Python standard library is a powerful tool for formatting text by breaking it into lines of a fixed width. It handles whitespace, long words, and indented paragraphs in a way that ensures the output is clean and readable. Let's break down how it works and provide a detailed example of a nontrivial edge case.\n\n---\n\n### **How `_wrap_chunks` Handles Whitespace**\n\nThe method starts by checking if the `self.width` is less than or equal to zero. If so, it raises a `ValueError` to prevent invalid input. It also checks if `self.max_lines` is provided",
+      "rates_tok_s": {
+        "local": 27.42806,
+        "native": 183.30952,
+        "remote": 26.62367
+      },
+      "rows": [
+        {
+          "arm": "local",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 4.672162130000288,
+          "text_matches_native_replay": true,
+          "stages": {
+            "tokenize_s": 0.003052631000173278,
+            "xkv_s": 4.663150485999722,
+            "kv_bytes": null,
+            "xkv_ttft_s": 0.32961110200267285,
+            "xkv_kv_s": null,
+            "xkv_load_s": null
+          }
+        },
+        {
+          "arm": "remote",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 4.830634516001737,
+          "text_matches_native_replay": true,
+          "stages": {
+            "tokenize_s": 0.002604713999971864,
+            "xkv_s": 4.798888490999161,
+            "kv_layers": 28,
+            "kv_bytes": 104601973,
+            "xkv_ttft_s": 0.32995202600068296,
+            "xkv_kv_s": 0.39405857699966873,
+            "xkv_load_s": 0.0553957369957061
+          }
+        },
+        {
+          "arm": "native",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 0.6972167980002268,
+          "text_matches_native_replay": true,
+          "stages": {}
+        },
+        {
+          "arm": "native",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 0.6993282190014725,
+          "text_matches_native_replay": true,
+          "stages": {}
+        },
+        {
+          "arm": "remote",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 4.784868559001552,
+          "text_matches_native_replay": true,
+          "stages": {
+            "tokenize_s": 0.0011285030013823416,
+            "xkv_s": 4.754839953999181,
+            "kv_layers": 28,
+            "kv_bytes": 104601973,
+            "xkv_ttft_s": 0.3316218219988514,
+            "xkv_kv_s": 0.36345422199883615,
+            "xkv_load_s": 0.051229569009592524
+          }
+        },
+        {
+          "arm": "local",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 4.6613467690003745,
+          "text_matches_native_replay": true,
+          "stages": {
+            "tokenize_s": 0.0010460849989613052,
+            "xkv_s": 4.653420876000382,
+            "kv_bytes": null,
+            "xkv_ttft_s": 0.3242618090025644,
+            "xkv_kv_s": null,
+            "xkv_load_s": null
+          }
+        }
+      ],
+      "checks": {
+        "A": {
+          "checked": true,
+          "baseline": "single:apple",
+          "match": true,
+          "tokens": 128
+        },
+        "B": {
+          "checked": true,
+          "baseline": "single:apple",
+          "match": true,
+          "tokens": 128
+        }
+      },
+      "ids_by_sha256": {
+        "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c": [785,91621,10097,65470,63,1714,304,279,13027,5297,6733,374,264,7988,5392,369,36566,1467,553,14719,432,1119,5128,315,264,8356,2374,13,1084,13469,36372,11,1293,4244,11,323,1257,15864,42643,304,264,1616,429,25351,279,2550,374,4240,323,33798,13,6771,594,1438,1495,1246,432,4278,323,3410,264,11682,3110,315,264,2477,376,26658,6821,1142,382,44364,14374,3070,4340,91621,10097,65470,63,21008,1232,36074,56177,785,1714,8471,553,13295,421,279,1565,721,5441,63,374,2686,1091,476,6144,311,7168,13,1416,773,11,432,24886,264,1565,1130,1454,63,311,5358,8318,1946,13,1084,1083,12341,421,1565,721,6678,18323,63,374,3897]
+      },
+      "ids_sha256": {
+        "local": "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c",
+        "remote": "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c",
+        "native": "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c"
+      },
+      "first_mismatch_vs_local": {
+        "local": null,
+        "remote": null,
+        "native": null
+      }
+    },
+    "q4_control": {
+      "native_backend": "CUDA",
+      "prompt_tokens": 912,
+      "prompt_sha256": "a1ab3b0791f6e69d34c8f056b8ccdc5f07f420f6481d84dd0c7fa9eb5c58750b",
+      "weight_precision": {
+        "prefill": {
+          "scheme": "ggml",
+          "type": "Q4_0"
+        },
+        "decode": {
+          "scheme": "float",
+          "type": "BF16"
+        },
+        "matched": false
+      },
+      "text": "The `_wrap_chunks` method in the Python standard library is a fundamental implementation of the **line wrapping** functionality in the `textwrap` module. This method is used to format a sequence of text chunks into lines of a fixed width, with optional handling of long words and whitespace.\n\n### How `_wrap_chunks` Handles Whitespace, Long Words, and Indented Paragraphs\n\nThe `_wrap_chunks` method is designed to handle whitespace, long words, and indented paragraphs by:\n\n1. **Whitespace Handling**:  \n   - If a chunk is whitespace (`chunks[-1].strip()` is empty), it is removed from the beginning of",
+      "rates_tok_s": {
+        "local": 27.66373,
+        "native": 243.41363,
+        "remote": 26.94963
+      },
+      "rows": [
+        {
+          "arm": "local",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 4.673965240001053,
+          "text_matches_native_replay": false,
+          "stages": {
+            "tokenize_s": 0.0010110860002896516,
+            "xkv_s": 4.666705225999976,
+            "kv_bytes": null,
+            "xkv_ttft_s": 0.332990451992373,
+            "xkv_kv_s": null,
+            "xkv_load_s": null
+          }
+        },
+        {
+          "arm": "remote",
+          "text_sha256": "e3d79a89cbc787f140405d7519ff1f5d11ad596ca74a7ccb08b5d462908a3bf5",
+          "wall_s": 4.793033671001467,
+          "text_matches_native_replay": false,
+          "stages": {
+            "tokenize_s": 0.0010777520001283847,
+            "xkv_s": 4.764249109000957,
+            "kv_layers": 28,
+            "kv_bytes": 104601983,
+            "xkv_ttft_s": 0.33591209100086417,
+            "xkv_kv_s": 0.3653349030009849,
+            "xkv_load_s": 0.053693032006776775
+          }
+        },
+        {
+          "arm": "native",
+          "text_sha256": "67632f6c533bb82cecc9607bcf72ae46bbcca7e0ebc13a552b12817eb331db6f",
+          "wall_s": 0.5595484419991408,
+          "text_matches_native_replay": true,
+          "stages": {}
+        },
+        {
+          "arm": "native",
+          "text_sha256": "67632f6c533bb82cecc9607bcf72ae46bbcca7e0ebc13a552b12817eb331db6f",
+          "wall_s": 0.49215929999991204,
+          "text_matches_native_replay": true,
+          "stages": {}
+        },
+        {
+          "arm": "remote",
+          "text_sha256": "e3d79a89cbc787f140405d7519ff1f5d11ad596ca74a7ccb08b5d462908a3bf5",
+          "wall_s": 4.706170456000109,
+          "text_matches_native_replay": false,
+          "stages": {
+            "tokenize_s": 0.0013077530002192361,
+            "xkv_s": 4.6784918129997095,
+            "kv_layers": 28,
+            "kv_bytes": 104601983,
+            "xkv_ttft_s": 0.3346599630003766,
+            "xkv_kv_s": 0.3719825009993656,
+            "xkv_load_s": 0.04102275501099939
+          }
+        },
+        {
+          "arm": "local",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 4.580029905000629,
+          "text_matches_native_replay": false,
+          "stages": {
+            "tokenize_s": 0.0009168350006802939,
+            "xkv_s": 4.574618475999159,
+            "kv_bytes": null,
+            "xkv_ttft_s": 0.30851000000620843,
+            "xkv_kv_s": null,
+            "xkv_load_s": null
+          }
+        }
+      ],
+      "checks": {
+        "A": {
+          "checked": true,
+          "baseline": "single:apple",
+          "match": true,
+          "tokens": 128
+        },
+        "B": {
+          "checked": true,
+          "baseline": "single:apple",
+          "match": false,
+          "tokens": 128
+        }
+      },
+      "ids_by_sha256": {
+        "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c": [785,91621,10097,65470,63,1714,304,279,13027,5297,6733,374,264,7988,5392,369,36566,1467,553,14719,432,1119,5128,315,264,8356,2374,13,1084,13469,36372,11,1293,4244,11,323,1257,15864,42643,304,264,1616,429,25351,279,2550,374,4240,323,33798,13,6771,594,1438,1495,1246,432,4278,323,3410,264,11682,3110,315,264,2477,376,26658,6821,1142,382,44364,14374,3070,4340,91621,10097,65470,63,21008,1232,36074,56177,785,1714,8471,553,13295,421,279,1565,721,5441,63,374,2686,1091,476,6144,311,7168,13,1416,773,11,432,24886,264,1565,1130,1454,63,311,5358,8318,1946,13,1084,1083,12341,421,1565,721,6678,18323,63,374,3897],
+        "123aa71a65e8659dde43c0401b5a6e45f64f5c6b60a68ab26a510829308ca7a6": [785,91621,10097,65470,63,1714,304,279,13027,5297,6733,374,264,7988,5392,369,36566,1467,553,14719,432,1119,5128,315,264,8356,2374,28654,721,5441,32881,476,2686,13,1084,13469,36372,11,1293,4244,11,323,1257,15864,42643,553,76118,279,26757,304,9931,1973,323,49849,1105,825,553,825,311,1936,5128,13,6771,594,1438,1495,1246,432,4278,323,3410,264,11682,3110,315,264,2477,376,26658,6821,1142,382,14374,2585,91621,10097,65470,63,21008,1232,36074,11,5724,27630,11,323,2263,15864,49351,82,271,16,13,3070,73804,55713,334,510,256,481,576,1714,1156,12341,421,279,2374,374,8225,476,7168,11,18545,264,1565,1130,1454,63],
+        "460eeb7236aee1b490833fe4f742b8a5ff78497665de3ea730fa3651d8861508": [785,91621,10097,65470,63,1714,304,279,13027,5297,6733,374,264,15811,8129,315,279,3070,1056,41195,334,14944,304,279,1565,1318,10097,63,4688,13,1096,1714,374,1483,311,3561,264,8500,315,1467,26757,1119,5128,315,264,8356,2374,11,448,10101,11589,315,1293,4244,323,36372,382,14374,2585,91621,10097,65470,63,21008,1232,36074,11,5724,27630,11,323,2263,15864,49351,82,271,785,91621,10097,65470,63,1714,374,6188,311,3705,36372,11,1293,4244,11,323,1257,15864,42643,553,1447,16,13,3070,73804,55713,95518,2303,256,481,1416,264,11879,374,36372,28654,84263,7609,16,936,13105,54258,374,4287,701,432,374,6963,504,279,7167,315]
+      },
+      "ids_sha256": {
+        "local": "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c",
+        "remote": "123aa71a65e8659dde43c0401b5a6e45f64f5c6b60a68ab26a510829308ca7a6",
+        "native": "460eeb7236aee1b490833fe4f742b8a5ff78497665de3ea730fa3651d8861508"
+      },
+      "first_mismatch_vs_local": {
+        "local": null,
+        "remote": 27,
+        "native": 13
+      },
+      "gguf_sha256": "da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4"
+    },
+    "two_host": {
+      "native_backend": "CUDA",
+      "prompt_tokens": 912,
+      "prompt_sha256": "a1ab3b0791f6e69d34c8f056b8ccdc5f07f420f6481d84dd0c7fa9eb5c58750b",
+      "weight_precision": {
+        "prefill": {
+          "scheme": "ggml",
+          "type": "F16"
+        },
+        "decode": {
+          "scheme": "float",
+          "type": "BF16"
+        },
+        "matched": false
+      },
+      "text": "The `_wrap_chunks` method in the Python standard library is a powerful tool for formatting text by breaking it into lines of a fixed width. It handles whitespace, long words, and indented paragraphs in a way that ensures the output is clean and readable. Let's break down how it works and provide a detailed example of a nontrivial edge case.\n\n---\n\n### **How `_wrap_chunks` Handles Whitespace**\n\nThe method starts by checking if the `self.width` is less than or equal to zero. If so, it raises a `ValueError` to prevent invalid input. It also checks if `self.max_lines` is provided",
+      "rates_tok_s": {
+        "local": 27.81684,
+        "native": 180.88484,
+        "remote": 12.68382
+      },
+      "rows": [
+        {
+          "arm": "local",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 4.630741469998611,
+          "text_matches_native_replay": true,
+          "stages": {
+            "tokenize_s": 0.0012412830001267139,
+            "xkv_s": 4.621048045999487,
+            "kv_bytes": null,
+            "xkv_ttft_s": 0.32375704297373886,
+            "xkv_kv_s": null,
+            "xkv_load_s": null
+          }
+        },
+        {
+          "arm": "remote",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 10.135565985001449,
+          "text_matches_native_replay": true,
+          "stages": {
+            "tokenize_s": 0.000966441999480594,
+            "xkv_s": 10.107012238000607,
+            "kv_layers": 28,
+            "kv_bytes": 104601973,
+            "xkv_ttft_s": 5.373545079997712,
+            "xkv_kv_s": 5.748567287999322,
+            "xkv_load_s": 0.05083808097333531
+          }
+        },
+        {
+          "arm": "native",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 0.707766024999728,
+          "text_matches_native_replay": true,
+          "stages": {}
+        },
+        {
+          "arm": "native",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 0.7074990459987021,
+          "text_matches_native_replay": true,
+          "stages": {}
+        },
+        {
+          "arm": "remote",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 10.047635454997362,
+          "text_matches_native_replay": true,
+          "stages": {
+            "tokenize_s": 0.0014303700008895248,
+            "xkv_s": 10.013851125000656,
+            "kv_layers": 28,
+            "kv_bytes": 104601974,
+            "xkv_ttft_s": 5.382990379999683,
+            "xkv_kv_s": 5.748837461000221,
+            "xkv_load_s": 0.03977426898927661
+          }
+        },
+        {
+          "arm": "local",
+          "text_sha256": "4c3f0e265e31ed84fde728bf20bbb3df5cd73e3585f96cd3eb0478dad751c314",
+          "wall_s": 4.572316735000641,
+          "text_matches_native_replay": true,
+          "stages": {
+            "tokenize_s": 0.001070651996997185,
+            "xkv_s": 4.565328723001585,
+            "kv_bytes": null,
+            "xkv_ttft_s": 0.3106658199685626,
+            "xkv_kv_s": null,
+            "xkv_load_s": null
+          }
+        }
+      ],
+      "checks": {
+        "A": {
+          "checked": true,
+          "baseline": "single:apple",
+          "match": true,
+          "tokens": 128
+        },
+        "B": {
+          "checked": true,
+          "baseline": "single:apple",
+          "match": true,
+          "tokens": 128
+        }
+      },
+      "ids_by_sha256": {
+        "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c": [785,91621,10097,65470,63,1714,304,279,13027,5297,6733,374,264,7988,5392,369,36566,1467,553,14719,432,1119,5128,315,264,8356,2374,13,1084,13469,36372,11,1293,4244,11,323,1257,15864,42643,304,264,1616,429,25351,279,2550,374,4240,323,33798,13,6771,594,1438,1495,1246,432,4278,323,3410,264,11682,3110,315,264,2477,376,26658,6821,1142,382,44364,14374,3070,4340,91621,10097,65470,63,21008,1232,36074,56177,785,1714,8471,553,13295,421,279,1565,721,5441,63,374,2686,1091,476,6144,311,7168,13,1416,773,11,432,24886,264,1565,1130,1454,63,311,5358,8318,1946,13,1084,1083,12341,421,1565,721,6678,18323,63,374,3897]
+      },
+      "ids_sha256": {
+        "local": "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c",
+        "remote": "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c",
+        "native": "2a8b8271da2783f36e41d943742cd37aebfca88b6beab5f5b18e0952a171985c"
+      },
+      "first_mismatch_vs_local": {
+        "local": null,
+        "remote": null,
+        "native": null
+      },
+      "method": "Separate two-host XKV: x86 CPU llama.cpp prefill, same F16 GGUF digest; two private SSH forwards via coordinator to M1 Max Vulkan MLX decode. Public splice serve fixed route xkv:labcpu->apple via tcp. Same ABCCBA method as loopback with local MLX and RTX 5060 Ti standalone controls. Includes SSH cost; not a raw link benchmark or a CUDA prefill run.",
+      "verdict": "All IDs match on this prompt. Cross-host prefill lost on wall time. Not required for local operation."
+    },
+    "affine_export_probe": {
+      "device": "M1 Max Vulkan, MLX 0.32.4",
+      "fixture": "test_mlx_engine.py::test_affine_decode_matches_mx_dequantize, f32, 2304 values each",
+      "bits_group": [
+        [
+          8,
+          64
+        ],
+        [
+          8,
+          32
+        ],
+        [
+          4,
+          64
+        ]
+      ],
+      "two_round_mismatches": [
+        1437,
+        1390,
+        1109
+      ],
+      "fused_mismatches": [
+        0,
+        0,
+        0
+      ],
+      "after_native_float_export_mismatches": [
+        0,
+        0,
+        0
+      ],
+      "scope": "Exact decoder values, not preservation of packed layout on fused kernels. Not the F16 prefill path."
+    },
+    "mapping_note": "On Linux, run the Shared_Clean test with disk-backed TMPDIR. Two read-only mappings: RSS 163840, PSS 81920, private dirty 0 on both; Btrfs billed 163840 Shared_Clean, tmpfs billed 163840 Shared_Dirty even after fsync. The clean-page check fails on tmpfs."
+  },
+  "cuda": {
+    "host": "RTX 5060 Ti, Qwen3-4B-Instruct-2507 Q4_K_M target, Qwen3-0.6B Q4_0 draft",
+    "prompt": {
+      "prompt": "<|im_start|>user\nExplain how a cold front causes thunderstorms. Walk through the physics step by step with an example from the Great Plains. Use plain English and write at least three paragraphs. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+      "temperature": 0,
+      "max_tokens": 128,
+      "cache_prompt": false
+    },
+    "text": "A cold front causes thunderstorms by bringing a sharp change in air temperature and pressure. When a cold air mass moves into an area, it pushes under the warmer, less dense air sitting above it. This warm air gets squeezed and rises rapidly. As it rises, it cools, and the water vapor in it condenses into clouds. This rising, cooling process releases heat, which fuels more rising air—this is the key to thunderstorm development. In plain English, the cold front acts like a ramp that lifts warm, moist air upward, creating the conditions for storms.\n\nFor example, on a summer afternoon in the Great Plains—",
+    "training_prompt": "<|im_start|>user\nExplain a semaphore and a mutex to a junior developer using a concrete example. Include a short pseudocode example. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+    "training_rows": 100,
+    "training_parity_matches": 100,
+    "feature_unique_counts": [100,12,14,99,94,42,97,81],
+    "weights_sha256": "1e9b4097245960daa1da060dee269ff07803425c957a0ce2c981485d2460498d",
+    "trace_sha256": "4336c48e63325a4367d50ad8e780a202a936176aff60e1286e8da3641fbb5331",
+    "rates_tok_s": {
+      "auto": 111.4664,
+      "draft": 73.19728,
+      "heuristic": 69.39567,
+      "native": 111.59943,
+      "ngram": 110.70292,
+      "online": 61.14045,
+      "splm": 71.24039,
+      "static": 80.66054
+    },
+    "ids_by_sha256": {
+      "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0": [32,9255,4065,11137,36843,82009,553,12678,264,17232,2297,304,3720,9315,323,7262,13,3197,264,9255,3720,3072,10797,1119,458,3082,11,432,40702,1212,279,44939,11,2686,27950,3720,11699,3403,432,13,1096,8205,3720,5221,64162,323,37168,18512,13,1634,432,37168,11,432,1062,3069,11,323,279,3015,37652,304,432,9756,4280,1119,29514,13,1096,16062,11,26917,1882,19232,8628,11,892,39273,803,16062,3720,2293,574,374,279,1376,311,36843,26413,4401,13,758,14396,6364,11,279,9255,4065,14056,1075,264,22294,429,53066,8205,11,20507,3720,39772,11,6825,279,4682,369,43483,382,2461,3110,11,389,264,7324,13354,304,279,8513,62811,2293],
+      "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9": [32,9255,4065,11137,36843,82009,553,12678,264,17232,2297,304,3720,9315,323,7262,13,3197,264,9255,3720,3072,10797,1119,458,3082,11,432,40702,1212,279,44939,11,2686,27950,3720,11699,3403,432,13,1096,8205,3720,5221,64162,39772,11,1075,264,46756,1660,64162,13,1634,432,37168,11,432,1062,3069,11,323,279,3015,37652,4766,432,8471,311,9756,1117,1119,13673,3015,6973,89492,13,2938,9756,41625,19232,8628,11,892,3520,3643,279,3720,44939,323,803,44211,2293,574,374,264,1376,949,315,36843,26413,4401,13,2055,11,279,16062,8205,3720,13598,2087,705,11,29064,264,86694,9437,2598,264,12177,360,263,95216,11,892,374,1128,582]
+    },
+    "rows": [
+      {
+        "arm": "native",
+        "wall_s": 1.1488614020017849,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true
+      },
+      {
+        "arm": "ngram",
+        "wall_s": 1.1556481719999283,
+        "executed": "ngram-simple",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true
+      },
+      {
+        "arm": "draft",
+        "wall_s": 1.746081924000464,
+        "executed": "draft-simple",
+        "direct": true,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45,
+        "text_match": false
+      },
+      {
+        "arm": "static",
+        "wall_s": 1.5832103430002462,
+        "executed": "off",
+        "direct": false,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 48,
+          "accepted": 10
+        },
+        "controller": null
+      },
+      {
+        "arm": "heuristic",
+        "wall_s": 1.84153927999796,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 45,
+          "accepted": 11
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 125,
+          "mean_k": 0.37,
+          "k_range": [
+            0,
+            6
+          ],
+          "mean_decide_us": 0.1,
+          "monolith_steps": 106,
+          "route_switches": 0,
+          "last_action_id": 2
+        }
+      },
+      {
+        "arm": "online",
+        "wall_s": 2.0932093289993645,
+        "executed": "online",
+        "direct": false,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 87,
+          "accepted": 19
+        },
+        "controller": {
+          "mode": "online",
+          "steps": 117,
+          "mean_k": 0.85,
+          "k_range": [
+            0,
+            12
+          ],
+          "mean_decide_us": 0.1,
+          "monolith_steps": 100,
+          "route_switches": 0,
+          "last_action_id": 0
+        }
+      },
+      {
+        "arm": "splm",
+        "wall_s": 1.7973714420004399,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 64,
+          "accepted": 11
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 125,
+          "mean_k": 8.0,
+          "k_range": [
+            1,
+            11
+          ],
+          "mean_decide_us": 1.2,
+          "monolith_steps": 0,
+          "route_switches": 0,
+          "last_action_id": 9
+        }
+      },
+      {
+        "arm": "auto",
+        "wall_s": 1.1471755249986018,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "probe_order_us": [
+          "9532 us/token parity_ids=128 holdout_us=1148543",
+          "9602 us/token parity_ids=128 holdout_us=1155730",
+          "10318 us/token parity_ids=128 holdout_us=1471392",
+          "21235 us/token parity_ids=128 holdout_us=1209433"
+        ]
+      },
+      {
+        "arm": "auto",
+        "wall_s": 1.149480764001055,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "probe_order_us": [
+          "9544 us/token parity_ids=128 holdout_us=1147677",
+          "9607 us/token parity_ids=128 holdout_us=1155735",
+          "10312 us/token parity_ids=128 holdout_us=1475281",
+          "21245 us/token parity_ids=128 holdout_us=1209350"
+        ]
+      },
+      {
+        "arm": "splm",
+        "wall_s": 1.7960958719995688,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 64,
+          "accepted": 11
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 125,
+          "mean_k": 8.0,
+          "k_range": [
+            1,
+            11
+          ],
+          "mean_decide_us": 1.0,
+          "monolith_steps": 0,
+          "route_switches": 0,
+          "last_action_id": 9
+        }
+      },
+      {
+        "arm": "online",
+        "wall_s": 2.093871250999655,
+        "executed": "online",
+        "direct": false,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 87,
+          "accepted": 19
+        },
+        "controller": {
+          "mode": "online",
+          "steps": 117,
+          "mean_k": 0.85,
+          "k_range": [
+            0,
+            12
+          ],
+          "mean_decide_us": 0.1,
+          "monolith_steps": 100,
+          "route_switches": 0,
+          "last_action_id": 0
+        }
+      },
+      {
+        "arm": "heuristic",
+        "wall_s": 1.8474518210023234,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 45,
+          "accepted": 11
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 125,
+          "mean_k": 0.37,
+          "k_range": [
+            0,
+            6
+          ],
+          "mean_decide_us": 0.1,
+          "monolith_steps": 106,
+          "route_switches": 0,
+          "last_action_id": 2
+        }
+      },
+      {
+        "arm": "static",
+        "wall_s": 1.5905844910012092,
+        "executed": "off",
+        "direct": false,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "spec": {
+          "offered": 48,
+          "accepted": 10
+        },
+        "controller": null
+      },
+      {
+        "arm": "draft",
+        "wall_s": 1.751315727000474,
+        "executed": "draft-simple",
+        "direct": true,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45,
+        "text_match": false
+      },
+      {
+        "arm": "ngram",
+        "wall_s": 1.156847258000198,
+        "executed": "ngram-simple",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true
+      },
+      {
+        "arm": "native",
+        "wall_s": 1.145057136000105,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true
+      }
+    ],
+    "libllama_sha256": "86d949c2b1267fa2d2489599066b9dc2fa4398fde32aaaf356da49b20ee6a18e",
+    "model_sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+    "draft_sha256": "da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4",
+    "training_backend": "CUDA",
+    "verdict": "Single RTX 5060 Ti. Single-row CUDA VERIFY restored 128/128 IDs in both trials of every Splice arm. Native draft-simple still diverged at index 45. Auto exec plain twice; 111.46640 vs 111.59943 native tok/s. No demonstrated speedup or guaranteed floor. Slow forced arms are controls, not promotions.",
+    "excluded_training": "Earlier exploratory run: timed arms offloaded but untimed learning trace fell back to CPU. This receipt instead includes a priming native launch and checks all 18 target/draft logs including training.",
+    "live_regression": "test_spec_parity_live.py TARGET DRAFT URL --cuda: direct drive off/on/online all failed at index 45 with 39772 instead of 323 before; all 128/128 after. Public ABBA rows include warmups and a separate training trace, unlike drive."
+  },
+  "tier2": {
+    "source": "fa74c422f571736092c8b1f517fec823d45f9562",
+    "hardware": "Apple M1 Max H13 ANE, two CPU llama workers, GGUF F16 as in xkv",
+    "method": "Zig 0.17.1 splice-core serve --metacontroller on --tier2-shm PATH --spec-k 4 --draft-op, two full Qwen3-0.6B workers, 4 threads each, 512 context, CUDA disabled. POST /v1/completions with prompt_token_ids. Same prompt as controller. First request without worker, then Tier2Worker.step_once (backend=ane) in parallel with second request. Initial retained telemetry included; first advice rejected as prior-request. Before/after stats cumulative. Per-process override count measures decisions with a veto, not additional monolith steps, prevented errors or detected spirals. Longer follow-up after the final advisory in the 128-token run; no accuracy or speed claim.",
+    "injection_test": "Separate Qwen3-0.6B Q8_0 test_door_live.py: injected disable_spec for step 1 through 16, 11 veto decisions, zero offered, same next request resumes draft inside TTL, 12/12 greedy IDs.",
+    "runs": [
+      {
+        "prompt_ids": [151644,872,198,840,20772,1246,264,9255,4065,11137,36843,82009,13,12554,1526,279,21321,3019,553,3019,448,458,3110,504,279,8513,62811,13,5443,14396,6364,323,3270,518,3245,2326,42643,13,608,2152,5854,766,151645,198,151644,77091,198,151667,271,151668,271],
+        "text": "A cold front causes thunderstorms by creating a sudden shift in air pressure and temperature. When a cold air mass moves over a warmer air mass, the cold air rises faster than the warm air, causing the air to cool and contract. This process leads to the formation of thunderstorms. The cold air rises, creating a low-pressure area, while the warm air remains in the lower part of the atmosphere. As the cold air rises, it cools and releases heat, which can cause the air to contract and form clouds. This process is repeated multiple times, leading to the development of thunderstorms.\n\nIn the Great Plains, a cold front",
+        "ids": [32,9255,4065,11137,36843,82009,553,6825,264,10968,6407,304,3720,7262,323,9315,13,3197,264,9255,3720,3072,10797,916,264,44939,3720,3072,11,279,9255,3720,37168,10596,1091,279,8205,3720,11,14381,279,3720,311,7010,323,5116,13,1096,1882,11508,311,279,18003,315,36843,82009,13,576,9255,3720,37168,11,6825,264,3347,88461,3082,11,1393,279,8205,3720,8458,304,279,4722,949,315,279,16566,13,1634,279,9255,3720,37168,11,432,1062,3069,323,19232,8628,11,892,646,5240,279,3720,311,5116,323,1352,29514,13,1096,1882,374,11504,5248,3039,11,6388,311,279,4401,315,36843,82009,382,641,279,8513,62811,11,264,9255,4065],
+        "equal": true,
+        "backend": 2,
+        "hw_before": {
+          "busy_ns": 4021374496,
+          "jobs": 65358
+        },
+        "hw_after": {
+          "busy_ns": 4030101555,
+          "jobs": 65412
+        },
+        "before": {
+          "mode": "on",
+          "steps": 17,
+          "mean_k": 7.53,
+          "k_range": [
+            2,
+            12
+          ],
+          "mean_decide_us": 1.3,
+          "monolith_steps": 0,
+          "route_switches": 0,
+          "last_action_id": 12,
+          "tier2_polls": 17,
+          "tier2_stale": 0,
+          "tier2_overrides": 0
+        },
+        "after": {
+          "mode": "on",
+          "steps": 34,
+          "mean_k": 7.53,
+          "k_range": [
+            2,
+            12
+          ],
+          "mean_decide_us": 1.9,
+          "monolith_steps": 0,
+          "route_switches": 0,
+          "last_action_id": 12,
+          "tier2_polls": 34,
+          "tier2_stale": 1,
+          "tier2_overrides": 0
+        },
+        "adv": {
+          "issued_step": 34,
+          "valid_until_step": 50,
+          "issued_timestamp_ns": 15893036731289,
+          "ane_exec_us": 515.2919921875,
+          "proactive_spiral_prob": 0.9992678761482239,
+          "spiral_prob_h8": 0.8442806601524353,
+          "spiral_prob_h16": 0.9992678761482239,
+          "preemptive_action": 2,
+          "recommended_moe_k": 8,
+          "eq4_rescale_enabled": false,
+          "eq4_alpha_hint": 1.0,
+          "moe_difficulty_score": 0.4999835193157196,
+          "recommended_phase_route": 0,
+          "route_confidence": 0.9963474869728088,
+          "backend_kind": 2,
+          "worker_alive_epoch": 18
+        },
+        "ids_sha256": "b9f5ccd22593529b7cd194702c63b5bea4aeda37660b5aa6b560f7939881023c",
+        "n_inferences": 18
+      },
+      {
+        "prompt_ids": [151644,872,198,840,20772,1246,264,9255,4065,11137,36843,82009,13,12554,1526,279,21321,3019,553,3019,448,458,3110,504,279,8513,62811,13,5443,14396,6364,323,3270,518,3245,2326,42643,13,608,2152,5854,766,151645,198,151644,77091,198,151667,271,151668,271],
+        "text": "A cold front causes thunderstorms by creating a sudden shift in air pressure and temperature. When a cold air mass moves over a warmer air mass, the cold air rises faster than the warm air, causing the air to cool and contract. This process leads to the formation of thunderstorms. The cold air rises, creating a low-pressure area, while the warm air remains in the lower part of the atmosphere. As the cold air rises, it cools and releases heat, which can cause the air to contract and form clouds. This process is repeated multiple times, leading to the development of thunderstorms.\n\nIn the Great Plains, a cold front typically moves over a warm air mass, causing the air to rise and cool. This creates a low-pressure area over the cold front, which is then replaced by warm air. The warm air rises, creating a high-pressure area, and the cold air continues to rise. This creates a strong updraft, which can lead",
+        "ids": [32,9255,4065,11137,36843,82009,553,6825,264,10968,6407,304,3720,7262,323,9315,13,3197,264,9255,3720,3072,10797,916,264,44939,3720,3072,11,279,9255,3720,37168,10596,1091,279,8205,3720,11,14381,279,3720,311,7010,323,5116,13,1096,1882,11508,311,279,18003,315,36843,82009,13,576,9255,3720,37168,11,6825,264,3347,88461,3082,11,1393,279,8205,3720,8458,304,279,4722,949,315,279,16566,13,1634,279,9255,3720,37168,11,432,1062,3069,323,19232,8628,11,892,646,5240,279,3720,311,5116,323,1352,29514,13,1096,1882,374,11504,5248,3039,11,6388,311,279,4401,315,36843,82009,382,641,279,8513,62811,11,264,9255,4065,11136,10797,916,264,8205,3720,3072,11,14381,279,3720,311,10000,323,7010,13,1096,11450,264,3347,88461,3082,916,279,9255,4065,11,892,374,1221,12575,553,8205,3720,13,576,8205,3720,37168,11,6825,264,1550,88461,3082,11,323,279,9255,3720,9539,311,10000,13,1096,11450,264,3746,705,44997,11,892,646,2990],
+        "equal": true,
+        "backend": 2,
+        "hw_before": {
+          "busy_ns": 4030101555,
+          "jobs": 65412
+        },
+        "hw_after": {
+          "busy_ns": 4059600496,
+          "jobs": 65604
+        },
+        "before": {
+          "mode": "on",
+          "steps": 21,
+          "mean_k": 7.9,
+          "k_range": [
+            2,
+            12
+          ],
+          "mean_decide_us": 2.0,
+          "monolith_steps": 0,
+          "route_switches": 0,
+          "last_action_id": 2,
+          "tier2_polls": 21,
+          "tier2_stale": 0,
+          "tier2_overrides": 0
+        },
+        "after": {
+          "mode": "on",
+          "steps": 84,
+          "mean_k": 3.57,
+          "k_range": [
+            0,
+            12
+          ],
+          "mean_decide_us": 1.6,
+          "monolith_steps": 43,
+          "route_switches": 0,
+          "last_action_id": 0,
+          "tier2_polls": 84,
+          "tier2_stale": 1,
+          "tier2_overrides": 2
+        },
+        "adv": {
+          "issued_step": 84,
+          "valid_until_step": 100,
+          "issued_timestamp_ns": 15936273821868,
+          "ane_exec_us": 1123.376953125,
+          "proactive_spiral_prob": 2.06115369216775e-09,
+          "spiral_prob_h8": 2.06115369216775e-09,
+          "spiral_prob_h16": 2.06115369216775e-09,
+          "preemptive_action": 0,
+          "recommended_moe_k": 8,
+          "eq4_rescale_enabled": false,
+          "eq4_alpha_hint": 1.0,
+          "moe_difficulty_score": 0.5000000596046448,
+          "recommended_phase_route": 0,
+          "route_confidence": 1.0,
+          "backend_kind": 2,
+          "worker_alive_epoch": 64
+        },
+        "ids_sha256": "41e5dbce54fc92c0abba2c710406326483d7e0b6577ccdc43adc9557cec09690",
+        "n_inferences": 64
+      }
+    ]
+  },
+  "cuda_width_diagnostic": {
+    "method": "Same CUDA target, draft, prompt, context and K=4 as CUDA static. One run per configuration, only VERIFY submit width changed in scratch worker. Not ABBA; not a new policy or a throughput claim.",
+    "rows": [
+      {
+        "width": "plain",
+        "wall_s": 1.1667931960000715,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null
+      },
+      {
+        "width": 1,
+        "wall_s": 1.603242720999333,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null
+      },
+      {
+        "width": 2,
+        "wall_s": 1.5993957950013282,
+        "ids_sha256": "f2c023b6c0f68492e48ce1b5f53326e7e4131470cf38a8d5fb2b5ab501febbf6",
+        "first_mismatch": 45
+      },
+      {
+        "width": 3,
+        "wall_s": 1.4318306519999169,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45
+      },
+      {
+        "width": "uncapped",
+        "wall_s": 1.352542758000709,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45
+      }
+    ],
+    "ids_by_sha256": {
+      "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0": [32,9255,4065,11137,36843,82009,553,12678,264,17232,2297,304,3720,9315,323,7262,13,3197,264,9255,3720,3072,10797,1119,458,3082,11,432,40702,1212,279,44939,11,2686,27950,3720,11699,3403,432,13,1096,8205,3720,5221,64162,323,37168,18512,13,1634,432,37168,11,432,1062,3069,11,323,279,3015,37652,304,432,9756,4280,1119,29514,13,1096,16062,11,26917,1882,19232,8628,11,892,39273,803,16062,3720,2293,574,374,279,1376,311,36843,26413,4401,13,758,14396,6364,11,279,9255,4065,14056,1075,264,22294,429,53066,8205,11,20507,3720,39772,11,6825,279,4682,369,43483,382,2461,3110,11,389,264,7324,13354,304,279,8513,62811,2293],
+      "f2c023b6c0f68492e48ce1b5f53326e7e4131470cf38a8d5fb2b5ab501febbf6": [32,9255,4065,11137,36843,82009,553,12678,264,17232,2297,304,3720,9315,323,7262,13,3197,264,9255,3720,3072,10797,1119,458,3082,11,432,40702,1212,279,44939,11,2686,27950,3720,11699,3403,432,13,1096,8205,3720,5221,64162,39772,11,1075,264,46756,1660,64162,13,1634,279,8205,3720,37168,11,432,1062,3069,11,323,279,3015,37652,4766,432,8471,311,9756,1117,1119,13673,3015,6973,89492,13,1096,9756,41625,19232,8628,11,892,3520,3643,279,3720,44939,323,803,44211,2293,574,374,264,1376,949,315,36843,26413,4401,13,2055,11,279,16062,8205,3720,13598,2087,705,11,29064,264,86694,9437,2598,264,12177,360,263,95216,11,892,374],
+      "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9": [32,9255,4065,11137,36843,82009,553,12678,264,17232,2297,304,3720,9315,323,7262,13,3197,264,9255,3720,3072,10797,1119,458,3082,11,432,40702,1212,279,44939,11,2686,27950,3720,11699,3403,432,13,1096,8205,3720,5221,64162,39772,11,1075,264,46756,1660,64162,13,1634,432,37168,11,432,1062,3069,11,323,279,3015,37652,4766,432,8471,311,9756,1117,1119,13673,3015,6973,89492,13,2938,9756,41625,19232,8628,11,892,3520,3643,279,3720,44939,323,803,44211,2293,574,374,264,1376,949,315,36843,26413,4401,13,2055,11,279,16062,8205,3720,13598,2087,705,11,29064,264,86694,9437,2598,264,12177,360,263,95216,11,892,374,1128,582]
+    },
+    "verdict": "Width 1 matched this prompt but ran slower than native. Batched widths diverged; no inference about all backends."
+  },
+  "cuda_before": {
+    "host": "RTX 5060 Ti, Qwen3-4B-Instruct-2507 Q4_K_M target, Qwen3-0.6B Q4_0 draft",
+    "prompt": {
+      "prompt": "<|im_start|>user\nExplain how a cold front causes thunderstorms. Walk through the physics step by step with an example from the Great Plains. Use plain English and write at least three paragraphs. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+      "temperature": 0,
+      "max_tokens": 128,
+      "cache_prompt": false
+    },
+    "text": "A cold front causes thunderstorms by bringing a sharp change in air temperature and pressure. When a cold air mass moves into an area, it pushes under the warmer, less dense air sitting above it. This warm air gets squeezed and rises rapidly. As it rises, it cools, and the water vapor in it condenses into clouds. This rising, cooling process releases heat, which fuels more rising air—this is the key to thunderstorm development. In plain English, the cold front acts like a ramp that lifts warm, moist air upward, creating the conditions for storms.\n\nFor example, on a summer afternoon in the Great Plains—",
+    "training_prompt": "<|im_start|>user\nExplain a semaphore and a mutex to a junior developer using a concrete example. Include a short pseudocode example. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+    "training_rows": 90,
+    "training_parity_matches": 90,
+    "feature_unique_counts": [90,13,21,89,83,32,87,69],
+    "weights_sha256": "72921704ecb8edecb7295dfd7ddc039e8c2cae0f456c519cfa01e695e0dce82a",
+    "trace_sha256": "0e8369ba001ff168d095376b9f595086c0ccc9b292a5eeb5840e8736c8613c6a",
+    "rates_tok_s": {
+      "auto": 109.42579,
+      "draft": 69.59295,
+      "heuristic": 81.82403,
+      "native": 110.92686,
+      "ngram": 108.8304,
+      "online": 74.59396,
+      "splm": 86.51747,
+      "static": 94.06041
+    },
+    "ids_by_sha256": {
+      "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0": [32,9255,4065,11137,36843,82009,553,12678,264,17232,2297,304,3720,9315,323,7262,13,3197,264,9255,3720,3072,10797,1119,458,3082,11,432,40702,1212,279,44939,11,2686,27950,3720,11699,3403,432,13,1096,8205,3720,5221,64162,323,37168,18512,13,1634,432,37168,11,432,1062,3069,11,323,279,3015,37652,304,432,9756,4280,1119,29514,13,1096,16062,11,26917,1882,19232,8628,11,892,39273,803,16062,3720,2293,574,374,279,1376,311,36843,26413,4401,13,758,14396,6364,11,279,9255,4065,14056,1075,264,22294,429,53066,8205,11,20507,3720,39772,11,6825,279,4682,369,43483,382,2461,3110,11,389,264,7324,13354,304,279,8513,62811,2293],
+      "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9": [32,9255,4065,11137,36843,82009,553,12678,264,17232,2297,304,3720,9315,323,7262,13,3197,264,9255,3720,3072,10797,1119,458,3082,11,432,40702,1212,279,44939,11,2686,27950,3720,11699,3403,432,13,1096,8205,3720,5221,64162,39772,11,1075,264,46756,1660,64162,13,1634,432,37168,11,432,1062,3069,11,323,279,3015,37652,4766,432,8471,311,9756,1117,1119,13673,3015,6973,89492,13,2938,9756,41625,19232,8628,11,892,3520,3643,279,3720,44939,323,803,44211,2293,574,374,264,1376,949,315,36843,26413,4401,13,2055,11,279,16062,8205,3720,13598,2087,705,11,29064,264,86694,9437,2598,264,12177,360,263,95216,11,892,374,1128,582],
+      "d8e7b88fa3eefbd18ee2b4d59e9cf728a5018b8938fee3741c6fda41f1a6c7a9": [32,9255,4065,11137,36843,82009,553,12678,264,17232,2297,304,9315,323,3720,7262,438,264,75114,11,38850,261,3720,3072,10797,1119,458,3082,24367,553,44939,11,2686,27950,3720,13,3197,279,9255,3720,40702,1212,279,8205,3720,11,432,8437,279,8205,3720,311,10000,18512,13,1096,16062,3720,1062,3069,11,323,438,432,1062,3069,11,279,3015,37652,4766,432,9756,4280,1119,29514,13,2938,9756,41625,19232,8628,11,892,3520,39273,803,16062,3720,2293,574,374,264,1376,949,315,36843,26413,4401,13,1084,748,1075,264,11794,3959,20097,76658,25,279,803,432,27715,11,279,803,432,24722,705,382,641,279,8513,62811,11,419,3545,8573],
+      "9ab47661579674908122c6147be30083b3fb9feb7a8f60e5a99bd1a57972758e": [32,9255,4065,11137,36843,82009,553,12678,264,17232,2297,304,3720,9315,323,7262,13,3197,264,9255,3720,3072,10797,1119,458,3082,11,432,40702,1212,279,44939,11,2686,27950,3720,11699,3403,432,13,1096,8205,3720,5221,64162,39772,11,1075,264,46756,1660,64162,13,1634,432,37168,11,432,1062,3069,11,323,279,3015,37652,4766,432,8471,311,9756,1117,1119,13673,3015,6973,89492,13,1096,9756,41625,19232,8628,11,892,3520,3643,279,3720,44939,323,803,44211,2293,574,374,264,1376,949,315,36843,26413,4401,13,2055,11,279,16062,8205,3720,13598,2087,705,11,29064,264,86694,9437,2598,264,12177,360,263,95216,11,892,374,1128,582]
+    },
+    "rows": [
+      {
+        "arm": "native",
+        "wall_s": 1.1474842770003306,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true
+      },
+      {
+        "arm": "ngram",
+        "wall_s": 1.1742908399992302,
+        "executed": "ngram-simple",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true
+      },
+      {
+        "arm": "draft",
+        "wall_s": 1.8448409970005741,
+        "executed": "draft-simple",
+        "direct": true,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45,
+        "text_match": false
+      },
+      {
+        "arm": "static",
+        "wall_s": 1.3646227870012808,
+        "executed": "off",
+        "direct": false,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45,
+        "text_match": false,
+        "spec": {
+          "offered": 48,
+          "accepted": 10
+        },
+        "controller": null
+      },
+      {
+        "arm": "heuristic",
+        "wall_s": 1.5587309509974148,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45,
+        "text_match": false,
+        "spec": {
+          "offered": 51,
+          "accepted": 19
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 117,
+          "mean_k": 0.44,
+          "k_range": [
+            0,
+            6
+          ],
+          "mean_decide_us": 0.2,
+          "monolith_steps": 95,
+          "route_switches": 0,
+          "last_action_id": 0
+        }
+      },
+      {
+        "arm": "online",
+        "wall_s": 1.7879628800001228,
+        "executed": "online",
+        "direct": false,
+        "ids_sha256": "d8e7b88fa3eefbd18ee2b4d59e9cf728a5018b8938fee3741c6fda41f1a6c7a9",
+        "first_mismatch": 12,
+        "text_match": false,
+        "spec": {
+          "offered": 137,
+          "accepted": 32
+        },
+        "controller": {
+          "mode": "online",
+          "steps": 105,
+          "mean_k": 1.4,
+          "k_range": [
+            0,
+            12
+          ],
+          "mean_decide_us": 0.3,
+          "monolith_steps": 75,
+          "route_switches": 0,
+          "last_action_id": 4
+        }
+      },
+      {
+        "arm": "splm",
+        "wall_s": 1.5046509070016327,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "9ab47661579674908122c6147be30083b3fb9feb7a8f60e5a99bd1a57972758e",
+        "first_mismatch": 45,
+        "text_match": false,
+        "spec": {
+          "offered": 65,
+          "accepted": 11
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 125,
+          "mean_k": 8.48,
+          "k_range": [
+            1,
+            11
+          ],
+          "mean_decide_us": 1.0,
+          "monolith_steps": 0,
+          "route_switches": 0,
+          "last_action_id": 8
+        }
+      },
+      {
+        "arm": "auto",
+        "wall_s": 1.1698347739984456,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "probe_order_us": [
+          "9652 us/token parity_ids=128 holdout_us=1169902",
+          "9811 us/token parity_ids=128 holdout_us=1207178",
+          "10891 us/token parity_ids=128 holdout_us=1540515",
+          "11792 us/token parity_ids=128 holdout_us=1338311"
+        ]
+      },
+      {
+        "arm": "auto",
+        "wall_s": 1.1696502459999465,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true,
+        "probe_order_us": [
+          "9650 us/token parity_ids=128 holdout_us=1169623",
+          "9809 us/token parity_ids=128 holdout_us=1178507",
+          "10897 us/token parity_ids=128 holdout_us=1546965",
+          "11628 us/token parity_ids=128 holdout_us=1381313"
+        ]
+      },
+      {
+        "arm": "splm",
+        "wall_s": 1.4542890739976428,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "9ab47661579674908122c6147be30083b3fb9feb7a8f60e5a99bd1a57972758e",
+        "first_mismatch": 45,
+        "text_match": false,
+        "spec": {
+          "offered": 65,
+          "accepted": 11
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 125,
+          "mean_k": 8.3,
+          "k_range": [
+            1,
+            11
+          ],
+          "mean_decide_us": 1.1,
+          "monolith_steps": 0,
+          "route_switches": 0,
+          "last_action_id": 8
+        }
+      },
+      {
+        "arm": "online",
+        "wall_s": 1.6439503880028496,
+        "executed": "online",
+        "direct": false,
+        "ids_sha256": "d8e7b88fa3eefbd18ee2b4d59e9cf728a5018b8938fee3741c6fda41f1a6c7a9",
+        "first_mismatch": 12,
+        "text_match": false,
+        "spec": {
+          "offered": 110,
+          "accepted": 18
+        },
+        "controller": {
+          "mode": "online",
+          "steps": 118,
+          "mean_k": 0.97,
+          "k_range": [
+            0,
+            12
+          ],
+          "mean_decide_us": 0.4,
+          "monolith_steps": 98,
+          "route_switches": 0,
+          "last_action_id": 0
+        }
+      },
+      {
+        "arm": "heuristic",
+        "wall_s": 1.5699344950007799,
+        "executed": "on",
+        "direct": false,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45,
+        "text_match": false,
+        "spec": {
+          "offered": 57,
+          "accepted": 21
+        },
+        "controller": {
+          "mode": "on",
+          "steps": 116,
+          "mean_k": 0.49,
+          "k_range": [
+            0,
+            6
+          ],
+          "mean_decide_us": 0.3,
+          "monolith_steps": 90,
+          "route_switches": 0,
+          "last_action_id": 1
+        }
+      },
+      {
+        "arm": "static",
+        "wall_s": 1.3570324169995729,
+        "executed": "off",
+        "direct": false,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45,
+        "text_match": false,
+        "spec": {
+          "offered": 48,
+          "accepted": 10
+        },
+        "controller": null
+      },
+      {
+        "arm": "draft",
+        "wall_s": 1.8336923159986327,
+        "executed": "draft-simple",
+        "direct": true,
+        "ids_sha256": "4e0c4df352ace5f4d0124f90b96abe01ee51ef40d7b06d44140b72275c1dbfb9",
+        "first_mismatch": 45,
+        "text_match": false
+      },
+      {
+        "arm": "ngram",
+        "wall_s": 1.1779931650016806,
+        "executed": "ngram-simple",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true
+      },
+      {
+        "arm": "native",
+        "wall_s": 1.1603428010021162,
+        "executed": "plain",
+        "direct": true,
+        "ids_sha256": "266cdc53aa2cb4954ddda4032eee78d6fe51a4abd026925c91e39d0310d2efd0",
+        "first_mismatch": null,
+        "text_match": true
+      }
+    ],
+    "libllama_sha256": "86d949c2b1267fa2d2489599066b9dc2fa4398fde32aaaf356da49b20ee6a18e",
+    "model_sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+    "draft_sha256": "da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4",
+    "training_backend": "CUDA",
+    "verdict": "Auto exec plain on both trials with exact output, close to the native rate. Not a universal bound. Native draft-simple and every forced model-draft arm diverged from plain on this prompt; reject their results as wins.",
+    "excluded_training": "Earlier exploratory run: timed arms offloaded but untimed learning trace fell back to CPU. This receipt instead includes a priming native launch and checks all 18 target/draft logs including training."
+  }
+}

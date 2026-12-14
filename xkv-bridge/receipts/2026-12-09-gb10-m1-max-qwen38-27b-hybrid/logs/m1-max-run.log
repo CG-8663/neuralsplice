@@ -1,0 +1,64 @@
+m9_run start 02:45:00Z args: qwen38-27b-4bit f16=192.0.2.1:47660,q8_0=192.0.2.1:47661 300 prompts-27b-short.npz:3:m9b-short.json prompts-27b-long.npz:1:m9b-long.json
+{"engine": "mlx", "model": "qwen38-27b-4bit"}
+prefill nodes up at 02:45:15Z
+sweep prompts-27b-short.npz done at 02:58:00Z: m9b-short.json
+Traceback (most recent call last):
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/tools/xkv_disagg.py", line 235, in <module>
+    main()
+    ~~~~^^
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/tools/xkv_disagg.py", line 222, in main
+    receipt = sweep(service_run(url, prefills), prompts, int(repeat), int(n_gen), tuple(prefills))
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/tools/xkv_disagg.py", line 58, in sweep
+    run(kind, warm, 2)
+    ~~~^^^^^^^^^^^^^^^
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/tools/xkv_disagg.py", line 95, in run
+    with urllib.request.urlopen(post, timeout=3600) as r:
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/urllib/request.py", line 187, in urlopen
+    return opener.open(url, data, timeout)
+           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/urllib/request.py", line 487, in open
+    response = self._open(req, data)
+  File "/usr/lib/python3.14/urllib/request.py", line 504, in _open
+    result = self._call_chain(self.handle_open, protocol, protocol +
+                              '_open', req)
+  File "/usr/lib/python3.14/urllib/request.py", line 464, in _call_chain
+    result = func(*args)
+  File "/usr/lib/python3.14/urllib/request.py", line 1362, in http_open
+    return self.do_open(http.client.HTTPConnection, req)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/urllib/request.py", line 1337, in do_open
+    r = h.getresponse()
+  File "/usr/lib/python3.14/http/client.py", line 1478, in getresponse
+    response.begin()
+    ~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 343, in begin
+    version, status, reason = self._read_status()
+                              ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 304, in _read_status
+    line = str(self.fp.readline(_MAXLINE + 1), "iso-8859-1")
+               ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/socket.py", line 729, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+KeyboardInterrupt
+m9_run start 03:33:55Z args: qwen38-27b-4bit f16=192.0.2.1:47660,q8_0=192.0.2.1:47661 300 prompts-27b-16k.npz:1:m9b-16k.json
+{"engine": "mlx", "model": "qwen38-27b-4bit"}
+prefill nodes up at 03:34:10Z
+Traceback (most recent call last):
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/tools/xkv_disagg.py", line 235, in <module>
+    main()
+    ~~~~^^
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/tools/xkv_disagg.py", line 222, in main
+    receipt = sweep(service_run(url, prefills), prompts, int(repeat), int(n_gen), tuple(prefills))
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/tools/xkv_disagg.py", line 64, in sweep
+    out = {kind: run(kind, tokens, n_gen) for kind in kinds[s:] + kinds[:s]}
+                 ~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/bench/scratch/bench/m9/xkv-bridge/tools/xkv_disagg.py", line 98, in run
+    raise RuntimeError(f"{kind} run of {len(tokens)} tokens: HTTP {e.code}: {e.read().decode()}") from None
+RuntimeError: local run of 16383 tokens: HTTP 500: {"error": "RuntimeError: [omarchy] vkAllocateMemory failed: VK_ERROR_OUT_OF_DEVICE_MEMORY (request=10485760 bytes; active=16547782656 quarantined=0 bytes; cache released)"}
+m9_run: line 36 failed rc=1
+m9_remote start 09:18:18Z args: qwen38-27b-4bit f16=192.0.2.1:47660,q8_0=192.0.2.1:47661 300 prompts-27b-16k.npz n16383 3 m9b-16k-remote.json
+{"engine": "mlx", "model": "qwen38-27b-4bit"}
+prefill nodes up at 09:18:33Z
+all sweeps done at 09:21:29Z: m9b-16k-remote.json

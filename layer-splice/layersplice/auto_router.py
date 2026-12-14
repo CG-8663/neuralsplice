@@ -1,0 +1,727 @@
+"""Zero-flag dense-vs-MoE auto-router for LayerSplice.
+
+Reads the model config (HF config.json or GGUF metadata) plus the live
+worker/capability surface (adapters.SPECS spawnability + the canonical
+manifests from tools/validate_capabilities.py) and picks one of:
+
+  monolith    — one worker owns embed..lm_head on one engine
+  specsplit   — verify-capable target worker + same-vocab draft worker
+  split       — two workers over a layer-range boundary (memory-forced)
+
+Default heuristic: try specsplit on dense ~14B+; --spec-k
+allows a measured comparison below that threshold or on MoEs with a
+compatible draft. Memory limits still take precedence.
+
+Output is a splice-core plan.json ({session, channels, stages.argv})
+validated against the canonical capability manifests via
+stage_plan.validate_stage_plan, plus the matching `splice-core serve`
+flags.
+
+  python3 -m layersplice.auto_router --model /path/to/model \
+      [--draft D] [--models-root DIR] [--budget-gb N] [--n-ctx N] \
+      [--session S] [--emit-plan plan.json] [--json]
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import hashlib
+import json
+import os
+import shutil
+import struct
+import sys
+from dataclasses import dataclass, field, asdict
+
+from . import adapters, stage_plan
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LS_ROOT = os.path.dirname(HERE)
+REPO_ROOT = os.path.dirname(LS_ROOT)
+
+# ---------------------------------------------------------------- model ----
+
+EXPERT_KEYS = ("num_experts", "n_routed_experts", "num_local_experts")
+TOPK_KEYS = ("num_experts_per_tok", "num_experts_per_token", "moe_top_k",
+             "num_selected_experts")
+DENSE_PREFIX_KEYS = ("first_k_dense_replace", "first_k_dense")
+
+
+@dataclass
+class ModelProfile:
+    path: str
+    fmt: str                       # hf | gguf
+    arch: str = ""
+    model_type: str = ""
+    n_layers: int = 0
+    hidden: int = 0
+    vocab: int = 0
+    n_kv: int = 0
+    head_dim: int = 0
+    intermediate: int = 0
+    is_moe: bool = False
+    num_experts: int = 0
+    top_k: int = 0
+    moe_intermediate: int = 0
+    shared_intermediate: int = 0
+    dense_prefix_layers: int = 0
+    params_total: float = 0.0      # billions
+    params_active: float = 0.0     # billions per token
+    quant_bits: float = 0.0
+    size_bytes: int = 0
+    tokenizer_fp: str = ""         # hash for same-vocab draft matching
+    head_dim_v: int = 0
+    rope_theta: float = 0.0
+    nextn_layers: int = 0
+
+    def to_json(self):
+        d = asdict(self)
+        d["params_total"] = round(self.params_total, 3)
+        d["params_active"] = round(self.params_active, 3)
+        return d
+
+
+def _first(d: dict, keys, default=0):
+    for k in keys:
+        if isinstance(d.get(k), (int, float)) and d[k]:
+            return d[k]
+    return default
+
+
+def estimate_params(cfg: dict) -> dict:
+    """Dense/MoE param arithmetic from HF-style config fields. Returns the
+    populated fields of ModelProfile (not path/fmt)."""
+    L = int(cfg.get("num_hidden_layers") or cfg.get("n_layer") or 0)
+    H = int(cfg.get("hidden_size") or cfg.get("n_embd") or 0)
+    V = int(cfg.get("vocab_size") or 0)
+    n_kv = int(cfg.get("num_key_value_heads") or
+               cfg.get("num_attention_heads") or 0)
+    heads = int(cfg.get("num_attention_heads") or 0)
+    hd = int(cfg.get("head_dim") or (H // heads if heads else 0))
+    inter = int(cfg.get("intermediate_size") or 0)
+
+    n_exp = int(_first(cfg, EXPERT_KEYS))
+    top_k = int(_first(cfg, TOPK_KEYS))
+    moe_i = int(cfg.get("moe_intermediate_size") or
+                (inter if n_exp else 0))
+    # shared experts: either an explicit size or a count x moe width
+    shr_i = int(cfg.get("shared_expert_intermediate_size") or 0)
+    if not shr_i and cfg.get("n_shared_experts"):
+        shr_i = int(cfg["n_shared_experts"]) * moe_i
+    dense_pre = int(_first(cfg, DENSE_PREFIX_KEYS))
+
+    is_moe = n_exp > 0
+    if cfg.get("kv_lora_rank"):
+        # MLA (deepseek_v2/v3): low-rank q/kv projections, not per-head KV
+        qlr = int(cfg.get("q_lora_rank") or 0)
+        klr = int(cfg["kv_lora_rank"])
+        qk_nope = int(cfg.get("qk_nope_head_dim") or hd)
+        qk_rope = int(cfg.get("qk_rope_head_dim") or 0)
+        v_hd = int(cfg.get("v_head_dim") or hd)
+        attn = ((H * qlr + qlr * heads * (qk_nope + qk_rope)) if qlr
+                else H * heads * (qk_nope + qk_rope))
+        attn += H * (klr + qk_rope)          # compressed kv down-proj
+        attn += klr * heads * (qk_nope + v_hd)  # kv up-proj
+        attn += heads * v_hd * H             # o-proj
+    else:
+        attn = H * (heads * hd) + 2 * H * (n_kv * hd) + (heads * hd) * H
+    mlp_dense = 3 * H * inter
+    mlp_moe_full = 3 * H * (n_exp * moe_i + shr_i)
+    mlp_moe_act = 3 * H * (top_k * moe_i + shr_i)
+
+    moe_layers = max(0, L - dense_pre) if is_moe else 0
+    dense_layers = L - moe_layers
+    embed = V * H * (1 if cfg.get("tie_word_embeddings", True) else 2)
+
+    total = embed + L * attn + dense_layers * mlp_dense \
+        + moe_layers * mlp_moe_full
+    active = embed + L * attn + dense_layers * mlp_dense \
+        + moe_layers * mlp_moe_act
+
+    return {
+        "n_layers": L, "hidden": H, "vocab": V, "n_kv": n_kv,
+        "head_dim": hd, "intermediate": inter, "is_moe": is_moe,
+        "num_experts": n_exp, "top_k": top_k,
+        "moe_intermediate": moe_i, "shared_intermediate": shr_i,
+        "dense_prefix_layers": dense_pre,
+        "params_total": total / 1e9, "params_active": active / 1e9,
+    }
+
+
+def _tok_fp(path: str) -> str:
+    """Tokenizer fingerprint for draft-vocab matching."""
+    for name in ("tokenizer.json", "tokenizer.model"):
+        p = os.path.join(path, name)
+        if os.path.isfile(p):
+            h = hashlib.sha1()
+            with open(p, "rb") as f:
+                for blk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(blk)
+            return h.hexdigest()
+    return ""
+
+
+def profile_hf(path: str) -> ModelProfile:
+    cfg_p = os.path.join(path, "config.json")
+    with open(cfg_p) as f:
+        cfg = json.load(f)
+    # composite configs (VLM wrappers etc.) carry the LM under text_config
+    if isinstance(cfg.get("text_config"), dict):
+        cfg = {**cfg, **cfg["text_config"]}
+    p = ModelProfile(path=path, fmt="hf",
+                     arch=(cfg.get("architectures") or [""])[0],
+                     model_type=cfg.get("model_type", ""),
+                     size_bytes=sum(os.path.getsize(g)
+                                    for g in glob.glob(
+                                        os.path.join(path, "*.safetensors"))),
+                     tokenizer_fp=_tok_fp(path))
+    for k, v in estimate_params(cfg).items():
+        setattr(p, k, v)
+    qc = cfg.get("quantization_config") or {}
+    p.quant_bits = float(qc.get("bits") or qc.get("w_bit") or 0)
+    return p
+
+
+# --- minimal GGUF metadata reader ---------------------------------------
+
+_GGUF_SCALARS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i",
+                 6: "f", 7: "?", 10: "q", 11: "Q", 12: "d"}
+
+
+def _gguf_str(f):
+    (n,) = struct.unpack("<Q", f.read(8))
+    return f.read(n).decode("utf-8", "replace")
+
+
+def read_gguf_meta(path: str, want_arrays: bool = False) -> dict:
+    """Summarize token IDs and uniform attention shapes without retaining large lists."""
+    out = {}
+    token_map = None
+    token_count = 0
+    with open(path, "rb") as f:
+        magic, ver, _nt, n_kv = struct.unpack("<IIQQ", f.read(24))
+        if magic != 0x46554747:  # 'GGUF'
+            raise ValueError(f"{path}: not a GGUF file")
+        for _ in range(n_kv):
+            key = _gguf_str(f)
+            (ty,) = struct.unpack("<I", f.read(4))
+            if ty == 9:  # array
+                (ety, cnt) = struct.unpack("<IQ", f.read(12))
+                if ety == 8:
+                    tokens = key == "tokenizer.ggml.tokens"
+                    if tokens:
+                        token_map = hashlib.sha256()
+                        token_count = cnt
+                    if want_arrays:
+                        out[key] = []
+                    for _ in range(cnt):
+                        size = f.read(8)
+                        n, = struct.unpack("<Q", size)
+                        raw = f.read(n)
+                        if len(raw) != n:
+                            raise ValueError("truncated GGUF string")
+                        if tokens:
+                            token_map.update(size)
+                            token_map.update(raw)
+                        if want_arrays:
+                            out[key].append(raw.decode("utf-8", "replace"))
+                elif ety in _GGUF_SCALARS:
+                    sz = struct.calcsize(_GGUF_SCALARS[ety])
+                    data = f.read(cnt * sz)
+                    if want_arrays or key.endswith((".attention.head_count", ".attention.head_count_kv")):
+                        values = struct.unpack(f"<{cnt}{_GGUF_SCALARS[ety]}", data)
+                        if want_arrays:
+                            out[key] = list(values)
+                        elif values and len(set(values)) == 1:
+                            out[key] = values[0]
+                else:
+                    raise ValueError(f"gguf array elem type {ety}")
+            elif ty == 8:
+                out[key] = _gguf_str(f)
+            else:
+                out[key] = struct.unpack(
+                    "<" + _GGUF_SCALARS[ty], f.read(
+                        struct.calcsize(_GGUF_SCALARS[ty])))[0]
+    if token_map is not None:
+        special = {k: v for k, v in out.items() if k.startswith("tokenizer.ggml.") and k.endswith("_token_id")}
+        token_map.update(json.dumps(special, sort_keys=True).encode())
+    out["_token_map"] = token_map.hexdigest() if token_map is not None else ""
+    out["_token_count"] = token_count
+    return out
+
+
+def profile_gguf(path: str) -> ModelProfile:
+    meta = read_gguf_meta(path)
+    arch = meta.get("general.architecture", "")
+    pfx = f"{arch}." if arch else ""
+
+    def g(k, default=0):
+        return int(meta.get(pfx + k) or meta.get(k) or default)
+
+    # llama_model_n_layer excludes auxiliary prediction blocks.
+    nextn = g("nextn_predict_layers")
+    if not 0 <= nextn <= g("block_count"):
+        raise ValueError("invalid NextN layer count")
+    cfg = {
+        "num_hidden_layers": g("block_count") - nextn,
+        "hidden_size": g("embedding_length"),
+        "num_attention_heads": g("attention.head_count"),
+        "num_key_value_heads": g("attention.head_count_kv"),
+        "head_dim": g("attention.key_length"),
+        "intermediate_size": g("feed_forward_length"),
+        "num_experts": g("expert_count"),
+        "num_experts_per_tok": g("expert_used_count"),
+        "moe_intermediate_size": g("expert_feed_forward_length"),
+        "n_shared_experts": g("expert_shared_count"),
+        "first_k_dense_replace": g("leading_dense_block_count"),
+        "vocab_size": meta["_token_count"] or g("vocab_size_unpadded") or g("vocab_size"),
+    }
+    p = ModelProfile(path=path, fmt="gguf", arch=arch, model_type=arch,
+                     size_bytes=os.path.getsize(path), tokenizer_fp=meta["_token_map"], nextn_layers=nextn)
+    for k, v in estimate_params(cfg).items():
+        setattr(p, k, v)
+    if arch == "inkling2_loop":
+        start, end, passes = g("loop.start"), g("loop.end"), g("loop.count")
+        if not (0 < start < end <= p.n_layers and passes >= 1):
+            raise ValueError("invalid Inkling loop geometry")
+        # llama.cpp expands cache slots, not physical weights.
+        p.n_layers += (passes - 1) * (end - start)
+    p.head_dim_v = g("attention.value_length", p.head_dim)
+    p.rope_theta = float(meta.get(pfx + "rope.freq_base", 0))
+    if p.params_total <= 0 and p.size_bytes and cfg["num_hidden_layers"]:
+        # last resort: infer weights size at ~2 bits slack-free lower bound
+        pass
+    ftype = meta.get("general.file_type", 0)
+    p.quant_bits = {0: 32, 1: 16, 7: 8, 10: 4.5, 12: 5, 14: 6,
+                    15: 4, 18: 8, 19: 6, 20: 4, 24: 4.5}.get(ftype, 0)
+    return p
+
+
+def profile_model(path: str) -> ModelProfile:
+    if os.path.isdir(path):
+        return profile_hf(path)
+    if path.endswith(".gguf"):
+        return profile_gguf(path)
+    raise ValueError(f"{path}: not an HF dir or .gguf")
+
+
+# ---------------------------------------------------------- draft probe ----
+
+def _family(arch: str) -> str:
+    a = (arch or "").lower()
+    for fam in ("qwen3moe", "qwen3", "qwen2", "llama", "mistral", "mixtral",
+                "deepseek", "gptoss", "phi", "gemma"):
+        if fam in a.replace("_", ""):
+            return fam
+    return a.split("_")[0]
+
+
+def compatible_draft(target: ModelProfile, draft: ModelProfile) -> bool:
+    return (draft.fmt == target.fmt and draft.n_layers > 0 and draft.vocab > 0 and draft.vocab == target.vocab
+            and _family(draft.arch) == _family(target.arch)
+            and (target.fmt != "gguf" or bool(target.tokenizer_fp))
+            and target.tokenizer_fp == draft.tokenizer_fp)
+
+
+def discover_draft(target: ModelProfile, roots: list, explicit: str = "") -> str:
+    """Find a same-family, same-vocab, smaller dense model for spec draft.
+    Draft must share the target tokenizer: vocab_size equal + tokenizer
+    fingerprint equal. GGUF requires an actual token map."""
+    if explicit:
+        draft = profile_model(explicit)
+        if not compatible_draft(target, draft):
+            raise ValueError("incompatible draft format, architecture or tokenizer")
+        return explicit
+    cands = []
+    seen = set()
+    for root in roots:
+        for e in sorted(glob.glob(os.path.join(root, "*"))):
+            if e in seen or e == target.path:
+                continue
+            seen.add(e)
+            try:
+                p = profile_model(e)
+            except Exception:
+                continue
+            if not compatible_draft(target, p):
+                continue
+            if p.is_moe or p.params_active <= 0:
+                continue
+            if p.params_active >= target.params_active * 0.5:
+                continue  # a draft must be much smaller
+            cands.append(p)
+    if not cands:
+        return ""
+    cands.sort(key=lambda p: p.params_active)
+    return cands[0].path  # cheapest draft first
+
+
+# --------------------------------------------------------- engines ---------
+
+def probe_engines() -> dict:
+    """{engine: {'spawnable': bool, 'kind': 'bin'|'py', 'verify': bool}}.
+    Spawnable = the binary (or python + worker script) actually exists here
+    or via its LS_* override. `verify` = the worker can run FLAG_VERIFY
+    target duty (llamacpp-family) or a draft/verify cut (manifest)."""
+    out = {}
+    for eng, spec in adapters.SPECS.items():
+        eu = eng.upper().replace("-", "_")
+        binp = os.environ.get(f"LS_{eu}_BIN") or spec.get("bin")
+        if binp:
+            binp = adapters._resolve_bin(binp)
+        bin_ok = bool(binp) and (os.path.isfile(binp)
+                                 or shutil.which(binp) is not None)
+        py = os.path.expanduser(
+            os.environ.get(f"LS_{eu}_PY") or spec.get("py")
+            or sys.executable)
+        worker = os.environ.get(f"LS_{eu}_WORKER") or spec.get("worker")
+        ok = bin_ok or \
+            bool(py and worker and os.path.isfile(py)
+                 and os.path.isfile(worker))
+        out[eng] = {"spawnable": ok and not spec.get("manifest_only", False),
+                    "kind": "bin" if binp else "py",
+                    "verify": eng.startswith("llamacpp") or
+                    eng in ("omarchy-mlx", "mlx-lm", "omlx")}
+    return out
+
+
+def manifests(root: str, engines: list) -> dict:
+    """Canonical capability manifests for the engines we might spawn, via
+    tools/validate_capabilities.py (static extraction — no engine SDK or
+    model needed)."""
+    import importlib.util
+    vc_path = os.path.join(root, "layer-splice", "tools",
+                           "validate_capabilities.py")
+    spec = importlib.util.spec_from_file_location("validate_capabilities",
+                                                  vc_path)
+    vc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vc)
+    name2eng = {"llama.cpp": "llamacpp", "sandrune": "sandrune",
+                "omarchy-mlx": "omarchy-mlx", "mlx / mlx-lm": "mlx-lm",
+                "mlx-serve": "mlxserve-native",
+                "oMLX": "omlx", "vLLM": "vllm", "SGLang": "sglang",
+                "emmy": "emmy", "Phosphene": "phosphene",
+                "TensorFold": "tensorfold", "Strata": "strata",
+                "splash": "splash", "nanoattention": "nanoattention"}
+    mans = {}
+    for _row, eng_key, _rel, probe in vc.adapters(root):
+        canon = name2eng.get(eng_key)
+        if canon not in engines:
+            continue
+        raw, _kind, _err = probe()
+        if raw:
+            mans[canon] = vc.canonicalize(canon, raw)
+    return mans
+
+
+# ------------------------------------------------------------ decision -----
+
+DENSE_SPEC_MIN_B = 14.0     # measured boundary: spec pays at dense 14B+
+# params_total is an estimate — marketed 14B models compute to ~13.9;
+# compare with slack so the boundary includes the models it was
+# measured on rather than rejecting them on rounding
+DENSE_SPEC_MIN_B_ACTUAL = 13.5
+MOE_SPEC_MAX_ACTIVE_B = 6.0  # fast-active MoEs stay in-process
+
+
+@dataclass
+class Route:
+    mode: str                       # monolith | specsplit | split
+    engine: str = ""
+    draft_model: str = ""
+    draft_engine: str = ""
+    spec_k: int = 0
+    cut: int = 0
+    stages: list = field(default_factory=list)
+    reasons: list = field(default_factory=list)
+    serve: dict = field(default_factory=dict)
+
+
+def _weight_gb(p: ModelProfile) -> float:
+    if p.size_bytes:
+        return p.size_bytes / 1e9
+    bits = p.quant_bits or 4.5
+    return p.params_total * bits / 8.0
+
+
+def decide(p: ModelProfile, engines: dict, draft_path: str = "",
+           budget_gb: float = 0.0, spec_k: int = 0) -> Route:
+    """Pick monolith / specsplit / split from the model profile plus which
+    engines can actually spawn here."""
+    spawn = [e for e, i in engines.items() if i["spawnable"]]
+    r = Route(mode="monolith")
+    # drop engines whose spec pins a model_types set the pack fails — the
+    # worker would spawn, die on parse, and leave requests hanging
+    keep = []
+    for e in spawn:
+        mts = adapters.SPECS.get(e, {}).get("model_types")
+        if mts and p.model_type and p.model_type not in mts:
+            r.reasons.append(
+                f"{e} skipped: model_type {p.model_type} not in "
+                f"{sorted(mts)}")
+            continue
+        keep.append(e)
+    spawn = keep
+    if not spawn:
+        r.reasons.append("no spawnable engines (adapters.SPECS paths or "
+                         "LS_*_BIN/_PY env missing)")
+        return r
+
+    # prefer a verify-capable engine for the target; llamacpp family first
+    # (native worker, FLAG_VERIFY proven), then mlx workers, then the rest
+    def rank(e):
+        if e.startswith("llamacpp"):
+            return (0, e)
+        if engines[e]["verify"]:
+            return (1, e)
+        return (2, e)
+
+    eng = sorted(spawn, key=rank)[0]
+    r.engine = eng
+    w_gb = _weight_gb(p)
+
+    if budget_gb and w_gb > budget_gb:
+        r.mode = "split"
+        r.cut = max(1, p.n_layers // 2)
+        r.reasons.append(
+            f"weights ~{w_gb:.1f}GB exceed budget {budget_gb}GB "
+            f"-> layer-range split at {r.cut}/{p.n_layers}")
+        return r
+
+    if p.is_moe and not (spec_k and draft_path):
+        if p.params_active <= MOE_SPEC_MAX_ACTIVE_B:
+            r.reasons.append(
+                f"MoE, ~{p.params_active:.1f}B active/token: in-process "
+                f"decode beats draft+verify overhead (measured boundary)")
+        else:
+            r.reasons.append(
+                f"MoE, ~{p.params_active:.1f}B active/token: above the "
+                f"fast-MoE band; staying monolith (no MoE draft candidate "
+                f"at this size either)")
+        return r
+
+    if not spec_k and p.params_total < DENSE_SPEC_MIN_B_ACTUAL:
+        r.reasons.append(
+            f"dense ~{p.params_total:.1f}B < {DENSE_SPEC_MIN_B}B: decode "
+            f"too cheap for spec to pay the verify round-trip")
+        return r
+
+    if not draft_path:
+        r.reasons.append(
+            f"dense ~{p.params_total:.1f}B but no same-family same-vocab "
+            f"draft found -> monolith")
+        return r
+
+    if not engines[eng]["verify"]:
+        r.reasons.append(
+            f"dense ~{p.params_total:.1f}B: {eng} lacks FLAG_VERIFY -> "
+            f"monolith")
+        return r
+
+    r.mode = "specsplit"
+    r.draft_model = draft_path
+    r.draft_engine = "llamacpp-cpu" if "llamacpp-cpu" in spawn else eng
+    r.spec_k = spec_k or 4
+    r.reasons.append(
+        f"{'MoE' if p.is_moe else 'dense'} ~{p.params_total:.1f}B + draft "
+        f"{os.path.basename(draft_path)} -> specsplit k={r.spec_k}")
+    return r
+
+
+# ------------------------------------------------------------ plan emit ----
+
+def emit_plan(p: ModelProfile, r: Route, session: str,
+              n_ctx: int = 8192, alt_engine: str = "") -> dict:
+    """splice-core plan.json: channels + stage argvs."""
+    vocab = max(p.vocab, 1)
+    chans = [
+        {"name": "drv2a", "dtype": "u32", "shape": [1, n_ctx]},
+        # sized for a VERIFY argmax record or a SEND_LOGITS fp16 record
+        {"name": "b2drv", "dtype": "u32", "shape": [1, 1, vocab]},
+    ]
+    stages = []
+
+    def worker(engine, model, layers, first, last, cin, cout, idx, extra=None):
+        # ready file: splice-core respawn + the `splice-door serve` supervisor
+        # poll it instead of guessing model-load time
+        ready = f"/tmp/layersplice-{session}-w{idx}.ready"
+        argv, env = adapters.foreign_cmd(
+            engine, model=model, layers=layers, session=session,
+            chan_in=cin, chan_out=cout, first=first, last=last,
+            ready=ready, extra_flags=extra or [], inherit_env=False)
+        if "--n-ctx" in adapters.SPECS[engine].get("extra", ()):
+            argv[argv.index("--n-ctx") + 1] = str(n_ctx)
+        return {"argv": argv, "env": env, "ready_file": ready,
+                "engine": engine, "model": model}
+
+    if r.mode == "split":
+        chans.append({"name": "a2b", "dtype": "fp32",
+                      "shape": [1, n_ctx, p.hidden]})
+        stages.append(worker(r.engine, p.path, f"0:{r.cut}", True, False,
+                             "drv2a", "a2b", 0))
+        stages.append(worker(r.engine, p.path, f"{r.cut}:{p.n_layers}",
+                             False, True, "a2b", "b2drv", 1))
+    else:
+        stages.append(worker(r.engine, p.path, f"0:{p.n_layers}",
+                             True, True, "drv2a", "b2drv", 0))
+        if r.mode == "specsplit":
+            # draft channels live in the same session dir so splice-core
+            # --drafter d2w:w2d attaches without a second --session
+            for n in ("d2w", "w2d"):
+                chans.append({"name": n, "dtype": "u32",
+                              "shape": [1, n_ctx]})
+            dprof = profile_model(r.draft_model)
+            stages.append(worker(r.draft_engine, r.draft_model,
+                                 f"0:{dprof.n_layers}", True, True,
+                                 "d2w", "w2d", 1))
+    r.serve = {"in": "drv2a", "out": "b2drv", "spec_k": r.spec_k,
+               "drafter": "d2w:w2d" if r.mode == "specsplit" else ""}
+    if alt_engine:
+        chans.extend([dict(chans[0], name="alt_in"), dict(chans[1], name="alt_out")])
+        stages.append(worker(alt_engine, p.path, f"0:{p.n_layers}", True, True,
+                             "alt_in", "alt_out", len(stages)))
+        r.serve["alt_target"] = "alt_in:alt_out"
+    return {"session": session, "channels": chans, "stages": stages}
+
+
+# ----------------------------------------------------------------- main ----
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="layersplice.auto_router")
+    ap.add_argument("--model", required=True,
+                    help="HF model dir or .gguf file")
+    ap.add_argument("--draft", default="",
+                    help="explicit draft model (else auto-discovered)")
+    ap.add_argument("--models-root", default="",
+                    help="dir to scan for draft candidates; default is the "
+                    "model's parent dir + $LS_MODELS_ROOT")
+    ap.add_argument("--budget-gb", type=float, default=0.0,
+                    help="single-worker memory budget; exceeding it forces "
+                    "a layer-range split")
+    ap.add_argument("--n-ctx", type=int, default=8192)
+    ap.add_argument("--spec-k", type=int, default=0, choices=range(13),
+                    help="override the router's draft depth")
+    ap.add_argument("--session", default="auto")
+    ap.add_argument("--emit-plan", default="",
+                    help="write the splice-core plan.json here")
+    ap.add_argument("--emit-receipt", default="",
+                    help="write the full decision receipt here")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+
+    p = profile_model(args.model)
+    engines = probe_engines()
+
+    roots = []
+    if args.models_root:
+        roots.append(args.models_root)
+    if os.environ.get("LS_MODELS_ROOT"):
+        roots.append(os.environ["LS_MODELS_ROOT"])
+    parent = os.path.dirname(os.path.abspath(args.model))
+    roots += [parent, os.path.dirname(parent)]
+
+    try:
+        draft = discover_draft(p, roots, args.draft)
+    except (ValueError, OSError) as exc:
+        ap.error(str(exc))
+    r = decide(p, engines, draft, args.budget_gb, args.spec_k)
+
+    plan = emit_plan(p, r, args.session, args.n_ctx) if r.engine else None
+
+    # capability check: the emitted stage plan must pass the manifests
+    plan_ok, plan_err = True, ""
+    if r.engine:
+        mans = manifests(REPO_ROOT, list({r.engine, r.draft_engine} - {""}))
+        cuts = {"monolith": ["embed", "layer_range", "lm_head"],
+                "specsplit": ["embed", "layer_range", "lm_head",
+                              "draft_verify"],
+                "split": ["embed", "layer_range", "lm_head"]}[r.mode]
+        stages_for_check = [
+            {"engine": r.engine, "layers": f"0:{p.n_layers}",
+             "cuts": cuts}]
+        if r.mode == "split":
+            stages_for_check = [
+                {"engine": r.engine, "layers": f"0:{r.cut}",
+                 "cuts": ["embed", "layer_range"]},
+                {"engine": r.engine, "layers": f"{r.cut}:{p.n_layers}",
+                 "cuts": ["layer_range", "lm_head"]}]
+        # the draft worker is a spec sidecar, not a pipeline stage — it
+        # owns its own model's embed+lm_head and validates as a solo plan
+        draft_stage = None
+        if r.mode == "specsplit":
+            try:
+                d_layers = profile_model(r.draft_model).n_layers
+            except Exception:
+                d_layers = 0
+            draft_stage = {"engine": r.draft_engine,
+                           "layers": f"0:{d_layers}",
+                           "cuts": ["embed", "layer_range", "lm_head"]}
+
+        # patch-required cuts compose only when the stage names the patch;
+        # lift the patch names from the manifest notes into the stage
+        for st in stages_for_check + ([draft_stage] if draft_stage else []):
+            declared = (mans.get(st["engine"]) or {}).get(
+                "cut_points", {}) or {}
+            for cut in st["cuts"]:
+                c = declared.get(cut)
+                note = c.get("note", "") if isinstance(c, dict) else ""
+                if "requires-" in note:
+                    st.setdefault("patches", []).append(
+                        note.split("requires-", 1)[1].split()[0])
+        try:
+            stage_plan.validate_stage_plan(stages_for_check, mans)
+            if draft_stage:
+                stage_plan.validate_stage_plan([draft_stage], mans)
+        except stage_plan.PlanError as e:
+            plan_ok, plan_err = False, str(e)
+            r.reasons.append(f"manifest check: {e}")
+
+    out = {
+        "model": p.to_json(),
+        "engines": engines,
+        "route": {
+            "mode": r.mode, "engine": r.engine,
+            "draft_model": r.draft_model, "draft_engine": r.draft_engine,
+            "spec_k": r.spec_k, "cut": r.cut, "reasons": r.reasons,
+            "serve": r.serve, "manifest_ok": plan_ok,
+        },
+        "plan": plan,
+    }
+    if plan_err:
+        out["route"]["manifest_error"] = plan_err
+
+    if args.emit_plan and plan:
+        with open(args.emit_plan, "w") as f:
+            f.write(json.dumps(plan, indent=2) + "\n")
+    if args.emit_receipt:
+        with open(args.emit_receipt, "w") as f:
+            f.write(json.dumps(out, indent=2) + "\n")
+
+    if args.json:
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"model:  {p.arch or args.model} "
+              f"{'MoE' if p.is_moe else 'dense'} "
+              f"{p.params_total:.1f}B total / {p.params_active:.1f}B active, "
+              f"{p.n_layers} layers")
+        for why in r.reasons:
+            print(f"  - {why}")
+        print(f"route:  {r.mode} on {r.engine}"
+              + (f" (draft {os.path.basename(r.draft_model)} "
+                 f"k={r.spec_k})" if r.mode == "specsplit" else ""))
+        if not plan_ok:
+            print(f"  manifest check FAILED: {plan_err}")
+        if args.emit_plan:
+            print(f"plan:   {args.emit_plan}")
+        sv = r.serve
+        cmd = (f"splice-core serve --session {args.session} "
+               f"--in {sv.get('in','drv2a')} --out {sv.get('out','b2drv')}")
+        if sv.get("spec_k"):
+            cmd += f" --spec-k {sv['spec_k']} --drafter {sv['drafter']}"
+        print(f"serve:  {cmd}")
+    return 0 if plan_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

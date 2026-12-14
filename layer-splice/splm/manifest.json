@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "policies": [
+    {
+      "id": "qwen3-32b",
+      "weights": "promoted-qwen3-32b.bin",
+      "min_b": 20.0,
+      "trained_on": "qwen3-32b.Q4_K_M + qwen3-0.6b draft, 7-leg forced-K (aarch64 GB10)",
+      "receipt": "receipts/quarantined/gate-32b-promoted.json"
+    },
+    {
+      "id": "qwen3-14b",
+      "weights": "promoted.bin",
+      "min_b": 0.0,
+      "trained_on": "qwen3-14b + qwen3-0.6b draft, 7-leg forced-K (aarch64 GB10)",
+      "receipt": "receipts/quarantined/gate-multik-promoted.json"
+    }
+  ],
+  "status": "experimental-phase2",
+  "note": "Evidence quarantined: historical verdicts lack raw trials. Bundled policies are NOT auto-loaded as of 2026-12-12 (kill-shot #3A live ABBA: heuristic 7.92 tok/s > SPLM 7.10 [LIVE]). Heuristic is the interim serving default; opt in with LS_SPLM_BUNDLED=1. Goal: retrain on live wired features and re-earn promotion."
+}

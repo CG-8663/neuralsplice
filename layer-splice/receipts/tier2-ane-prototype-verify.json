@@ -1,0 +1,106 @@
+{
+  "receipt": "tier2-ane-prototype-verify",
+  "date": "2026-12-12",
+  "evidence_level": "LIVE",
+  "scope": "Live M1 Max ANE inference on simulated and replayed windows. Isolated SHM and Eq. 4 checks, not production generation. All reactive labels simulated; historical lead_tokens fields count trajectory steps.",
+  "hardware": {
+    "ane_device": "Apple M1 Max (T6001, apple,t6000-ane, H13, /dev/accel/accel0)",
+    "ane_host_label": "M1 Max Linux",
+    "arch": "aarch64",
+    "kernel": "7.3.0-6-2-egpu-ARCH",
+    "runtime": "libane_python.so + mil-hwxc --target H13 --schedule chain",
+    "shm_poll_hosts": {
+      "aarch64_m1max_ns_per_poll": 2.024,
+      "x86_64_host_ns_per_poll": 3.126
+    }
+  },
+  "model": {
+    "architecture": "TemporalNeuralController 256 -> 256 ReLU -> 256 ReLU -> 8 multi-head logits (W=16 x 8 MetaFeatures + temporal finite diffs + multi-horizon contrast + curvature + metadata)",
+    "anec_stages": [
+      {"stage": "layer1", "encoder": "composed-chain", "bytes": 136320},
+      {"stage": "layer2", "encoder": "composed-chain", "bytes": 136320},
+      {"stage": "head", "encoder": "h13-source-qualified", "bytes": 529024}
+    ],
+    "training_dataset": {
+      "train_trajectories": 265,
+      "val_trajectories": 116,
+      "real_trace_source": "layer-splice/receipts/rtx5090-traces/**/*.jsonl (split by file; 4 held-out real files in val)"
+    }
+  },
+  "live_ane_verification": {
+    "host": "M1 Max Linux",
+    "machine": "aarch64",
+    "kernel": "7.3.0-6-2-egpu-ARCH",
+    "backend_kind": 2,
+    "ane_hardware_active": true,
+    "latency_us": {
+      "iterations": 300,
+      "warmup": 20,
+      "ane_min_us": 368.04,
+      "ane_p50_us": 385.71,
+      "ane_p95_us": 608.58,
+      "ane_max_us": 1053.58,
+      "ane_p50_ms": 0.3857,
+      "ane_p95_ms": 0.6086,
+      "cpu_p50_us": 23.71
+    },
+    "numerical_parity": {
+      "samples": 120,
+      "max_abs_logit_diff": 0.01088,
+      "mean_abs_logit_diff": 0.002584,
+      "moe_k_decision_match_rate": 1.0,
+      "phase_route_decision_match_rate": 1.0,
+      "spiral_alert_match_rate": 1.0
+    },
+    "proactive_spiral_lead_time": {
+      "spiral_trajectories": 24,
+      "simulated_reactive": 24,
+      "real_trace_reactive": 0,
+      "caught_before_reactive": 24,
+      "catch_rate": 1.0,
+      "lead_tokens_min": 1,
+      "lead_tokens_p50": 13.5,
+      "lead_tokens_mean": 15.17,
+      "lead_tokens_max": 45,
+      "normal_trajectories": 64,
+      "normal_false_alarms": 3,
+      "real_trace_trajectories": 4,
+      "real_trace_false_alarms": 0
+    },
+    "shm_roundtrip": {
+      "issued_step": 58,
+      "valid_until_step": 74,
+      "proactive_spiral_prob": 0.9999,
+      "preemptive_action": 2,
+      "recommended_moe_k": 8,
+      "eq4_rescale_enabled": false,
+      "recommended_phase_route": 0,
+      "expired_ttl_failed_open": true
+    },
+    "eq4_rescaling_check": {
+      "k16_alpha": 1.041667,
+      "k16_weight_sum": 1.041667,
+      "k4_alpha": 0.802083,
+      "k4_weight_sum": 0.802083
+    },
+    "ane_sysfs_delta": {
+      "jobs_delta": 12603,
+      "busy_ns_delta": 862440440
+    },
+    "gpu_contention_check": {
+      "before_jobs": 97617,
+      "after_jobs": 97617,
+      "delta_jobs": 0,
+      "before_busy_ns": 140210668811,
+      "after_busy_ns": 140210668811,
+      "delta_busy_ns": 0,
+      "before_user_resident_bytes": 319259544,
+      "after_user_resident_bytes": 319259544,
+      "tier2_process_gpu_fds": 0
+    }
+  },
+  "pytest_results": {
+    "ane_host_linux": "5 passed in 3.02s (test_tier2_ane.py — zero skips, live ANE leg executed)",
+    "non_ane_host_x86_64": "4 passed, 1 skipped (clean skip on absent /dev/accel/accel0)"
+  }
+}

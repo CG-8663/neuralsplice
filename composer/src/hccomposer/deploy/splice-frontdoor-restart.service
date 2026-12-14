@@ -1,0 +1,9 @@
+# Fires when the readiness probe fails: restarts the door only if it is
+# currently active — try-restart never cold-starts a deliberately stopped
+# unit, so a host under an active eval with the door down stays down.
+[Unit]
+Description=Restart the NeuralSplice front door after failed readiness probes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user try-restart splice-frontdoor.service

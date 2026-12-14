@@ -1,0 +1,419 @@
+"""splice-door serve launcher: command assembly + supervision semantics."""
+import argparse
+import io
+import json
+import os
+import shlex
+import socket
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from layersplice import splice_cli, auto_router
+
+
+def _route(mode="monolith", engine="llamacpp", spec_k=0, drafter=""):
+    r = auto_router.Route(mode=mode)
+    r.mode = mode
+    r.engine = engine
+    r.spec_k = spec_k
+    r.serve = {"in": "drv2a", "out": "b2drv", "spec_k": spec_k,
+               "drafter": drafter}
+    return r
+
+
+def _args(**kw):
+    d = dict(model="/models/qwen.gguf", port=8080, session="s0",
+             draft="", models_root="", budget_gb=0.0, n_ctx=8192,
+             spec_k=0, metacontroller="on", meta_weights="", hot_experts=0,
+             meta_trace="", component_profile="", mc_state="", alt_target="", timeout=300,
+             respawn_wait=30, ready_wait=120, tokenizer_url="",
+             no_tokenizer=False, dry_run=True)
+    d.update(kw)
+    return argparse.Namespace(**d)
+
+
+def _plan(session="s0"):
+    return {"session": session,
+            "channels": [{"name": "drv2a", "dtype": "u32",
+                          "shape": [1, 8192]},
+                         {"name": "b2drv", "dtype": "u32",
+                          "shape": [1, 1, 151936]}],
+            "stages": [{"argv": ["/bin/worker", "--model", "m",
+                                 "--session", session, "--ready-file",
+                                 "/tmp/w0.ready"],
+                        "env": {}, "ready_file": "/tmp/w0.ready"}]}
+
+
+class NativeFloor(unittest.TestCase):
+    def test_only_strict_same_output_win_keeps_splice(self):
+        native = {"us_per_token": 100, "ids": [1, 2], "holdout_us": 12800,
+                  "samples": [{"text": "abc", "tokens": 2, "elapsed_us": 200}]}
+        faster = {"us_per_token": 90, "ids": [1, 2], "holdout_us": 11520,
+                  "samples": [{"text": "abc", "tokens": 2, "elapsed_us": 180}]}
+        self.assertTrue(splice_cli.splice_wins(native, faster))
+        self.assertFalse(splice_cli.splice_wins(native, native))
+        self.assertFalse(splice_cli.splice_wins(faster, native))
+        self.assertFalse(splice_cli.splice_wins(native, None))
+        faster["samples"][0]["text"] = "xyz"
+        self.assertFalse(splice_cli.splice_wins(native, faster))
+
+    def test_same_text_with_different_or_absent_token_proof_is_not_a_win(self):
+        def arm(cost, ids):
+            return {"us_per_token": cost, "ids": ids,
+                    "samples": [{"text": "abc", "tokens": 2, "elapsed_us": cost * 2}]}
+        ref = arm(100, [1, 2])
+        self.assertFalse(splice_cli.splice_wins(ref, arm(90, [3, 4])))
+        self.assertFalse(splice_cli.splice_wins(ref, arm(90, None)))
+        self.assertFalse(splice_cli.splice_wins(arm(100, None), arm(90, None)))
+
+    def test_faster_short_requests_cannot_hide_slower_long_decode(self):
+        def arm(cost, long_us):
+            return {"us_per_token": cost, "ids": list(range(128)), "holdout_us": long_us,
+                    "samples": [{"text": "same", "tokens": 16, "elapsed_us": 16 * cost}]}
+        self.assertFalse(splice_cli.splice_wins(arm(100, 10000), arm(90, 12000)))
+        self.assertFalse(splice_cli.splice_wins(arm(100, 10000), arm(90, 10000)))
+        self.assertTrue(splice_cli.splice_wins(arm(100, 10000), arm(90, 9000)))
+
+    def test_fast_median_cannot_hide_slower_total(self):
+        def profile(costs):
+            return {"us_per_token": sorted(costs)[1], "ids": [7], "holdout_us": min(costs),
+                    "samples": [{"text": "a", "tokens": 1, "elapsed_us": cost} for cost in costs]}
+        self.assertFalse(splice_cli.splice_wins(profile([100] * 3), profile([80, 80, 150])))
+        self.assertFalse(splice_cli.splice_wins(profile([100] * 3), profile([80, 80, 140])))
+        self.assertFalse(splice_cli.splice_wins(profile([100] * 3), profile([50, 100, 100])))
+
+    def test_fastest_successful_native_gets_the_public_port_without_a_proxy(self):
+        commands = [["one"], ["broken"], ["fast"]]
+        with mock.patch.object(splice_cli, "Children") as children, \
+             mock.patch.object(splice_cli, "http_ok", return_value=True), \
+             mock.patch.object(splice_cli, "profile_http", side_effect=[
+                 {"us_per_token": 33}, TimeoutError(), {"us_per_token": 19}]), \
+             mock.patch.object(os, "execvp") as execute:
+            children.return_value.spawn.return_value.poll.return_value = None
+            cost, cmd = splice_cli.fastest_native("core", commands, 10)
+            self.assertEqual(cost["us_per_token"], 19)
+            self.assertEqual(children.return_value.stop_all.call_count, 3)
+            splice_cli.exec_native(cmd, 8123)
+            execute.assert_called_once_with("fast", ["fast", "--port", "8123"])
+
+    def test_native_spec_cannot_win_without_a_matching_plain_control(self):
+        base = ['server']
+        commands = [base, [*base, '--spec-type', 'ngram-simple']]
+        def sample(ids, us):
+            return {'ids': ids, 'us_per_token': us, 'holdout_us': us * 128,
+                    'samples': [{'text': 'same', 'tokens': 1, 'elapsed_us': us}]}
+        with mock.patch.object(splice_cli, 'Children') as children, \
+             mock.patch.object(splice_cli, 'http_ok', return_value=True), \
+             mock.patch.object(splice_cli, 'profile_http') as probe:
+            children.return_value.spawn.return_value.poll.return_value = None
+            for ids, expected in (([1], commands[1]), ([2], base), (None, base)):
+                probe.side_effect = [sample([1], 100), sample(ids, 80)]
+                self.assertEqual(splice_cli.fastest_native('core', commands, 10)[1], expected)
+            probe.side_effect = [TimeoutError(), sample([1], 80)]
+            self.assertIsNone(splice_cli.fastest_native('core', commands, 10))
+
+    def test_replayed_ids_must_describe_native_public_response(self):
+        def reply(data):
+            return io.StringIO(json.dumps(data))
+        for text, ok in (("different", False), ("real", True)):
+            with mock.patch.object(splice_cli.urllib.request, "urlopen", side_effect=[
+                reply({"choices": [{"text": "real"}], "usage": {"completion_tokens": 128}}),
+                reply({"tokens": list(range(128)), "content": text}),
+            ]):
+                result = splice_cli.parity_ids(8123, 2, native=True)
+                self.assertEqual(result is not None, ok)
+
+    def test_bad_holdout_never_qualifies_for_handoff_comparison(self):
+        for ids in (None, [1] * 128, list(range(127)), list(range(127)) + [True]):
+            with mock.patch.object(splice_cli.urllib.request, "urlopen",
+                                   return_value=io.StringIO(json.dumps({"choices": [{"text": "a", "token_ids": ids}]}))):
+                self.assertIsNone(splice_cli.parity_ids(8123, 2, native=False))
+        with mock.patch.object(splice_cli.urllib.request, "urlopen",
+                               return_value=io.StringIO('{"choices": []}')):
+            self.assertIsNone(splice_cli.parity_ids(8123, 2, native=False))
+
+    def test_tokenizer_avoids_bound_non_listener_and_port_overflow(self):
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            busy = reserved.getsockname()[1]
+            self.assertFalse(splice_cli.port_free(busy))
+            for door in (busy - 1, 65535):
+                port = splice_cli.tokenizer_port(door)
+                self.assertNotIn(port, (busy, door))
+                with socket.socket() as listener:
+                    listener.bind(("127.0.0.1", port))
+
+    def test_failed_tokenizer_does_not_expose_a_broken_text_api(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(splice_cli, "Children") as kids, \
+             mock.patch.object(splice_cli, "port_free", return_value=True), \
+             mock.patch.object(splice_cli, "http_ok", return_value=False):
+            plan = dict(session=Path(tmp).name, stages=[])
+            rc = splice_cli.run_plan(_args(), None, _route(), plan, ["core"], {},
+                                     8123, "tok", "ls-tokenizer")
+            self.assertEqual(rc, 1)
+            self.assertEqual([c.args[0] for c in kids.return_value.spawn.call_args_list], ["tokenizer"])
+            kids.return_value.stop_all.assert_called_once()
+
+    def test_native_plan_is_local_and_does_not_override_explicit_door_contracts(self):
+        with mock.patch.object(splice_cli, "find_llama_server", return_value="/path with space/llama-server"):
+            cmd = splice_cli.native_commands(_args())[0]
+            self.assertIn("/path with space/llama-server", cmd)
+            self.assertIn("127.0.0.1", cmd)
+            self.assertIn("/models/qwen.gguf", cmd)
+            for flags in (dict(no_tokenizer=True), dict(tokenizer_url="http://localhost:1"),
+                          dict(splice_only=True), dict(metacontroller="shadow")):
+                self.assertFalse(splice_cli.native_commands(_args(**flags)))
+
+
+class ChansSpec(unittest.TestCase):
+    def test_spec(self):
+        self.assertEqual(splice_cli.chans_spec(_plan()),
+                         "drv2a:u32:1x8192;b2drv:u32:1x1x151936")
+
+
+class DoorCmd(unittest.TestCase):
+    def test_respawn_preserves_model_path(self):
+        plan = _plan()
+        argv = plan["stages"][0]["argv"]
+        argv[2] = "/model dir/qwen's model.gguf"
+        cmd = splice_cli.build_door_cmd("/bin/splice-core", plan, _route(), _args(), None)
+        self.assertEqual(shlex.split(cmd[cmd.index("--worker-cmd") + 1]), argv)
+
+    def test_single_kv_head_and_nonzero_u64_descriptor_boundary(self):
+        p = auto_router.ModelProfile("gemma.gguf", "gguf", arch="gemma3",
+                                     n_layers=26, n_kv=1, head_dim=256,
+                                     head_dim_v=256, rope_theta=1e6)
+        with mock.patch.object(splice_cli.subprocess, "check_output") as hashed:
+            for value in (0, 2**64):
+                hashed.return_value = hex(value)
+                with self.assertRaises(ValueError):
+                    splice_cli.alternate_env(p, _route(), True)
+            hashed.return_value = "0x1"
+            env = splice_cli.alternate_env(p, _route(), True)
+            self.assertEqual(env["SPLICE_SPECHASH_ALT"], "0x1")
+
+    def test_monolith_flags(self):
+        cmd = splice_cli.build_door_cmd("/bin/splice-core", _plan(),
+                                      _route(), _args(), None)
+        s = " ".join(cmd)
+        self.assertIn("serve", cmd)
+        self.assertIn("--chans", cmd)
+        self.assertIn("--watchdog", cmd)
+        self.assertIn("--intervene", cmd)
+        self.assertIn("--metacontroller on", s)
+        self.assertIn("--worker-cmd", cmd)
+        i = cmd.index("--worker-cmd")
+        self.assertIn("--session s0", cmd[i + 1])
+        self.assertIn("--ready-file", cmd[i + 1])
+        self.assertIn("--listen 127.0.0.1:8080", s)
+        self.assertNotIn("--spec-k", cmd)
+        self.assertNotIn("--tokenize-url", cmd)
+
+    def test_specsplit_flags(self):
+        cmd = splice_cli.build_door_cmd(
+            "/bin/splice-core", _plan(),
+            _route(mode="specsplit", spec_k=4, drafter="d2w:w2d"),
+            _args(), 8081)
+        s = " ".join(cmd)
+        self.assertIn("--spec-k 4", s)
+        self.assertIn("--drafter d2w:w2d", s)
+        for ep in ("tokenize", "detokenize", "apply-template"):
+            self.assertIn(f"http://127.0.0.1:8081/{ep}", s)
+
+    def test_native_draft_only_for_llama_worker(self):
+        route = _route(mode="specsplit", spec_k=4, drafter="d2w:w2d")
+        for engine in ("llamacpp-cpu", "llamacpp", "splash", "mlxserve"):
+            route.draft_engine = engine
+            cmd = splice_cli.build_door_cmd("core", _plan(), route, _args(), None)
+            self.assertEqual("--draft-op" in cmd, engine in ("llamacpp", "llamacpp-cpu"))
+
+    def test_explicit_draft_op_once(self):
+        route = _route(mode="specsplit", spec_k=4, drafter="d2w:w2d")
+        for engine in ("llamacpp-cpu", "custom"):
+            route.draft_engine = engine
+            cmd = splice_cli.build_door_cmd("core", _plan(), route, _args(draft_op=True), None)
+            self.assertEqual(cmd.count("--draft-op"), 1)
+
+    def test_external_tokenizer_url(self):
+        cmd = splice_cli.build_door_cmd(
+            "/bin/splice-core", _plan(), _route(),
+            _args(tokenizer_url="http://192.0.2.2:9000/"), None)
+        s = " ".join(cmd)
+        self.assertIn("--tokenize-url http://192.0.2.2:9000/tokenize", s)
+        # trailing slash stripped
+        self.assertNotIn("9000//", s)
+
+    def test_external_tokenizer_never_plans_sidecar(self):
+        args = _args(tokenizer_url="http://127.0.0.1:9123")
+        with mock.patch.object(splice_cli, "find_splice_core", return_value="/bin/core"), \
+             mock.patch.object(splice_cli, "auto_router") as router, \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            router.profile_model.return_value = argparse.Namespace(
+                arch="qwen3", is_moe=False, params_total=1., params_active=1.)
+            router.decide.return_value = _route()
+            router.emit_plan.return_value = _plan()
+            self.assertEqual(splice_cli.serve(args), 0)
+            plan = json.loads(stdout.getvalue())
+        self.assertIsNone(plan["tokenizer"])
+        self.assertIn(args.tokenizer_url + "/tokenize", plan["door"])
+
+
+class Children(unittest.TestCase):
+    def test_worker_inherits_host_and_applies_plan_overrides(self):
+        kids = splice_cli.Children()
+        with mock.patch.dict(os.environ, SPLICE_TEST_PARENT="host", SPLICE_TEST_OVERRIDE="host"):
+            proc = kids.spawn("worker", ["/bin/sh", "-c",
+                'test "$SPLICE_TEST_PARENT:$SPLICE_TEST_OVERRIDE" = host:plan'],
+                env={"SPLICE_TEST_OVERRIDE": "plan"})
+            self.assertEqual(proc.wait(timeout=5), 0)
+
+    def test_respawn_dead_and_stop(self):
+        kids = splice_cli.Children()
+        kids.spawn("fast", ["/bin/true"])           # exits immediately
+        kids.spawn("slow", ["/bin/sleep", "60"])
+        deadline = time.monotonic() + 5
+        while kids.procs["fast"].poll() is None and \
+                time.monotonic() < deadline:
+            time.sleep(0.05)
+        restarted = kids.respawn_dead()
+        self.assertEqual(restarted, ["fast"])
+        self.assertIsNone(kids.procs["slow"].poll())
+        kids.stop_all()
+        for p in kids.procs.values():
+            self.assertIsNotNone(p.poll())
+
+    def test_unsupervised_not_respawned(self):
+        kids = splice_cli.Children()
+        kids.spawn("sidecar", ["/bin/true"], supervise=False)
+        deadline = time.monotonic() + 5
+        while kids.procs["sidecar"].poll() is None and \
+                time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(kids.respawn_dead(), [])
+        kids.stop_all()
+
+
+class TokenizerDaemon(unittest.TestCase):
+    def test_argv_ls_tokenizer(self):
+        self.assertEqual(
+            splice_cli.tokenizer_argv("ls-tokenizer", "/x/ls-tokenizer",
+                                      "/m/q.gguf", 8081),
+            ["/x/ls-tokenizer", "--model", "/m/q.gguf",
+             "--port", "8081"])
+
+    def test_argv_llama_server_fallback(self):
+        argv = splice_cli.tokenizer_argv("llama-server", "/x/llama-server",
+                                         "/m/q.gguf", 8081)
+        self.assertEqual(argv[:4], ["/x/llama-server", "-m", "/m/q.gguf",
+                                    "--port"])
+        self.assertIn("--n-gpu-layers", argv)
+
+    def test_find_prefers_env_bin(self):
+        with tempfile.NamedTemporaryFile() as tf:
+            with mock.patch.dict(os.environ, {"LS_TOKENIZER_BIN": tf.name}):
+                self.assertEqual(splice_cli.find_tokenizer(),
+                                 (tf.name, "ls-tokenizer"))
+
+    def test_find_repo_native_binary(self):
+        # no env — the in-repo native/ build wins over PATH
+        native = splice_cli.HERE.parent / "native" / "ls-tokenizer"
+        if not native.is_file():
+            self.skipTest("native/ls-tokenizer not built here")
+        # keep the SPECS llamacpp bin dir from beating the repo build:
+        # the assertion is about native/ outranking PATH
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LS_TOKENIZER_BIN", None)
+            path, kind = splice_cli.find_tokenizer()
+        if os.path.dirname(path) != str(native.parent):
+            self.skipTest("SPECS llamacpp dir carries its own ls-tokenizer")
+        self.assertEqual(kind, "ls-tokenizer")
+        self.assertEqual(path, str(native))
+
+
+class SplmSelection(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        d = Path(self.td.name)
+        (d / "manifest.json").write_text(json.dumps({
+            "version": 1,
+            "policies": [
+                {"id": "big", "weights": "big.bin", "min_b": 20.0},
+                {"id": "small", "weights": "small.bin", "min_b": 0.0},
+            ]}))
+        (d / "big.bin").write_bytes(b"SPLM" + b"\x00" * 100)
+        (d / "small.bin").write_bytes(b"SPLM" + b"\x00" * 100)
+        self._patch = mock.patch.object(splice_cli, "SPLM_DIR", d)
+        self._patch.start()
+
+    def tearDown(self):
+        self._patch.stop()
+        self.td.cleanup()
+
+    def test_scale_selects_nearest_policy(self):
+        self.assertEqual(splice_cli.select_bundled_splm(32.0)[1], "big")
+        self.assertEqual(splice_cli.select_bundled_splm(20.0)[1], "big")
+        self.assertEqual(splice_cli.select_bundled_splm(14.0)[1], "small")
+        self.assertEqual(splice_cli.select_bundled_splm(0.6)[1], "small")
+
+    def test_corrupt_blob_skipped(self):
+        (Path(self.td.name) / "big.bin").write_bytes(b"JUNK")
+        self.assertEqual(splice_cli.select_bundled_splm(32.0)[1], "small")
+
+    def test_flag_beats_manifest(self):
+        a = _args(meta_weights="/tmp/custom.bin")
+        self.assertEqual(splice_cli.resolve_meta_weights(a, 32.0),
+                         "/tmp/custom.bin")
+
+    def test_env_beats_manifest(self):
+        with mock.patch.dict(os.environ,
+                             {"SPLM_WEIGHTS": "/tmp/env.bin"}):
+            a = _args(model="/nonexistent/qwen.gguf")
+            self.assertEqual(splice_cli.resolve_meta_weights(a, 32.0),
+                             "/tmp/env.bin")
+
+    def test_model_local_beats_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "m.gguf").write_text("x")
+            Path(d, "splm-promoted.bin").write_bytes(b"SPLM")
+            a = _args(model=str(Path(d, "m.gguf")))
+            self.assertEqual(splice_cli.resolve_meta_weights(a, 32.0),
+                             str(Path(d, "splm-promoted.bin")))
+
+    def test_heuristic_is_default_no_bundled_autoload(self):
+        # Interim default (kill-shot #3A live ABBA): bundled SPLM is
+        # opt-in; --metacontroller on without weights runs the heuristic.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LS_SPLM_BUNDLED", None)
+            a = _args(model="/nonexistent/qwen.gguf")
+            self.assertEqual(splice_cli.resolve_meta_weights(a, 32.0), "")
+
+    def test_bundled_opt_in_via_env(self):
+        with mock.patch.dict(os.environ, {"LS_SPLM_BUNDLED": "1"}):
+            a = _args(model="/nonexistent/qwen.gguf")
+            self.assertEqual(
+                splice_cli.resolve_meta_weights(a, 32.0),
+                str(Path(self.td.name) / "big.bin"))
+
+
+class Discovery(unittest.TestCase):
+    def test_find_splice_core_env(self):
+        with mock.patch.dict(os.environ, {"SPLICE_CORE_BIN": "/x/sc"}), \
+             mock.patch("os.path.isfile", return_value=True):
+            self.assertEqual(splice_cli.find_splice_core(), "/x/sc")
+
+    def test_find_llama_server_env(self):
+        with mock.patch.dict(os.environ,
+                             {"LS_LLAMA_SERVER_BIN": "/x/ls"}), \
+             mock.patch("os.path.isfile", return_value=True):
+            self.assertEqual(splice_cli.find_llama_server(), "/x/ls")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,455 @@
+"""auto_router unit tests: profiling, decision bands, draft discovery,
+plan emission. No GPU, no live engines — probe_engines is faked."""
+import json
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+from layersplice import auto_router as ar
+
+
+def _hf_dir(tmp, name, cfg, tokenizer=True):
+    d = os.path.join(tmp, name)
+    os.makedirs(d)
+    with open(os.path.join(d, "config.json"), "w") as f:
+        json.dump(cfg, f)
+    if tokenizer:
+        with open(os.path.join(d, "tokenizer.json"), "w") as f:
+            f.write('{"tok": "' + name.split("-")[0] + '"}')
+    return d
+
+
+DENSE_CFG = dict(architectures=["Qwen3ForCausalLM"], model_type="qwen3",
+                 num_hidden_layers=64, hidden_size=5120, vocab_size=151936,
+                 num_attention_heads=40, num_key_value_heads=8, head_dim=128,
+                 intermediate_size=25600, tie_word_embeddings=True)
+
+MOE_CFG = dict(architectures=["Qwen3MoeForCausalLM"], model_type="qwen3_moe",
+               num_hidden_layers=48, hidden_size=2048, vocab_size=151936,
+               num_attention_heads=32, num_key_value_heads=4, head_dim=128,
+               intermediate_size=6144, moe_intermediate_size=768,
+               num_experts=128, num_experts_per_tok=8)
+
+DS_CFG = dict(architectures=["DeepseekV3ForCausalLM"], model_type="deepseek_v3",
+              num_hidden_layers=61, hidden_size=7168, vocab_size=129280,
+              num_attention_heads=128, num_key_value_heads=128, head_dim=128,
+              intermediate_size=18432, moe_intermediate_size=2048,
+              n_routed_experts=256, num_experts_per_tok=8,
+              n_shared_experts=1, first_k_dense_replace=3,
+              q_lora_rank=1536, kv_lora_rank=512,
+              qk_nope_head_dim=128, qk_rope_head_dim=64, v_head_dim=128)
+
+
+def _mk_gguf(path, arch="qwen3", n_layers=28, hidden=2048, vocab=151936,
+             experts=0, topk=0, heads=16, kv_heads=4, inter=8192, extra=()):
+    """Minimal GGUF: header + kv entries (u32/i32 scalars + one string)."""
+    kvs = [
+        ("general.architecture", 8, arch),
+        (f"{arch}.block_count", 4, n_layers),
+        (f"{arch}.embedding_length", 4, hidden),
+        (f"{arch}.attention.head_count", 4, heads),
+        (f"{arch}.attention.head_count_kv", 4, kv_heads),
+        (f"{arch}.rope.freq_base", 4, 1000000),
+        (f"{arch}.feed_forward_length", 4, inter),
+        (f"{arch}.vocab_size", 4, vocab),
+    ]
+    if experts:
+        kvs += [(f"{arch}.expert_count", 4, experts),
+                (f"{arch}.expert_used_count", 4, topk),
+                (f"{arch}.expert_feed_forward_length", 4, 768)]
+    kvs.extend(extra)
+    body = struct.pack("<IIQQ", 0x46554747, 3, 0, len(kvs))
+    for key, ty, val in kvs:
+        body += struct.pack("<Q", len(key)) + key.encode()
+        body += struct.pack("<I", 9 if isinstance(val, list) else ty)
+        if ty == 9:
+            body += struct.pack("<IQ", 8, len(val))
+            body += b"".join(struct.pack("<Q", len(token)) + token for token in val)
+        elif ty == 8:
+            body += struct.pack("<Q", len(val)) + val.encode()
+        elif isinstance(val, list):
+            body += struct.pack("<IQ", ty, len(val))
+            body += struct.pack(f"<{len(val)}I", *val)
+        else:
+            body += struct.pack("<I", val)
+    with open(path, "wb") as f:
+        f.write(body)
+
+
+# ------------------------------------------------------------ profile -----
+
+def test_hf_dense_profile(tmp_path):
+    d = _hf_dir(str(tmp_path), "qwen3-32b", DENSE_CFG)
+    p = ar.profile_model(d)
+    assert not p.is_moe and p.n_layers == 64 and p.vocab == 151936
+    # embed 151936*5120 + 64*(attn ~ 3.4e7 + mlp 3.9e8) ~ 32B
+    assert 28 < p.params_total < 36
+    assert p.params_active == p.params_total
+
+
+def test_hf_moe_profile(tmp_path):
+    d = _hf_dir(str(tmp_path), "qwen3-30b-a3b", MOE_CFG)
+    p = ar.profile_model(d)
+    assert p.is_moe and p.num_experts == 128 and p.top_k == 8
+    # Qwen3-30B-A3B: ~30B total, ~3B active
+    assert 28 < p.params_total < 34
+    assert 2.5 < p.params_active < 4.5
+    assert p.params_active < p.params_total * 0.3
+
+
+def test_hf_deepseek_profile(tmp_path):
+    d = _hf_dir(str(tmp_path), "ds-v3", DS_CFG)
+    p = ar.profile_model(d)
+    assert p.is_moe and p.num_experts == 256
+    assert p.dense_prefix_layers == 3
+    # shared expert counted once: 256*2048 + 1*2048 moe width per moe layer
+    assert 650 < p.params_total < 700
+    assert 35 < p.params_active < 45  # ~37B active
+
+
+def test_gguf_profile(tmp_path):
+    f = str(tmp_path / "Qwen3-32B-Q4_K_M.gguf")
+    _mk_gguf(f, "qwen3", n_layers=64, hidden=5120, heads=40, kv_heads=8,
+             inter=25600)
+    p = ar.profile_model(f)
+    assert p.fmt == "gguf" and not p.is_moe
+    assert p.n_layers == 64 and p.vocab == 151936
+    assert 28 < p.params_total < 36
+
+
+def test_gguf_moe_profile(tmp_path):
+    f = str(tmp_path / "Qwen3-30B-A3B-Q4.gguf")
+    _mk_gguf(f, "qwen3moe", n_layers=48, hidden=2048, experts=128, topk=8)
+    p = ar.profile_model(f)
+    assert p.is_moe and p.num_experts == 128 and p.top_k == 8
+
+
+# ----------------------------------------------------------- discover -----
+
+def test_discover_draft(tmp_path):
+    t = str(tmp_path)
+    tgt = _hf_dir(t, "Qwen3-32B", DENSE_CFG)
+    _hf_dir(t, "Qwen3-0.6B",
+            dict(DENSE_CFG, num_hidden_layers=28, hidden_size=1024,
+                 num_attention_heads=16, num_key_value_heads=8,
+                 intermediate_size=3072))
+    _hf_dir(t, "Qwen3-14B",
+            dict(DENSE_CFG, num_hidden_layers=40, hidden_size=4096,
+                 num_attention_heads=32, intermediate_size=12288))
+    _hf_dir(t, "Llama-8B",
+            dict(DENSE_CFG, architectures=["LlamaForCausalLM"],
+                 model_type="llama", vocab_size=128256))
+    p = ar.profile_model(tgt)
+    got = ar.discover_draft(p, [t])
+    assert got.endswith("Qwen3-0.6B")
+
+
+def test_discover_draft_rejects_moe_and_wrong_vocab(tmp_path):
+    t = str(tmp_path)
+    tgt = _hf_dir(t, "Qwen3-32B", DENSE_CFG)
+    _hf_dir(t, "Qwen3-small-moe", dict(MOE_CFG))
+    _hf_dir(t, "Qwen3-wrongvocab", dict(DENSE_CFG, num_hidden_layers=12,
+                                        hidden_size=1024,
+                                        num_attention_heads=16,
+                                        intermediate_size=3072,
+                                        vocab_size=32000))
+    p = ar.profile_model(tgt)
+    assert ar.discover_draft(p, [t]) == ""
+
+
+# ------------------------------------------------------------ decide ------
+
+def _engines(ok=("llamacpp", "llamacpp-cpu")):
+    e = {k: {"spawnable": False, "kind": "bin", "verify": False}
+         for k in ar.adapters.SPECS}
+    for k in ok:
+        e[k] = {"spawnable": True, "kind": "bin",
+                "verify": k.startswith("llamacpp")}
+    return e
+
+
+def test_decide_moe_monolith(tmp_path):
+    d = _hf_dir(str(tmp_path), "moe", MOE_CFG)
+    r = ar.decide(ar.profile_model(d), _engines())
+    assert r.mode == "monolith"
+
+
+def test_decide_dense_small_monolith(tmp_path):
+    d = _hf_dir(str(tmp_path), "small",
+                dict(DENSE_CFG, num_hidden_layers=28, hidden_size=2048,
+                     num_attention_heads=16, intermediate_size=8192))
+    p = ar.profile_model(d)
+    assert p.params_total < ar.DENSE_SPEC_MIN_B
+    r = ar.decide(p, _engines(), draft_path="/x")
+    assert r.mode == "monolith"
+
+
+def test_decide_dense_big_specsplit(tmp_path):
+    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
+    r = ar.decide(ar.profile_model(d), _engines(), draft_path="/draft")
+    assert r.mode == "specsplit" and r.spec_k == 4
+    assert r.draft_engine == "llamacpp-cpu"
+
+
+def test_decide_dense_big_no_draft(tmp_path):
+    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
+    r = ar.decide(ar.profile_model(d), _engines())
+    assert r.mode == "monolith" and any("draft" in x for x in r.reasons)
+
+
+def test_manifest_only_sushi_is_not_a_forward_target(monkeypatch):
+    monkeypatch.setenv("LS_SUSHI_BIN", sys.executable)
+    assert not ar.probe_engines()["sushi"]["spawnable"]
+
+
+def test_decide_no_engines(tmp_path):
+    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
+    r = ar.decide(ar.profile_model(d), _engines(ok=()))
+    assert r.mode == "monolith" and "no spawnable" in r.reasons[0]
+
+
+def test_decide_budget_forces_split(tmp_path):
+    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
+    p = ar.profile_model(d)
+    r = ar.decide(p, _engines(), draft_path="/draft", budget_gb=1.0)
+    assert r.mode == "split" and r.cut == 32
+
+
+# --------------------------------------------------------- plan emit ------
+
+def test_emit_plan_monolith(tmp_path):
+    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
+    p = ar.profile_model(d)
+    r = ar.Route(mode="monolith", engine="llamacpp")
+    plan = ar.emit_plan(p, r, "t1")
+    names = {c["name"] for c in plan["channels"]}
+    assert names == {"drv2a", "b2drv"}
+    assert len(plan["stages"]) == 1
+    argv = plan["stages"][0]["argv"]
+    assert "--first" in argv and "--last" in argv
+    assert "0:64" in argv
+
+
+def test_emit_plan_specsplit(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPLICE_TEST_PARENT", "not-for-receipts")
+    t = str(tmp_path)
+    d = _hf_dir(t, "big", DENSE_CFG)
+    dr = _hf_dir(t, "Qwen3-0.6B",
+                 dict(DENSE_CFG, num_hidden_layers=28, hidden_size=1024,
+                      num_attention_heads=16, intermediate_size=3072))
+    p = ar.profile_model(d)
+    r = ar.Route(mode="specsplit", engine="llamacpp",
+                 draft_engine="llamacpp-cpu", draft_model=dr, spec_k=4)
+    plan = ar.emit_plan(p, r, "t2", n_ctx=2048)
+    for stage in plan["stages"]:
+        argv = stage["argv"]
+        assert argv.count("--n-ctx") == 1
+        assert argv[argv.index("--n-ctx") + 1] == "2048"
+    names = {c["name"] for c in plan["channels"]}
+    assert names == {"drv2a", "b2drv", "d2w", "w2d"}
+    assert len(plan["stages"]) == 2
+    assert "0:28" in plan["stages"][1]["argv"]
+    assert "not-for-receipts" not in json.dumps(plan)
+    assert plan["stages"][1]["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    assert r.serve["drafter"] == "d2w:w2d"
+
+
+def test_tier2_requires_live_door(tmp_path, monkeypatch, capsys):
+    from layersplice import splice_cli
+    model = tmp_path / "qwen.gguf"
+    _mk_gguf(model)
+    for key in ("SPLICE_CORE_BIN", "LS_LLAMACPP_BIN", "LS_LLAMA_SERVER_BIN"):
+        monkeypatch.setenv(key, sys.executable)
+    path = str(tmp_path / "advisory page")
+    args = ["serve", "--model", str(model), "--dry-run", "--tier2-shm", path]
+    assert splice_cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    cmd = result["door"]
+    assert cmd[cmd.index("--tier2-shm") + 1] == path
+    assert result["native_candidates"] == []
+
+
+def test_hot_expert_admission(tmp_path, monkeypatch, capsys):
+    from layersplice import splice_cli
+    model = tmp_path / "mix.gguf"
+    _mk_gguf(model, arch="qwen3moe", experts=128, topk=8)
+    for key in ("SPLICE_CORE_BIN", "LS_LLAMACPP_CPU_BIN"):
+        monkeypatch.setenv(key, sys.executable)
+    args = ["serve", "--model", str(model), "--hot-experts", "4", "--dry-run"]
+    assert splice_cli.main(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["native_candidates"] == []
+    assert "--expert-heat" in out["plan"]["stages"][0]["argv"]
+    assert out["door"][out["door"].index("--expert-heat") + 1] == "28:128:4"
+    assert splice_cli.main(args + ["--n-ctx", "32"]) == 2
+    _mk_gguf(model)
+    assert splice_cli.main(args) == 2
+
+
+def test_online_alternate_admission(tmp_path, monkeypatch, capsys):
+    from layersplice import splice_cli
+    model = tmp_path / "qwen.gguf"
+    _mk_gguf(model, kv_heads=8)
+    for key in ("SPLICE_CORE_BIN", "LS_LLAMACPP_BIN", "LS_LLAMACPP_CPU_BIN"):
+        monkeypatch.setenv(key, sys.executable)
+    args = ["serve", "--model", str(model), "--dry-run", "--metacontroller", "online",
+            "--component-profile", "p.json", "--mc-state", "state.json",
+            "--alt-target", "llamacpp-cpu"]
+    assert splice_cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    cmd = result["door"]
+    for flag, value in [("--metacontroller", "online"), ("--component-profile", "p.json"),
+                        ("--mc-state", "state.json"), ("--alt-target", "alt_in:alt_out"),
+                        ("--kv-host-arm", "1"), ("--n-ctx", "8192")]:
+        assert cmd[cmd.index(flag) + 1] == value
+    primary, alt = result["plan"]["stages"]
+    assert alt["ready_file"] != primary["ready_file"]
+    assert alt["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    assert {"alt_in", "alt_out", "--first", "--last", str(model)} <= set(alt["argv"])
+    assert [c["shape"] for c in result["plan"]["channels"]] == [[1, 8192], [1, 1, 151936]] * 2
+    assert result["door_env"] == {"SPLICE_SPECHASH_PRIMARY": "0x68887bb7c9754469",
+                                  "SPLICE_SPECHASH_ALT": "0x68887bb7c9754469"}
+    assert splice_cli.main(args + ["--budget-gb", "0.00000001"]) != 0
+    assert splice_cli.main(args + ["--mc-state", str(model)]) != 0
+    monkeypatch.setenv("LS_LLAMACPP_CPU_BIN", str(tmp_path / "missing"))
+    assert splice_cli.main(args) != 0
+    monkeypatch.setenv("LS_LLAMACPP_CPU_BIN", sys.executable)
+    _mk_gguf(model, hidden=0)
+    assert splice_cli.main(args) != 0
+    _mk_gguf(model, arch="unknown")
+    assert splice_cli.main(args) != 0
+
+
+def test_emit_plan_split(tmp_path):
+    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
+    p = ar.profile_model(d)
+    r = ar.Route(mode="split", engine="llamacpp", cut=32)
+    plan = ar.emit_plan(p, r, "t3", n_ctx=512)
+    shapes = {c["name"]: c["shape"] for c in plan["channels"]}
+    # The door sends the whole prompt in one record, including across the cut.
+    assert shapes["a2b"] == [1, shapes["drv2a"][1], p.hidden]
+    assert len(plan["stages"]) == 2
+    assert "--first" in plan["stages"][0]["argv"]
+    assert "--last" in plan["stages"][1]["argv"]
+
+
+def test_alternate_gguf_families(tmp_path, monkeypatch, capsys):
+    from layersplice import splice_cli
+    model = tmp_path / 'alt.gguf'
+    for key in ('SPLICE_CORE_BIN', 'LS_LLAMACPP_BIN', 'LS_LLAMACPP_CPU_BIN'):
+        monkeypatch.setenv(key, sys.executable)
+    for arch in ('qwen3moe', 'mistral3', 'minimax-m2', 'qwen35moe', 'glm4moe', 'kimi-linear'):
+        _mk_gguf(model, arch=arch)
+        assert splice_cli.main(['serve', '--dry-run', '--model', str(model),
+                                '--metacontroller', 'online', '--alt-target', 'llamacpp-cpu']) == 0
+        env = json.loads(capsys.readouterr().out)['door_env']
+        assert env['SPLICE_SPECHASH_PRIMARY'] == env['SPLICE_SPECHASH_ALT']
+        assert (int(env['SPLICE_SPECHASH_ALT'], 16) == 0) == (arch in {'qwen35moe', 'glm4moe', 'kimi-linear'})
+
+
+def test_public_dense_draft_override_actually_starts_a_drafter(tmp_path, monkeypatch, capsys):
+    from layersplice import splice_cli
+    monkeypatch.delenv("LS_CUDA_VERIFY", raising=False)
+    target, draft = tmp_path / "4b.gguf", tmp_path / "draft.gguf"
+    tokens = [("tokenizer.ggml.tokens", 9, (b"a", b"b", b"c"))]
+    _mk_gguf(target, n_layers=36, hidden=2560, heads=32, inter=9728, vocab=3, extra=tokens)
+    _mk_gguf(draft, hidden=1024, inter=3072, vocab=3, extra=tokens)
+    for key in ("SPLICE_CORE_BIN", "LS_LLAMACPP_BIN", "LS_LLAMACPP_CPU_BIN"):
+        monkeypatch.setenv(key, sys.executable)
+    argv = ["serve", "--model", str(target), "--draft", str(draft), "--dry-run"]
+    assert splice_cli.main(argv) == 0
+    assert len(json.loads(capsys.readouterr().out)["plan"]["stages"]) == 1
+    assert splice_cli.main([*argv, "--spec-k", "3"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["plan"]["stages"][1]["model"] == str(draft)
+    assert out["door"][out["door"].index("--spec-k") + 1] == "3"
+    assert "--meta-max-k" not in out["door"]
+    assert "--shared-gpu" not in out["door"]
+    monkeypatch.setenv("LS_LLAMACPP_CPU_BIN", str(tmp_path / "unavailable"))
+    assert splice_cli.main([*argv, "--spec-k", "2", "--meta-max-k", "3", "--metacontroller", "online"]) == 0
+    door = json.loads(capsys.readouterr().out)["door"]
+    assert door[door.index("--meta-max-k") + 1] == "3"
+    assert door[door.index("--spec-k") + 1] == "2"
+    assert "--shared-gpu" in door
+    monkeypatch.setenv("LS_CUDA_VERIFY", "0")
+    assert splice_cli.main([*argv, "--spec-k", "3"]) == 0
+    assert "--shared-gpu" not in json.loads(capsys.readouterr().out)["door"]
+    monkeypatch.setenv("LS_CUDA_VERIFY", "1")
+    assert splice_cli.main([*argv, "--spec-k", "3"]) == 0
+    assert "--shared-gpu" in json.loads(capsys.readouterr().out)["door"]
+    _mk_gguf(draft, vocab=4000)
+    assert splice_cli.main([*argv, "--spec-k", "3"]) == 2
+    assert "incompatible draft" in capsys.readouterr().err
+
+
+def test_inkling_loop_uses_expanded_cache_slots_without_counting_weights_twice(tmp_path):
+    model = tmp_path / "loop.gguf"
+    _mk_gguf(model, "inkling2_loop", 24, 2304, 201024, 128, 8, [24]*24, [8]*24,
+             extra=[("inkling2_loop.loop.start", 4, 6), ("inkling2_loop.loop.end", 4, 18),
+                    ("inkling2_loop.loop.count", 4, 3), ("inkling2_loop.vocab_size_unpadded", 4, 200058)])
+    p = ar.profile_model(str(model))
+    assert p.n_layers == 48 and p.n_kv == 8
+    assert p.vocab == 200058
+    from layersplice import splice_cli
+    assert splice_cli.alternate_env(p, ar.decide(p, _engines()), True)["SPLICE_SPECHASH_ALT"] == "0"
+    plan = ar.emit_plan(p, ar.decide(p, _engines()), "inkling")
+    assert "0:48" in plan["stages"][0]["argv"]
+    assert plan["channels"][1]["shape"][-1] == 200058
+    _mk_gguf(model, "inkling2", 24, 2304, 201024, 128, 8, 24, 8,
+             extra=[("inkling2.vocab_size_unpadded", 4, 200058)])
+    assert ar.profile_model(str(model)).params_total == p.params_total
+
+
+def test_public_qwen4_moe_explicit_spec_and_exact_token_map(tmp_path, monkeypatch, capsys):
+    from layersplice import splice_cli
+    target, draft = tmp_path / "target.gguf", tmp_path / "draft.gguf"
+    for key in ("SPLICE_CORE_BIN", "LS_LLAMACPP_BIN", "LS_LLAMACPP_CPU_BIN"):
+        monkeypatch.setenv(key, sys.executable)
+
+    def model(path, tokens=(b"a", b"\xff", b"bc"), eos=2):
+        _mk_gguf(path, "qwen4exp", vocab=3, experts=128, topk=8,
+                 extra=[("tokenizer.ggml.tokens", 9, tokens), ("tokenizer.ggml.eos_token_id", 4, eos)])
+
+    monkeypatch.setenv("LS_LLAMA_SERVER_BIN", sys.executable)
+    model(target)
+    model(draft)
+    argv = ["serve", "--model", str(target), "--draft", str(draft), "--dry-run"]
+    assert splice_cli.main(argv) == 0
+    assert len(json.loads(capsys.readouterr().out)["plan"]["stages"]) == 1
+    argv.extend(["--spec-k", "3"])
+    assert splice_cli.main(argv) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["plan"]["stages"][1]["model"] == str(draft)
+    assert "--drafter" in result["door"]
+    for tokens, eos in [([b"a", b"\xfe", b"bc"], 2), ([b"a", b"\xff", b"bc"], 1),
+                        ([b"bc", b"\xff", b"a"], 2)]:
+        model(draft, tokens, eos)
+        assert splice_cli.main(argv) == 2
+        assert "incompatible draft" in capsys.readouterr().err
+    _mk_gguf(draft, "qwen4exp", vocab=3)
+    assert splice_cli.main(argv) == 2
+    _mk_gguf(target, "qwen4exp", n_layers=41, experts=128, topk=8,
+             extra=[("qwen4exp.nextn_predict_layers", 4, 1)])
+    capsys.readouterr()
+    assert splice_cli.main(["serve", "--model", str(target), "--dry-run"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "0:40" in out["plan"]["stages"][0]["argv"]
+    assert any("draft-mtp" in cmd for cmd in out["native_candidates"])
+
+
+def test_public_gguf_plan_includes_native_spec_controls(tmp_path, monkeypatch, capsys):
+    from layersplice import splice_cli
+    model, draft = tmp_path / 'target.gguf', tmp_path / 'draft.gguf'
+    tokens = [("tokenizer.ggml.tokens", 9, (b"a", b"b", b"c"))]
+    _mk_gguf(model, n_layers=64, hidden=5120, heads=40, inter=25600, vocab=3, extra=tokens)
+    _mk_gguf(draft, vocab=3, extra=tokens)
+    for key in ('SPLICE_CORE_BIN', 'LS_LLAMACPP_BIN', 'LS_LLAMA_SERVER_BIN'):
+        monkeypatch.setenv(key, sys.executable)
+    assert splice_cli.main(['serve', '--model', str(model), '--dry-run']) == 0
+    plans = json.loads(capsys.readouterr().out)['native_candidates']
+    assert '--spec-type' not in plans[0]
+    variants = {c[c.index('--spec-type') + 1]: c for c in plans if '--spec-type' in c}
+    assert 'ngram-simple' in variants
+    simple = variants['draft-simple']
+    assert simple[simple.index('--model-draft') + 1] == str(draft)

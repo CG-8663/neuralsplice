@@ -1,0 +1,31 @@
+# LiteLLM router wiring for the NeuralSplice front door.
+# The door is OpenAI-compatible on http://127.0.0.1:18092/v1; the "splice"
+# model name asks its AUTO planner, and any mode label (single:*,
+# xkv:*, specfabric:*) forces that route. Append to an existing
+# litellm config's model_list, or serve standalone:
+#   litellm --config deploy/litellm.splice.yaml
+model_list:
+  - model_name: splice
+    litellm_params:
+      model: openai/splice
+      api_base: http://127.0.0.1:18092/v1
+      api_key: sk-splice-local          # the door does not authenticate; a value is still required
+      timeout: 600                      # split/speculative legs can outlive the 60 s default
+      stream_timeout: 600
+    model_info:
+      mode: chat                        # /v1/chat/completions and /v1/completions both served
+
+  # Forced-mode aliases — pin a route instead of letting the planner pick.
+  - model_name: splice-auto
+    litellm_params:
+      model: openai/splice
+      api_base: http://127.0.0.1:18092/v1
+      api_key: sk-splice-local
+
+# Routing-side hardening: retry transport errors on the sibling port,
+# never silently fail over to a different deployment the caller did not
+# ask for.
+router_settings:
+  num_retries: 1
+  timeout: 600
+  fallbacks: []

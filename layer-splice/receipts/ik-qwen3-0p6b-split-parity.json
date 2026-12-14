@@ -1,0 +1,34 @@
+{
+  "engine": "ik_llama.cpp",
+  "host": "M1 Max (linux/aarch64, CPU build)",
+  "model": "Qwen3-0.6B-Q4_0.gguf",
+  "n_layer": 28,
+  "n_embd": 1024,
+  "prompt_ids": [785, 6722, 315, 9625, 374],
+  "prompt_text": "The capital of France is",
+  "decode_steps": 8,
+  "arms": {
+    "full_0_28": {
+      "stages": [{"layers": "0:28", "flags": ["--first", "--last"]}],
+      "tokens": [785, 6722, 315, 9625, 374, 12095, 11, 323, 279, 6722, 315, 15344, 374]
+    },
+    "split2_0_14__14_28": {
+      "stages": [
+        {"layers": "0:14", "flags": ["--first"], "out": "mid"},
+        {"layers": "14:28", "flags": ["--last"], "in": "mid", "out": "out"}
+      ],
+      "tokens": [785, 6722, 315, 9625, 374, 12095, 11, 323, 279, 6722, 315, 15344, 374]
+    },
+    "split3_0_10__10_20__20_28": {
+      "stages": [
+        {"layers": "0:10", "flags": ["--first"], "out": "m1"},
+        {"layers": "10:20", "flags": [], "in": "m1", "out": "m2"},
+        {"layers": "20:28", "flags": ["--last"], "in": "m2", "out": "out"}
+      ],
+      "tokens": [785, 6722, 315, 9625, 374, 12095, 11, 323, 279, 6722, 315, 15344, 374]
+    }
+  },
+  "greedy_match": true,
+  "notes": "token-identical continuation across full, 2-stage and 3-stage layer splits on CPU. hidden-state handoff over lsp1 shm channels, fp32 [1,S,1024] records. patch: native/ik-ls-partial.patch (4 commits on ik @ 528fc2a).",
+  "date": "2026-12-11"
+}

@@ -1,0 +1,12 @@
+IDLE-GUARD-JOB-START 20261209T023547Z lane=lane=lab-bench class=validation engine=gpu dev=apple bench-xkv-m9-probe27b XKV M9b pre-check: MLX Qwen3.8-27B 4-bit (mlx-community, 64-layer gated delta-net hybrid) local prefill and 8 greedy tokens at 1023 and 4095 tokens on the omarchy GPU, to check memory and size the 16K local run of the measured sweep
+KERNEL-CMDLINE asahi-words:  kernel=7.3.0-2-20261110.1-lab-ARCH
+PREFLIGHT-RUN
+SETTLE runnable=1.1900 SETTLE-SKIPPED
+GPU-TIMEOUTS before=0 boot=af1104da-d452-4b9c-a54b-7a94a8007e8f
+FOREIGN-GPU-START 2026-12-09T02:35:50Z count=0
+load 7.3 s
+n1023 prefill 40412 ms step 123 ms [1596, 1144, 4087, 1156, 579, 1622, 25, 59987]
+n4095 prefill 157765 ms step 139 ms [1596, 1144, 4087, 1156, 579, 1622, 25, 328]
+GPU-TIMEOUTS after=0 delta=0
+FOREIGN-GPU-END 2026-12-09T02:39:18Z count=0
+FOREIGN-GPU-USED count=0

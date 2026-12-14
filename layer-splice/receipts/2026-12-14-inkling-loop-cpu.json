@@ -1,0 +1,199 @@
+{
+  "scope": "CPU compatibility smoke only, not throughput promotion, native MTP or an answer-quality test. One forward pass per mode. The math answer is incorrect in both.",
+  "model": "Inkling-2-Mini-AD-IQ1_M.gguf",
+  "arch": "inkling2_loop",
+  "backend": "llama.cpp fb8774a79 + llama-ls-partial.patch, CPU 8 threads",
+  "worker_sha256": "40de3fc420bc0b5df5c7e1877b3088c4fbe701a34ae4498bf473ec5e9d08ba66",
+  "physical_layers": 24,
+  "cache_slots": 48,
+  "vocabulary": 200058,
+  "calls": {
+    "off": "splice-door serve --model MODEL --metacontroller off --splice-only",
+    "online": "splice up MODEL"
+  },
+  "request": {
+    "path": "/v1/completions",
+    "temperature": 0,
+    "max_tokens": 24,
+    "prompts": [
+      "Implement factorial recursively in Python:\n\ndef factorial(n):\n    ",
+      "A bus has 21 passengers. Three get off and 7 board. The number of passengers on board is"
+    ]
+  },
+  "responses": {
+    "off": [
+      {
+        "index": 0,
+        "text": "    if n == 0:\n            return 1\n        else:\n            return n *",
+        "finish_reason": "length",
+        "token_ids": [
+          149862,
+          150003,
+          149934,
+          197010,
+          220,
+          15,
+          25,
+          198,
+          149861,
+          149862,
+          150583,
+          220,
+          16,
+          198,
+          149860,
+          149862,
+          150506,
+          25,
+          198,
+          149861,
+          149862,
+          150583,
+          149934,
+          196987
+        ],
+        "wall_s": 9.208940414944664
+      },
+      {
+        "index": 0,
+        "text": " now 12. How many passengers got off?\n\nQuestion:\n\nA bus has 21 passengers. Three get off",
+        "finish_reason": "length",
+        "token_ids": [
+          150386,
+          220,
+          68040,
+          13,
+          151337,
+          150332,
+          196055,
+          151325,
+          150590,
+          30,
+          68014,
+          54756,
+          25,
+          68014,
+          32,
+          152111,
+          150008,
+          220,
+          68251,
+          196055,
+          13,
+          162174,
+          150055,
+          150590
+        ],
+        "wall_s": 5.456455003935844
+      }
+    ],
+    "online": [
+      {
+        "index": 0,
+        "text": "    if n == 0:\n            return 1\n        else:\n            return n *",
+        "finish_reason": "length",
+        "token_ids": [
+          149862,
+          150003,
+          149934,
+          197010,
+          220,
+          15,
+          25,
+          198,
+          149861,
+          149862,
+          150583,
+          220,
+          16,
+          198,
+          149860,
+          149862,
+          150506,
+          25,
+          198,
+          149861,
+          149862,
+          150583,
+          149934,
+          196987
+        ],
+        "wall_s": 6.167828498058952
+      },
+      {
+        "index": 0,
+        "text": " now 12. How many passengers got off?\n\nQuestion:\n\nA bus has 21 passengers. Three get off",
+        "finish_reason": "length",
+        "token_ids": [
+          150386,
+          220,
+          68040,
+          13,
+          151337,
+          150332,
+          196055,
+          151325,
+          150590,
+          30,
+          68014,
+          54756,
+          25,
+          68014,
+          32,
+          152111,
+          150008,
+          220,
+          68251,
+          196055,
+          13,
+          162174,
+          150055,
+          150590
+        ],
+        "wall_s": 5.315077367937192
+      }
+    ]
+  },
+  "stats": {
+    "off": {
+      "uptime_s": 49.6,
+      "requests": 2,
+      "prompt_tokens": 40,
+      "completion_tokens": 48,
+      "decode_tok_s": 6.26,
+      "spec": {
+        "offered": 0,
+        "accepted": 0
+      },
+      "respawn_fails": 0
+    },
+    "online": {
+      "uptime_s": 15.4,
+      "requests": 2,
+      "prompt_tokens": 40,
+      "completion_tokens": 48,
+      "decode_tok_s": 6.0,
+      "spec": {
+        "offered": 12,
+        "accepted": 7
+      },
+      "metacontroller": {
+        "mode": "online",
+        "steps": 39,
+        "mean_k": 0.31,
+        "k_range": [
+          0,
+          4
+        ],
+        "mean_decide_us": 4.4,
+        "monolith_steps": 35,
+        "route_switches": 0,
+        "probes_issued": 0,
+        "kv_host_steps": 0,
+        "kv_evictions": 0,
+        "last_action_id": 13
+      },
+      "respawn_fails": 0
+    }
+  }
+}

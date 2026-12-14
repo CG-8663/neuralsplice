@@ -1,0 +1,26 @@
+{
+  "engine": "Strata (native, qwen4exp; engine build ls-q4l / q4_lite geometry, 40 layers)",
+  "host": "GB10 (linux/aarch64, CUDA 13, unified memory)",
+  "model": "cos401-q3ks (pack) + cos401-qwen4-35b-r13-Q3KS-trunk40.gguf (--native) + Qwen4-35B-A3B-PLE-Q4.gguf (--ple-gguf)",
+  "n_layer": 40,
+  "n_embd": 2048,
+  "wire_d": 10244,
+  "prompt_ids": [151644, 8948, 198, 2610, 525, 264, 10950, 17847, 13, 151645, 198, 151644, 872, 198, 40, 1075, 311, 2003, 1246, 3960, 7456, 3691, 4378, 304, 264, 718, 2948, 304, 1119, 320, 421, 13, 1210, 198, 1446, 264, 2797, 3691, 11, 1221, 10352, 279, 4399, 323, 4710, 13, 151645, 198, 151644, 77091, 198],
+  "decode_steps": 16,
+  "arms": {
+    "full_0_40": {
+      "stages": [{"layers": "0:40", "flags": ["--first", "--last"]}],
+      "tokens": [40, 1075, 311, 2003, 1246, 3960, 7456, 3691, 4378, 304, 264, 718, 2948, 304, 1119, 320]
+    },
+    "split2_0_20__20_40": {
+      "stages": [
+        {"layers": "0:20", "flags": ["--first"], "out": "mid"},
+        {"layers": "20:40", "flags": ["--last"], "in": "mid", "out": "out"}
+      ],
+      "tokens": [40, 1075, 311, 2003, 1246, 3960, 7456, 3691, 4378, 304, 264, 718, 2948, 304, 1119, 320]
+    }
+  },
+  "greedy_match": true,
+  "notes": "token-identical greedy continuation (16/16) across full and 2-stage layer split on GB10 CUDA. hidden-state handoff over lsp1 shm channels, fp32 [1,S,10244] records; wire_d = hc*n_embd + n_embd + hc = 4*2048+2048+4 (gated residual [R|bo|inj]); all routed experts on CPU ExpertPool; max_t=8. Split arm run sequentially: stage-A handoff frames captured, then replayed into stage B (feed-forward split, bit-exact vs concurrent; halves peak cudaMalloc under Spark carve-out contention). Stage-A input teacher-forced with the reference continuation so every captured window sits at the true decode position. Worker bug found+fixed: h_out.resize(S*wire_d) was gated by if(!first) while the produce path memcpys it for every !last stage - a --first split stage SIGSEGV'd in __memcpy_sve after graph capture (what looked like a 'split stall'). Fix: layer-splice/native/ls_worker_strata.cpp moves the resize to !last.",
+  "date": "2026-12-12"
+}

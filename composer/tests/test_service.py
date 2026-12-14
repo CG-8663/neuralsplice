@@ -1,0 +1,584 @@
+"""Standing-service wiring: snapshot -> route/plan files, the readiness
+endpoint the healthcheck unit watches, and the doctor probe."""
+
+import json
+import os
+import subprocess
+import urllib.error
+import urllib.request
+
+import pytest
+
+from hccomposer import service
+from hccomposer.discovery import DiscoveredEngine, TopologySnapshot
+from hccomposer.hardware import HostInventory
+from hccomposer.linkprobe import LinkMeasurement
+from hccomposer.parity import ParityLedger, ParityReceipt, fingerprint
+from hccomposer.planfile import identity_fingerprint, load_modes
+from hccomposer.planner import EngineCost
+from hccomposer.router import load_router
+from hccomposer.splice_server import HttpSpecExecutor, Splice, load_splice
+from test_router import lab, serving  # noqa: F401
+from test_splice import FakeSpec
+
+PROBED = "2026-12-10T19:00:00+00:00"
+
+
+def _engine(url, family="llamacpp", healthy=True, cost=None, models=("qwen3-4b",), vocab=None):
+    return DiscoveredEngine(url, family, models, healthy, 0.001, PROBED, None, cost, vocab)
+
+
+def _cost(name, decode_s=(0.05, 0.0)):
+    return EngineCost(name, (0.0, 0.001, 0.0), decode_s, "measured")
+
+
+def _link(peer, rtt_us=1000.0, bps=1e9):
+    return LinkMeasurement(peer, rtt_us, rtt_us, rtt_us, bps, 1, bps, 1, None, "lan", PROBED)
+
+
+def _snapshot(*engines, links=()):
+    host = HostInventory(
+        hostname="t", os="linux", os_release="6.x", machine="aarch64",
+        cpu_model="test", cpu_count=8, ram_bytes=64 << 30,
+        accelerators=(), notes=(), probed_at=PROBED,
+    )
+    return TopologySnapshot(PROBED, host, tuple(engines), tuple(links))
+
+
+def test_engine_name_is_label_safe():
+    assert service.engine_name(
+        _engine("http://127.0.0.1:8080", family="llamacpp")) == "llamacpp-127.0.0.1-8080"
+    assert service.engine_name(
+        _engine("http://spark.local:8300/v1", family="merlin")) == "merlin-spark.local-8300"
+    # a family the probe could not confirm still gets a name, not "openai"
+    assert service.engine_name(
+        _engine("http://127.0.0.1:8000", family="openai")).startswith("engine-")
+
+
+def test_render_plan_emits_single_modes_and_reports_unmeasured():
+    snapshot = _snapshot(
+        _engine("http://127.0.0.1:8080", cost=_cost("a")),
+        _engine("http://127.0.0.1:8085", cost=_cost("b")),
+        _engine("http://127.0.0.1:8000", family="vllm"),          # healthy, unmeasured
+        _engine("http://127.0.0.1:8100", healthy=False, cost=_cost("down")),  # down
+    )
+    plan, skipped, _ = service.render_plan(snapshot)
+    engines = set(plan["engines"])
+    assert engines == {"llamacpp-127.0.0.1-8080", "llamacpp-127.0.0.1-8085"}
+    assert {m["type"] for m in plan["modes"]} == {"single"}
+    assert skipped == ["http://127.0.0.1:8000"]
+
+
+def test_render_plan_merges_hand_authored_modes():
+    snapshot = _snapshot(_engine("http://127.0.0.1:8080", cost=_cost("a")))
+    extra = [{"type": "xkv", "prefill": "b60", "decode": "apple", "link": "lan",
+              "layer_pipelined": False, "handoff_s": 0, "identity": "identity.json"}]
+    plan, _, _ = service.render_plan(snapshot, extra_modes=extra, model={"n_layers": 36})
+    assert plan["modes"][-1] == extra[0]
+    assert plan["model"] == {"n_layers": 36}
+
+
+def test_render_plan_extra_engines_carry_costs_into_the_plan():
+    snapshot = _snapshot(_engine("http://127.0.0.1:8080", cost=_cost("a")))
+    extra = {
+        "llamacpp": {"url": "/models/27b.gguf", "model": "m",
+                     "prefill_s": [0.3, 0.001, 1e-8], "decode_s": [0.09, 4e-7],
+                     "basis": "given"},
+        "relay-only": {"url": "http://relay:9000", "model": "m"},   # no cost: route-only
+    }
+    plan, _, _ = service.render_plan(snapshot, extra_engines=extra)
+    assert plan["engines"]["llamacpp"] == {
+        "prefill_s": [0.3, 0.001, 1e-8], "decode_s": [0.09, 4e-7], "basis": "given"}
+    assert "relay-only" not in plan["engines"]
+
+
+def test_write_service_files_routes_extra_engines_to_route_and_plan(tmp_path):
+    snapshot = _snapshot(_engine("http://127.0.0.1:8080", cost=_cost("a")))
+    extra = {"llamacpp": {"url": "/models/27b.gguf", "model": "m",
+                          "prefill_s": [0.3, 0.001, 1e-8], "decode_s": [0.09, 4e-7]}}
+    service.write_service_files(tmp_path, snapshot, extra_engines=extra)
+    route = json.loads((tmp_path / service.ROUTE_NAME).read_text())
+    plan = json.loads((tmp_path / service.PLAN_NAME).read_text())
+    assert route["engines"]["llamacpp"]["url"] == "/models/27b.gguf"
+    assert plan["engines"]["llamacpp"]["decode_s"] == [0.09, 4e-7]
+
+
+VOCAB_QWEN = (248320, 111)
+VOCAB_OTHER = (32000, 222)
+
+
+def test_spec_candidates_emits_vocab_matched_pair_on_measured_link():
+    snapshot = _snapshot(
+        _engine("http://spark.local:8300", cost=_cost("draft", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://127.0.0.1:8080", cost=_cost("target", (0.1, 0.0)), vocab=VOCAB_QWEN),
+        links=(_link("spark.local"),),
+    )
+    modes, links, identities = service.spec_candidates(snapshot, round_overhead_s=0.0)
+    [mode] = modes
+    assert mode["type"] == "specfabric"
+    assert mode["draft"] == "llamacpp-spark.local-8300"
+    assert mode["target"] == "llamacpp-127.0.0.1-8080"
+    assert mode["link"] == "spark.local+local"
+    assert mode["scoring"] == "batched"
+    assert links["spark.local+local"]["rtt_s"] == pytest.approx(0.0011)
+    [ident_file] = identities
+    assert mode["identity"] == f"identities/{ident_file}"
+    # the identity a parity gate fingerprints is just the pairing claim
+    assert identities[ident_file] == {
+        "type": "specfabric",
+        "draft": "llamacpp-spark.local-8300",
+        "target": "llamacpp-127.0.0.1-8080",
+        "link": "spark.local+local",
+        "scoring": "batched",
+    }
+
+
+def test_spec_candidates_priced_overhead_gates_unwinnable_pairs():
+    """Calibration (2026-12-11 soak): at 0.5 acceptance a ~0.15 s/round
+    door+rollback cost can never beat a 100 ms/token mono baseline —
+    ~2 tokens/round is its ceiling. The pair must not emit, so AUTO
+    keeps routing to the single mode (1.0x, never a regression)."""
+    snapshot = _snapshot(
+        _engine("http://spark.local:8300", cost=_cost("draft", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://127.0.0.1:8080", cost=_cost("target", (0.1, 0.0)), vocab=VOCAB_QWEN),
+        links=(_link("spark.local"),),
+    )
+    modes, _links, identities = service.spec_candidates(snapshot)
+    assert modes == []
+    assert identities == {}
+
+
+def test_spec_candidates_rejects_vocab_mismatch_slow_draft_and_missing_link():
+    snapshot = _snapshot(
+        # wrong tokenizer: not a draft/target pair
+        _engine("http://spark.local:8300", cost=_cost("d1", (0.005, 0.0)), vocab=VOCAB_OTHER),
+        _engine("http://127.0.0.1:8080", cost=_cost("t1", (0.1, 0.0)), vocab=VOCAB_QWEN),
+        # draft slower than target: cannot win
+        _engine("http://spark.local:8400", cost=_cost("d2", (0.2, 0.0)), vocab=VOCAB_QWEN),
+        # unmeasured: no honest cost
+        _engine("http://spark.local:8500", vocab=VOCAB_QWEN),
+        links=(_link("spark.local"),),
+    )
+    modes, _, _ = service.spec_candidates(snapshot)
+    assert modes == []
+
+
+def test_spec_candidates_skips_pairs_without_a_measured_link():
+    snapshot = _snapshot(
+        _engine("http://spark.local:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://127.0.0.1:8080", cost=_cost("t", (0.1, 0.0)), vocab=VOCAB_QWEN),
+    )
+    modes, _, _ = service.spec_candidates(snapshot)
+    assert modes == []
+
+
+def test_spec_candidates_rejects_pairs_that_cannot_beat_mono():
+    # 500ms RTT swallows any draft win: break-even acceptance does not exist
+    snapshot = _snapshot(
+        _engine("http://spark.local:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://127.0.0.1:8080", cost=_cost("t", (0.01, 0.0)), vocab=VOCAB_QWEN),
+        links=(_link("spark.local", rtt_us=500_000.0),),
+    )
+    modes, _, _ = service.spec_candidates(snapshot)
+    assert modes == []
+
+
+def test_spec_candidates_same_host_pairs_need_spec_local():
+    snapshot = _snapshot(
+        _engine("http://127.0.0.1:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://127.0.0.1:8080", cost=_cost("t", (0.1, 0.0)), vocab=VOCAB_QWEN),
+    )
+    modes, _, _ = service.spec_candidates(snapshot)
+    assert modes == []
+    modes, links, _ = service.spec_candidates(
+        snapshot, include_local=True, round_overhead_s=0.0
+    )
+    [mode] = modes
+    assert mode["link"] == "local"
+    assert links["local"] == service.LOCAL_LINK
+
+
+def test_render_plan_writes_spec_identities(tmp_path):
+    snapshot = _snapshot(
+        _engine("http://spark.local:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://127.0.0.1:8080", cost=_cost("t", (0.1, 0.0)), vocab=VOCAB_QWEN),
+        links=(_link("spark.local"),),
+    )
+    written = service.write_service_files(tmp_path, snapshot, spec_overhead=0.0)
+    assert written["spec_candidates"] == ["llamacpp-spark.local-8300->llamacpp-127.0.0.1-8080"]
+    modes = load_modes(written["plan"])
+    labels = [m.label for m, _ in modes]
+    assert "specfabric:llamacpp-spark.local-8300->llamacpp-127.0.0.1-8080 via spark.local+local" in labels
+    # identity file exists and fingerprints to what the ledger gates on
+    ident_path = written["plan"].parent / "identities/specfabric-llamacpp-spark.local-8300-llamacpp-127.0.0.1-8080.json"
+    assert ident_path.exists()
+    fp = fingerprint(json.loads(ident_path.read_text()))
+    spec_mode = [m for m, f in modes if f == fp]
+    assert spec_mode and spec_mode[0].label.startswith("specfabric:")
+
+
+def test_drop_in_door_routes_a_model_id_request_to_the_active_spec_pair(lab):
+    """End to end: discovered vocab-matched engines -> render emits the
+    specfabric candidate -> parity activates it -> a drop-in request naming
+    the target's model id routes to the spec executor, never the draft's
+    single mode."""
+    draft_url, target_url = lab.urls["b60"], lab.urls["apple"]
+    draft = _engine(draft_url, cost=_cost("d", (0.005, 0.0)), models=("qwen-draft",), vocab=VOCAB_QWEN)
+    target = _engine(target_url, cost=_cost("t", (0.1, 0.0)), models=("qwen-target",), vocab=VOCAB_QWEN)
+    snapshot = _snapshot(draft, target)
+    state = lab.root / "svc"
+    written = service.write_service_files(state, snapshot, include_local=True, spec_overhead=0.0)
+    spec = FakeSpec("spec text", ids=[1, 2, 3])
+    splice = Splice(load_router(written["route"]), spec=spec)
+    spec_label = next(m for m in splice._router.modes if m.startswith("specfabric:"))
+    draft_single = f"single:{service.engine_name(draft)}"
+    target_single = f"single:{service.engine_name(target)}"
+
+    # parity-gated: a request for the target model falls back to its single;
+    # the draft's single exists but can never answer for the target model
+    assert draft_single in splice._router.modes
+    reply = splice.complete({"model": "qwen-target", "prompt": "route me", "max_tokens": 4})
+    assert reply["splice"]["mode"] == target_single
+    assert spec_label in reply["splice"]["composer"]["gated"]
+
+    ident_path = next((state / "identities").glob("specfabric-*.json"))
+    ParityLedger(state / "parity").record(ParityReceipt(
+        mode=spec_label, fingerprint=identity_fingerprint(ident_path), passed=True,
+        reasons=(), prompts=(), max_new_tokens=8, repeats=2,
+        max_logprob_delta_limit=None, created_at=PROBED, tool_version="test"))
+
+    reply = splice.complete({"model": "qwen-target", "prompt": "route me", "max_tokens": 4})
+    assert reply["splice"]["mode"] == spec_label
+    legs, _, _ = spec.calls[0]
+    assert (legs.draft_url, legs.verify_url) == (draft_url, target_url)
+
+
+def test_render_plan_no_spec_pairs_keeps_hand_authored_only():
+    snapshot = _snapshot(
+        _engine("http://spark.local:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://127.0.0.1:8080", cost=_cost("t", (0.1, 0.0)), vocab=VOCAB_QWEN),
+        links=(_link("spark.local"),),
+    )
+    plan, _, identities = service.render_plan(snapshot, spec_pairs=False)
+    assert {m["type"] for m in plan["modes"]} == {"single"}
+    assert identities == {}
+
+
+def test_render_route_lists_every_endpoint_including_down_ones():
+    snapshot = _snapshot(
+        _engine("http://127.0.0.1:8080", cost=_cost("a")),
+        _engine("http://127.0.0.1:8100", healthy=False),
+    )
+    route = service.render_route(snapshot)
+    assert set(route["engines"]) == {"llamacpp-127.0.0.1-8080", "llamacpp-127.0.0.1-8100"}
+    assert route["plan"] == service.PLAN_NAME
+    assert route["ledger"] == service.LEDGER_NAME
+    assert route["specfabric_executor"] is False
+
+
+def test_render_route_preserves_xkv_and_prefill_node_overrides():
+    pre = _engine("http://127.0.0.1:8080")
+    dec = _engine("http://127.0.0.1:8081")
+    route = service.render_route(_snapshot(pre, dec), {
+        service.engine_name(pre): {"prefill_node": "localhost:1234"},
+        service.engine_name(dec): {"xkv": True},
+    })
+    assert route["engines"][service.engine_name(pre)] == {
+        "url": pre.url, "model": pre.models[0], "prefill_node": "localhost:1234"}
+    assert route["engines"][service.engine_name(dec)] == {
+        "url": dec.url, "model": dec.models[0], "xkv": True}
+
+
+def test_a_rendered_spec_url_wires_the_executor_for_a_service_managed_door(tmp_path):
+    """The installed unit's fixed ExecStart carries no --spec-url, so the
+    route file must wire the executor itself."""
+    snapshot = _snapshot(_engine("http://127.0.0.1:8080", cost=_cost("a")))
+    written = service.write_service_files(
+        tmp_path, snapshot, spec_url="http://127.0.0.1:8000")
+    route = json.loads(written["route"].read_text())
+    assert route["spec_url"] == "http://127.0.0.1:8000"
+    assert route["specfabric_executor"] is True  # a wired executor ungates
+    splice = load_splice(written["route"])
+    assert isinstance(splice._spec, HttpSpecExecutor)
+    assert splice._spec._base == "http://127.0.0.1:8000"
+    # an explicit flag still wins over the baked address
+    splice = load_splice(written["route"], spec_url="http://127.0.0.1:9000")
+    assert splice._spec._base == "http://127.0.0.1:9000"
+
+
+def test_write_service_files_round_trips_through_load_router(tmp_path):
+    snapshot = _snapshot(_engine("http://127.0.0.1:8080", cost=_cost("a")))
+    written = service.write_service_files(tmp_path, snapshot)
+    router = load_router(written["route"])          # route file parses
+    modes = load_modes(written["plan"])             # plan file parses
+    assert [m.label for m, _ in modes] == ["single:llamacpp-127.0.0.1-8080"]
+    assert "llamacpp-127.0.0.1-8080" in router.endpoints
+    assert written["ledger"].is_dir()
+
+
+def _door(lab):
+    """Serve the lab's two fake engines behind a splice front door."""
+    engines = {
+        name: {"url": lab.urls[name], "model": f"qwen-{name}"}
+        for name in lab.engines
+    }
+    (lab.root / "route.json").write_text(
+        json.dumps({"plan": "plan.json", "ledger": "ledger", "engines": engines}))
+    return Splice(load_router(lab.root / "route.json"))
+
+
+def _get(url, path):
+    try:
+        with urllib.request.urlopen(f"{url}{path}", timeout=10) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
+def test_readiness_maps_a_dead_door_to_false_never_raises():
+    # a port nothing listens on: connection refused -> (False, error), not an exception
+    ok, body = service.readiness("http://127.0.0.1:1", timeout_s=1.0)
+    assert ok is False and "error" in body
+
+
+def test_render_cli_fails_loud_when_no_mode_survives(tmp_path):
+    """splice render exits 1 when every engine is unmeasured — the unit
+    would otherwise start a door that can only ever answer 503."""
+    from hccomposer.cli import main
+    from hccomposer.discovery import TopologyStore
+    TopologyStore(tmp_path / "topology.json").save(
+        _snapshot(_engine("http://127.0.0.1:8080")))  # healthy, no cost
+    rc = main(["render", "--state", str(tmp_path / "topology.json"),
+               "--out", str(tmp_path / "svc")])
+    assert rc == 1
+    assert not (tmp_path / "svc" / "route.json").exists() or (
+        json.loads((tmp_path / "svc" / "route.json").read_text())["engines"]
+        == {"llamacpp-127.0.0.1-8080": {"url": "http://127.0.0.1:8080", "model": "qwen3-4b"}})
+
+
+def test_render_cli_writes_a_servable_config(tmp_path):
+    from hccomposer.cli import main
+    from hccomposer.discovery import TopologyStore
+    TopologyStore(tmp_path / "topology.json").save(
+        _snapshot(_engine("http://127.0.0.1:8080", cost=_cost("a"))))
+    rc = main(["render", "--state", str(tmp_path / "topology.json"),
+               "--out", str(tmp_path / "svc")])
+    assert rc == 0
+    route = json.loads((tmp_path / "svc" / "route.json").read_text())
+    assert route["engines"]["llamacpp-127.0.0.1-8080"]["model"] == "qwen3-4b"
+    assert load_modes(tmp_path / "svc" / "plan.json")
+
+
+# ---- splice up / install: the one-command productization -------------
+
+def _discover_stub(engines):
+    """discovery.discover returning a fixed snapshot; records the urls arg."""
+    calls = []
+
+    def fake(urls, **kwargs):
+        calls.append(urls)
+        return _snapshot(*engines)
+    return fake, calls
+
+
+@pytest.fixture
+def native_door(monkeypatch, tmp_path):
+    import hccomposer.cli as cli
+
+    launched = []
+    monkeypatch.setattr(cli.discovery, "DEFAULT_STATE", tmp_path / "topology.json")
+    monkeypatch.setattr(cli.service, "DEFAULT_SERVICE_STATE", tmp_path / "svc")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "splice-engine-door").symlink_to("/bin/true")
+    monkeypatch.setattr(os, "execv", lambda path, argv: launched.append(argv))
+    return launched
+
+
+def test_up_model_runs_controlled_decoder_without_probing_other_engines(native_door, tmp_path):
+    from hccomposer.cli import main
+
+    door = tmp_path / "splice-door"
+    model = tmp_path / "two words.gguf"
+    model.touch()
+    assert main(["up", str(model)]) == 1
+    assert not native_door
+    door.symlink_to("/bin/true")
+    assert main(["up", str(model)]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "18092",
+                                 "--metacontroller", "online"]
+    assert main(["up", str(model), "--tier2-shm", "advice", "--meta-weights", "policy",
+                 "--dry-run", "--port", "19191"]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "19191",
+                                 "--metacontroller", "on", "--splice-only", "--meta-weights", "policy",
+                                 "--tier2-shm", "advice", "--dry-run"]
+    with pytest.raises(SystemExit):
+        main(["up", str(model), "--endpoints", "http://127.0.0.1:8080"])
+    assert not native_door
+
+
+def test_zero_flag_up_measures_local_engine_and_launches_native_door(native_door, monkeypatch, tmp_path, capsys):
+    from hccomposer.cli import main
+
+    discover, urls = _discover_stub([_engine("http://127.0.0.1:8081")])
+    monkeypatch.setattr("hccomposer.cli.discovery.discover", discover)
+
+    def bench(engine, lengths, **kwargs):
+        assert list(lengths) == [32, 64, 128] and kwargs["decode_tokens"] == 8
+        return _engine(engine.url, cost=_cost("new"))
+
+    monkeypatch.setattr("hccomposer.cli.discovery.bench_engine", bench)
+    assert main(["up"]) == 0
+    assert urls == [None]
+    assert native_door == [[str(tmp_path / "splice-engine-door"), str(tmp_path / "svc/route.json"),
+                            "127.0.0.1", "18092"]]
+    assert "qwen3-4b" in capsys.readouterr().err
+
+
+def test_no_engine_guides_install_without_overwriting_routes(native_door, tmp_path, monkeypatch, capsys):
+    from hccomposer.cli import main
+
+    monkeypatch.setattr("hccomposer.cli.discovery.discover", _discover_stub([])[0])
+    route = tmp_path / "svc/route.json"
+    route.parent.mkdir()
+    route.write_text("prior")
+    assert main(["up"]) == 1
+    assert "splice engines install" in capsys.readouterr().err
+    assert route.read_text() == "prior" and not native_door
+    monkeypatch.setattr("hccomposer.cli.probe_host", lambda: _snapshot().host)
+    assert main(["engines", "install", "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["engine"] == "llamacpp"
+
+
+@pytest.mark.parametrize("command", [["serve"], ["splice", "serve"]])
+def test_saved_route_launches_native_door(native_door, command, tmp_path):
+    from hccomposer.cli import main
+
+    route = tmp_path / "route.json"
+    route.write_text(json.dumps({"engines": {"local": {"url": "http://127.0.0.1:8081", "model": "test"}}}))
+    assert main([*command, str(route), "--port", "19092"]) == 0
+    assert native_door[0][1:] == [str(route), "127.0.0.1", "19092"]
+
+
+def test_up_benches_a_new_engine_then_serves_the_rendered_route(tmp_path, monkeypatch, native_door):
+    from dataclasses import replace as dc_replace
+
+    from hccomposer.cli import main
+
+    engine = _engine("http://127.0.0.1:8080")  # healthy, unmeasured
+    fake_discover, _ = _discover_stub([engine])
+    benched = []
+    monkeypatch.setattr("hccomposer.cli.discovery.discover", fake_discover)
+    monkeypatch.setattr(
+        "hccomposer.cli.discovery.bench_engine",
+        lambda e, lengths, **kw: benched.append(e.url) or dc_replace(e, cost=_cost("b")))
+    rc = main(["up", "--state", str(tmp_path / "topology.json"),
+               "--out", str(tmp_path / "svc"), "--port", "18092"])
+    assert rc == 0
+    assert benched == ["http://127.0.0.1:8080"]
+    plan = json.loads((tmp_path / "svc" / "plan.json").read_text())
+    assert [m["engine"] for m in plan["modes"]] == ["llamacpp-127.0.0.1-8080"]
+
+
+def test_up_carries_a_stored_cost_without_rebenching(tmp_path, monkeypatch, native_door):
+    from hccomposer.cli import main
+    from hccomposer.discovery import TopologyStore
+
+    engine = _engine("http://127.0.0.1:8080")
+    TopologyStore(tmp_path / "topology.json").save(
+        _snapshot(_engine("http://127.0.0.1:8080", cost=_cost("a"))))
+    fake_discover, _ = _discover_stub([engine])
+    monkeypatch.setattr("hccomposer.cli.discovery.discover", fake_discover)
+    monkeypatch.setattr(
+        "hccomposer.cli.discovery.bench_engine",
+        lambda e, lengths, **kw: pytest.fail("a stored cost was not carried"))
+    rc = main(["up", "--state", str(tmp_path / "topology.json"),
+               "--out", str(tmp_path / "svc")])
+    assert rc == 0
+    plan = json.loads((tmp_path / "svc" / "plan.json").read_text())
+    assert plan["engines"]["llamacpp-127.0.0.1-8080"]["basis"] == "measured"
+
+
+def test_up_no_bench_reports_the_unmeasured_engine_and_stops(tmp_path, monkeypatch, capsys):
+    from hccomposer.cli import main
+
+    fake_discover, _ = _discover_stub([_engine("http://127.0.0.1:8080")])
+    monkeypatch.setattr("hccomposer.cli.discovery.discover", fake_discover)
+    rc = main(["up", "--state", str(tmp_path / "topology.json"),
+               "--out", str(tmp_path / "svc"), "--no-bench"])
+    assert rc == 1
+    assert "unmeasured" in capsys.readouterr().err
+
+
+def test_up_dry_run_renders_but_does_not_serve(tmp_path, monkeypatch, capsys):
+    from hccomposer.cli import main
+
+    fake_discover, _ = _discover_stub(
+        [_engine("http://127.0.0.1:8080", cost=_cost("a"))])
+    monkeypatch.setattr("hccomposer.cli.discovery.discover", fake_discover)
+    rc = main(["up", "--state", str(tmp_path / "topology.json"),
+               "--out", str(tmp_path / "svc"), "--dry-run"])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["modes"] == ["llamacpp-127.0.0.1-8080"]
+    assert (tmp_path / "svc" / "route.json").is_file()
+
+
+def test_install_linux_places_units_and_enables_the_door(tmp_path):
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    for name in service.SYSTEMD_UNITS + ("splice-healthcheck.sh",):
+        (deploy / name).write_text(f"# {name}\n")
+    home = tmp_path / "home"
+    ran = []
+    report = service.install(
+        deploy, system="Linux", home=home, run=lambda argv: ran.append(argv) or "")
+    assert not report["errors"]
+    for name in service.SYSTEMD_UNITS:
+        assert (home / ".config/systemd/user" / name).is_file()
+    assert (home / ".local/share/splice/deploy/splice-healthcheck.sh").is_file()
+    assert ["systemctl", "--user", "daemon-reload"] in ran
+    assert ["systemctl", "--user", "enable", "--now", "splice-frontdoor.service"] in ran
+    assert ["systemctl", "--user", "enable", "--now",
+            "splice-frontdoor-healthcheck.timer"] in ran
+
+
+def test_install_darwin_places_plists_and_bootstraps(tmp_path):
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    for name in service.LAUNCHD_PLISTS + ("splice-healthcheck.sh",):
+        (deploy / name).write_text(f"<!-- {name} -->\n")
+    home = tmp_path / "home"
+    ran = []
+    report = service.install(
+        deploy, system="Darwin", home=home, run=lambda argv: ran.append(argv) or "")
+    assert not report["errors"]
+    for name in service.LAUNCHD_PLISTS:
+        plist = home / "Library/LaunchAgents" / name
+        assert plist.is_file()
+        bootstraps = [a for a in ran if a[:2] == ["launchctl", "bootstrap"]]
+        assert ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)] in bootstraps
+
+
+def test_install_reports_every_failure_instead_of_stopping(tmp_path):
+    deploy = tmp_path / "deploy"          # nothing in it
+    deploy.mkdir()
+    ran = []
+
+    def boom(argv):
+        ran.append(argv)
+        raise subprocess.CalledProcessError(1, argv)
+    report = service.install(deploy, system="Linux", home=tmp_path / "home", run=boom)
+    # every missing unit file, the healthcheck script, daemon-reload and
+    # both enables each report one error — nothing stops early
+    assert len(report["errors"]) == len(service.SYSTEMD_UNITS) + 1 + 1 + len(
+        service.SYSTEMD_ENABLE)
+
+
+def test_deploy_dir_finds_the_checkout_and_accepts_explicit(tmp_path):
+    found = service.deploy_dir()
+    assert found is not None and (found / "splice-frontdoor.service").is_file()
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    assert service.deploy_dir(deploy) is None  # no units inside
+    (deploy / "splice-frontdoor.service").write_text("#\n")
+    assert service.deploy_dir(deploy) == deploy

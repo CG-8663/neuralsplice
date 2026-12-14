@@ -1,0 +1,461 @@
+{
+  "model": "Qwen4-35B-A3B UD-IQ3_XXS",
+  "device": "RTX 5090",
+  "shards_sha256_prefix": [
+    "baf836c6",
+    "419b9385"
+  ],
+  "scope": "Development traces only. Local n-gram lookup without a model drafter. Two consecutive sweeps, not interleaved. No held-out, end-to-end, or model-draft speed claim.",
+  "promoted": false,
+  "binary_sha256": {
+    "full_core": "2a4709830d0a7286561cc1faa0d99eb178fcc329e2564ee9ddd3e7e8999e6726",
+    "prefix_core": "360a74281f4f4fc8d859a900a86ad1521197169c2a9f63fa5343c881976139bc",
+    "prefix_worker": "5f0c7c292cac3dc77cd15e10feb3c12eab4d1fbbdd33546facfc7d093a54fe01"
+  },
+  "join": "Split at per-request reset features f[1:4] = [0,0.5,0]. All raw K8 episodes consumed in order. Matched by request and round(f[0]*8192); both streams have identical input and output IDs. Replayed each lookup against the corresponding token prefix.",
+  "input_output_ids_compact_json_sha256": {
+    "python": [
+      "c71304ac6755cb32ef0866dd7f2035453314af8c3281ac4d47f388e96b6e756e",
+      "be1884ba21d9e5be2b06f7aea3e5a68132887b45aa3c820db935645099d5532b"
+    ],
+    "math_busy": [
+      "1900686c8647ec5a40bfc3f5347bfdbb86b21b3442de9642d6338ca3e15f6830",
+      "63d49018f94b07644d8baca604009167faf2d38bff1611397aa4c4ef7bec59a1"
+    ],
+    "json": [
+      "96c9ed4fb6ba644f771dac297a1560ac66646b6e4fda85dd5d0699a22bb515e0",
+      "afc839628099265a608b224c1a5ed33761e2d165aeef4f3b0fd9335627e28688"
+    ],
+    "prose": [
+      "53aa4706dc0014603b4aa0a67b5f7b1b9c77186e52b05ab0113e1aac7c2ad051",
+      "159becf6fd7491e625a8b30c51c00cd32835562b5b6b89feefeeeae2ace1f196"
+    ],
+    "typescript_busy": [
+      "2cc560aa1d51da2311e8f60baa1e8a512d3c3866f87e2d7d731225a644e794a3",
+      "d3ec7258be69f5f4879b14939e4897b34fcf649ba780488f7d0eea5e179d4518"
+    ],
+    "reasoning": [
+      "3649d6e70ea4e4cd62dd5faeab67de76b40d657119eec7bcf7b63a4e339e4fd8",
+      "d65a67613ad90172781725ef7bcc52ffb61b8122296df7bf3b9cc777a4fef764"
+    ],
+    "policy_edit_copy": [
+      "cb704135c27bab7d1171a82382c10fd440459462e00f47d55bf4dda1124dfec0",
+      "9dfb305bb30e82e99db1e7b08d4e0a328d3a004cb142f169545abe0661edbb83"
+    ],
+    "contract_copy_busy": [
+      "efb2ca2a7dfeb7ec073fac7d71d375b5dfe2daa8442693dfdca332590f58d87e",
+      "5efc3a52d41205dad29f2ca45ccc54558b39c9a4ef0023b5a2152a5de40fa0ee"
+    ],
+    "retrieval": [
+      "c0ef6ee695664db97e9636b381b4f2be7c41659af535b6a330cfa11477ccf5a4",
+      "0ac1e44f52ed89becf4f43422fc4c908fc15b2d44844f56a102a394fd04a77e3"
+    ],
+    "verse_busy": [
+      "b0ef88b04bb06e4285010f650678b4ed59126749e10759e9d909be05d2d854c4",
+      "b7496b03705809bfcb4a0ce16b1421fc8613c4e54f0fcc90528e14dc57bc3d7c"
+    ]
+  },
+  "raw_k8_trace_sha256": {
+    "full": "d59370437f643f594adf36855867c547105441970a81d69e41aa73633e37dd04",
+    "prefix": "601dcba40f0a90dad3a96ed13ef24b881b707acaf7a9a01d056cf339f30e39fb"
+  },
+  "rejected_first_token": {
+    "filter": "action=8, offered=8, matched=0, retained=1, parity_ok=coherence_ok=1. Scalar target. Step time excludes parity probe and prefill.",
+    "columns": [
+      "position",
+      "full_step_ms",
+      "prefix_step_ms"
+    ],
+    "pairs": {
+      "python": [
+        [
+          82,
+          40.874,
+          4.678
+        ],
+        [
+          83,
+          40.879,
+          4.631
+        ]
+      ],
+      "math_busy": [
+        [
+          82,
+          40.928,
+          4.651
+        ],
+        [
+          83,
+          40.91,
+          4.646
+        ],
+        [
+          86,
+          40.857,
+          4.647
+        ],
+        [
+          87,
+          40.894,
+          4.621
+        ]
+      ],
+      "json": [
+        [
+          66,
+          40.894,
+          4.666
+        ],
+        [
+          89,
+          40.899,
+          4.666
+        ],
+        [
+          94,
+          40.886,
+          4.65
+        ],
+        [
+          95,
+          40.92,
+          4.617
+        ],
+        [
+          112,
+          40.919,
+          4.647
+        ]
+      ],
+      "prose": [
+        [
+          70,
+          40.895,
+          4.665
+        ],
+        [
+          77,
+          40.881,
+          4.644
+        ],
+        [
+          83,
+          40.886,
+          4.653
+        ],
+        [
+          88,
+          40.907,
+          4.668
+        ],
+        [
+          98,
+          40.914,
+          4.69
+        ],
+        [
+          100,
+          40.864,
+          4.617
+        ]
+      ],
+      "typescript_busy": [
+        [
+          76,
+          40.874,
+          4.653
+        ],
+        [
+          90,
+          40.853,
+          4.646
+        ],
+        [
+          97,
+          40.853,
+          4.621
+        ],
+        [
+          99,
+          40.906,
+          4.64
+        ],
+        [
+          100,
+          40.881,
+          4.634
+        ],
+        [
+          102,
+          40.893,
+          4.66
+        ]
+      ],
+      "reasoning": [
+        [
+          94,
+          40.925,
+          4.664
+        ],
+        [
+          99,
+          40.886,
+          4.613
+        ],
+        [
+          102,
+          40.966,
+          4.657
+        ],
+        [
+          107,
+          40.881,
+          4.635
+        ]
+      ],
+      "policy_edit_copy": [
+        [
+          243,
+          40.862,
+          4.611
+        ],
+        [
+          262,
+          41.04,
+          4.64
+        ]
+      ],
+      "retrieval": [
+        [
+          184,
+          40.97,
+          4.639
+        ],
+        [
+          194,
+          40.956,
+          4.622
+        ],
+        [
+          196,
+          41.009,
+          4.673
+        ],
+        [
+          201,
+          40.96,
+          4.668
+        ],
+        [
+          202,
+          41.02,
+          4.702
+        ]
+      ],
+      "verse_busy": [
+        [
+          71,
+          40.917,
+          4.577
+        ],
+        [
+          76,
+          40.965,
+          4.644
+        ],
+        [
+          84,
+          40.977,
+          4.648
+        ],
+        [
+          85,
+          40.91,
+          4.652
+        ],
+        [
+          96,
+          40.937,
+          4.66
+        ],
+        [
+          98,
+          40.911,
+          4.684
+        ],
+        [
+          101,
+          40.905,
+          4.627
+        ],
+        [
+          106,
+          40.919,
+          4.666
+        ],
+        [
+          115,
+          40.961,
+          4.657
+        ]
+      ]
+    },
+    "median_all_43_ms": [
+      40.907,
+      4.648
+    ],
+    "median_clean_29_ms": [
+      40.893,
+      4.647
+    ]
+  },
+  "training": {
+    "split": "dev",
+    "method": "metacontroller_paired.py; 9-18-9 lookup head. Fit only complete K0..8 panels with all token IDs and lookup trajectories aligned. Exclusions apply to all arms of each request.",
+    "raw_sha256": "e3da704342c66066bb757a6793de1c798609cb229b9c4a4804306911f15492f7",
+    "clean_sha256": "5e87f2d49b5f1df50dacc46c064b66f1ccd207c526860c5bbcfab5a022ab3680",
+    "weights_sha256": "f916c5db2b5bf6d9075309182ed0e2f1d8df7ec4c933b7cacf17277e23dc4806",
+    "samples_by_k": {
+      "1": 331,
+      "2": 272,
+      "3": 245,
+      "4": 231,
+      "5": 225,
+      "6": 217,
+      "7": 213,
+      "8": 210
+    },
+    "excluded_first_failure_k_reason": {
+      "retrieval": [
+        0,
+        "not a lossless lookup trajectory"
+      ],
+      "verse_busy": [
+        0,
+        "truncated trajectory"
+      ]
+    },
+    "step_ms_by_request_k0_to_k8": {
+      "python": [
+        597.622,
+        598.135,
+        597.908,
+        598.397,
+        598.014,
+        598.45,
+        598.883,
+        598.895,
+        600.239
+      ],
+      "math_busy": [
+        591.456,
+        592.039,
+        592.799,
+        593.131,
+        593.061,
+        594.196,
+        594.306,
+        593.655,
+        594.571
+      ],
+      "json": [
+        590.209,
+        590.815,
+        591.011,
+        590.759,
+        590.581,
+        591.737,
+        591.002,
+        591.641,
+        591.989
+      ],
+      "prose": [
+        591.822,
+        592.935,
+        593.813,
+        593.563,
+        592.939,
+        594.502,
+        594.591,
+        594.246,
+        595.069
+      ],
+      "typescript_busy": [
+        591.054,
+        591.47,
+        592.159,
+        592.925,
+        591.557,
+        593.209,
+        593.168,
+        593.456,
+        593.893
+      ],
+      "reasoning": [
+        592.313,
+        592.149,
+        591.939,
+        593.864,
+        591.729,
+        593.709,
+        593.862,
+        594.212,
+        594.226
+      ],
+      "policy_edit_copy": [
+        593.996,
+        588.314,
+        586.904,
+        588.059,
+        585.712,
+        585.482,
+        585.386,
+        585.762,
+        585.835
+      ],
+      "contract_copy_busy": [
+        594.78,
+        588.165,
+        587.007,
+        587.951,
+        586.329,
+        586.025,
+        586.301,
+        586.26,
+        586.075
+      ]
+    },
+    "all": {
+      "total_step_ms_k0_to_k8": [
+        4743.252,
+        4734.022,
+        4733.54,
+        4738.649,
+        4729.922,
+        4737.31,
+        4737.499,
+        4738.127,
+        4741.897
+      ],
+      "best_fixed_k": 4,
+      "per_request_oracle_ms": 4725.303
+    },
+    "noncopy": {
+      "total_step_ms_k0_to_k8": [
+        3554.476,
+        3557.543,
+        3559.629,
+        3562.639,
+        3557.881,
+        3565.803,
+        3565.812,
+        3566.105,
+        3569.987
+      ],
+      "best_fixed_k": 0,
+      "per_request_oracle_ms": 3553.892
+    },
+    "decision_bench": "CPU meta-bench, 100000 iterations: 0.327 us per SPLM decision, excludes suffix lookup and model execution."
+  }
+}

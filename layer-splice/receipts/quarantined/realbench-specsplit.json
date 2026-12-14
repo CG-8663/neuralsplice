@@ -1,0 +1,79 @@
+{
+ "when": "2026-12-12T15:00Z",
+ "title": "kill-shot 2B: lossless specsplit on REAL benchmarks >=1.5x vs fastest single-engine",
+ "host": "NVIDIA GB10, aarch64, 121GB unified",
+ "target": "qwen3-32b.Q4_K_M.gguf (qwen3, 64L, vocab 151936)",
+ "draft": "/opt/bench/models/gguf/Qwen3-0.6B-Q4_0.gguf (same qwen3 vocab \u2014 same-tokenizer pair)",
+ "corpus": {
+  "n_prompts": 30,
+  "n_decode": 192,
+  "temperature": 0,
+  "seed": 42,
+  "groups": {
+   "humaneval": 10,
+   "gsm8k": 10,
+   "prose": 10
+  },
+  "source": "real HumanEval.jsonl (openai/human-eval github) + real gsm8k test.jsonl (openai/grade-school-math) + 10 hand-written natural-prose tasks (email/explain/summarize/rewrite/story). ZERO synthetic loops.",
+  "prompts_file": "/tmp/prompts.json"
+ },
+ "baselines_llamacpp_cuda_server": {
+  "build": "/opt/bench/llama.cpp/build-cuda-qwen4 (CUDA, GB10), seed 42, ngl 99, ctx 8192, b2048 ub512",
+  "plain_tps": 10.2,
+  "model_draft_tps": 8.03,
+  "model_draft_flags": "--spec-draft-model Qwen3-0.6B-Q4_0 --spec-draft-ngl 99 --spec-draft-n-max 8 --spec-draft-n-min 4 --spec-draft-sampling greedy",
+  "finding": "llama.cpp --model-draft REGRESSES to 0.79x of plain decode on real prompts on GB10",
+  "plain_tps_control2": 10.42,
+  "control_note": "plain re-run post-sweep: 10.42 mean (first 10.20) \u2014 ~2% drift, bar unchanged (need >=15.3 for 1.5x); worst-case ratio 20.60/10.42 = 1.98x still >=1.5"
+ },
+ "splice_arms": {
+  "path": "splice_cli serve -> door (splice-core zig) + 2x ls-worker-llamacpp (Vulkan, ngl 99) over lsp1 shm mailbox; verify = FLAG_VERIFY batched forward; lossless by construction (emit = target argmax prefix)",
+  "monolith_tps": 5.59,
+  "specsplit": {
+   "k4_serial": {
+    "mean": 16.71,
+    "rep2": 18.67,
+    "exact_vs_monolith": "30/30 and 30/30"
+   },
+   "k2_draftop": {
+    "mean": 17.82,
+    "exact_vs_monolith": "30/30"
+   },
+   "k4_draftop": {
+    "mean": 20.6,
+    "exact_vs_monolith": "30/30"
+   },
+   "k6_draftop": {
+    "mean": 18.5,
+    "exact_vs_monolith": "29/30"
+   }
+  }
+ },
+ "verdict": {
+  "best": "k4 + --draft-op (door FLAG_DRAFT worker-internal drafting)",
+  "mean_tps": 20.6,
+  "vs_plain": 2.021,
+  "vs_model_draft": 2.565,
+  "vs_own_monolith": 3.683,
+  "group_tps": {
+   "prose": 16.3,
+   "humaneval": 24.0,
+   "gsm8k": 21.5
+  },
+  "group_vs_plain": {
+   "prose": 1.54,
+   "humaneval": 2.43,
+   "gsm8k": 2.12
+  },
+  "lossless": "30/30 identical token-id streams vs same-path monolith (all splice arms deterministic; k6 flips one near-tie \u2014 verify-argmax still correct). vs native llama.cpp CUDA text-parity 12/30 identical, rest diverge at near-tie positions (llama.cpp --model-draft itself only reproduces 6/30 of its own plain outputs).",
+  "acceptance_probe": "drive run on prose prompt: 95/256 drafts accepted (37%) \u2014 enough at 2.6x monolith-verify amortization",
+  "pass": ">=1.5x vs BOTH llama.cpp plain (2.02x) and llama.cpp --model-draft (2.57x) on real benchmarks, bit-exact"
+ },
+ "caveats": [
+  "splice 'monolith' arm (5.59 tps) is ~half of native llama.cpp (10.20) \u2014 mailbox round-trip tax; spec-decode more than recovers it, but the 2.02x claim is vs the STRONGER native baseline, honest",
+  "GB10 GPU shared with a live inference server and concurrent splice-core ABBAs during measurement; k4 serial measured twice: 16.71/18.67",
+  "llamacpp<->llamacpp worker pair: same engine family, different processes/KV over lsp1 \u2014 the repo's specsplit definition; no second codebase engine supports qwen3 on this host (strata is qwen4exp-only)",
+  "prose group is the weakest cell: 16.3 tps = 1.55x vs plain at k4op (clears bar; k4 serial hit only 13.1 = 1.28x)"
+ ],
+ "reproduce": "llama-server arms: /tmp/bench.py; splice arms: /tmp/doorbench.py + layersplice with --draft-op passthrough; corpus /tmp/prompts.json on GB10"
+}

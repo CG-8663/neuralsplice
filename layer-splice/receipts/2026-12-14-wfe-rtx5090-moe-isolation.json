@@ -1,0 +1,66 @@
+{
+  "scope": "Private experiment only. Do not apply the receipt patch by default or cite it as a NeuralSplice speedup.",
+  "issues": [12284, 12298, 12307],
+  "previous_receipt_commit": "0490882e6d83feef06327eec803a8a5b34435480",
+  "llama_revision": "fb8774a79f7138415cb6d48d5fc85c632bfcdc0f",
+  "device": {
+    "cpu_isa": "x86_64",
+    "os": "Linux 6.8.0-134-generic",
+    "gpus": 1,
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "compute_capability": "12.0",
+    "driver": "580.159.03",
+    "cuda_toolkit": "12.9.86",
+    "vram_mib": 32607
+  },
+  "cuda_library_sha256": {
+    "existing_verifier": "4db892372fdfbd33f7e0c1b961d0072d9fbe15625b833dce396e8ba887292db4",
+    "expert_row_pin": "80ee8631602ae1bd094af0e6c58e36b8a11c049d0db06e158fbaece31494cbcd"
+  },
+  "operator_probe": {
+    "op": "MUL_MAT_ID",
+    "tested_quantizations": ["Q4_K", "Q6_K", "Q8_0", "IQ3_XXS"],
+    "widths_compared_to_serial": [2, 3, 4],
+    "activation_layouts": ["broadcast", "per-expert"],
+    "elements_total": 18432,
+    "cases_total": 24,
+    "mismatches_existing_verifier": 8397,
+    "mismatches_expert_row_pin_default": 0,
+    "mismatches_expert_row_pin_opt_out": 8397,
+    "opt_out_matches_baseline_case_counts": true,
+    "dispatch_finding": "RTX 5090 uses dedicated batched expert MMVQ at these widths, not MMQ-few. The candidate calls greedy MMVQ once per row after vector quantization, preserving the fused shared-output offsets."
+  },
+  "uninstrumented_full_fp32_logits": {
+    "prefixes": [48, 90, 128, 255],
+    "verifier_confirmed_by_backend_hook": true,
+    "qwen4_35b_a3b_ud_iq3_xxs": {
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+      "shard_sha256": ["baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"],
+      "gpu_layers": "42/42",
+      "rows_identical": "0/36",
+      "values_per_row": 248320
+    },
+    "inkling_2_mini_ud_q4_k_xl": {
+      "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+      "sha256": "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3",
+      "gpu_layers": "49/49",
+      "rows_identical": "0/36",
+      "values_per_row": 200058
+    }
+  },
+  "diagnostic_only": {
+    "method": "Graph callback, prefix 48, first output row from widths 1 and 2. The callback can alter fusion; do not use as a benchmark or as production admission.",
+    "qwen4": "The first comparable named mismatches were the BF16 blk.1.ple_value.weight and blk.1.ple_key.weight projections, with bit-identical first-row ple_embd. The earlier evidence did not establish an SSM or GDN cause.",
+    "inkling": "The first comparable named mismatch was layer-zero FLASH_ATTN_EXT, with identical first-row Q, identical measured K/V slots 0–48, and identical first-row mask. Verify width-dependent attention dispatch independently before changing another kernel."
+  },
+  "paired_abba": "NOT_ADMITTED: both failed full-logit parity; no matched model-level greedy token or performance claim.",
+  "teardown": {
+    "provider_status": "Inactive",
+    "remote_scratch_wipe_verified": true,
+    "elapsed_s_from_rent_request": 1255,
+    "price_cents_per_hour": 65,
+    "estimated_compute_usd_excluding_ancillary_charges": 0.227,
+    "watchdog_limit_minutes": 90,
+    "jarvis_ml_8091_touched": false
+  }
+}

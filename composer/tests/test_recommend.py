@@ -1,0 +1,390 @@
+import json
+
+import pytest
+
+from hccomposer import discovery, recommend
+from hccomposer.cli import main
+from hccomposer.hardware import Accelerator, HostInventory
+
+NOW = "2026-12-13T00:00:00+00:00"
+
+
+def host(os="darwin", machine="arm64", cpu="Apple M4 Pro", accels=()):
+    return HostInventory(
+        hostname="t", os=os, os_release="x", machine=machine,
+        cpu_model=cpu, cpu_count=12, ram_bytes=None,
+        accelerators=tuple(accels), notes=(), probed_at=NOW,
+    )
+
+
+def gpu(vendor, name, driver="x"):
+    return Accelerator(kind="gpu", vendor=vendor, name=name, driver=driver)
+
+
+def npu(name="Apple Neural Engine"):
+    return Accelerator(kind="npu", vendor="apple", name=name, driver="coreml",
+                       unified_memory=True)
+
+
+# --------------------------------------------------------- classification ---
+
+def test_apple_silicon_macos_names_chip_and_ane():
+    hw = recommend.classify_host(host(accels=(gpu("apple", "Apple M4 Pro"), npu())))
+    assert hw.cls == "apple-silicon"
+    assert hw.chip == "Apple M4 Pro"
+    assert "ANE" in hw.accel_note
+
+
+def test_apple_silicon_linux_asahi():
+    inv = host(os="linux", cpu=None,
+               accels=(gpu("apple", "apple asahi GPU", driver="asahi"),))
+    hw = recommend.classify_host(inv)
+    assert hw.cls == "apple-silicon-linux"
+
+
+@pytest.mark.parametrize("name,cls", [
+    ("NVIDIA GB10", "nvidia-cuda"),
+    ("NVIDIA GeForce RTX 5090", "nvidia-cuda"),
+    ("NVIDIA GeForce RTX 4090", "nvidia-cuda"),
+    ("NVIDIA H100", "nvidia-cuda"),
+    ("NVIDIA GeForce RTX 3090", "nvidia-cuda"),
+])
+def test_nvidia_generations(name, cls):
+    hw = recommend.classify_host(host(os="linux", machine="x86_64",
+                                      accels=(gpu("nvidia", name),)))
+    assert hw.cls == cls
+
+
+@pytest.mark.parametrize("vendor,name,cls", [
+    ("amd", "AMD Radeon RX 7900 XTX", "amd-vulkan"),
+    ("amd", "AMD Radeon RX 9070", "amd-vulkan"),
+    ("intel", "Intel Arc B580", "intel-xe"),
+    ("intel", "Intel Arc A770", "intel-xe"),
+])
+def test_amd_intel_generations(vendor, name, cls):
+    hw = recommend.classify_host(host(os="linux", machine="x86_64",
+                                      accels=(gpu(vendor, name),)))
+    assert hw.cls == cls
+
+
+def test_discrete_beats_integrated():
+    hw = recommend.classify_host(host(
+        os="linux", machine="x86_64",
+        accels=(gpu("intel", "Intel Arc A380"), gpu("nvidia", "RTX 3090"))))
+    assert hw.cls == "nvidia-cuda"
+
+
+def test_cpu_only_fallback():
+    hw = recommend.classify_host(host(os="linux", machine="x86_64", cpu="Xeon"))
+    assert hw.cls == "cpu"
+
+
+# ----------------------------------------------------------- model family ---
+
+@pytest.mark.parametrize("model,family", [
+    ("Qwen3.8-27B-MLX-4bit", "qwen38"),
+    ("Qwen4-MoE-A22B", "qwen4exp"),
+    ("Qwen3-30B-A3B-Instruct", "moe"),
+    ("Qwen3-4B-4bit", "qwen3"),
+    ("Nemotron-H-8B", "nemotron-h"),
+    ("Inkling2-1B", "inkling"),
+    ("gemma-3-4b", "gemma"),
+    ("llama-3.1-8b", "*"),
+])
+def test_classify_model(model, family):
+    assert recommend.classify_model(model) == family
+
+
+# ------------------------------------------------------------ recommend -----
+
+def mac(accels=None):
+    return host(accels=accels or (gpu("apple", "Apple M4 Pro"), npu()))
+
+
+def cuda_host():
+    return host(os="linux", machine="x86_64", accels=(gpu("nvidia", "GB10"),))
+
+
+def test_mac_with_only_baseline_recommends_better():
+    recs = recommend.recommendations(mac(), ["llamacpp"], "qwen38")
+    ranked = [r.engine for r in recs]
+    assert "omlx" in ranked
+    assert "llamacpp" not in ranked
+
+
+def test_tqllm_recommends_only_for_supported_families():
+    on_qwen4 = recommend.recommendations(cuda_host(), ["llamacpp"], "qwen4")
+    assert "tqllm" in [r.engine for r in on_qwen4]
+    on_qwen38 = recommend.recommendations(mac(), ["llamacpp"], "qwen38")
+    assert "tqllm" not in [r.engine for r in on_qwen38]
+
+
+def test_top_engine_installed_means_no_recommendations():
+    recs = recommend.recommendations(cuda_host(), ["vllm", "sglang"], "*")
+    assert recs == []
+
+
+def test_nothing_installed_recommends_the_whole_front():
+    recs = recommend.recommendations(cuda_host(), [], "*")
+    assert recs[0].engine == "vllm"
+
+
+def test_hint_line_only_on_material_gain():
+    recs = recommend.recommendations(cuda_host(), ["llamacpp"], "qwen4")
+    line = recommend.hint_line(recs)
+    assert line is not None
+    assert "vLLM" in line and "2" in line and "splice engines install vllm" in line
+
+
+def test_hint_line_silent_without_quantified_gain():
+    recs = recommend.recommendations(
+        mac(), ["omlx", "tqllm", "mlx-serve", "llamacpp"], "qwen38")
+    assert recommend.hint_line(recs) is None
+
+
+def test_every_matrix_engine_is_catalogued():
+    for rows in recommend._MATRIX.values():
+        for engines in rows.values():
+            for r in engines:
+                assert r.family in recommend.ENGINE_CATALOG, r.family
+
+
+def test_tqllm_registered_and_detectable():
+    assert "tqllm" in discovery.ENGINE_PORTS
+    urls = discovery.default_endpoint_urls()
+    assert "http://127.0.0.1:8500" in urls
+    assert discovery.detect_family(
+        "http://127.0.0.1:8500", {"served_by": "tqllm"}, get=lambda *a, **k: {}) == "tqllm"
+
+
+# ----------------------------------------------------------------- install --
+
+def test_plan_install_manual_engine():
+    plan = recommend.plan_install("tqllm")
+    assert plan["kind"] == "manual"
+    assert plan["verify_port"] == 8500
+    assert any("turbo-tan/tqllm" in s for s in plan["manual_steps"])
+
+
+def test_run_install_dry_run_changes_nothing():
+    ran = []
+    plan, rc = recommend.run_install(
+        "vllm", auto=True, dry_run=True,
+        run=lambda argv, t: ran.append(argv))
+    assert rc == 0 and plan["dry_run"] is True and ran == []
+
+
+def test_run_install_never_silent_non_tty(monkeypatch):
+    import sys
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    _plan, rc = recommend.run_install("vllm", auto=False, dry_run=False)
+    assert rc == 2  # refused without --auto-install
+
+
+def test_run_install_confirm_declined():
+    ran = []
+    _plan, rc = recommend.run_install(
+        "vllm", auto=False, dry_run=False,
+        confirm=lambda q: False, run=lambda argv, t: ran.append(argv))
+    assert rc == 1 and ran == []
+
+
+def test_run_install_executes_spec():
+    ran = []
+    _plan, rc = recommend.run_install(
+        "vllm", auto=True, dry_run=False,
+        run=lambda argv, t: ran.append(tuple(argv)))
+    assert rc == 0 and ran == [("pipx", "install", "vllm")]
+
+
+def test_run_install_manual_refuses():
+    plan, rc = recommend.run_install("tqllm", auto=True, dry_run=False)
+    assert rc == 2 and plan["manual"] is True
+
+
+def test_run_install_unknown_engine():
+    assert recommend.run_install("not-an-engine", auto=True, dry_run=True) == (None, 2)
+
+
+# -------------------------------------------------------------------- cli ---
+
+def test_engines_recommend_json(capsys):
+    code = main(["engines", "recommend"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert out["hardware"]["class"]
+    assert isinstance(out["recommendations"], list)
+
+
+def test_engines_recommend_forced_family(capsys):
+    code = main(["engines", "recommend", "--model-family", "qwen4"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0 and out["model_family"] == "qwen4"
+
+
+def test_engines_install_dry_run(capsys):
+    code = main(["engines", "install", "vllm", "--dry-run"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0 and out["dry_run"] is True
+
+
+def test_engines_install_manual_is_refused(capsys):
+    code = main(["engines", "install", "tqllm"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 2 and out["kind"] == "manual"
+
+
+def test_engines_install_rejects_unknown(capsys):
+    with pytest.raises(SystemExit):
+        main(["engines", "install", "not-a-real-engine"])
+
+
+# -------------------------------------------------------- startup hint ------
+
+def _snapshot(tmp_path, families, models=("Qwen3-4B",)):
+    engines = tuple(
+        discovery.DiscoveredEngine(
+            f"http://127.0.0.1:{8000 + i}", fam, models, True, 0.01, NOW)
+        for i, fam in enumerate(families)
+    )
+    snap = discovery.TopologySnapshot(NOW, mac(), engines, ())
+    store = discovery.TopologyStore(tmp_path / "state.json")
+    store.save(snap)
+    return tmp_path / "state.json"
+
+
+def test_doctor_emits_one_hint_line(capsys, tmp_path, monkeypatch):
+    state = _snapshot(tmp_path, ["llamacpp"], models=("Qwen4-Exp",))
+    import hccomposer.service as svc
+    monkeypatch.setattr(svc, "readiness", lambda url, timeout_s=2.0: (True, {"ready": True}))
+    code = main(["doctor", "--state", str(state)])
+    captured = capsys.readouterr()
+    assert code == 0
+    hint_lines = [line for line in captured.err.splitlines() if "faster" in line]
+    assert len(hint_lines) <= 1
+
+
+def test_hint_never_breaks_doctor_without_state(capsys, tmp_path, monkeypatch):
+    import hccomposer.service as svc
+    monkeypatch.setattr(svc, "readiness", lambda url, timeout_s=2.0: (True, {"ready": True}))
+    code = main(["doctor", "--state", str(tmp_path / "missing.json")])
+    assert code == 0
+
+
+def test_hint_names_external_basis_not_this_host():
+    recs = recommend.recommendations(mac(), ["llamacpp"], "qwen4")
+    line = recommend.hint_line(recs)
+    assert line is not None and "M5 Pro" in line
+    assert " here" not in line and "would be" not in line
+
+
+# ---------------------------------------------------- install reprofile ---
+
+def _engines(url_fams_models, cost=False):
+    out = []
+    for url, fam, models in url_fams_models:
+        out.append(discovery.DiscoveredEngine(
+            url, fam, models, True, 0.01, NOW,
+            cost=discovery.EngineCost("t", (1.0,), (0.1,), "bench") if cost else None))
+    return tuple(out)
+
+
+def _install_args(tmp_path, engine="vllm", port=8002):
+    state = _snapshot(tmp_path / "stored", ["omlx", "llamacpp"])
+    out = tmp_path / "out"
+    return state, out, [
+        "engines", "install", engine, "--auto-install",
+        "--state", str(state), "--out", str(out),
+    ], f"http://127.0.0.1:{port}"
+
+
+def _fake_install(monkeypatch, port, probe):
+    monkeypatch.setattr(
+        recommend, "run_install",
+        lambda *a, **k: ({"verify_port": port, "launch": "serve"}, 0))
+    monkeypatch.setattr(recommend, "wait_healthy", lambda *a, **k: True)
+    monkeypatch.setattr(discovery, "probe_endpoint", lambda *a, **k: probe)
+
+
+def test_install_reprofile_preserves_prior_engines(tmp_path, monkeypatch):
+    state, _out, argv, url = _install_args(tmp_path)
+    new = _engines([(url, "vllm", ("Qwen3-4B",))], cost=True)[0]
+    _fake_install(monkeypatch, 8002, new)
+    merged = discovery.TopologySnapshot(
+        NOW, mac(), _engines([
+            ("http://127.0.0.1:8000", "omlx", ("Qwen3-4B",)),
+            ("http://127.0.0.1:8001", "llamacpp", ("Qwen3-4B",)),
+            (url, "vllm", ("Qwen3-4B",)),
+        ], cost=True), ())
+    monkeypatch.setattr(discovery, "discover", lambda *a, **k: merged)
+    code = main(argv)
+    assert code == 0
+    saved = discovery.TopologyStore(state).load()
+    assert {e.family for e in saved.engines} == {"omlx", "llamacpp", "vllm"}
+
+
+def test_install_reprofile_empty_models_leaves_state(tmp_path, monkeypatch):
+    state, _out, argv, url = _install_args(tmp_path)
+    probe = _engines([(url, "vllm", ())])[0]
+    _fake_install(monkeypatch, 8002, probe)
+    before = state.read_bytes()
+    code = main(argv)
+    assert code == 1 and state.read_bytes() == before
+
+
+def test_install_reprofile_refuses_cohabitant(tmp_path, monkeypatch):
+    state, _out, argv, url = _install_args(tmp_path, engine="sglang", port=8000)
+    probe = _engines([(url, "vllm", ("Qwen3-4B",))])[0]
+    _fake_install(monkeypatch, 8000, probe)
+    before = state.read_bytes()
+    code = main(argv)
+    assert code == 1 and state.read_bytes() == before
+
+
+def test_run_install_missing_binary():
+    def run(argv, t):
+        raise FileNotFoundError(argv[0])
+    plan, rc = recommend.run_install("vllm", auto=True, dry_run=False, run=run)
+    assert rc == 3 and plan["engine"] == "vllm"
+
+
+def test_run_install_timeout():
+    import subprocess
+    def run(argv, t):
+        raise subprocess.TimeoutExpired(list(argv), t)
+    plan, rc = recommend.run_install("vllm", auto=True, dry_run=False, run=run)
+    assert rc == 4 and plan["engine"] == "vllm"
+
+
+def test_install_reprofile_preserves_custom_settings(tmp_path, monkeypatch):
+    import json
+    state, out, argv, url = _install_args(tmp_path)
+    out.mkdir()
+    custom = {'custom': {'url': 'http://localhost:8888', 'model': 'named', 'roles': ['decode']}}
+    (out / 'route.json').write_text(json.dumps({'engines': custom, 'spec_url': 'http://localhost:9999'}))
+    (out / 'plan.json').write_text(json.dumps({'model': {'n_layers': 12}}))
+    engines = _engines([(url, 'vllm', ('test',))], cost=True)
+    _fake_install(monkeypatch, 8002, engines[0])
+    def probe(url, *, clock, now):
+        assert now().tzinfo is not None
+        return engines[0]
+    monkeypatch.setattr(discovery, 'probe_endpoint', probe)
+    monkeypatch.setattr(discovery, 'discover', lambda *a, **kw: discovery.TopologySnapshot(NOW, mac(), engines, ()))
+    assert main(argv) == 0
+    route = json.loads((out / 'route.json').read_text())
+    assert route['spec_url'] == 'http://localhost:9999'
+    assert route['engines']['custom'] == custom['custom']
+    assert json.loads((out / 'plan.json').read_text())['model']['n_layers'] == 12
+
+
+def test_empty_reprofile_leaves_identities_intact(tmp_path, monkeypatch):
+    state, out, argv, url = _install_args(tmp_path)
+    ident = out / 'identities' / 'specfabric-prior.json'
+    ident.parent.mkdir(parents=True)
+    ident.write_bytes(b'{}')
+    before = state.read_bytes()
+    _fake_install(monkeypatch, 8002, _engines([(url, 'vllm', ('test',))])[0])
+    monkeypatch.setattr(discovery, 'discover', lambda *a, **kw: discovery.TopologySnapshot(NOW, mac(), (), ()))
+    assert main(argv) == 1
+    assert state.read_bytes() == before and ident.read_bytes() == b'{}'
+    assert not (out / 'route.json').exists()

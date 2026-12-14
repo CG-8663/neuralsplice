@@ -1,0 +1,6 @@
+MOE_PROBE default rc=0
+MOE_PROBE optout rc=1
+MOE_FULL_LOGITS qwen4 rc=1 elapsed_s=7
+ABBA_NOT_ADMITTED qwen4
+MOE_FULL_LOGITS inkling rc=1 elapsed_s=8
+ABBA_NOT_ADMITTED inkling

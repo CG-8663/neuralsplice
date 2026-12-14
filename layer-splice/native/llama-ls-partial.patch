@@ -1,0 +1,1761 @@
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -154,6 +154,11 @@ endif()
+
+ target_link_libraries(${TARGET} PUBLIC  llama-common-base)
+ target_link_libraries(${TARGET} PRIVATE cpp-httplib)
++if (NEURAL_REFLEX_DIR)
++    set_source_files_properties(speculative.cpp PROPERTIES COMPILE_DEFINITIONS NEURAL_REFLEX
++                                INCLUDE_DIRECTORIES "${NEURAL_REFLEX_DIR}")
++    target_link_libraries(${TARGET} PRIVATE "${NEURAL_REFLEX_DIR}/libreflex.so")
++endif()
+
+ if (LLAMA_LLGUIDANCE)
+     include(ExternalProject)
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -2877,6 +2877,10 @@ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
+     }
+ };
+
++#ifdef NEURAL_REFLEX
++#include "reflex_strategy.h"
++#endif
++
+ struct common_speculative {
+     common_speculative_draft_params_vec dparams;
+
+@@ -2887,6 +2891,9 @@ struct common_speculative {
+     std::vector<common_speculative_impl *> impl_last;
+
+     std::vector<double> synth_probs;
++#ifdef NEURAL_REFLEX
++    neural_reflex reflex{};
++#endif
+ };
+
+ static common_ngram_map get_common_ngram_map(
+@@ -3490,6 +3497,9 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+         /* .synth_probs = */ {},
+     });
+
++#ifdef NEURAL_REFLEX
++    result->reflex.init(params, n_seq);
++#endif
+     const int32_t n_max_configured = common_speculative_n_max(&params);
+     const int32_t n_max_effective  = common_speculative_n_max(result.get());
+     const auto rates = common_speculative_synth_rates_resolve(&params, n_max_effective);
+@@ -3540,6 +3550,9 @@ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, co
+         return;
+     }
+
++#ifdef NEURAL_REFLEX
++    spec->reflex.begin(prompt, spec->impls);
++#endif
+     for (auto & impl : spec->impls) {
+         common_time_meas tm(impl->t_begin_us, !impl->gen_perf);
+         impl->begin(seq_id, prompt);
+@@ -3547,6 +3560,15 @@ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, co
+     }
+ }
+
++bool common_speculative_needs_kv(const common_speculative * spec) {
++#ifdef NEURAL_REFLEX
++    return !spec || spec->reflex.needs_kv();
++#else
++    (void) spec;
++    return true;
++#endif
++}
++
+ bool common_speculative_process(common_speculative * spec, const common_batch & batch) {
+     bool result = true;
+
+@@ -3585,6 +3607,9 @@ void common_speculative_draft(common_speculative * spec) {
+     }
+
+     for (auto & impl : spec->impls) {
++#ifdef NEURAL_REFLEX
++        if (!spec->reflex.allow(impl->type)) continue;
++#endif
+         {
+             common_time_meas tm(impl->t_draft_us, !impl->gen_perf);
+             impl->draft(dparams);
+@@ -3676,6 +3701,9 @@ void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, u
+         }
+
+         impl->accept(seq_id, n_accepted, false);
++#ifdef NEURAL_REFLEX
++        spec->reflex.accepted(n_accepted);
++#endif
+         impl->n_call_accept++;
+     }
+
+--- a/common/speculative.h
++++ b/common/speculative.h
+@@ -86,6 +86,8 @@ common_speculative_draft_params & common_speculative_get_draft_params(common_spe
+ // optionally call once at the beginning of a new generation
+ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt);
+
++bool common_speculative_needs_kv(const common_speculative * spec);
++
+ // process the batch and update the internal state of the speculative context
+ bool common_speculative_process(common_speculative * spec, const common_batch & batch);
+
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1150,6 +1150,43 @@ extern "C" {
+     // TODO: deprecate in favor of llama_get_logits_ith() (ref: https://github.com/ggml-org/llama.cpp/pull/14853#issuecomment-3113143522)
+     LLAMA_API float * llama_get_logits(struct llama_context * ctx);
+ 
++    // layersplice: restrict llama_decode to transformer layers [layer_lo, layer_hi).
++    // Non-first stages feed hidden state via llama_batch.embd. When layer_hi < n_layer,
++    // the post-residual stream is readable via llama_get_embeddings_ith() and logits
++    // are not produced. layer_hi < 0 restores the full model. Persists until changed.
++    LLAMA_API void llama_ls_set_layer_range(struct llama_context * ctx, int32_t layer_lo, int32_t layer_hi);
++
++    // Restrict compute to a sub-block per layer: 0 = all, 1 = attn only, 2 = mlp only.
++    LLAMA_API void llama_ls_set_parts(struct llama_context * ctx, int32_t parts);
++
++    // Hop mode: identical positions may recur across consecutive decode calls
++    // (per-layer component splitting sends one ubatch per layer per token).
++    LLAMA_API void llama_ls_set_pos_repeat(struct llama_batch_ext * batch, bool allow);
++
++    // layersplice: per-layer KV export for the 1-handoff phase split.
++    // llama_ls_kv_shape returns n_pos (>0) and fills n_kv_heads / head_dim;
++    // llama_ls_kv_read fills k_dst/v_dst with [n_kv_heads, n_pos, head_dim]
++    // fp32 in the layersplice wire order (post-RoPE K, V in both transposed
++    // and non-transposed cache layouts). <= 0 on unsupported memory/type.
++    LLAMA_API int32_t llama_ls_kv_shape(struct llama_context * ctx, int32_t il,
++            int32_t * n_kv_heads, int32_t * n_pos, int32_t * head_dim);
++    LLAMA_API int32_t llama_ls_kv_read(struct llama_context * ctx, int32_t il,
++            float * k_dst, float * v_dst);
++    // layersplice: import [n_kv_heads, n_pos, head_dim] fp32 K/V
++    // for seq 0 (decode side of the phase split). 0 on success.
++    LLAMA_API int32_t llama_ls_kv_write(struct llama_context * ctx, int32_t il,
++            const float * k_src, const float * v_src, int32_t n_pos);
++
++    // layersplice: capability probe. bit0 = mid-layer range split,
++    // bit1 = sub-layer parts (attn/mlp hop). 0 = arch unsupported ->
++    // compose the model whole / via specsplit instead.
++    LLAMA_API int32_t llama_ls_arch_split_support(struct llama_context * ctx);
++
++    // layersplice: residual handoff width in floats per token - n_embd for
++    // standard archs, n_embd*hc on hyperconnection archs (e.g. qwen4exp).
++    LLAMA_API int32_t llama_ls_resid_width(struct llama_context * ctx);
++
++
+     // Logits for the ith token. For positive indices, Equivalent to:
+     // llama_get_logits(ctx) + ctx->output_ids[i]*n_vocab
+     // Negative indices can be used to access logits in reverse order, -1 is the last logit.
+--- a/src/llama-batch.cpp
++++ b/src/llama-batch.cpp
+@@ -56,6 +56,7 @@ bool llama_batch_allocr::init(
+     this->n_embd       = batch_inp.n_embd > 0 ? batch_inp.n_embd : batch_inp.n_embd_inp;
+     this->n_embd_state = batch_inp.n_embd_state;
+     this->n_seq_max    = batch_inp.n_seq_max;
++    this->allow_pos_repeat = batch_inp.allow_pos_repeat;
+ 
+     const int32_t n_tok = (int32_t) batch_inp.tokens.size();
+ 
+@@ -496,7 +497,9 @@ bool llama_batch_allocr::init(
+             if (p0 >= 0) {
+                 bool ok = true;
+ 
+-                if (seq_pos_min(s) != p0 + 1) {
++                if (batch_inp.allow_pos_repeat) {
++                    ok = seq_pos_min(s) <= p0 + 1;
++                } else if (seq_pos_min(s) != p0 + 1) {
+                     ok = false;
+                 }
+ 
+@@ -639,6 +642,8 @@ llama_ubatch llama_batch_allocr::ubatch_reserve(uint32_t n_seq_tokens, uint32_t
+         /*.data         =*/ std::move(udata),
+     };
+ 
++    res.allow_pos_repeat = allow_pos_repeat;
++
+     return res;
+ }
+ 
+@@ -1109,6 +1114,8 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
+         /*.data         =*/ std::move(udata),
+     };
+ 
++    res.allow_pos_repeat = allow_pos_repeat;
++
+     if (debug > 0) {
+         LLAMA_LOG_DEBUG("%s: added ubatch to split:\n", __func__);
+ 
+@@ -1533,6 +1540,10 @@ llama_batch_ext * llama_batch_ext_init(llama_context * ctx) {
+     return new llama_batch_ext(ctx);
+ }
+ 
++void llama_ls_set_pos_repeat(llama_batch_ext * batch, bool allow) {
++    batch->allow_pos_repeat = allow;
++}
++
+ void llama_batch_ext_free(llama_batch_ext * batch) {
+     delete batch;
+ }
+--- a/src/llama-batch.h
++++ b/src/llama-batch.h
+@@ -87,6 +87,10 @@ struct llama_ubatch {
+ 
+     // the llama_ubatch pointers above point to this data if set. otherwise - point to external non-owning data
+     std::shared_ptr<data_t> data;
++
++    // layersplice hop mode: same positions recur across per-layer ubatches;
++    // the kv cache reuses the existing (seq, pos) cell instead of duplicating
++    bool allow_pos_repeat = false;
+ };
+ 
+ // a span of a ubatch, see llama_batch_ext_set_pool_span()
+@@ -119,6 +123,7 @@ struct llama_batch_ext {
+     const size_t n_embd_state;     // state embd row width, 0 if the context takes no state
+     const llama_seq_id n_seq_max;  // max number of sequences
+     llama_memory_i * mem;          // memory for position inference
++    bool allow_pos_repeat = false; // layersplice hop mode: same positions recur across per-layer ubatches
+     const llama_token n_vocab;     // max token ID that we accept
+     const size_t n_pos_per_embd;
+ 
+@@ -196,6 +201,8 @@ public:
+     bool     has_spans()   const;
+     uint32_t get_n_spans() const;
+ 
++    bool     allow_pos_repeat = false; // copied from llama_batch_ext in init()
++
+     // the array of output indices in the order they were encountered during the ubatch splitting
+     std::vector<int32_t> & get_out_ids();
+ 
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -6,6 +6,7 @@
+ #include "llama-impl.h"
+ #include "llama-batch.h"
+ #include "llama-io.h"
++#include "llama-kv-cache.h"
+ #include "llama-memory.h"
+ #include "llama-mmap.h"
+ #include "llama-model.h"
+@@ -2160,7 +2161,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+         return -1;
+     }
+ 
+-    if (batch_inp.n_embd > 0 && batch_inp.n_embd != batch_inp.n_embd_inp) {
++    if (batch_inp.n_embd > 0 && batch_inp.n_embd != batch_inp.n_embd_inp &&
++            !(ls_layer_lo > 0 && batch_inp.n_embd == get_model().hparams.n_embd_out())) {
++        // layersplice: a non-first stage on a wide-residual arch (e.g.
++        // qwen4exp hyperconnections) feeds n_embd_out floats per token.
+         LLAMA_LOG_ERROR("%s: embd row width %zu does not match the decoder input %zu\n",
+                 __func__, batch_inp.n_embd, batch_inp.n_embd_inp);
+         return -1;
+@@ -3128,6 +3132,9 @@ llm_graph_params llama_context::graph_params(
+         /*.n_outputs   =*/ n_outputs,
+         /*.cb          =*/ graph_get_cb(),
+         /*.res         =*/ res,
++        /*.layer_lo    =*/ ls_layer_lo,
++        /*.layer_hi    =*/ ls_layer_hi,
++        /*.layer_parts =*/ ls_layer_parts,
+     };
+ }
+ 
+@@ -4817,6 +4824,169 @@ float * llama_get_embeddings_nextn(llama_context * ctx) {
+     return ctx->get_embeddings_nextn();
+ }
+ 
++void llama_ls_set_layer_range(llama_context * ctx, int32_t layer_lo, int32_t layer_hi) {
++    ctx->set_layer_range(layer_lo, layer_hi);
++}
++
++// parts: 0 = all sublayers, 1 = attention only, 2 = mlp only (post-residual handoffs)
++void llama_ls_set_parts(llama_context * ctx, int32_t parts) {
++    ctx->set_layer_parts(parts);
++}
++
++void llama_context::set_layer_parts(int32_t parts) {
++    ls_layer_parts = parts;
++    gf_res_prev_active = nullptr;
++}
++
++void llama_context::set_layer_range(int32_t layer_lo, int32_t layer_hi) {
++    ls_layer_lo = layer_lo;
++    ls_layer_hi = layer_hi;
++    gf_res_prev_active = nullptr; // never reuse a graph built for a different range
++}
++
++int32_t llama_context::ls_kv_shape(int32_t il, int32_t * n_kv, int32_t * n_pos,
++                                   int32_t * head_dim) const {
++    const auto * kv = dynamic_cast<const llama_kv_cache *>(memory.get());
++    if (!kv) {
++        return -1;
++    }
++    auto * k = kv->get_k_storage(il);
++    auto * v = kv->get_v_storage(il);
++    const llama_pos pmax = kv->seq_pos_max(0);
++    if (!k || !v || pmax < 0) {
++        return -2;
++    }
++    if (k->type != GGML_TYPE_F16 || v->type != GGML_TYPE_F16) {
++        return -3; // quantized KV caches unsupported
++    }
++    const int32_t nhkv = model.hparams.n_head_kv(il);
++    *n_kv = nhkv;
++    *head_dim = (int32_t) k->ne[0] / nhkv;
++    *n_pos = (int32_t) pmax + 1;
++    return *n_pos;
++}
++
++int32_t llama_context::ls_kv_read(int32_t il, float * k_dst, float * v_dst) const {
++    const auto * kv = dynamic_cast<const llama_kv_cache *>(memory.get());
++    if (!kv) {
++        return -1;
++    }
++    auto * k = kv->get_k_storage(il);
++    auto * v = kv->get_v_storage(il);
++    const llama_pos pmax = kv->seq_pos_max(0);
++    if (!k || !v || pmax < 0) {
++        return -2;
++    }
++    const int32_t n_pos = (int32_t) pmax + 1;
++    const int32_t egqa = (int32_t) k->ne[0];
++    const int32_t kvsize = (int32_t) k->ne[1];
++    const int32_t nhkv = model.hparams.n_head_kv(il);
++    const int32_t hd = egqa / nhkv;
++    std::vector<ggml_fp16_t> raw((size_t) egqa * n_pos);
++    // K storage is [n_embd_k_gqa, kv_size] col-major: position s's vector is
++    // the contiguous egqa elements at raw[s*egqa .. ] = heads*head_dim order
++    ggml_backend_tensor_get(k, raw.data(), 0,
++            raw.size() * sizeof(ggml_fp16_t));
++    for (int32_t h = 0; h < nhkv; h++) {
++        for (int32_t s = 0; s < n_pos; s++) {
++            for (int32_t d = 0; d < hd; d++) {
++                k_dst[(h * n_pos + s) * hd + d] =
++                    ggml_fp16_to_fp32(raw[s * egqa + h * hd + d]);
++            }
++        }
++    }
++    if (!kv->get_v_trans()) {
++        // same pos-major rows as K
++        ggml_backend_tensor_get(v, raw.data(), 0,
++                raw.size() * sizeof(ggml_fp16_t));
++        for (int32_t h = 0; h < nhkv; h++) {
++            for (int32_t s = 0; s < n_pos; s++) {
++                for (int32_t d = 0; d < hd; d++) {
++                    v_dst[(h * n_pos + s) * hd + d] =
++                        ggml_fp16_to_fp32(raw[s * egqa + h * hd + d]);
++                }
++            }
++        }
++    } else {
++        // transposed V: element (h,d) runs position-major — physical index of
++        // (h,d,s) is (h*hd + d)*kv_size + s
++        std::vector<ggml_fp16_t> vraw((size_t) egqa * kvsize);
++        ggml_backend_tensor_get(v, vraw.data(), 0,
++                vraw.size() * sizeof(ggml_fp16_t));
++        for (int32_t h = 0; h < nhkv; h++) {
++            for (int32_t s = 0; s < n_pos; s++) {
++                for (int32_t d = 0; d < hd; d++) {
++                    v_dst[(h * n_pos + s) * hd + d] =
++                        ggml_fp16_to_fp32(vraw[(h * hd + d) * kvsize + s]);
++                }
++            }
++        }
++    }
++    return n_pos;
++}
++
++int32_t llama_ls_kv_shape(llama_context * ctx, int32_t il,
++                          int32_t * n_kv_heads, int32_t * n_pos,
++                          int32_t * head_dim) {
++    ctx->synchronize();
++    return ctx->ls_kv_shape(il, n_kv_heads, n_pos, head_dim);
++}
++
++int32_t llama_ls_kv_read(llama_context * ctx, int32_t il,
++                         float * k_dst, float * v_dst) {
++    ctx->synchronize();
++    return ctx->ls_kv_read(il, k_dst, v_dst);
++}
++
++int32_t llama_context::ls_kv_write(int32_t il, const float * k_src,
++                                   const float * v_src, int32_t n_pos) {
++    auto * kv = dynamic_cast<llama_kv_cache *>(memory.get());
++    if (!kv) {
++        return -1;
++    }
++    return kv->ls_import(il, k_src, v_src, n_pos, 0) ? (int32_t) 0 : -2;
++}
++
++int32_t llama_ls_kv_write(llama_context * ctx, int32_t il,
++                          const float * k_src, const float * v_src,
++                          int32_t n_pos) {
++    ctx->synchronize();
++    return ctx->ls_kv_write(il, k_src, v_src, n_pos);
++}
++
++int32_t llama_ls_arch_split_support(llama_context * ctx) {
++    switch (ctx->get_model().arch) {
++        case LLM_ARCH_LLAMA:
++        case LLM_ARCH_QWEN2:
++        case LLM_ARCH_QWEN3:
++        case LLM_ARCH_QWEN3MOE:
++        case LLM_ARCH_QWEN35:
++        case LLM_ARCH_QWEN35MOE:
++        case LLM_ARCH_GEMMA3:
++        case LLM_ARCH_DEEPSEEK2:
++        case LLM_ARCH_MISTRAL3:
++            return 3; // layer range + sub-layer parts
++        case LLM_ARCH_GLM4:
++        case LLM_ARCH_GLM4_MOE:
++        case LLM_ARCH_GLM_DSA:
++        case LLM_ARCH_MINIMAX_M2:
++        case LLM_ARCH_MINIMAX_M3:
++        case LLM_ARCH_DEEPSEEK:
++        case LLM_ARCH_DEEPSEEK32:
++        case LLM_ARCH_KIMI_LINEAR:
++            return 3;
++        case LLM_ARCH_QWEN4EXP:
++        case LLM_ARCH_INKLING2:
++            return 1; // layer range only (hc-wide / opaque-block residual)
++        default:
++            return 0; // exotic arch -> whole-model / specsplit composition
++    }
++}
++
++int32_t llama_ls_resid_width(llama_context * ctx) {
++    return (int32_t) ctx->get_model().hparams.n_embd_out();
++}
++
+ float * llama_get_embeddings_nextn_ith(llama_context * ctx, int32_t i) {
+     ctx->synchronize();
+ 
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -119,6 +119,17 @@ struct llama_context {
+ 
+     void set_n_threads(int32_t n_threads, int32_t n_threads_batch);
+ 
++    // layersplice: restrict decode to transformer layers [lo, hi); hi < 0 = all
++    void set_layer_range(int32_t layer_lo, int32_t layer_hi);
++    void set_layer_parts(int32_t parts);
++
++    // layersplice: per-layer KV export, [n_kv, n_pos, head_dim] fp32 out
++    int32_t ls_kv_shape(int32_t il, int32_t * n_kv, int32_t * n_pos,
++                        int32_t * head_dim) const;
++    int32_t ls_kv_read(int32_t il, float * k_dst, float * v_dst) const;
++    int32_t ls_kv_write(int32_t il, const float * k_src,
++                        const float * v_src, int32_t n_pos);
++
+     void set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data);
+ 
+     void set_embeddings (bool value);
+@@ -498,6 +509,11 @@ private:
+ 
+     bool has_evaluated_once = false;
+ 
++    // layersplice: owned layer range for partial decode
++    int32_t ls_layer_lo = 0;
++    int32_t ls_layer_hi = -1;
++    int32_t ls_layer_parts = 0;
++
+     // env: LLAMA_GRAPH_REUSE_DISABLE
+     bool graph_reuse_disable = false;
+ 
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1806,6 +1806,9 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
+     samplers         (params.samplers),
+     cb_func          (params.cb),
+     res              (params.res),
++    layer_lo         (params.layer_lo),
++    layer_hi         (params.layer_hi),
++        layer_parts    (params.layer_parts),
+     ctx0             (res->get_ctx()),
+     gf               (res->get_gf()) {
+         res->set_params(params);
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -921,6 +921,10 @@ struct llm_graph_params {
+ 
+     llm_graph_result * res;
+ 
++    int32_t layer_lo = 0;  // layersplice: first owned transformer layer
++    int32_t layer_hi = -1; // layersplice: one past last owned layer, -1 = all
++    int32_t layer_parts = 0; // layersplice: 0 = all sublayers, 1 = attn only, 2 = mlp only
++
+     // return true if the "other" params would result in a graph with the same topology as with the current params
+     //   having the same topology allows us to reuse the graph in some cases
+     bool allow_reuse(const llm_graph_params & other) const {
+@@ -966,6 +970,10 @@ struct llm_graph_params {
+             return false;
+         }
+ 
++        if (layer_lo != other.layer_lo || layer_hi != other.layer_hi || layer_parts != other.layer_parts) {
++            return false;
++        }
++
+         if (samplers.size() > 0) {
+             if (!ubatch.data || !other.ubatch.data) {
+                 return false;
+@@ -1183,6 +1191,31 @@ struct llm_graph_context {
+ 
+     llm_graph_result * res;
+ 
++    const int32_t layer_lo;
++    const int32_t layer_hi;
++    const int32_t layer_parts;
++
++    int32_t layer_end() const {
++        return layer_hi < 0 || layer_hi > n_layer ? (int32_t) n_layer : layer_hi;
++    }
++
++    // Attention-only stages stop before the FFN; MLP-only stages own the final crop.
++    bool skip_ffn(int il, ggml_tensor * & residual, ggml_tensor * & input, ggml_tensor * indices) const {
++        if (layer_parts == 1) {
++            residual = input;
++            return true;
++        }
++        if (layer_parts == 2 && il == layer_end() - 1 && indices) input = ggml_get_rows(ctx0, input, indices);
++        return false;
++    }
++
++    // Intermediate stages hand off the raw residual, before output normalization.
++    bool emit_partial(int32_t hi, ggml_tensor * residual) const {
++        if (hi >= n_layer && layer_parts != 1) return false;
++        res->t_embd = residual;
++        return true;
++    }
++
+     ggml_context * ctx0 = nullptr;
+     ggml_cgraph  * gf   = nullptr;
+ 
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -1035,6 +1035,31 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+ 
+         const auto & cells = v_cells[seq_to_stream[seq_id]];
+ 
++        // layersplice: in hop mode the same positions recur across per-layer
++        // ubatches; reuse the cell that already holds (seq, pos) instead of
++        // allocating a duplicate (all-or-nothing per seq, else normal scan).
++        if (ubatch.allow_pos_repeat) {
++            const auto & sp = cells.seq_pos_get(seq_id);
++
++            bool reused = true;
++            for (uint32_t i = 0; i < n_tokens; ++i) {
++                const llama_pos pos_i = ubatch.pos[s*n_tokens + i];
++                const auto it = sp.lower_bound({ pos_i, 0 });
++                if (it == sp.end() || it->first != pos_i) {
++                    reused = false;
++                    break;
++                }
++                res.idxs[s].push_back(it->second);
++            }
++            if (getenv("LS_KVDBG"))
++                fprintf(stderr, "find_slot: seq=%d n_tokens=%u reused=%d\n",
++                        (int) seq_id, n_tokens, (int) reused);
++            if (reused) {
++                continue;
++            }
++            res.idxs[s].clear();
++        }
++
+         uint32_t head_cur = v_heads[seq_to_stream[seq_id]];
+ 
+         // if we have enough unused cells before the current head ->
+@@ -1171,6 +1196,18 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
+             const auto idx = sinfo.idxs[s][ii];
+ 
+             if (!cells.is_empty(idx)) {
++                // layersplice: hop-mode reuse — the cell already holds exactly
++                // this (pos, seq set); skip rm/pos_set/seq_add entirely. rm
++                // here would feed seq_pos_max_rm and purge history below.
++                if (ubatch.allow_pos_repeat &&
++                    cells.pos_get(idx) == ubatch.pos[i] &&
++                    (int32_t) cells.seq_count(idx) == ubatch.n_seq_id[i] &&
++                    [&]{
++                        for (int32_t q = 0; q < ubatch.n_seq_id[i]; ++q)
++                            if (!cells.seq_has(idx, ubatch.seq_id[i][q])) return false;
++                        return true; }()) {
++                    continue;
++                }
+                 // the cell can be shared by several sequences (see find_slot)
+                 const auto &    seq_set = cells.seq_get_all(idx);
+                 const llama_pos pos     = cells.pos_get(idx);
+@@ -1301,6 +1338,83 @@ ggml_tensor * llama_kv_cache::get_k_storage(int32_t il) const {
+     return layers[ikv].k;
+ }
+ 
++ggml_tensor * llama_kv_cache::get_v_storage(int32_t il) const {
++    const int32_t ikv = map_layer_ids.at(il);
++
++    return layers[ikv].v;
++}
++
++// layersplice: import [n_kv, n_pos, head_dim] fp32 K/V into the cache for
++// seq_id on stream 0 — the decode side of the 1-handoff phase split.
++// Cells go in from 0 (whole-cache restore convention); position i lands
++// on cell i. On the first layer call the cells are populated once.
++bool llama_kv_cache::ls_import(int32_t il, const float * k_src,
++                               const float * v_src, int32_t n_pos,
++                               llama_seq_id seq_id) {
++    const uint32_t strm = seq_to_stream.at(seq_id);
++    auto & cells = v_cells[strm];
++
++    if (il == layers.front().il) {
++        for (int32_t i = 0; i < n_pos; ++i) {
++            cells.pos_set(i, (llama_pos) i);
++            cells.seq_add(i, seq_id);
++        }
++        v_heads[strm] = 0;
++    }
++
++    auto * k = get_k_storage(il);
++    auto * v = get_v_storage(il);
++    if (!k || !v || k->type != GGML_TYPE_F16 || v->type != GGML_TYPE_F16) {
++        return false;
++    }
++
++    const int32_t egqa = (int32_t) k->ne[0];
++    const int32_t kvsize = (int32_t) k->ne[1];
++    const int32_t nhkv = hparams.n_head_kv(il);
++    const int32_t hd = egqa / nhkv;
++
++    // K rows: position s -> contiguous egqa at s*egqa, heads-major (h*hd+d)
++    std::vector<ggml_fp16_t> raw((size_t) egqa * n_pos);
++    for (int32_t s = 0; s < n_pos; s++) {
++        for (int32_t h = 0; h < nhkv; h++) {
++            for (int32_t d = 0; d < hd; d++) {
++                raw[s * egqa + h * hd + d] =
++                    ggml_fp32_to_fp16(k_src[(h * n_pos + s) * hd + d]);
++            }
++        }
++    }
++    ggml_backend_tensor_set(k, raw.data(), 0,
++            raw.size() * sizeof(ggml_fp16_t));
++
++    if (!v_trans) {
++        for (int32_t s = 0; s < n_pos; s++) {
++            for (int32_t h = 0; h < nhkv; h++) {
++                for (int32_t d = 0; d < hd; d++) {
++                    raw[s * egqa + h * hd + d] =
++                        ggml_fp32_to_fp16(v_src[(h * n_pos + s) * hd + d]);
++                }
++            }
++        }
++        ggml_backend_tensor_set(v, raw.data(), 0,
++                raw.size() * sizeof(ggml_fp16_t));
++    } else {
++        // transposed V: element (h,d) runs position-major at
++        // (h*hd + d)*kv_size + s — one contiguous run per (h,d)
++        for (int32_t h = 0; h < nhkv; h++) {
++            for (int32_t d = 0; d < hd; d++) {
++                for (int32_t s = 0; s < n_pos; s++) {
++                    raw[s] = ggml_fp32_to_fp16(
++                        v_src[(h * n_pos + s) * hd + d]);
++                }
++                ggml_backend_tensor_set(v, raw.data(),
++                        ((size_t) (h * hd + d) * kvsize) * sizeof(ggml_fp16_t),
++                        (size_t) n_pos * sizeof(ggml_fp16_t));
++            }
++        }
++    }
++    return true;
++}
++
+ const llama_kv_cells & llama_kv_cache::get_cells(llama_seq_id seq_id) const {
+     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+ 
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -168,6 +168,10 @@ public:
+ 
+     std::vector<uint32_t> get_layer_ids() const;
+     ggml_tensor * get_k_storage(int32_t il) const;
++    ggml_tensor * get_v_storage(int32_t il) const;
++    bool ls_import(int32_t il, const float * k_src, const float * v_src,
++                   int32_t n_pos, llama_seq_id seq_id);
++    bool get_v_trans() const { return v_trans; }
+ 
+     const llama_kv_cells & get_cells(llama_seq_id seq_id) const;
+ 
+--- a/src/models/deepseek.cpp
++++ b/src/models/deepseek.cpp
+@@ -93,8 +93,12 @@ llama_model_deepseek::graph::graph(const llm_graph_params & params) :
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+ 
+         // norm
+         cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
+@@ -117,11 +121,14 @@ llama_model_deepseek::graph::graph(const llm_graph_params & params) :
+                     model.layers[il].wo, model.layers[il].wo_b,
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
+         }
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+         cb(ffn_inp, "ffn_inp", il);
+ 
+         cur = build_norm(ffn_inp, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
+@@ -173,6 +180,8 @@ llama_model_deepseek::graph::graph(const llm_graph_params & params) :
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
+ 
+     cb(cur, "result_norm", -1);
+--- a/src/models/deepseek2.cpp
++++ b/src/models/deepseek2.cpp
+@@ -451,14 +451,19 @@ llama_model_deepseek2::graph::graph(const llm_graph_params & params) :
+     }
+ 
+     // inp_pos - contains the positions
+-    ggml_tensor * inp_pos = build_inp_pos();
++    // parts == mlp needs no position/attention inputs (no ROPE, no KV touch)
++    ggml_tensor * inp_pos = layer_parts == 2 ? nullptr : build_inp_pos();
+ 
+-    auto * inp_attn_kv = !is_mla ? build_attn_inp_kv() : nullptr;
+-    auto * inp_attn_k  =  is_mla ? build_attn_inp_k()  : nullptr;
++    auto * inp_attn_kv = layer_parts != 2 && !is_mla ? build_attn_inp_kv() : nullptr;
++    auto * inp_attn_k  = layer_parts != 2 &&  is_mla ? build_attn_inp_k()  : nullptr;
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+         ggml_tensor * inpSA = inpL;
+ 
+         // norm
+@@ -625,12 +630,15 @@ llama_model_deepseek2::graph::graph(const llm_graph_params & params) :
+                             Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
+             }
+         }
+-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
++        if (il == hi - 1 && crop_before_nextn(inp_out_ids)) {
+             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
+         cb(ffn_inp, "ffn_inp", il);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, crop_before_nextn(inp_out_ids) ? inp_out_ids : nullptr)) continue;
+ 
+         cur = build_norm(ffn_inp, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
+         cb(cur, "ffn_norm", il);
+@@ -683,6 +691,8 @@ llama_model_deepseek2::graph::graph(const llm_graph_params & params) :
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
+ 
+     cb(cur, "h_nextn", -1);
+--- a/src/models/deepseek32.cpp
++++ b/src/models/deepseek32.cpp
+@@ -200,8 +200,12 @@ llama_model_deepseek32::graph::graph(const llm_graph_params & params) :
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+ 
+         // norm
+         cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
+@@ -352,11 +356,14 @@ llama_model_deepseek32::graph::graph(const llm_graph_params & params) :
+         }
+         // when unmasked nextn embeddings are requested, t_h_nextn must keep all rows,
+         // so the early output masking has to be skipped (it is applied after the final norm instead)
+-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
++        if (il == hi - 1 && crop_before_nextn(inp_out_ids)) {
+             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+         cb(ffn_inp, "ffn_inp", il);
+ 
+         cur = build_norm(ffn_inp, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
+@@ -410,6 +417,8 @@ llama_model_deepseek32::graph::graph(const llm_graph_params & params) :
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
+ 
+     // post-norm hidden state feeds the NextN/MTP draft head
+--- a/src/models/gemma3.cpp
++++ b/src/models/gemma3.cpp
+@@ -90,21 +90,28 @@ llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_gr
+     cb(inpL, "inp_scaled", -1);
+ 
+     // inp_pos - contains the positions
+-    ggml_tensor * inp_pos = build_inp_pos();
++    // parts == mlp needs no position/attention inputs (no ROPE, no KV touch)
++    ggml_tensor * inp_pos = layer_parts == 2 ? nullptr : build_inp_pos();
+ 
+     // TODO: is causal == true correct? might need some changes
+     using inp_attn_type = std::conditional_t<iswa, llm_graph_input_attn_kv_iswa, llm_graph_input_attn_kv>;
+     inp_attn_type * inp_attn = nullptr;
+ 
+-    if constexpr (iswa) {
+-        inp_attn = build_attn_inp_kv_iswa();
+-    } else {
+-        inp_attn = build_attn_inp_kv();
++    if (layer_parts != 2) {
++        if constexpr (iswa) {
++            inp_attn = build_attn_inp_kv_iswa();
++        } else {
++            inp_attn = build_attn_inp_kv();
++        }
+     }
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
++        ggml_tensor * sa_out = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+         // norm
+         cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
+         cb(cur, "attn_norm", il);
+@@ -136,7 +143,7 @@ llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_gr
+                     model.layers[il].wo, NULL,
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f, il);
+         }
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur  = ggml_get_rows(ctx0,  cur, inp_out_ids);
+             inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
+         }
+@@ -145,8 +152,11 @@ llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_gr
+                 LLM_NORM_RMS, il);
+         cb(cur, "attn_post_norm", il);
+ 
+-        ggml_tensor * sa_out = ggml_add(ctx0, cur, inpL);
++        sa_out = ggml_add(ctx0, cur, inpL);
+         cb(sa_out, "sa_out", il);
++        }
++
++        if (skip_ffn(il, inpL, sa_out, inp_out_ids)) continue;
+ 
+         cur = build_norm(sa_out,
+                 model.layers[il].ffn_norm, NULL,
+@@ -178,6 +188,8 @@ llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_gr
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur,
+             model.output_norm, NULL,
+             LLM_NORM_RMS, -1);
+--- a/src/models/glm-dsa.cpp
++++ b/src/models/glm-dsa.cpp
+@@ -241,8 +241,12 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
+     // Difference vs Deepseek 3.2: shared indexer layers reuse the top_k from the previous full indexer layers
+     // See https://huggingface.co/zai-org/GLM-5.2/blob/main/config.json#L30
+     ggml_tensor * prev_top_k = nullptr;
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+ 
+         // norm
+         cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
+@@ -400,11 +404,14 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
+         }
+         // when unmasked nextn embeddings are requested, t_h_nextn must keep all rows,
+         // so the early output masking has to be skipped (it is applied after the final norm instead)
+-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
++        if (il == hi - 1 && crop_before_nextn(inp_out_ids)) {
+             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+         cb(ffn_inp, "ffn_inp", il);
+ 
+         cur = build_norm(ffn_inp, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
+@@ -458,6 +465,8 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
+ 
+     // post-norm hidden state feeds the NextN/MTP draft head
+--- a/src/models/glm4-moe.cpp
++++ b/src/models/glm4-moe.cpp
+@@ -301,8 +301,12 @@ llama_model_glm4_moe::graph::graph(const llm_graph_params & params) : llm_graph_
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+     // NextN layers are processed by graph_mtp.
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+ 
+         // Pre-attention norm
+         cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
+@@ -335,11 +339,14 @@ llama_model_glm4_moe::graph::graph(const llm_graph_params & params) : llm_graph_
+                     model.layers[il].wo, NULL,
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
+         }
+-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
++        if (il == hi - 1 && crop_before_nextn(inp_out_ids)) {
+             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+         cb(ffn_inp, "ffn_inp", il);
+ 
+         // Post-attention norm
+@@ -393,6 +400,8 @@ llama_model_glm4_moe::graph::graph(const llm_graph_params & params) : llm_graph_
+         inpL = cur;
+     }
+     cur = inpL;
++
++    if (emit_partial(hi, cur)) return;
+     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
+ 
+     cb(cur, "h_nextn", -1);
+--- a/src/models/glm4.cpp
++++ b/src/models/glm4.cpp
+@@ -94,8 +94,12 @@ llama_model_glm4::graph::graph(const llm_graph_params & params) : llm_graph_cont
+ 
+     // Only process up to last layer (skip final NextN layer)
+     // Final layer tensors are loaded but not processed in forward pass
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+ 
+         // Pre-attention norm
+         cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
+@@ -118,7 +122,7 @@ llama_model_glm4::graph::graph(const llm_graph_params & params) : llm_graph_cont
+                     model.layers[il].wo, NULL,
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f / sqrtf(float(n_embd_head)), il);
+         }
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+@@ -127,7 +131,10 @@ llama_model_glm4::graph::graph(const llm_graph_params & params) : llm_graph_cont
+         cb(cur, "post_attn_norm", il);
+ 
+         // Add the input (residual connection after post-attention norm)
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+         cb(ffn_inp, "ffn_inp", il);
+ 
+         // FF
+@@ -157,6 +164,8 @@ llama_model_glm4::graph::graph(const llm_graph_params & params) : llm_graph_cont
+         inpL = cur;
+     }
+     // Final norm
++    if (emit_partial(hi, inpL)) return;
++
+     cur = build_norm(inpL, model.output_norm, NULL, LLM_NORM_RMS, -1);
+ 
+     cb(cur, "result_norm", -1);
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -468,14 +468,23 @@ void llama_model_inkling2::graph::build_output(ggml_tensor * cur, const std::vec
+ }
+ 
+ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
++    GGML_ASSERT(layer_parts == 0 && "inkling2 supports layer-range splits only");
++
+     ggml_tensor * cur = build_inputs();
+ 
++    const int32_t hi = layer_end();
+     std::vector<ggml_tensor *> blocks;
+-    for (int il = 0; il < n_layer; ++il) {
++    for (int il = layer_lo; il < hi; ++il) {
+         // DSpark target features: the partial block at the layer input
+         res->t_layer_inp[il] = cur;
+         cur = build_layer(il, il, cur, blocks);
+     }
+ 
++    if (hi < n_layer) {
++        // layersplice partial run: emit the raw residual stream
++        res->t_embd = cur;
++        return;
++    }
++
+     build_output(cur, blocks);
+ }
+--- a/src/models/kimi-linear.cpp
++++ b/src/models/kimi-linear.cpp
+@@ -272,9 +272,13 @@ llama_model_kimi_linear::graph::graph(const llm_graph_params & params) :
+     // Attention scale for MLA
+     const float kq_scale_mla = 1.0f / sqrtf((float)n_embd_head_k_mla);
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         const auto & layer = model.layers[il];
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+ 
+         // Attention Norm
+         cur = build_norm(inpL, layer.attn_norm, NULL, LLM_NORM_RMS, il);
+@@ -483,13 +487,16 @@ llama_model_kimi_linear::graph::graph(const llm_graph_params & params) :
+         }
+ 
+         // On last layer, select only the output tokens
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0, cur,   inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+ 
+         // Residual
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+         cb(ffn_inp, "ffn_inp", il);
+ 
+         // FFN Norm
+@@ -545,6 +552,8 @@ llama_model_kimi_linear::graph::graph(const llm_graph_params & params) :
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     // Final Norm
+     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
+ 
+--- a/src/models/llama.cpp
++++ b/src/models/llama.cpp
+@@ -108,26 +108,32 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
+     inpL = build_inp_embd(model.tok_embd);
+ 
+     // inp_pos - contains the positions
+-    ggml_tensor * inp_pos = build_inp_pos();
++    // parts == mlp needs no position/attention inputs (no ROPE, no KV touch)
++    ggml_tensor * inp_pos = layer_parts == 2 ? nullptr : build_inp_pos();
+ 
+     using inp_attn_type = std::conditional_t<embed, llm_graph_input_attn_no_cache, llm_graph_input_attn_kv>;
+ 
+     inp_attn_type * inp_attn = nullptr;
+-    if constexpr (embed) {
+-        inp_attn = build_attn_inp_no_cache();
+-    } else {
+-        inp_attn = build_attn_inp_kv();
++    if (layer_parts != 2) {
++        if constexpr (embed) {
++            inp_attn = build_attn_inp_no_cache();
++        } else {
++            inp_attn = build_attn_inp_kv();
++        }
+     }
+ 
+     const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f/sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         res->t_layer_inp[il] = inpL;
+ 
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
+ 
++        if (layer_parts != 2) {
+         // norm
+         cur = build_norm(inpL,
+                 model.layers[il].attn_norm, NULL,
+@@ -159,12 +165,15 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
+             cb(cur, "attn_out", il);
+         }
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
+         cb(ffn_inp, "ffn_inp", il);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+ 
+         // feed-forward network (non-MoE)
+         if (model.layers[il].ffn_gate_inp == nullptr) {
+@@ -212,6 +221,8 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur,
+             model.output_norm, NULL,
+             LLM_NORM_RMS, -1);
+--- a/src/models/minimax-m2.cpp
++++ b/src/models/minimax-m2.cpp
+@@ -59,10 +59,14 @@ llama_model_minimax_m2::graph::graph(const llm_graph_params & params) : llm_grap
+     auto inp_attn = build_attn_inp_kv();
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         res->t_layer_inp[il] = inpL;
+ 
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+ 
+         cur = inpL;
+ 
+@@ -104,12 +108,15 @@ llama_model_minimax_m2::graph::graph(const llm_graph_params & params) : llm_grap
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
+         }
+ 
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+ 
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+         cb(ffn_inp, "ffn_inp", il);
+ 
+         // MoE branch
+@@ -142,6 +149,8 @@ llama_model_minimax_m2::graph::graph(const llm_graph_params & params) : llm_grap
+
+     cur = inpL;
+
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur,
+             model.output_norm, NULL,
+             LLM_NORM_RMS, -1);
+--- a/src/models/minimax-m3.cpp
++++ b/src/models/minimax-m3.cpp
+@@ -309,10 +309,14 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
+ 
+     const bool extract_last = (size_t) n_layer < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[n_layer];
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         res->t_layer_inp[il] = inpL;
+ 
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+ 
+         // self-attention
+         {
+@@ -545,7 +549,10 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+ 
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+         cb(ffn_inp, "ffn_inp", il);
+ 
+         cur = build_norm(ffn_inp, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
+@@ -606,6 +613,8 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
+ 
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+--- a/src/models/mistral3.cpp
++++ b/src/models/mistral3.cpp
+@@ -137,7 +137,8 @@ llama_model_mistral3::graph::graph(const llm_graph_params & params) : llm_graph_
+     inpL = build_inp_embd(model.tok_embd);
+ 
+     // inp_pos - contains the positions
+-    ggml_tensor * inp_pos = build_inp_pos();
++    // parts == mlp needs no position/attention inputs (no ROPE, no KV touch)
++    ggml_tensor * inp_pos = layer_parts == 2 ? nullptr : build_inp_pos();
+ 
+     // (optional) temperature tuning
+     ggml_tensor * inp_attn_scale = nullptr;
+@@ -145,7 +146,7 @@ llama_model_mistral3::graph::graph(const llm_graph_params & params) : llm_graph_
+         inp_attn_scale = build_inp_attn_scale();
+     }
+ 
+-    auto * inp_attn = build_attn_inp_kv();
++    auto * inp_attn = layer_parts == 2 ? nullptr : build_attn_inp_kv();
+ 
+     // (optional) time conditioning of the ada rms norm
+     ggml_tensor * t_cond = nullptr;
+@@ -162,9 +163,12 @@ llama_model_mistral3::graph::graph(const llm_graph_params & params) : llm_graph_
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
+ 
++        if (layer_parts != 2) {
+         // norm
+         cur = build_norm(inpL,
+                 model.layers[il].attn_norm, NULL,
+@@ -195,12 +199,15 @@ llama_model_mistral3::graph::graph(const llm_graph_params & params) : llm_graph_
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
+             cb(cur, "attn_out", il);
+         }
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
+         cb(ffn_inp, "ffn_inp", il);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+ 
+         // feed-forward network (non-MoE)
+         if (model.layers[il].ffn_gate_inp == nullptr) {
+@@ -260,6 +267,8 @@ llama_model_mistral3::graph::graph(const llm_graph_params & params) : llm_graph_
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur,
+             model.output_norm, NULL,
+             LLM_NORM_RMS, -1);
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -662,6 +662,8 @@ struct llama_model_qwen3moe : public llama_model_base {
+ 
+     struct graph : public llm_graph_context {
+         graph(const llm_graph_params & params);
++        // the layers and the final norm: [n_embd, n_outputs]
++        ggml_tensor * build_backbone();
+     };
+ 
+     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+--- a/src/models/qwen2.cpp
++++ b/src/models/qwen2.cpp
+@@ -62,15 +62,19 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+     inpL = build_inp_embd(model.tok_embd);
+ 
+     // inp_pos - contains the positions
+-    ggml_tensor * inp_pos = build_inp_pos();
++    // parts == mlp needs no position/attention inputs (no ROPE, no KV touch)
++    ggml_tensor * inp_pos = layer_parts == 2 ? nullptr : build_inp_pos();
+ 
+-    auto * inp_attn = build_attn_inp_kv();
++    auto * inp_attn = layer_parts == 2 ? nullptr : build_attn_inp_kv();
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
+ 
++        if (layer_parts != 2) {
+         // norm
+         cur = build_norm(inpL,
+                 model.layers[il].attn_norm, NULL,
+@@ -94,12 +98,15 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+                     model.layers[il].wo, model.layers[il].wo_b,
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
+         }
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
+         cb(ffn_inp, "ffn_inp", il);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+ 
+         // feed-forward network
+         cur = build_norm(ffn_inp,
+@@ -125,6 +132,8 @@ llama_model_qwen2::graph::graph(const llm_graph_params & params) : llm_graph_con
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     cur = build_norm(cur,
+             model.output_norm, NULL,
+             LLM_NORM_RMS, -1);
+--- a/src/models/qwen3.cpp
++++ b/src/models/qwen3.cpp
+@@ -57,11 +57,17 @@ std::unique_ptr<llm_graph_context> llama_model_qwen3::build_arch_graph(const llm
+ llama_model_qwen3::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
+     ggml_tensor * cur = build_backbone();
+ 
+-    // lm_head
+-    cur = build_lora_mm(model.output, cur);
+-
+-    cb(cur, "result_output", -1);
+-    res->t_logits = cur;
++    if ((layer_hi >= 0 && layer_hi < n_layer) || layer_parts == 1) {
++        // layersplice partial run: emit the post-residual stream, no lm_head
++        // (an attn-only stage emits h_post_attn even at the last layer)
++        cb(cur, "result_hidden", -1);
++    } else {
++        // lm_head
++        cur = build_lora_mm(model.output, cur);
++
++        cb(cur, "result_output", -1);
++        res->t_logits = cur;
++    }
+ }
+ 
+ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
+@@ -76,17 +82,21 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
+     inpL = build_inp_embd(model.tok_embd);
+ 
+     // inp_pos - contains the positions
+-    ggml_tensor * inp_pos = build_inp_pos();
++    // parts == mlp needs no position/attention inputs (no ROPE, no KV touch)
++    ggml_tensor * inp_pos = layer_parts == 2 ? nullptr : build_inp_pos();
+ 
+-    auto * inp_attn = build_attn_inp_kv();
++    auto * inp_attn = layer_parts == 2 ? nullptr : build_attn_inp_kv();
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         res->t_layer_inp[il] = inpL;
+ 
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
+ 
++        if (layer_parts != 2) {
+         // norm
+         cur = build_norm(inpL,
+                 model.layers[il].attn_norm, NULL,
+@@ -117,12 +127,15 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
+                     model.layers[il].wo, model.layers[il].wo_b,
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
+         }
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
+         cb(ffn_inp, "ffn_inp", il);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+ 
+         // feed-forward network
+         cur = build_norm(ffn_inp,
+@@ -148,6 +161,8 @@ ggml_tensor * llama_model_qwen3::graph::build_backbone() {
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return cur;
++
+     cur = build_norm(cur,
+             model.output_norm, NULL,
+             LLM_NORM_RMS, -1);
+--- a/src/models/qwen35.cpp
++++ b/src/models/qwen35.cpp
+@@ -157,15 +157,20 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+ 
+     cb(inpL, "model.input_embed", -1);
+ 
+-    auto * inp = build_inp_mem_hybrid();
++    // parts == mlp needs no attention/recurrent or position inputs
++    auto * inp = layer_parts == 2 ? nullptr : build_inp_mem_hybrid();
+ 
+-    ggml_tensor * inp_pos     = build_inp_pos();
++    ggml_tensor * inp_pos     = layer_parts == 2 ? nullptr : build_inp_pos();
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+     // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         res->t_layer_inp[il] = inpL;
+ 
++        ggml_tensor * ffn_residual = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+         ggml_tensor * inpSA = inpL;
+ 
+         cur = build_norm(inpL, model.layers[il].attn_norm, nullptr, LLM_NORM_RMS, il);
+@@ -182,7 +187,7 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+             cur = build_layer_attn(inp->get_attn(), cur, inp_pos, il);
+         }
+ 
+-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
++        if (il == hi - 1 && crop_before_nextn(inp_out_ids)) {
+             cur   = ggml_get_rows(ctx0, cur,   inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+@@ -192,10 +197,13 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+         cb(cur, "attn_residual", il);
+ 
+         // Save the tensor before post-attention norm for residual connection
+-        ggml_tensor * ffn_residual = cur;
++        ffn_residual = cur;
++        }
++
++        if (skip_ffn(il, inpL, ffn_residual, crop_before_nextn(inp_out_ids) ? inp_out_ids : nullptr)) continue;
+ 
+         // Post-attention norm
+-        ggml_tensor * attn_post_norm = build_norm(cur, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
++        ggml_tensor * attn_post_norm = build_norm(ffn_residual, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
+         cb(attn_post_norm, "attn_post_norm", il);
+ 
+         // Dense FFN layer - without residual connection
+@@ -214,6 +222,9 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
++    // post-norm hidden state feeds both the LM head and the MTP seed below
+     cur = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
+ 
+     cb(cur, "h_nextn", -1);
+--- a/src/models/qwen35moe.cpp
++++ b/src/models/qwen35moe.cpp
+@@ -166,15 +166,20 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
+ 
+     cb(inpL, "model.input_embed", -1);
+ 
+-    auto * inp = build_inp_mem_hybrid();
++    // parts == mlp needs no attention/recurrent or position inputs
++    auto * inp = layer_parts == 2 ? nullptr : build_inp_mem_hybrid();
+ 
+-    ggml_tensor * inp_pos     = build_inp_pos();
++    ggml_tensor * inp_pos     = layer_parts == 2 ? nullptr : build_inp_pos();
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+     // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         res->t_layer_inp[il] = inpL;
+ 
++        ggml_tensor * ffn_residual = inpL; // parts == mlp: input is already h_post_attn
++
++        if (layer_parts != 2) {
+         ggml_tensor * inpSA = inpL;
+ 
+         cur = build_norm(inpL, model.layers[il].attn_norm, nullptr, LLM_NORM_RMS, il);
+@@ -191,7 +196,7 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
+             cur = build_layer_attn(inp->get_attn(), cur, inp_pos, il);
+         }
+ 
+-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
++        if (il == hi - 1 && crop_before_nextn(inp_out_ids)) {
+             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+@@ -201,10 +206,13 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
+         cb(cur, "attn_residual", il);
+ 
+         // Save the tensor before post-attention norm for residual connection
+-        ggml_tensor * ffn_residual = cur;
++        ffn_residual = cur;
++        }
++
++        if (skip_ffn(il, inpL, ffn_residual, crop_before_nextn(inp_out_ids) ? inp_out_ids : nullptr)) continue;
+ 
+         // Post-attention norm
+-        ggml_tensor * attn_post_norm = build_norm(cur, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
++        ggml_tensor * attn_post_norm = build_norm(ffn_residual, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
+         cb(attn_post_norm, "attn_post_norm", il);
+ 
+         // MOE FFN layer
+@@ -223,6 +231,8 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return;
++
+     // post-norm hidden state feeds both the LM head and the MTP seed below
+     cur = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
+ 
+--- a/src/models/qwen3moe.cpp
++++ b/src/models/qwen3moe.cpp
+@@ -60,6 +60,22 @@ std::unique_ptr<llm_graph_context> llama_model_qwen3moe::build_arch_graph(const
+ }
+ 
+ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
++    ggml_tensor * cur = build_backbone();
++
++    if ((layer_hi >= 0 && layer_hi < n_layer) || layer_parts == 1) {
++        // layersplice partial run: emit the post-residual stream, no lm_head
++        // (an attn-only stage emits h_post_attn even at the last layer)
++        cb(cur, "result_hidden", -1);
++    } else {
++        // lm_head
++        cur = build_lora_mm(model.output, cur);
++
++        cb(cur, "result_output", -1);
++        res->t_logits = cur;
++    }
++}
++
++ggml_tensor * llama_model_qwen3moe::graph::build_backbone() {
+     const int64_t n_embd_head = hparams.n_embd_head_v();
+ 
+     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
+@@ -71,17 +87,21 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
+     inpL = build_inp_embd(model.tok_embd);
+ 
+     // inp_pos - contains the positions
+-    ggml_tensor * inp_pos = build_inp_pos();
++    // parts == mlp needs no position/attention inputs (no ROPE, no KV touch)
++    ggml_tensor * inp_pos = layer_parts == 2 ? nullptr : build_inp_pos();
+ 
+-    auto * inp_attn = build_attn_inp_kv();
++    auto * inp_attn = layer_parts == 2 ? nullptr : build_attn_inp_kv();
+ 
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         res->t_layer_inp[il] = inpL;
+ 
+         ggml_tensor * inpSA = inpL;
++        ggml_tensor * ffn_inp = inpL; // parts == mlp: input is already h_post_attn
+ 
++        if (layer_parts != 2) {
+         // norm
+         cur = build_norm(inpL,
+                 model.layers[il].attn_norm, NULL,
+@@ -112,12 +132,15 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
+                     model.layers[il].wo, model.layers[il].wo_b,
+                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
+         }
+-        if (il == n_layer - 1 && inp_out_ids) {
++        if (il == hi - 1 && inp_out_ids) {
+             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
+             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
+         }
+-        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
++        ffn_inp = ggml_add(ctx0, cur, inpSA);
+         cb(ffn_inp, "ffn_inp", il);
++        }
++
++        if (skip_ffn(il, inpL, ffn_inp, inp_out_ids)) continue;
+ 
+         // MoE branch
+         cur = build_norm(ffn_inp,
+@@ -150,6 +173,8 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
+     }
+     cur = inpL;
+ 
++    if (emit_partial(hi, cur)) return cur;
++
+     cur = build_norm(cur,
+             model.output_norm, NULL,
+             LLM_NORM_RMS, -1);
+@@ -157,9 +182,5 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+ 
+-    // lm_head
+-    cur = build_lora_mm(model.output, cur);
+-
+-    cb(cur, "result_output", -1);
+-    res->t_logits = cur;
++    return cur;
+ }
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -459,6 +459,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_hc_combine(
+ 
+ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     llm_build_delta_net_base(params) {
++    GGML_ASSERT(layer_parts == 0 && "qwen4exp supports layer-range splits only - the hyperconnection residual has no attn/mlp hop semantics");
++
+     const int64_t hc = hparams.dsv4_hc_mult;
+ 
+     GGML_ASSERT(hparams.n_embd_head_v() == hparams.n_embd_head_k());
+@@ -496,15 +498,29 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     ggml_tensor * inp_pos     = build_inp_pos();
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    // the wide residual starts as hc identical copies of the embedding
+-    ggml_tensor * res_hc = ggml_repeat_4d(ctx0,
+-            ggml_reshape_3d(ctx0, inpL, n_embd, 1, n_tokens),
+-            n_embd, hc, n_tokens, 1);
+-    cb(res_hc, "hc_init", -1);
+-    // make sure hc_init is in the same graph split as the first layer (-sm tensor)
+-    ggml_build_forward_expand(gf, res_hc);
++    // the wide residual starts as hc identical copies of the embedding -
++    // except on a layersplice non-first stage, where the upstream stage emits
++    // its hc-wide residual through ubatch.embd [n_embd*hc, n_tokens].
++    ggml_tensor * res_hc;
++    if (layer_lo > 0) {
++        auto inp_ls = std::make_unique<llm_graph_input_embd>(n_embd * hc);
++        inp_ls->embd = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd * hc, n_tokens);
++        cb(inp_ls->embd, "inp_embd_hc", -1);
++        ggml_set_input(inp_ls->embd);
++        res_hc = ggml_reshape_3d(ctx0, inp_ls->embd, n_embd, hc, n_tokens);
++        cb(res_hc, "hc_inp_ls", -1);
++        res->add_input(std::move(inp_ls));
++    } else {
++        res_hc = ggml_repeat_4d(ctx0,
++                ggml_reshape_3d(ctx0, inpL, n_embd, 1, n_tokens),
++                n_embd, hc, n_tokens, 1);
++        cb(res_hc, "hc_init", -1);
++        // make sure hc_init is in the same graph split as the first layer (-sm tensor)
++        ggml_build_forward_expand(gf, res_hc);
++    }
+ 
+-    for (int il = 0; il < n_layer; ++il) {
++    const int32_t hi = layer_end();
++    for (int il = layer_lo; il < hi; ++il) {
+         if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
+             cb(res->t_layer_inp[il], "layer_inp", il);
+@@ -532,7 +548,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+             cur = build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, cur, inp_pos, il);
+         }
+ 
+-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
++        if (il == hi - 1 && crop_before_nextn(inp_out_ids)) {
+             // everything below is per token, so drop the rows that produce no output
+             cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+             attn_mix.inject = ggml_get_rows(ctx0, attn_mix.inject, inp_out_ids);
+@@ -562,6 +578,14 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+         cb(res_hc, "l_last", il);
+     }
+ 
++    if (hi < n_layer) {
++        // layersplice partial run: emit the full hc-wide residual stream -
++        // the next stage consumes it as its res_hc via ubatch.embd
++        res->t_embd = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
++        cb(res->t_embd, "result_hidden_hc", -1);
++        return;
++    }
++
+     // the MTP head reads the hc-wide residual, before the final mixer
+     res->t_h_nextn = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
+     cb(res->t_h_nextn, "h_nextn", -1);
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -312,6 +312,7 @@ struct server_slot {
+     std::vector<int32_t> spec_i_batch;
+     common_prompt_checkpoint spec_ckpt;
+     bool spec_is_replay = false;
++    bool bypass_draft_kv = false;
+     std::mt19937 spec_synth_rng;
+
+     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
+@@ -695,7 +696,8 @@ struct server_slot {
+
+             // do not keep context of the child slots - the parent's context is enough
+             // nor of the stateless slots - no task ever reuses it
+-            if (task->is_child() || task->is_stateless() || audio_stream || task->type == SERVER_TASK_TYPE_REALTIME) {
++            if (bypass_draft_kv || task->is_child() || task->is_stateless() || audio_stream || task->type == SERVER_TASK_TYPE_REALTIME) {
++                bypass_draft_kv = false;
+                 prompt_clear();
+             }
+
+@@ -4728,7 +4730,14 @@ private:
+         // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
+         //       for now, always re-evaluate for simplicity
+         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
+-        if (spec) {
++        auto * active = batch.slot_batched;
++        if (spec && ctx_dft && active && active->state == SLOT_STATE_GENERATING && !active->task->params.cache_prompt &&
++                !active->bypass_draft_kv && !common_speculative_needs_kv(spec.get())) {
++            // No re-entry: discard both caches at release rather than reusing incomplete draft state.
++            active->bypass_draft_kv = true;
++            SLT_INF(*active, "%s", "Neural Reflex: bypass draft KV\n");
++        }
++        if (spec && !(active && active->bypass_draft_kv)) {
+             bool ok = true;
+             queue_tasks.yield_to_queue([&]() {
+                 ok = common_speculative_process(spec.get(), batch.view);

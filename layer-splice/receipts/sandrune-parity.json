@@ -1,0 +1,38 @@
+{
+  "engine": "sandrune",
+  "host": "(Linux x86_64 CT, ggml CPU backend)",
+  "build": "KyaniteLabs sandrune @ 9d1acea4ce1f + native/sandrune-ls-partial.patch (10 files, applied cleanly — no batch_ext divergence on this tree); cmake -B build-ls -DBUILD_SHARED_LIBS=ON; make ls-worker-llamacpp LLAMA_SRC=/tmp/sandrune LLAMA_BUILD=/tmp/sandrune/build-ls (HAVE_LLAMA_LS auto-detected)",
+  "model": "Qwen3-0.6B-Q8_0.gguf (huggingface.co/Qwen/Qwen3-0.6B-GGUF), n_layer=28, n_embd=1024",
+  "monolithic_ref": "patched build-ls/bin/llama-completion -no-cnv --temp 0 -n 8 -p 'The capital of France is' -> ' Paris. The capital of France is also'",
+  "prompt_ids": [785, 6722, 315, 9625, 374],
+  "expect_ids": [12095, 13, 576, 6722, 315, 9625, 374, 1083],
+  "harness": "native/test_split.py (ported to current layersplice.mailbox API: ChannelWriter.create/attach + ChannelReader.recv_frame)",
+  "arms": {
+    "layer_split_k14": {
+      "cmd": "test_split.py --worker-a/--worker-b ./ls-worker-llamacpp --split 14 --n-layer 28 --n-embd 1024 --steps 8",
+      "seq": [785, 6722, 315, 9625, 374, 12095, 13, 576, 6722, 315, 9625, 374, 1083],
+      "result": "PASS"
+    },
+    "layer_split_k7": {
+      "cmd": "test_split.py --split 7 --n-layer 28 --n-embd 1024 --steps 8",
+      "seq": [785, 6722, 315, 9625, 374, 12095, 13, 576, 6722, 315, 9625, 374, 1083],
+      "result": "PASS"
+    },
+    "component_attn_mlp_ring": {
+      "cmd": "test_split.py --component --parts-a attn --parts-b mlp --n-layer 28 --steps 8",
+      "note": "per-layer ping-pong: A=attn hops (tok->a2b), B=mlp hops (a2b->b2a, argmax->b_out)",
+      "seq": [785, 6722, 315, 9625, 374, 12095, 13, 576, 6722, 315, 9625, 374, 1083],
+      "result": "PASS"
+    }
+  },
+  "capabilities_report": {
+    "engine": "llamacpp", "layers": [0, 28], "pos": 5,
+    "capabilities": {
+      "layer_range": true, "embed": true, "attn": true, "mlp": true,
+      "shared_expert": false, "routed_experts": false,
+      "lm_head": true, "kv_export": true, "kv_import": true,
+      "draft": true, "verify": true, "commit": true, "sample": true
+    }
+  },
+  "unverified_cut_points": "kv_export/kv_import wired (--chan-kv/--chan-kv-in + llama_ls_kv_read/write) but not exercised in this receipt; draft/verify/commit flag paths wired but not exercised here"
+}

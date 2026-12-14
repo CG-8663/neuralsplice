@@ -1,0 +1,10 @@
+# Readiness probe for the front door: exits 1 when /v1/splice/ready
+# keeps answering 503/unreachable, which triggers the restart unit.
+[Unit]
+Description=NeuralSplice front door readiness probe
+After=splice-frontdoor.service
+OnFailure=splice-frontdoor-restart.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/splice/deploy/splice-healthcheck.sh http://127.0.0.1:18092

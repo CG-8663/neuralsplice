@@ -1,0 +1,62 @@
+{
+    "receipt": "mock-metacontroller-ab",
+    "date": "2026-12-12",
+    "author_model": "gemini-3-pro",
+    "subject": "Splice Metacontroller Head Pillars A & B: Microsecond Telemetry Tap + Phase 1 100% Bit-Exact Lossless Runtime Steering",
+    "build": {
+        "zig": "0.17.0",
+        "targets_verified": [
+            "x86_64-linux",
+            "aarch64-linux",
+            "aarch64-macos"
+        ],
+        "tests_debug": "46/46 pass (trace 3 + splm 3 + coherence 10 + telemetry/metacontroller/e2e 30)",
+        "tests_release_fast": "46/46 pass",
+        "pillar_d_python_tests": "10/10 OK (layer-splice/tools/test_metacontroller.py)"
+    },
+    "microbench_us_per_step": {
+        "iters": 50000,
+        "x86_64_linux": {
+            "telemetry_us": 0.729,
+            "heuristic_us": 0.224,
+            "splm_bandit_16act_us": 5.88,
+            "splm_weight_load_us": 11.6
+        },
+        "aarch64_linux_spark_gb10": {
+            "telemetry_us": 0.744,
+            "heuristic_us": 0.144,
+            "splm_bandit_16act_us": 3.669,
+            "splm_weight_load_us": 4.2
+        },
+        "budgets": {
+            "telemetry_us_max": 10.0,
+            "controller_us_max": 50.0,
+            "weight_load_us_max": 1000.0
+        }
+    },
+    "abba_verification": {
+        "zig_e2e_shm_realistic_latency_release_fast": {
+            "n_decode": 72,
+            "static_k4_tok_s": 309.8,
+            "metacontroller_tok_s": 481.6,
+            "speedup_vs_static_k4": 1.55,
+            "bit_exact": true
+        },
+        "cli_7arm_mixed_regime_closed_loop": {
+            "n_decode": 128,
+            "monolith_tok_s": 259.2,
+            "static_k4_mean_tok_s": 236.2,
+            "metacontroller_mean_tok_s": 298.6,
+            "speedup_vs_static_k4": 1.26,
+            "speedup_vs_monolith": 1.15,
+            "decide_mean_us": 0.3,
+            "splm_loaded_decide_mean_us": 6.67,
+            "arms_bit_exact": "7/7 (monolith, static_A1, meta_B1, meta_B2, static_A2, shadow, splm_loaded)",
+            "pillar_d_gate": "PROMOTED (harness SHA-256 + 100% parity + ABBA speedup locks)"
+        },
+        "gb10_note": "Native ARM64 meta-bench verified on GB10 (<0.75 us telemetry, 0.144 us heuristic, 3.669 us SPLM bandit); live multi-model GGUF ABBA deferred due to memory pressure (108/121 GiB RAM, 15/15 GiB swap)."
+    },
+    "status": "SUPERSEDED 2026-12-12; synthetic timings only",
+    "evidence_class": "[MOCK]",
+    "superseded_reason": "All ABBA numbers in this receipt came from sleepUs() synthetic mock workers, never live LLMs (cold audit 2026-12-12). The 'PROMOTED' verdict below is [MOCK] and does not support serving claims. Live replacement: 27B+2B spec decode on spark GB10 measured heuristic 7.92 tok/s > monolith 7.24 > splm 7.10 on 16 held-out prompts [LIVE]."
+}

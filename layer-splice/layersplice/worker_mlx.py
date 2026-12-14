@@ -1,0 +1,650 @@
+"""LayerSplice mlx worker: one process owns a layer range on one device.
+
+Input channel payloads:
+  --first stage  -> token ids [1,S] u32 (embedded here)
+  other stages   -> hidden    [1,S,D] fp32 (post-residual stream)
+Output payloads:
+  non-last stage -> hidden    [1,S,D] fp32
+  --last stage   -> argmax id [1,1] u32 per input; when the input record's
+                  flags carry SEND_LOGITS, an extra [1,1,V] fp16 payload
+                  follows; with EXPORT_KV, 2*n_owned payloads (K,V per layer,
+                  [n_kv,S,hd] bf16-bits records on the bf16 channel, layer
+                  order) follow instead, streamed per layer as its forward
+                  completes.
+END_OF_SESSION on the last input record ends the worker.
+
+--parts selects sub-layer components at post-residual handoff points:
+  attn -> h += self_attn(input_layernorm(h))        (owns the KV cache)
+  mlp  -> h += mlp(post_attention_layernorm(h))
+  all  -> both, i.e. a whole transformer layer
+"""
+
+import argparse
+import json
+import os
+import queue
+import sys
+import threading
+import time
+
+import numpy as np
+
+import mlx.core as mx
+
+END_OF_SESSION = 1
+SEND_LOGITS = 2
+EXPORT_KV = 4
+VERIFY = 8
+COMMIT = 16
+RESET = 128
+DRAFT = 32
+NEXT_COMPANION = 64  # a second record follows: per-layer normed inputs
+
+
+def _is_moe_mlp(m):
+    return getattr(m, "switch_mlp", None) is not None
+
+
+def _std_route_moe(m):
+    # top-k softmax routing as in mlx-lm qwen3_moe/qwen3_next; group-limited
+    # gates (deepseek_v2/v3 MoEGate) need their own replication
+    return (_is_moe_mlp(m) and hasattr(m, "gate") and hasattr(m, "top_k")
+            and hasattr(m, "norm_topk_prob"))
+
+
+def _moe_routed(m, x):
+    """The routed half of a standard top-k SparseMoeBlock on normed input x,
+    replicating mlx_lm qwen3_moe/qwen3_next verbatim."""
+    gates = mx.softmax(m.gate(x), axis=-1, precise=True)
+    k = m.top_k
+    inds = mx.argpartition(gates, kth=-k, axis=-1)[..., -k:]
+    scores = mx.take_along_axis(gates, inds, axis=-1)
+    if m.norm_topk_prob:
+        scores = scores / scores.sum(axis=-1, keepdims=True)
+    y = m.switch_mlp(x, inds)
+    return (y * scores[..., None]).sum(axis=-2)
+
+_NP_DTYPE = {1: np.float16, 2: np.uint16, 3: np.float32, 4: np.uint32}
+
+
+def _frame_array(reader, dtype_code, timeout_s):
+    buf, shape, flags, end = reader.recv_frame(int(timeout_s * 1e9))
+    return np.frombuffer(buf, dtype=_NP_DTYPE[dtype_code]).reshape(shape), flags, end
+
+
+def _commit_trim(arr, caches):
+    n_trim = int(np.asarray(arr).reshape(-1)[0])
+    for c in caches:
+        if getattr(c, "is_trimmable", lambda: False)():
+            c.trim(n_trim)
+
+
+def _produce(writer, arr, flags=0, end=False):
+    arr = np.ascontiguousarray(arr)
+    writer.send_frame(arr.tobytes(), tuple(arr.shape),
+                      flags | (END_OF_SESSION if end else 0))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--layers", required=True, help="lo:hi (exclusive)")
+    ap.add_argument("--first", action="store_true")
+    ap.add_argument("--last", action="store_true")
+    ap.add_argument("--session", required=True)
+    ap.add_argument("--chan-in", required=True)
+    ap.add_argument("--chan-out", required=True)
+    ap.add_argument("--report", default="")
+    ap.add_argument("--ready-file", default="")
+    ap.add_argument("--chan-kv", default="",
+                    help="export owned layers' K/V here on EXPORT_KV flag")
+    ap.add_argument("--chan-kv-in", default="",
+                    help="import owned layers' K/V from here before ready")
+    ap.add_argument("--loaded-file", default="",
+                    help="touch after model load + warmup, before kv import")
+    ap.add_argument("--parts", default="all",
+                    choices=["all", "attn", "mlp",
+                             "shared_expert", "routed_experts", "sampler"],
+                    help="sub-layer components this stage computes "
+                         "(post-residual handoff points)")
+    ap.add_argument("--terminal-hidden", action="store_true",
+                    help="emit just the residual to splice-core; stop KV controls here")
+    ap.add_argument("--capabilities", action="store_true",
+                    help="print this engine's composable cut-point manifest "
+                         "for the loaded model as JSON and exit")
+    ap.add_argument("--hop", action="store_true",
+                    help="per-layer component ping-pong: one mailbox record "
+                         "per (layer, component) instead of per stage")
+    ap.add_argument("--chan-hop-in", default="",
+                    help="consume post-sibling-component h here (hop mode)")
+    ap.add_argument("--chan-hop-out", default="",
+                    help="emit post-component h for non-final layers (hop mode)")
+    ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"],
+                    help="mx device this worker's layers run on")
+    args = ap.parse_args()
+    if args.hop and args.parts not in ("attn", "mlp"):
+        ap.error("--hop dispatches only attn|mlp")
+    lo, hi = [int(x) for x in args.layers.split(":")]
+    if args.terminal_hidden and (args.last or args.hop or args.parts not in ("attn", "all")):
+        ap.error("--terminal-hidden requires a non-last attention or full stage")
+    if args.parts == "sampler" and (not args.last or args.first or args.chan_kv or args.chan_kv_in):
+        ap.error("sampler requires --last and hidden input, without KV channels")
+
+    from layersplice import mailbox as mb
+
+    import mlx_lm
+    import mlx_lm.models.cache as mcache
+    from mlx_lm.models.base import create_attention_mask
+    try:
+        from mlx_lm.models.base import create_ssm_mask
+    except ImportError:
+        create_ssm_mask = None
+
+    if args.device == "cpu":
+        mx.set_default_device(mx.cpu)
+    model, tok = mlx_lm.load(args.model)
+    eog_ids = getattr(tok, "eos_token_ids", None) or {tok.eos_token_id}
+    print("model loaded", flush=True)
+    layers = model.model.layers
+    assert 0 <= lo < hi <= len(layers)
+    owned = layers[lo:hi]
+    hybrid = any(hasattr(l, "is_linear") for l in owned)
+    if args.parts == "sampler":
+        if hi != len(layers) or hi - lo != 1 or hybrid:
+            ap.error("sampler needs the final single non-hybrid layer index")
+    if args.terminal_hidden and (hi != len(layers) or
+                                 (args.parts == "attn" and (hi - lo != 1 or hybrid))):
+        ap.error("terminal hidden output must be final; split attention owns one non-hybrid layer")
+
+    if args.capabilities:
+        moe_idx = [lo + i for i, l in enumerate(owned)
+                   if _is_moe_mlp(getattr(l, "mlp", None))]
+        shared_idx = [lo + i for i, l in enumerate(owned)
+                      if hasattr(getattr(l, "mlp", None), "shared_expert")]
+        routed_idx = [lo + i for i, l in enumerate(owned)
+                      if _std_route_moe(getattr(l, "mlp", None))]
+        man = {
+            "engine": os.environ.get("LS_ENGINE", "?"),
+            "worker": os.path.basename(__file__),
+            "model": args.model,
+            "layers_owned": [lo, hi],
+            "moe_layers": moe_idx,
+            "cut_points": {
+                "embed": {"stage": "--first", "in": "u32 [1,S] token ids"},
+                "layer_range": {"stage": "--layers lo:hi", "n_owned": hi - lo},
+                "attn": {"parts": "attn", "owns": "KV cache",
+                         "emits": "NEXT_COMPANION post-attn residuals "
+                                  "when owned layers are MoE"},
+                "mlp": {"parts": "mlp"},
+                "shared_expert": {"parts": "shared_expert",
+                                  "layers": shared_idx or "none in range"},
+                "routed_experts": {"parts": "routed_experts",
+                                   "layers": routed_idx or "none in range",
+                                   "gate": "standard top-k softmax only",
+                                   "reads": "NEXT_COMPANION post-attn "
+                                            "residuals or inline norm"},
+                "lm_head": {"stage": "--last",
+                            "emits": "argmax u32 (+fp16 logits on SEND_LOGITS)"},
+                "sample": {"modes": ["greedy-argmax"]},
+                "kv_export": {"chan": "--chan-kv", "flag": "EXPORT_KV"},
+                "kv_import": {"chan": "--chan-kv-in"},
+                "draft": {"flag": "DRAFT", "emits": "K argmax ids"},
+                "verify": {"flag": "VERIFY",
+                           "emits": "per-position argmax, then commit trim"},
+                "commit": {"flag": "COMMIT", "effect": "KV/state rollback"},
+                "hop": {"parts": ["attn", "mlp"]},
+            },
+            "composition": {
+                "order": ["embed", "attn", "shared_expert",
+                          "routed_experts", "mlp", "lm_head"],
+                "expert_exactness": "expert parts reproduce monolithic "
+                    "MoE output when they read the companion's per-layer "
+                    "post-attn residuals (each contribution uses the same "
+                    "normed input the monolith used)",
+            },
+        }
+        print(json.dumps(man, indent=1))
+        return
+    if hybrid:
+        caches = mcache.make_prompt_cache(model)[lo:hi]
+    else:
+        caches = [mcache.KVCache() for _ in owned]
+    # caches that can't trim (hybrid GDN ArraysCache) get per-position
+    # state snapshots so COMMIT trims roll them back cleanly
+    untrimmable = [c for c in caches
+                   if not getattr(c, "is_trimmable", lambda: False)()]
+    untrim_pos = 0
+    untrim_snaps = {}
+
+    def _untrim_rollback(n_trim):
+        nonlocal untrim_pos
+        # COMMIT 0xFFFFFFFF is the request-boundary reset sentinel: clamp
+        # the rollback target at 0 so over-trim restores the pos-0 snap.
+        tgt = max(0, untrim_pos - n_trim)
+        for c, s in zip(untrimmable, untrim_snaps.get(tgt) or []):
+            c.state = s
+        untrim_pos = tgt
+        for k in list(untrim_snaps):
+            if k > tgt and k != 0:
+                del untrim_snaps[k]
+
+    def _untrim_note(s_len):
+        nonlocal untrim_pos
+        if untrimmable:
+            untrim_snaps[untrim_pos] = [
+                (list(c.cache), c.left_padding, c.lengths)
+                for c in untrimmable]
+            untrim_pos += s_len
+            if len(untrim_snaps) > 256:
+                for k in list(untrim_snaps):
+                    if k != 0 and k < untrim_pos - 128:
+                        del untrim_snaps[k]
+    lm_head = getattr(model, "lm_head", None)
+    if args.last and lm_head is None:
+        emb = model.model.embed_tokens
+        if hasattr(emb, "as_linear"):
+            lm_head = emb.as_linear
+        else:
+            lm_head = lambda x: x @ emb.weight.T  # tied embeddings
+
+    out_ch = mb.ChannelWriter.attach(args.session, args.chan_out, timeout_s=120)
+    kv_ch = (mb.ChannelWriter.attach(args.session, args.chan_kv, timeout_s=120)
+             if args.chan_kv else None)
+    # repatriation target opens its KV inbox first; in_ch opens AFTER the
+    # import so its consumer cursor starts at the live write position.
+    kv_in = (mb.ChannelReader.open(args.session, args.chan_kv_in, timeout_s=120)
+             if args.chan_kv_in else None)
+
+    stats = {"engine": os.environ.get("LS_ENGINE", "?"),
+             "layers": [lo, hi], "parts": args.parts, "chunks": []}
+
+    # model's native activation dtype (bf16 here); channel payloads are fp32
+    h_dtype = model.model.embed_tokens(mx.array([[1]])).dtype
+    print("channels open, h_dtype", h_dtype, flush=True)
+
+    def _step(layer, c, h, mask, comp_x=None):
+        """One layer's contribution for this stage's parts.
+        Returns (h, post-attn residual or None for the companion record)."""
+        comp_h = None
+        if args.parts in ("all", "attn"):
+            h = h + layer.self_attn(layer.input_layernorm(h), mask, c)
+            comp_h = h
+        if args.parts in ("all", "mlp"):
+            h = h + layer.mlp(layer.post_attention_layernorm(h))
+        if args.parts in ("shared_expert", "routed_experts"):
+            m = layer.mlp
+            # the companion's per-layer post-attn residual keeps expert
+            # contributions on the exact input the monolith used; without
+            # it the residual stream is normed inline (exact only directly
+            # after an attn stage)
+            x = layer.post_attention_layernorm(
+                comp_x if comp_x is not None else h)
+            if _is_moe_mlp(m):
+                if args.parts == "shared_expert":
+                    if hasattr(m, "shared_expert"):
+                        h = h + mx.sigmoid(m.shared_expert_gate(x)) \
+                            * m.shared_expert(x)
+                    # else: qwen3_moe-style blocks have no shared expert
+                else:
+                    if not _std_route_moe(m):
+                        raise RuntimeError(
+                            "routed_experts: MoE gate is not standard "
+                            "top-k softmax; needs its own replication")
+                    h = h + _moe_routed(m, x)
+            else:
+                h = h + m(x)
+        return h, comp_h
+
+    def fwd(h, mask, cache_list, comp=None):
+        # post-residual handoff points: attn stage emits h+attn(norm(h));
+        # mlp stage consumes that and emits h+mlp(norm2(h)).
+        # comp: optional [n_owned,S,D] post-attn residuals carried by an
+        # upstream attn stage for expert parts.
+        fa_mask = ssm_mask = None
+        if hybrid:
+            fa_c = next((c for l, c in zip(owned, cache_list)
+                         if not l.is_linear), None)
+            ssm_c = next((c for l, c in zip(owned, cache_list)
+                          if l.is_linear), None)
+            if fa_c is not None:
+                fa_mask = create_attention_mask(h, fa_c)
+            if ssm_c is not None and create_ssm_mask is not None:
+                ssm_mask = create_ssm_mask(h, ssm_c)
+        comps = []
+        for li, (layer, c) in enumerate(zip(owned, cache_list)):
+            if hybrid:
+                # hybrid DecoderLayer owns its residual contract
+                m = ssm_mask if layer.is_linear else fa_mask
+                h = layer(h, m, c)
+                continue
+            cx = (mx.array(comp[li]).astype(h_dtype)
+                  if comp is not None else None)
+            h, comp_h = _step(layer, c, h, mask, cx)
+            comps.append(comp_h)
+        return h, comps
+
+    # warmup: compile every op in the owned span before the timed arm,
+    # at both decode (S=4) and chunk-ish (S=128) shapes.
+    for ws in (4, 128):
+        warm = (mcache.make_prompt_cache(model)[lo:hi] if hybrid
+                else [mcache.KVCache() for _ in owned])
+        hw = model.model.embed_tokens(mx.array([[1] * ws]))
+        mw = None if hybrid else create_attention_mask(hw, warm[0])
+        hw, _ = fwd(hw, mw, warm)
+        if args.last:
+            mx.eval(lm_head(model.model.norm(hw[:, -1:, :])))
+        mx.eval(hw)
+        del warm
+        print("warmup done S=", ws, flush=True)
+
+    if args.loaded_file:
+        open(args.loaded_file, "w").write("1")
+
+    if kv_in is not None:
+        # repatriated KV streams incrementally: records arrive chunk-major —
+        # for each upstream forward, 2*n_owned records (K then V per layer,
+        # [n_kv,s_i,hd] u16 records carrying bf16 bits). An EOS sentinel ends
+        # the stream; per-layer parts concat along the S axis.
+        t_kv = time.perf_counter()
+        k_parts = [[] for _ in caches]
+        v_parts = [[] for _ in caches]
+        i = 0
+        while True:
+            rec, _flags, end = _frame_array(kv_in, kv_in.info.dtype, 600.0)
+            if end:
+                break
+            if i % 2 == 0:
+                k_parts[(i // 2) % len(caches)].append(rec)
+            else:
+                v_parts[(i // 2) % len(caches)].append(rec)
+            i += 1
+        for j, c in enumerate(caches):
+            kk = np.concatenate(k_parts[j], axis=1)
+            vv = np.concatenate(v_parts[j], axis=1)
+            c.keys = mx.array(kk).view(h_dtype).reshape(1, *kk.shape)
+            c.values = mx.array(vv).view(h_dtype).reshape(1, *vv.shape)
+            c.offset = int(kk.shape[1])
+        mx.eval(caches[0].keys, caches[0].values)
+        print("kv imported, offset", caches[0].offset, "in",
+              round(time.perf_counter() - t_kv, 3), "s", flush=True)
+
+    in_ch = mb.ChannelReader.open(args.session, args.chan_in, timeout_s=120,
+                                  skip_existing=kv_in is not None)
+    hop_in = (mb.ChannelReader.open(args.session, args.chan_hop_in,
+                                    timeout_s=120)
+              if args.chan_hop_in else None)
+    hop_out = (mb.ChannelWriter.attach(args.session, args.chan_hop_out,
+                                       timeout_s=120)
+               if args.chan_hop_out else None)
+
+    if args.ready_file:
+        open(args.ready_file, "w").write("1")
+
+    if args.hop:
+        # Per-layer ping-pong: every in_ch record is one layer's post-sibling
+        # hidden state. flags (incl. END_OF_SESSION) forward verbatim on every
+        # hop record; the session ends when the last layer's record of the
+        # last forward carries it.
+        n = len(owned)
+        while True:
+            if args.parts == "attn":
+                arr, flags, end = _frame_array(in_ch, in_ch.info.dtype, 600.0)
+                t0 = time.perf_counter()
+                if flags & COMMIT:
+                    _commit_trim(arr, caches)
+                    if end:
+                        break
+                    continue
+                if args.first:
+                    h = model.model.embed_tokens(
+                        mx.array(arr.reshape(1, -1)))
+                else:
+                    h = mx.array(arr).astype(h_dtype)
+                for i, (layer, c) in enumerate(zip(owned, caches)):
+                    mask = create_attention_mask(h, c)
+                    h = h + layer.self_attn(
+                        layer.input_layernorm(h), mask, c)
+                    mx.eval(h)
+                    _produce(out_ch, np.asarray(h.astype(mx.float32)),
+                             flags=flags)
+                    if i < n - 1:
+                        h2, _f, _e = _frame_array(hop_in, hop_in.info.dtype,
+                                                  600.0)
+                        h = mx.array(h2).astype(h_dtype)
+                stats["chunks"].append(
+                    {"S": int(h.shape[1]),
+                     "ms": round((time.perf_counter() - t0) * 1e3, 2)})
+                if kv_ch is not None and flags & EXPORT_KV:
+                    with mx.stream(mx.gpu):
+                        for c in caches:
+                            _produce(kv_ch, np.asarray(
+                                c.keys[0, :, :c.offset].view(mx.uint16)))
+                            _produce(kv_ch, np.asarray(
+                                c.values[0, :, :c.offset].view(mx.uint16)))
+                        _produce(kv_ch, np.zeros(1, dtype=np.uint16),
+                                 end=True)
+                if end:
+                    break
+            else:  # parts == "mlp" (all+hop is meaningless)
+                ended = False
+                t0 = time.perf_counter()
+                for i, layer in enumerate(owned):
+                    h2, flags, end = _frame_array(in_ch, in_ch.info.dtype,
+                                                  600.0)
+                    if flags & COMMIT:
+                        _commit_trim(h2, caches)
+                        ended = end
+                        break
+                    h = mx.array(h2).astype(h_dtype)
+                    h = h + layer.mlp(layer.post_attention_layernorm(h))
+                    mx.eval(h)
+                    if i < n - 1:
+                        _produce(hop_out, np.asarray(h.astype(mx.float32)),
+                                 flags=flags)
+                    else:
+                        ended = end
+                        if args.last:
+                            normed = model.model.norm(h[:, -1:, :])
+                            logits = lm_head(normed)
+                            mx.eval(logits)
+                            top = mx.argmax(logits, axis=-1)
+                            _produce(out_ch, np.asarray(top).astype(
+                                np.uint32).reshape(1, 1, 1), flags=flags)
+                            if flags & SEND_LOGITS:
+                                _produce(out_ch, np.asarray(
+                                    logits.astype(mx.float16)))
+                        else:
+                            _produce(out_ch,
+                                     np.asarray(h.astype(mx.float32)),
+                                     flags=flags)
+                if not flags & COMMIT:
+                    stats["chunks"].append(
+                        {"S": int(h.shape[1]),
+                         "ms": round((time.perf_counter() - t0) * 1e3, 2)})
+                if ended:
+                    break
+        if args.report:
+            with open(args.report, "w") as f:
+                json.dump(stats, f)
+        return
+
+    while True:
+        arr, flags, end = _frame_array(in_ch, in_ch.info.dtype, 600.0)
+        comp = None
+        if flags & NEXT_COMPANION:
+            # every consumer drains the companion; only expert parts read it
+            comp, _cf, end = _frame_array(in_ch, in_ch.info.dtype, 600.0)
+            flags &= ~NEXT_COMPANION
+        t0 = time.perf_counter()
+        if flags & (COMMIT | RESET):
+            # Hidden channels carry the same raw u32 control word as token channels.
+            n_trim = int(arr.view(np.uint32).reshape(-1)[0])
+            for c in caches:
+                if getattr(c, "is_trimmable", lambda: False)():
+                    c.trim(n_trim)
+            _untrim_rollback(n_trim)
+            if not args.last and not args.terminal_hidden:
+                _produce(out_ch, arr, flags=flags, end=end)
+            if end:
+                break
+            continue
+        if flags & DRAFT:
+            # autoregressive K-step draft in-worker: ingest anchor, emit K
+            # argmaxes as one record (1,K,1). KV ends
+            # at drafts[-2], same bookkeeping as the serial-ingest path.
+            vals = np.asarray(arr).reshape(-1)
+            t, k = int(vals[0]), int(vals[1])
+            if not 0 < k <= out_ch.info.capacity // 4:
+                raise ValueError("DRAFT length exceeds output capacity")
+            drafts = []
+            for _ in range(k):
+                h = model.model.embed_tokens(mx.array([[t]]))
+                _untrim_note(1)
+                h, _ = fwd(h, None, caches)
+                mx.eval(h)
+                normed = model.model.norm(h[:, -1:, :])
+                logits = lm_head(normed)
+                mx.eval(logits)
+                t = int(mx.argmax(logits, -1).item())
+                drafts.append(t)
+            _produce(out_ch, np.asarray(drafts, dtype=np.uint32).reshape(1, k, 1), end=end)
+            stats["chunks"].append(
+                {"S": k, "ms": round((time.perf_counter() - t0) * 1e3, 2)})
+            if end:
+                break
+            continue
+        if args.first:
+            h = model.model.embed_tokens(mx.array(arr.reshape(1, -1)))
+        else:
+            h = mx.array(arr).astype(h_dtype)
+        _untrim_note(int(h.shape[1]))
+        mask = None if hybrid else create_attention_mask(h, caches[0])
+        export_q = None
+        if kv_ch is not None and flags & EXPORT_KV:
+            # KV readback on B60 (~50 MB/s) serializes against its own compute
+            # queue, so per-forward streaming slows prefill 4x (measured:
+            # 202 vs 856 tok/s). Burst export once, during the flag-token
+            # forward — the tail is C's residual import.
+            # On Darwin a second thread calling into MLX races Metal's
+            # command-encoder coalescing (objc_msgSend PAC crash inside
+            # get_command_encoder), so the export stays on the main thread.
+            export_q = None if sys.platform == "darwin" else queue.Queue()
+
+            def exporter():
+                t_kv = time.perf_counter()
+                n_rec = 0
+                # mlx GPU ops are thread-bound: bind a stream for this thread
+                with mx.stream(mx.gpu):
+                    while True:
+                        c = export_q.get()
+                        if c is None:
+                            break
+                        _produce(kv_ch, np.asarray(
+                            c.keys[0, :, :c.offset].view(mx.uint16)))
+                        _produce(kv_ch, np.asarray(
+                            c.values[0, :, :c.offset].view(mx.uint16)))
+                        n_rec += 2
+                # EOS sentinel closes the repatriated stream
+                _produce(kv_ch, np.zeros(1, dtype=np.uint16),
+                         end=True)
+                print(f"kv exported {n_rec} recs in",
+                      round(time.perf_counter() - t_kv, 3), "s", flush=True)
+
+            if export_q is not None:
+                ex_t = threading.Thread(target=exporter, daemon=True)
+                ex_t.start()
+
+        if export_q is None:
+            h, comps = fwd(h, mask, caches, comp)
+        else:
+            comps = []
+            for layer, c in zip(owned, caches):
+                cx = (mx.array(comp[len(comps)]).astype(h_dtype)
+                      if comp is not None else None)
+                h, comp_h = _step(layer, c, h, mask, cx)
+                comps.append(comp_h)
+                if args.parts in ("all", "attn"):
+                    mx.eval(c.keys, c.values)  # schedule rows before export reads them
+                    export_q.put(c)
+        mx.eval(h)
+        stats["chunks"].append(
+            {"S": int(h.shape[1]), "ms": round((time.perf_counter() - t0) * 1e3, 2)})
+
+        if args.last:
+            normed = model.model.norm(
+                h if flags & VERIFY else h[:, -1:, :])
+            logits = lm_head(normed)
+            mx.eval(logits)
+            top = np.asarray(mx.argmax(logits, axis=-1)).astype(np.uint32)
+            for index, token in enumerate(top.flat, 1):
+                if int(token) in eog_ids:
+                    flags |= index << 16
+                    break
+            if flags & VERIFY:
+                # speculative verify: per-position argmaxes, then a commit
+                # record carrying the count of speculative KV rows to trim
+                _produce(out_ch, top.reshape(1, -1), flags=flags)
+                if flags & SEND_LOGITS:
+                    # per-position top-2 logit margin (tie-flip probe)
+                    top2 = mx.topk(logits, k=2, axis=-1)
+                    mx.eval(top2)
+                    gaps = (top2[..., 0] - top2[..., 1]).astype(mx.float16)
+                    _produce(out_ch, np.asarray(gaps).reshape(1, -1))
+                # A routed sampler owns no KV; the next frame may use another arm.
+                if args.parts == "sampler":
+                    if end:
+                        break
+                    continue
+                tarr, _tf, tend = _frame_array(in_ch, in_ch.info.dtype, 600.0)
+                n_trim = int(tarr.view(np.uint32).reshape(-1)[0])
+                for c in caches:
+                    if getattr(c, "is_trimmable", lambda: False)():
+                        c.trim(n_trim)
+                _untrim_rollback(n_trim)
+                if tend:
+                    break
+            else:
+                _produce(out_ch, top.reshape(1, 1, 1), flags=flags, end=end)
+                if flags & SEND_LOGITS:
+                    _produce(out_ch, np.asarray(logits.astype(mx.float16)))
+                if flags & EXPORT_KV and export_q is not None:
+                    export_q.put(None)
+                    ex_t.join()
+                    break  # hand the channel's consumer role to the decode stage
+        else:
+            emit_comp = (not args.terminal_hidden and any(c is not None for c in comps)
+                       and any(_is_moe_mlp(l.mlp) for l in owned))
+            _produce(out_ch, np.asarray(h.astype(mx.float32)),
+                     flags=flags | (NEXT_COMPANION if emit_comp else 0),
+                     end=False if emit_comp else end)
+            if emit_comp:
+                # companion: [n_owned,S,D] post-attn residuals; carries the
+                # stream-end flag since it is the last record of the pair
+                _produce(out_ch, np.asarray(
+                    mx.stack(comps).astype(mx.float32)), end=end)
+
+        if kv_ch is not None and (flags & EXPORT_KV) and export_q is None:
+            # Synchronous export (Darwin: no exporter thread, see above).
+            t_kv = time.perf_counter()
+            for c in caches:
+                mx.eval(c.keys, c.values)
+                _produce(kv_ch, np.asarray(
+                    c.keys[0, :, :c.offset].view(mx.uint16)))
+                _produce(kv_ch, np.asarray(
+                    c.values[0, :, :c.offset].view(mx.uint16)))
+            _produce(kv_ch, np.zeros(1, dtype=np.uint16), end=True)
+            print(f"kv exported {2 * len(caches)} recs in",
+                  round(time.perf_counter() - t_kv, 3), "s", flush=True)
+            if args.last:
+                break  # hand the channel's consumer role to the decode stage
+
+        if end:
+            break
+
+    if args.report:
+        with open(args.report, "w") as f:
+            json.dump(stats, f)
+
+
+if __name__ == "__main__":
+    main()

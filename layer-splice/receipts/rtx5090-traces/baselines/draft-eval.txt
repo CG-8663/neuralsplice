@@ -1,0 +1,1 @@
+ Speculative decoding is a technique used to accelerate the inference process of autoregressive language models, such as those based on the Transformer architecture. The main idea is to use a faster, less accurate model (called the draft model) to generate a sequence of tokens quickly, and then verify the correctness of these tokens using a

@@ -1,0 +1,45 @@
+{
+  "date": "2026-12-13",
+  "model": "Qwen3-32B dense GGUF Q4_K_M, sha256:efd971561896866f0e910cce52761ca77b1b138090c7f15fe284676d57d1f689 on both machines",
+  "context": "32768-token prompt (chat-templated via Qwen3 tokenizer), 512 decode tokens, temperature 0, seed 0",
+  "links": "same pinned model as receipts/2026-12-13-public-32b-vulkan.json (efd97156...)",
+  "arms": {
+    "A_cuda_standalone": {
+      "host": "GB10, llama-b12774 CUDA build, full offload, f16 KV, ctx 33792",
+      "wall_s": 123.22,
+      "prefill": "32768 tokens at 570.9 tok/s",
+      "decode": "512 tokens at 7.77 tok/s",
+      "ids": "512 captured via POST /completion with the prompts.npz n32768 ids",
+      "ids_head": "[2014, 11625, 419, 11, 1156, 81745]"
+    },
+    "B_studio_standalone": {
+      "host": "M1 Ultra Mac Studio, homebrew llama 1.1.1 (build 12977) Metal, f16 KV, ctx 33792",
+      "wall_s": 1076.81,
+      "prefill": "32768 tokens at 34.5 tok/s",
+      "decode": "512 tokens at 4.0 tok/s",
+      "ids": "512 captured; same ids POST as arm A, client window 1450 s"
+    },
+    "C_split": {
+      "host": "GB10 CUDA prefill-node -> XKV wire f16 KV -> M1 Ultra Metal decode (xkv_disagg.py decode-node)",
+      "status": "unrunnable end-to-end tonight; two documented failure modes + one structural",
+      "failure_1_memory_co_tenancy": "First attempt: truncated XKV stream under memory pressure. A co-resident inference service (25 GiB), specfabric, the 32B engine (about 41 GiB) and the 10.5 GiB export shared the 121 GiB pool. Sender log ended at sched_reserve without completion; cause not isolated.",
+      "failure_2_disk": "Second attempt: receiver ENOSPC writing 10.5 GiB received-state file, data volume at 100 percent."
+    }
+  },
+  "comparison": {
+    "A_vs_B": "standalone CUDA beats standalone Studio Metal by 8.7x on this cell (123.22s vs 1076.81s)",
+    "B_vs_C_projection": "the split would beat standalone Studio Metal: GB10 prefill 57.4s + transfer + Metal decode (128s at 4.0 tok/s) is about 195-215s vs 1076.81s (roughly 5x)",
+    "C_vs_A_structural": "the split CANNOT beat standalone CUDA in this cell by construction: the split inherits the decode host's decode rate, and the Studio's Metal decode (4.0 tok/s) is slower than the GB10's own decode (7.77 tok/s), so C = 57.4s prefill + transfer + 128s decode >= 195s > A's 123.22s. The transfer (10.5 GiB fp16 at 10GbE ~= 10s) cannot close a 70s decode-rate deficit."
+  },
+  "verdict": "No completed split or parity result. Projection only: Split beats standalone-Studio-Metal by roughly 5x but loses to standalone-CUDA by roughly 1.6x on this cell; the P1-5 beats-both condition is UNMET for GB10->Studio-Metal-llama.cpp on Qwen3-32B dense at 32K. Structural reason: the crossover only wins when the decode host out-decodes the prefill host by more than the transfer cost; the GB10 (273 GB/s class) out-decodes Studio-Metal-llama.cpp on the 32B dense cell, so no split with Studio-Metal-llama.cpp decoding can beat standalone-GB10. Next candidates needing a different decode host or engine: M2 Max iGPU Vulkan decode (rate unmeasured at 32B), or an MLX-decode variant (diverges weights across formats; parity claim would change form).",
+  "honesty": [
+    "arm A and arm B are measured walls from the same pinned GGUF on both machines, same chat-templated ids, same decode length, same seed",
+    "Arm C failed twice; neither projected wall time is a measurement.",
+    "the decode-side rate comparison (Studio Metal 4.0 vs GB10 7.77) uses arm B's and arm A's own measured decode phases, same model, same ctx"
+  ],
+  "source_sha": "c8922c49 + xkv_disagg.py XKV_KV_TYPE environment change",
+  "hosts": [
+    "GB10",
+    "M1 Ultra"
+  ]
+}

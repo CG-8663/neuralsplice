@@ -1,0 +1,685 @@
+diff --git a/build.zig b/build.zig
+index 0000000..0000000 100644
+--- a/build.zig
++++ b/build.zig
+@@ -150,6 +150,18 @@
+ 
+     b.installArtifact(exe);
+     b.installArtifact(addSushibar(b, target, optimize, strip, macos_sdk_frameworks));
++
++    /// `zig build ls-worker`: LayerSplice lsp1 monolith worker (src/ls_worker.zig).
++    const ls_mod = b.createModule(.{
++        .root_source_file = b.path("src/ls_worker.zig"),
++        .target = target,
++        .optimize = optimize,
++        .strip = strip,
++    });
++    ls_mod.addCSourceFile(.{ .file = b.path("src/ls/lsp1.c"), .flags = &.{"-O2"} });
++    const ls_exe = b.addExecutable(.{ .name = "ls-worker-sushi", .root_module = ls_mod });
++    b.installArtifact(ls_exe);
++
+ 
+     const run_cmd = b.addRunArtifact(exe);
+     run_cmd.step.dependOn(b.getInstallStep());
+diff --git a/src/ls_worker.zig b/src/ls_worker.zig
+new file mode 100644
+--- /dev/null
++++ b/src/ls_worker.zig
+@@ -0,0 +1,146 @@
++//! LayerSplice lsp1 worker for sushi (Engine Matrix row 18).
++//!
++//! beamivalice/sushi is a Zig/Metal engine (a ddalcu/mlx-serve derivative)
++//! whose arch seam is `src/arch/registry.zig` — per-arch folders behind a
++//! comptime Tag/Arch union, NOT the plugin `ModelTable` shape mlx-serve
++//! exposes. Its decode path runs through the services/scheduler stack plus
++//! Sushi Cooler recorded pipelines, so there is no isolated `table.forward`
++//! callable to drive per-layer cuts against. This worker therefore ships the
++//! lsp1 arg surface + capability manifest today, and refuses every run mode
++//! explicitly until the monolith forward call is wired on a macOS host.
++//!
++//! Build (in a sushi checkout carrying this patch):
++//!   zig build ls-worker -Doptimize=ReleaseFast
++//!
++//! Then point LayerSplice at it with LS_SUSHI_BIN.
++//!
++//! Upstream note: sushi's build.zig returns early on non-macOS targets, so
++//! this worker is macOS-only like the engine itself.
++
++const std = @import("std");
++
++const Allocator = std.mem.Allocator;
++
++/// Arch-registry model_types sushi serves today (src/arch/registry.zig):
++/// mimo_v2 is unsupported since 1.5.1 and step5_vl is unshipped, so neither
++/// is claimable here.
++const SERVED_TYPES = [_][]const u8{
++    "qwen4_exp", "qwen4_moe", "deepseek_v41", "glm5_next", "hy_v4_flash",
++};
++
++const Args = struct {
++    model: []const u8 = "",
++    layers: []const u8 = "0:0",
++    session: []const u8 = "",
++    chan_in: []const u8 = "",
++    chan_out: []const u8 = "",
++    parts: []const u8 = "all",
++    first: bool = false,
++    last: bool = false,
++    capabilities: bool = false,
++};
++
++fn die(comptime fmt: []const u8, args: anytype) noreturn {
++    std.debug.print("ls-worker-sushi: " ++ fmt ++ "\n", args);
++    std.process.exit(1);
++}
++
++fn usage() noreturn {
++    die("usage: --model DIR --layers LO:HI --session ID --chan-in NAME --chan-out NAME [--parts all|attn|mlp] [--first] [--last] [--capabilities]", .{});
++}
++
++fn parseArgs(a: Allocator) Args {
++    var it = std.process.argsWithAllocator(a) catch die("args", .{});
++    defer it.deinit();
++    _ = it.next(); // argv0
++    var r: Args = .{};
++    while (it.next()) |t| {
++        const need = struct {
++            fn f(i: *std.process.ArgIterator) []const u8 {
++                return i.next() orelse usage();
++            }
++        }.f;
++        if (std.mem.eql(u8, t, "--model")) {
++            r.model = need(&it);
++        } else if (std.mem.eql(u8, t, "--layers")) {
++            r.layers = need(&it);
++        } else if (std.mem.eql(u8, t, "--session")) {
++            r.session = need(&it);
++        } else if (std.mem.eql(u8, t, "--chan-in")) {
++            r.chan_in = need(&it);
++        } else if (std.mem.eql(u8, t, "--chan-out")) {
++            r.chan_out = need(&it);
++        } else if (std.mem.eql(u8, t, "--parts")) {
++            r.parts = need(&it);
++        } else if (std.mem.eql(u8, t, "--first")) {
++            r.first = true;
++        } else if (std.mem.eql(u8, t, "--last")) {
++            r.last = true;
++        } else if (std.mem.eql(u8, t, "--capabilities")) {
++            r.capabilities = true;
++        } else if (std.mem.eql(u8, t, "--hop") or std.mem.eql(u8, t, "--chan-hop-in") or
++            std.mem.eql(u8, t, "--chan-hop-out") or std.mem.eql(u8, t, "--chan-out2") or
++            std.mem.eql(u8, t, "--chan-kv") or std.mem.eql(u8, t, "--chan-kv-in") or
++            std.mem.eql(u8, t, "--ready-file") or std.mem.eql(u8, t, "--report"))
++        {
++            die("flag {s} requires the forward seam (monolith mode pending)", .{t});
++        } else {
++            die("unknown flag {s}", .{t});
++        }
++    }
++    if (r.model.len == 0) usage();
++    return r;
++}
++
++/// model_type out of the pack's config.json (string field, unquoted-scan).
++fn modelType(a: Allocator, dir: []const u8) []const u8 {
++    const cfg = std.fs.path.join(a, &.{ dir, "config.json" }) catch
++        die("model path", .{});
++    const text = std.fs.cwd().readFileAlloc(a, cfg, 1 << 20) catch
++        die("cannot read {s}/config.json", .{dir});
++    const key = "\"model_type\"";
++    const at = std.mem.indexOf(u8, text, key) orelse
++        die("config.json has no model_type", .{});
++    var i = at + key.len;
++    while (i < text.len and text[i] != '"') : (i += 1) {}
++    const start = i + 1;
++    const end = std.mem.indexOfScalarPos(u8, text, start, '"') orelse
++        die("config.json model_type unterminated", .{});
++    if (end <= start) die("config.json model_type empty", .{});
++    return text[start..end];
++}
++
++fn claimed(mt: []const u8) bool {
++    for (SERVED_TYPES) |t| if (std.mem.eql(u8, t, mt)) return true;
++    return false;
++}
++
++pub fn main() !void {
++    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
++    const a = arena.allocator();
++    const args = parseArgs(a);
++    const mt = modelType(a, args.model);
++    if (!claimed(mt))
++        die("model_type {s} is not a served sushi arch (registered: qwen4_exp qwen4_moe deepseek_v41 glm5_next hy_v4_flash)", .{mt});
++
++    if (args.capabilities) {
++        // cut-points: every canonical cut is refused until the
++        // monolith forward call is wired through arch/registry.zig's
++        // handleOf + the Cooler scheduler path. `monolith` advertises the
++        // planned seam; today it is patch-required.
++        std.debug.print(
++            \\{{"engine":"sushi","model_type":"{s}","layers":{s},
++            \\  "capabilities":{{"embed":false,"layer_range":false,"attn":false,
++            \\  "mlp":false,"norm":false,"shared_expert":false,"routed_experts":false,
++            \\  "lm_head":false,"kv_export":false,"kv_import":false,"draft":false,
++            \\  "verify":false,"sample":false,"hop":false,
++            \\  "monolith":"requires-cooler-forward-seam"}}}}
++            \\
++        , .{ mt, args.layers });
++        return;
++    }
++
++    // Forward seam: sushi's decode lives behind services/scheduler +
++    // recorded Cooler pipelines; there is no per-callable forward yet.
++    die("run modes refused: monolith forward seam pending (row 18; wire registry.handleOf + scheduler decode on a macOS host)", .{});
++}
+diff --git a/src/ls/lsp1.h b/src/ls/lsp1.h
+new file mode 100644
+index 00000000..2ddba6f3
+--- /dev/null
++++ b/src/ls/lsp1.h
+@@ -0,0 +1,108 @@
++/* LSP1 - LayerSplice ABI v1 SPSC shared-memory mailbox.
++ *
++ * Header-clean C99: linkable from C, C++, Zig (@cImport) with no deps beyond
++ * libc + Linux futex. Implements the frozen ABI in layer-splice/ABI.md:
++ * one producer writes payloads, one consumer reads; seq words are
++ * release/acquire ordered; bounded spin then futex wait.
++ *
++ * Memory layout (little-endian):
++ *   0    u32  magic 0x4C535031 ("LSP1")
++ *   4    u32  abi_version = 1
++ *   8    u32  dtype: 1=fp16, 2=bf16, 3=fp32, 4=u32
++ *   12   u32  ndim (2 or 3)
++ *   16   u64  capacity (payload bytes)
++ *   24   u8[24] channel name (NUL-padded)
++ *   48   16B  reserved
++ *   64   u32  write_seq (producer futex word, own cache line)
++ *   128  u32  read_seq  (consumer futex word, own cache line)
++ *   192  u32  shape[0..2]
++ *   204  u32  flags (bit0 = END_OF_SESSION, bit1 = SEND_LOGITS, bit2 = EXPORT_KV, bit4 = COMMIT)
++ *   4096 payload, contiguous row-major
++ */
++#ifndef LSP1_H
++#define LSP1_H
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define LSP1_MAGIC       0x4C535031u
++#define LSP1_ABI_VERSION 1u
++#define LSP1_HEADER_SIZE 4096u
++
++#define LSP1_DTYPE_FP16 1u
++#define LSP1_DTYPE_BF16 2u
++#define LSP1_DTYPE_FP32 3u
++#define LSP1_DTYPE_U32  4u
++
++#define LSP1_END_OF_SESSION 1u
++#define LSP1_SEND_LOGITS    2u
++#define LSP1_EXPORT_KV      4u
++#define LSP1_VERIFY          8u
++#define LSP1_COMMIT         16u
++#define LSP1_DRAFT          32u
++
++/* Bounded spin before futex wait, per ABI section 3. */
++#define LSP1_SPIN_NS 20000u
++
++typedef struct lsp1_channel lsp1_channel;
++
++/* Create a new channel file (producer side): truncates/creates `path`,
++ * writes the header, maps capacity+header bytes. Returns NULL on error. */
++lsp1_channel *lsp1_channel_create(const char *path, const char *name,
++                                  uint64_t capacity, uint32_t dtype,
++                                  uint32_t ndim);
++
++/* Open an existing channel (consumer side): waits up to timeout_s for the
++ * file to appear and be ftruncated past the header. If skip_existing, only
++ * records produced AFTER this open are visible to consume (repatriation
++ * mid-stream attach). Returns NULL on timeout/error. */
++lsp1_channel *lsp1_channel_open(const char *path, bool skip_existing,
++                                double timeout_s);
++
++void lsp1_channel_close(lsp1_channel *ch);
++
++uint64_t lsp1_channel_capacity(const lsp1_channel *ch);
++uint32_t lsp1_channel_dtype(const lsp1_channel *ch);   /* LSP1_DTYPE_* */
++size_t   lsp1_channel_dtype_size(const lsp1_channel *ch);
++
++/* Publish one payload. Blocks (single-slot backpressure) until the consumer
++ * acked the previous write. shape has up to 3 dims (extra dims must be 0).
++ * flags OR-ed with END_OF_SESSION when end=true. Returns the write_seq. */
++uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
++                      const uint32_t shape[3], uint32_t flags, bool end);
++
++/* Wait for the next record. Returns:
++ *   1  record ready (peek/ack now valid)
++ *   0  timeout
++ *  -1  error
++ * After this returns 1, call lsp1_peek() for a zero-copy view, then
++ * lsp1_ack() when done reading. The view is valid until ack. */
++int lsp1_wait(lsp1_channel *ch, double timeout_s);
++
++/* Zero-copy view of the current record (valid between lsp1_wait()==1 and
++ * lsp1_ack()). Fills shape[3], flags, and returns a pointer into the shm. */
++const void *lsp1_peek(lsp1_channel *ch, uint32_t shape[3], uint32_t *flags,
++                      uint64_t *nbytes);
++
++/* Copy the current record into dst (capacity dst_cap) then ack in one step.
++ * Convenience = lsp1_peek + memcpy + lsp1_ack; safe default. */
++int lsp1_consume(lsp1_channel *ch, void *dst, uint64_t dst_cap,
++                 uint32_t shape[3], uint32_t *flags, double timeout_s);
++
++/* Release the current slot; producer may reuse it after this. */
++void lsp1_ack(lsp1_channel *ch);
++
++/* Session helpers. buf must hold LSP1_PATH_MAX bytes. Returns buf or NULL. */
++#define LSP1_PATH_MAX 256
++char *lsp1_session_dir(char *buf, const char *session_id);
++char *lsp1_channel_path(char *buf, const char *session_id, const char *name);
++
++#ifdef __cplusplus
++}
++#endif
++#endif /* LSP1_H */
+diff --git a/src/ls/lsp1.c b/src/ls/lsp1.c
+new file mode 100644
+index 00000000..e5702743
+--- /dev/null
++++ b/src/ls/lsp1.c
+@@ -0,0 +1,391 @@
++/* LSP1 - LayerSplice ABI v1 SPSC shared-memory mailbox. See lsp1.h.
++ *
++ * Ordering contract (matches layersplice/mailbox.py):
++ * seq words are 32-bit acquire/release accesses (ldar/stlr on aarch64,
++ * plain mov on x86_64 TSO). The producer releases write_seq AFTER the
++ * payload is fully stored; the consumer acquire-loads write_seq before
++ * touching the payload, then release-stores read_seq to ack. Futex sleeps
++ * use the last OBSERVED stale seq as the expected value - never a fresh
++ * re-read, or an interleaved wake is lost and both sides park.
++ * FUTEX_PRIVATE is never set: the key must resolve to the shared page.
++ */
++#ifndef __APPLE__
++#define _GNU_SOURCE
++#endif
++#include "lsp1.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#ifdef __APPLE__
++#include <sys/syslimits.h>
++#else
++#include <linux/futex.h>
++#endif
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <time.h>
++#include <unistd.h>
++
++#ifdef __APPLE__
++/* macOS futex equivalent: xnu __ulock_wait/__ulock_wake with the
++ * UL_COMPARE_AND_WAIT_SHARED opcode keys on the SHARED page, so it works
++ * across processes on MAP_SHARED memory. The private opcode
++ * (UL_COMPARE_AND_WAIT, 1) keys on the calling task's address space and
++ * cannot cross-process wake (probe on M1 Ultra/Darwin 25.6: wake returns
++ * -2 with a live waiter on the shared page). Declared extern:
++ * sys/ulock.h is not in the public SDK. Credit: lsp1-tensorfold
++ * branch - the SHARED opcode was verified there at 2.00us RTT. */
++extern int __ulock_wait(uint32_t operation, void *addr, uint64_t value,
++                        uint32_t timeout_us);
++extern int __ulock_wake(uint32_t operation, void *addr,
++                        uint64_t wake_value);
++#define LSP1_UL_WAIT_SHARED 3u           /* UL_COMPARE_AND_WAIT_SHARED  */
++#define LSP1_UL_WAKE_ALL    0x00000100u  /* ULF_WAKE_ALL                */
++#define FUTEX_WAIT 0 /* local op selector, translated in futex_op */
++#define FUTEX_WAKE 1
++#endif
++
++/* Header field offsets */
++#define OFF_MAGIC   0
++#define OFF_ABI     4
++#define OFF_DTYPE   8
++#define OFF_NDIM    12
++#define OFF_CAP     16
++#define OFF_NAME    24
++#define OFF_WSEQ    64
++#define OFF_RSEQ    128
++#define OFF_SHAPE   192
++#define OFF_FLAGS  204
++
++struct lsp1_channel {
++    uint8_t *mm;
++    size_t   size;
++    uint64_t capacity;
++    uint32_t seen; /* consumer's last-acked write_seq */
++    char     name[25];
++};
++
++static uint32_t rd32(const lsp1_channel *ch, size_t off) {
++    uint32_t v;
++    memcpy(&v, ch->mm + off, sizeof v);
++    return v;
++}
++
++static void wr32(lsp1_channel *ch, size_t off, uint32_t v) {
++    memcpy(ch->mm + off, &v, sizeof v);
++}
++
++/* Acquire/release on the seq words. GCC/Clang builtins emit ldar/stlr on
++ * aarch64, plain mov on x86_64 - the userspace spin path stays correctly
++ * ordered without a syscall. */
++static uint32_t load_acq(const lsp1_channel *ch, size_t off) {
++    return __atomic_load_n((const uint32_t *)(ch->mm + off),
++                           __ATOMIC_ACQUIRE);
++}
++
++static void store_rel(lsp1_channel *ch, size_t off, uint32_t v) {
++    __atomic_store_n((volatile uint32_t *)(ch->mm + off), v,
++                     __ATOMIC_RELEASE);
++}
++
++/* Wait/wake primitives. On macOS these map to shared-ulock; on Linux to
++ * futex. Both take the STALE observed seq as the expected value. */
++static int futex_op(volatile uint32_t *uaddr, int op, uint32_t val,
++                    const struct timespec *timeout) {
++#ifdef __APPLE__
++    int rc;
++    if (op == FUTEX_WAKE) {
++        rc = __ulock_wake(LSP1_UL_WAIT_SHARED | LSP1_UL_WAKE_ALL,
++                          (void *)uaddr, 0);
++    } else {
++        uint32_t us = 0; /* 0 = wait forever */
++        if (timeout) {
++            uint64_t u = (uint64_t) timeout->tv_sec * 1000000ull +
++                         (uint64_t) timeout->tv_nsec / 1000ull;
++            us = u > UINT32_MAX ? UINT32_MAX
++                 : u == 0 ? 1u : (uint32_t) u; /* 0 = forever: clamp floor 1us */
++        }
++        rc = __ulock_wait(LSP1_UL_WAIT_SHARED, (void *)uaddr,
++                          (uint64_t) val, us);
++    }
++    if (rc < 0)
++        return -errno;
++    return rc;
++#else
++    int rc = (int) syscall(SYS_futex, uaddr, op, val, timeout, NULL, 0);
++    if (rc < 0) {
++        if (errno == EAGAIN || errno == ETIMEDOUT)
++            return -errno;
++        return -errno;
++    }
++    return rc;
++#endif
++}
++
++static double now_s(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (double) ts.tv_sec + (double) ts.tv_nsec * 1e-9;
++}
++
++static uint64_t now_ns(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
++}
++
++/* Spin up to LSP1_SPIN_NS for the seq word at `off` to differ from
++ * `still_eq`; then futex-sleep on the STALE observed value until deadline
++ * (deadline<0 = forever). Returns true if the word moved. */
++static bool spin_or_park(lsp1_channel *ch, size_t off, uint32_t still_eq,
++                         double deadline) {
++    uint64_t t0 = now_ns();
++    while (load_acq(ch, off) == still_eq) {
++        if (now_ns() - t0 > LSP1_SPIN_NS)
++            break;
++    }
++    if (load_acq(ch, off) != still_eq)
++        return true;
++    volatile uint32_t *addr = (volatile uint32_t *)(ch->mm + off);
++    for (;;) {
++        struct timespec ts, *tsp = NULL;
++        if (deadline >= 0) {
++            double left = deadline - now_s();
++            if (left <= 0)
++                return load_acq(ch, off) != still_eq;
++            ts.tv_sec = (time_t) left;
++            ts.tv_nsec = (long) ((left - (double) ts.tv_sec) * 1e9);
++            tsp = &ts;
++        }
++        futex_op(addr, FUTEX_WAIT, still_eq, tsp);
++        if (load_acq(ch, off) != still_eq)
++            return true;
++        if (deadline >= 0 && now_s() >= deadline)
++            return false;
++    }
++}
++
++static lsp1_channel *map_file(const char *path, const char *name,
++                              uint64_t capacity, bool create) {
++    lsp1_channel *ch = calloc(1, sizeof *ch);
++    if (!ch)
++        return NULL;
++    int fd;
++    if (create) {
++        size_t size = LSP1_HEADER_SIZE + (capacity ? capacity : 1);
++        fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
++        if (fd < 0 || ftruncate(fd, (off_t) size) < 0)
++            goto fail;
++        ch->size = size;
++        ch->capacity = capacity;
++    } else {
++        fd = open(path, O_RDWR);
++        if (fd < 0)
++            goto fail;
++        struct stat st;
++        if (fstat(fd, &st) < 0)
++            goto fail;
++        ch->size = (size_t) st.st_size;
++        ch->capacity = ch->size - LSP1_HEADER_SIZE;
++    }
++    ch->mm = mmap(NULL, ch->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    close(fd);
++    if (ch->mm == MAP_FAILED)
++        goto fail;
++    snprintf(ch->name, sizeof ch->name, "%s", name ? name : "");
++    if (create)
++        memset(ch->mm, 0, LSP1_HEADER_SIZE);
++    else if (load_acq(ch, OFF_MAGIC) != LSP1_MAGIC) {
++        errno = EINVAL;
++        goto fail;
++    }
++    return ch;
++fail:
++    free(ch);
++    return NULL;
++}
++
++lsp1_channel *lsp1_channel_create(const char *path, const char *name,
++                                  uint64_t capacity, uint32_t dtype,
++                                  uint32_t ndim) {
++    lsp1_channel *ch = map_file(path, name, capacity, true);
++    if (!ch)
++        return NULL;
++    /* dtype/cap/name before MAGIC so a racing opener never sees a
++     * half-initialised header. */
++    wr32(ch, OFF_DTYPE, dtype);
++    wr32(ch, OFF_NDIM, ndim);
++    memset(ch->mm + OFF_NAME, 0, 24);
++    if (name)
++        memcpy(ch->mm + OFF_NAME, name, strlen(name) < 23 ? strlen(name) : 23);
++    memcpy(ch->mm + OFF_CAP, &capacity, sizeof capacity);
++    wr32(ch, OFF_ABI, LSP1_ABI_VERSION);
++    store_rel(ch, OFF_MAGIC, LSP1_MAGIC); /* last: signals header complete */
++    msync(ch->mm, LSP1_HEADER_SIZE, MS_SYNC);
++    return ch;
++}
++
++lsp1_channel *lsp1_channel_open(const char *path, bool skip_existing,
++                                double timeout_s) {
++    double deadline = now_s() + timeout_s;
++    struct stat st;
++    for (;;) {
++        if (stat(path, &st) == 0 && st.st_size > (off_t) LSP1_HEADER_SIZE)
++            break;
++        if (now_s() > deadline) {
++            errno = ETIMEDOUT;
++            return NULL;
++        }
++        usleep(1000);
++    }
++    lsp1_channel *ch;
++    /* MAGIC is written last by the creator; EINVAL while it is still 0
++     * means we raced the create - retry until deadline. */
++    for (;;) {
++        ch = map_file(path, NULL, 0, false);
++        if (ch || errno != EINVAL || now_s() > deadline)
++            break;
++        usleep(1000);
++    }
++    if (!ch)
++        return NULL;
++    if (skip_existing)
++        ch->seen = load_acq(ch, OFF_WSEQ);
++    return ch;
++}
++
++void lsp1_channel_close(lsp1_channel *ch) {
++    if (!ch)
++        return;
++    munmap(ch->mm, ch->size);
++    free(ch);
++}
++
++uint64_t lsp1_channel_capacity(const lsp1_channel *ch) { return ch->capacity; }
++
++uint32_t lsp1_channel_dtype(const lsp1_channel *ch) {
++    return rd32(ch, OFF_DTYPE);
++}
++
++size_t lsp1_channel_dtype_size(const lsp1_channel *ch) {
++    switch (rd32(ch, OFF_DTYPE)) {
++    case LSP1_DTYPE_FP16:
++    case LSP1_DTYPE_BF16: return 2;
++    case LSP1_DTYPE_FP32:
++    case LSP1_DTYPE_U32:  return 4;
++    default:              return 0;
++    }
++}
++
++uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
++                      const uint32_t shape[3], uint32_t flags, bool end) {
++    if (nbytes > ch->capacity) {
++        errno = E2BIG;
++        return 0;
++    }
++    /* Wait for consumer ack of the previous slot. Sleep on the stale
++     * observed read_seq, never a fresh re-read (lost wake). */
++    for (;;) {
++        uint32_t w = load_acq(ch, OFF_WSEQ);
++        uint32_t r = load_acq(ch, OFF_RSEQ);
++        if (r == w)
++            break;
++        spin_or_park(ch, OFF_RSEQ, r, -1.0);
++    }
++    uint32_t seq = load_acq(ch, OFF_WSEQ) + 1;
++    uint32_t s0 = shape ? shape[0] : 0, s1 = shape ? shape[1] : 0,
++             s2 = shape ? shape[2] : 0;
++    wr32(ch, OFF_SHAPE + 0, s0);
++    wr32(ch, OFF_SHAPE + 4, s1);
++    wr32(ch, OFF_SHAPE + 8, s2);
++    /* per-record rank: index of last nonzero dim + 1 (rank <= 3) */
++    wr32(ch, OFF_NDIM, s2 ? 3 : s1 ? 2 : s0 ? 1 : 0);
++    wr32(ch, OFF_FLAGS, flags | (end ? LSP1_END_OF_SESSION : 0));
++    memcpy(ch->mm + LSP1_HEADER_SIZE, payload, (size_t) nbytes);
++    store_rel(ch, OFF_WSEQ, seq); /* release: payload visible before seq */
++    futex_op((volatile uint32_t *)(ch->mm + OFF_WSEQ), FUTEX_WAKE, 1, NULL);
++    return seq;
++}
++
++int lsp1_wait(lsp1_channel *ch, double timeout_s) {
++    double deadline = now_s() + timeout_s;
++    if (!spin_or_park(ch, OFF_WSEQ, ch->seen, deadline))
++        return 0;
++    uint32_t seq = load_acq(ch, OFF_WSEQ);
++    ch->seen = seq;
++    return 1;
++}
++
++const void *lsp1_peek(lsp1_channel *ch, uint32_t shape[3], uint32_t *flags,
++                      uint64_t *nbytes) {
++    if (shape) {
++        shape[0] = rd32(ch, OFF_SHAPE + 0);
++        shape[1] = rd32(ch, OFF_SHAPE + 4);
++        shape[2] = rd32(ch, OFF_SHAPE + 8);
++    }
++    if (flags)
++        *flags = rd32(ch, OFF_FLAGS);
++    if (nbytes) {
++        uint64_t n = 1;
++        for (int i = 0; i < 3; i++) {
++            uint32_t d = rd32(ch, OFF_SHAPE + 4 * i);
++            if (d)
++                n *= d;
++        }
++        uint64_t nb = n * lsp1_channel_dtype_size(ch);
++        *nbytes = nb > ch->capacity ? ch->capacity : nb;
++    }
++    return ch->mm + LSP1_HEADER_SIZE;
++}
++
++int lsp1_consume(lsp1_channel *ch, void *dst, uint64_t dst_cap,
++                 uint32_t shape[3], uint32_t *flags, double timeout_s) {
++    int rc = lsp1_wait(ch, timeout_s);
++    if (rc <= 0)
++        return rc;
++    uint64_t n;
++    const void *src = lsp1_peek(ch, shape, flags, &n);
++    if (n > dst_cap) {
++        errno = E2BIG;
++        return -1;
++    }
++    memcpy(dst, src, (size_t) n);
++    lsp1_ack(ch);
++    return 1;
++}
++
++void lsp1_ack(lsp1_channel *ch) {
++    store_rel(ch, OFF_RSEQ, ch->seen); /* release: producer may reuse slot */
++    futex_op((volatile uint32_t *)(ch->mm + OFF_RSEQ), FUTEX_WAKE, 1, NULL);
++}
++
++char *lsp1_session_dir(char *buf, const char *session_id) {
++#ifdef __APPLE__
++    /* macOS has no /dev/shm; /tmp is a real shared dir on every macOS and
++     * the mailbox is already a plain file, not shm_open. mailbox.py uses
++     * the same mapping (its session_dir consults LSP1_SHM_DIR first). */
++    const char *base = getenv("LSP1_SHM_DIR");
++    if (snprintf(buf, LSP1_PATH_MAX, "%s/layersplice-%s",
++                 base ? base : "/tmp", session_id) >= LSP1_PATH_MAX)
++        return NULL;
++#else
++    if (snprintf(buf, LSP1_PATH_MAX, "/dev/shm/layersplice-%s", session_id) >=
++        LSP1_PATH_MAX)
++        return NULL;
++#endif
++    mkdir(buf, 0700);
++    return buf;
++}
++
++char *lsp1_channel_path(char *buf, const char *session_id, const char *name) {
++    char d[LSP1_PATH_MAX];
++    if (!lsp1_session_dir(d, session_id))
++        return NULL;
++    if (snprintf(buf, LSP1_PATH_MAX, "%s/%s.shm", d, name) >= LSP1_PATH_MAX)
++        return NULL;
++    return buf;
++}

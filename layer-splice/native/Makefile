@@ -1,0 +1,196 @@
+CC      ?= cc
+CXX     ?= c++
+CFLAGS  ?= -O2 -Wall -Wextra -std=c99
+CXXFLAGS ?= -O2 -Wall -Wextra -std=c++17
+AR      ?= ar
+
+# Point LLAMA_BUILD at a build with llama_ls_set_layer_range for partial cuts.
+LLAMA_SRC   ?= $(HOME)/src/llama.cpp
+LLAMA_BUILD ?= $(LLAMA_SRC)/build-ls
+
+# Probe the header each worker actually includes: Ollama vendors a separate
+# llama.cpp, and legacy partial-decode builds lack the split/width queries.
+llama_flags = $(shell grep -q llama_ls_set_layer_range $(1)/include/llama.h && echo -DHAVE_LLAMA_LS; \
+                      grep -q llama_ls_arch_split_support $(1)/include/llama.h && echo -DHAVE_LLAMA_LS_ARCH; \
+                      grep -q llama_state_seq_get_data $(1)/include/llama.h && echo -DHAVE_LLAMA_STATE_SEQ; \
+                      grep -q n_rs_seq $(1)/include/llama.h && echo -DHAVE_LLAMA_RS_SEQ; \
+                      grep -q n_outputs_max_per_seq $(1)/include/llama.h && \
+                      grep -q llama_get_sampled_candidates_count_ith $(1)/include/llama.h && echo -DHAVE_LLAMA_TOP2)
+
+all: liblsp1.a liblsp1.so lsp1_echo
+
+libreflex.so: splice-core/src/reflex_strategy.zig splice-core/src/splm.zig
+	zig build-lib --name reflex -OReleaseFast -dynamic -lc -mcpu=baseline -femit-bin=$@ $<
+
+liblsp1.a: lsp1.o
+	$(AR) rcs $@ $<
+
+# Shared object for the Python ctypes shim (layersplice/lsp1py.py) — the
+# same translation unit, so the frozen ABI has exactly one implementation.
+liblsp1.so: lsp1.c lsp1.h
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ lsp1.c
+
+lsp1.o: lsp1.c lsp1.h
+	$(CC) $(CFLAGS) -fPIC -c -o $@ $<
+
+lsp1_echo: lsp1_echo.c lsp1.c lsp1.h
+	$(CC) $(CFLAGS) -o $@ lsp1_echo.c lsp1.c
+
+ls-worker-llamacpp: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h lsp1.o lsp1.h $(LLAMA_SRC)/include/llama.h
+	$(CXX) $(CXXFLAGS) $(call llama_flags,$(LLAMA_SRC)) -I$(LLAMA_SRC)/include -I$(LLAMA_SRC)/ggml/include -o $@ \
+	    ls_worker_llamacpp.cpp lsp1.o \
+	    -L$(LLAMA_BUILD)/bin -lllama -lggml -lggml-base \
+	    -Wl,-rpath,$(abspath $(LLAMA_BUILD)/bin)
+
+test_cuda_verify: test_cuda_verify.cpp cuda_verify.h $(LLAMA_SRC)/include/llama.h
+	$(CXX) $(CXXFLAGS) -I$(LLAMA_SRC)/include -I$(LLAMA_SRC)/ggml/include -o $@ $< \
+	    -L$(LLAMA_BUILD)/bin -lllama -lggml -lggml-base \
+	    -Wl,-rpath,$(abspath $(LLAMA_BUILD)/bin)
+
+# ls-tokenizer: vocab_only tokenizer/detokenizer/chat-template daemon —
+# the /tokenize /detokenize /apply-template surface a llamacpp-route door
+# needs, without a second full llama-server. Links llama-common (jinja chat
+# templates + common_json) and vendored cpp-httplib (HTTP/1.1 keep-alive);
+# both -L paths cover shared- and static-lib llama.cpp builds.
+ls-tokenizer: ls_tokenizer.cpp
+	$(CXX) $(CXXFLAGS) -I$(LLAMA_SRC)/include -I$(LLAMA_SRC)/ggml/include \
+	    -I$(LLAMA_SRC)/common -I$(LLAMA_SRC)/vendor/cpp-httplib -o $@ \
+	    ls_tokenizer.cpp \
+	    -L$(LLAMA_BUILD)/bin -L$(LLAMA_BUILD)/common \
+	    -lllama-common -lllama -lggml \
+	    -L$(LLAMA_BUILD)/vendor/cpp-httplib -lcpp-httplib \
+	    -Wl,-rpath,$(abspath $(LLAMA_BUILD)/bin) -lpthread
+
+# Strata engine source + build dir (engine/ inside the checkout; the layer-
+# split seam is strata::core::Verifier::set_stage + strata-ls-porting.txt's
+# strata_ls_* API for the component split). Override on the command line.
+STRATA_SRC   ?= $(HOME)/src/strata/engine
+STRATA_BUILD ?= $(STRATA_SRC)/build
+# the engine ships as objects/tests today; strata-ls-porting.txt adds a
+# strata_engine static lib the worker links (plus the CUDA runtime).
+STRATA_LIBS  ?= -lstrata_engine -lcudart
+
+# strata-ls partial-decode patch presence: -DHAVE_STRATA_LS unlocks the
+# strata_ls_* calls (parts split, KV export/import, seq trims); without it the
+# worker serves layer_range+embed+lm_head+argmax and dies loudly on the rest.
+HAVE_STRATA_LS := $(shell grep -c strata_ls_set_parts $(STRATA_SRC)/include/strata/core/verify.hpp 2>/dev/null)
+
+ls-worker-strata: CXXFLAGS += $(if $(filter-out 0,$(HAVE_STRATA_LS)),-DHAVE_STRATA_LS,)
+
+ls-worker-strata: ls_worker_strata.cpp lsp1.o lsp1.h
+	$(CXX) $(CXXFLAGS) -I$(STRATA_SRC)/include -o $@ \
+	    ls_worker_strata.cpp lsp1.o \
+	    -L$(STRATA_BUILD) $(STRATA_LIBS) \
+	    -Wl,-rpath,$(abspath $(STRATA_BUILD))
+
+# Engine backends implement ls_engine.h; LS_BACKEND picks the object.
+# splash:  make ls-worker-splash LS_BACKEND=ls_splash.o SPLASH_SRC=/path/to/splash
+# nanoattention: make ls-worker-nanoattention LS_BACKEND=ls_nano.o NANO_SRC=/path/to/nanoattention
+SPLASH_SRC  ?= $(HOME)/src/splash
+NANO_SRC    ?= $(HOME)/src/nanoattention
+TF_SRC      ?= $(HOME)/src/TensorFold
+UNAME_S     := $(shell uname -s)
+# nanoattention's Metal bridge (metal.m/image.m, inside libnano_ls.a)
+ifeq ($(UNAME_S),Darwin)
+NANO_LIBS   := -framework Foundation -framework Metal -framework CoreGraphics -framework ImageIO -framework Accelerate
+else
+NANO_LIBS   :=
+endif
+NANO_LS_LIB := $(NANO_SRC)/zig-out/lib/libnano_ls.a
+TF_LS_LIB   := $(TF_SRC)/zig-out/lib/libtf_ls.a
+# TensorFold's Metal bridge (inside libtf_ls.a)
+ifeq ($(UNAME_S),Darwin)
+TF_LIBS     := -framework Foundation -framework Metal -framework IOSurface -lobjc
+else
+TF_LIBS     :=
+endif
+
+ls_splash.o: backends/ls_splash.cpp backends/splash_module.hpp ls_engine.h lsp1.h
+	$(CXX) $(CXXFLAGS) -I$(SPLASH_SRC) -c -o $@ $<
+
+ls_nano.o: backends/ls_nano.zig ls_engine.h
+	zig build-obj -O ReleaseFast -I. -lc -femit-bin=$@ $<
+
+# omarchy-ane: ls_engine backend driving compiled .anec layer blocks
+# through a resident ane-session helper (LOADIDX/LINK/CALL). The worker
+# needs no libane/DRM link -- the session binary owns the accel fd; the
+# model dir's ls_ane.model names the session_bin path on the run host.
+ls_ane.o: backends/ls_ane.c ls_engine.h lsp1.h
+	$(CC) $(CFLAGS) -c -o $@ $<
+ls_tensorfold.o: backends/ls_tensorfold.zig ls_engine.h
+	zig build-obj -O ReleaseFast -I. -lc -femit-bin=$@ $<
+
+LS_BACKEND_LIBS ?= -lpthread
+
+ls_worker_generic.o: ls_worker_generic.c lsp1.h ls_engine.h
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+# link with $(CXX): pulls libstdc++ when the backend needs it (splash),
+# harmless for C/Zig backends.
+ls-worker-generic: ls_worker_generic.o $(LS_BACKEND) lsp1.o ls_engine.h
+	$(CXX) $(CXXFLAGS) -o $@ ls_worker_generic.o $(LS_BACKEND) lsp1.o \
+	    $(LS_BACKEND_LIBS)
+
+# Convention for standalone C backends in the contributor seam.
+ls-worker-%: backends/ls_%.c ls_worker_generic.o lsp1.o ls_engine.h
+	$(CC) $(CFLAGS) -I. -o $@ $< ls_worker_generic.o lsp1.o -lpthread $(LS_BACKEND_LIBS)
+
+ls-worker-splash: ls_worker_generic.o ls_splash.o lsp1.o ls_engine.h
+	$(CXX) $(CXXFLAGS) -o $@ ls_worker_generic.o ls_splash.o lsp1.o -lpthread
+
+ls-worker-nanoattention: $(NANO_LS_LIB) ls_worker_generic.o ls_nano.o lsp1.o ls_engine.h
+	$(CXX) $(CXXFLAGS) -o $@ ls_worker_generic.o ls_nano.o lsp1.o \
+	    $(NANO_LS_LIB) $(NANO_LIBS) -lpthread
+
+ls-worker-ane: ls_worker_generic.o ls_ane.o lsp1.o ls_engine.h
+	$(CXX) $(CXXFLAGS) -o $@ ls_worker_generic.o ls_ane.o lsp1.o -lpthread -lm
+
+# Ollama pins its own llama.cpp (LLAMA_CPP_VERSION, fetched at
+# `cmake -S llama/server --preset cpu` into _deps/llama_cpp-src and
+# patched with llama/compat). ollama-ls-partial.patch applies to that
+# materialized tree. Its build splits ggml CPU variants into
+# libggml-cpu-*.so dlopened from the executable dir — the last step
+# symlinks them next to the worker so ggml_backend_load_all finds them.
+OLLAMA_BUILD ?= $(HOME)/src/ollama-ls/build/llama-server-cpu
+OLLAMA_SRC = $(OLLAMA_BUILD)/_deps/llama_cpp-src
+ls-worker-ollama: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h lsp1.o lsp1.h $(OLLAMA_SRC)/include/llama.h
+	$(CXX) $(CXXFLAGS) $(call llama_flags,$(OLLAMA_SRC)) -I$(OLLAMA_SRC)/include \
+	    -I$(OLLAMA_SRC)/ggml/include -o $@ \
+	    ls_worker_llamacpp.cpp lsp1.o -L$(OLLAMA_BUILD)/bin -lllama -lggml -lggml-base \
+	    -Wl,-rpath,$(abspath $(OLLAMA_BUILD)/bin)
+	ln -sf $(OLLAMA_BUILD)/bin/libggml-*.so .
+
+$(NANO_LS_LIB):
+	@echo "libnano_ls.a missing: apply nano-ls-partial.patch to $(NANO_SRC) and run 'zig build nano-ls' there" >&2
+	@echo "  git -C $(NANO_SRC) apply $(abspath nano-ls-partial.patch) && cd $(NANO_SRC) && zig build nano-ls" >&2
+	@exit 1
+
+ls-worker-tensorfold: $(TF_LS_LIB) ls_worker_generic.o ls_tensorfold.o lsp1.o ls_engine.h
+	$(CXX) $(CXXFLAGS) -o $@ ls_worker_generic.o ls_tensorfold.o lsp1.o \
+	    $(TF_LS_LIB) $(TF_LIBS) -lpthread
+
+$(TF_LS_LIB):
+	@echo "libtf_ls.a missing: apply tensorfold-ls-partial.patch to $(TF_SRC) and run 'zig build tf-ls' there" >&2
+	@echo "  git -C $(TF_SRC) apply $(abspath tensorfold-ls-partial.patch) && cd $(TF_SRC) && zig build tf-ls" >&2
+	@exit 1
+
+test_draft_pick: test_draft_pick.cpp draft_pick.h
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+test_reflex_price: test_reflex_price.cpp reflex_price.h
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+test: lsp1_echo test_draft_pick test_reflex_price
+	./test_draft_pick
+	./test_reflex_price
+	./lsp1_echo selftest 1000 2560
+	$(MAKE) ls-worker-generic LS_BACKEND=ls_engine_stub.o
+	python3 test_generic_stub.py
+
+ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+clean:
+	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_draft_pick test_reflex_price ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
+
+.PHONY: all test clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold
