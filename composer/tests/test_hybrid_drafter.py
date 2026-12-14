@@ -118,3 +118,26 @@ class TestHybridDrafter(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDepthTriggerAndRngSlots(unittest.TestCase):
+    def test_trigger_threshold_is_callable_per_request(self):
+        cfg = HybridDrafterConfig()
+        self.assertEqual(cfg.trigger_threshold(1), 0.65)
+        self.assertEqual(cfg.trigger_threshold(4), min(1.35, 0.65 * 4))
+        self.assertEqual(cfg.trigger_threshold(8), 1.35)
+
+    def test_allocate_rng_slots_advances_once_per_slot(self):
+        r = HybridDrafterRouter()
+        seen = set()
+        for _ in range(20):
+            slots = r.allocate_rng_slots(DrafterKind.FULL, 7)
+            self.assertEqual(len(slots), 7)
+            self.assertEqual(len(set(slots)), 7)
+            self.assertFalse(seen & set(slots))
+            seen.update(slots)
+        self.assertEqual(len(seen), 140)
+
+
+if __name__ == "__main__":
+    unittest.main()

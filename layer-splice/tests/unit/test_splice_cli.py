@@ -1,9 +1,11 @@
 """splice-door serve launcher: command assembly + supervision semantics."""
 import argparse
+import contextlib
 import io
 import json
 import os
 import shlex
+import shutil
 import socket
 import sys
 import tempfile
@@ -457,3 +459,86 @@ class Discovery(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSessionAndSpawnSafety(unittest.TestCase):
+    def _serve_mocks(self, session):
+        p = mock.Mock(arch="qwen3", is_moe=False, params_total=7.0,
+                      params_active=7.0, fmt="hf")
+        return [
+            mock.patch.object(splice_cli, "find_splice_core",
+                              return_value="core"),
+            mock.patch.object(splice_cli.auto_router, "profile_model",
+                              return_value=p),
+            mock.patch.object(splice_cli.auto_router, "probe_engines",
+                              return_value={}),
+            mock.patch.object(splice_cli.auto_router, "discover_draft",
+                              return_value=""),
+            mock.patch.object(splice_cli.auto_router, "decide",
+                              return_value=_route()),
+            mock.patch.object(splice_cli, "native_commands",
+                              return_value=[]),
+            mock.patch.object(splice_cli.auto_router, "emit_plan",
+                              return_value={"session": session,
+                                            "stages": []}),
+            mock.patch.object(splice_cli, "find_tokenizer",
+                              return_value=(None, None)),
+            mock.patch.object(splice_cli, "build_door_cmd",
+                              return_value=["core", "serve"]),
+        ]
+
+    def test_session_with_path_parts_is_refused(self):
+        for bad in ("../victim", "a/b", "x/../y", ".."):
+            args = _args(session=bad)
+            with contextlib.ExitStack() as stack:
+                for m in self._serve_mocks(bad):
+                    stack.enter_context(m)
+                self.assertEqual(splice_cli.serve(args), 2, bad)
+
+    def test_clean_session_passes_the_check(self):
+        args = _args(session="good-session_1")
+        with contextlib.ExitStack() as stack:
+            for m in self._serve_mocks("good-session_1"):
+                stack.enter_context(m)
+            self.assertEqual(splice_cli.serve(args), 0)
+
+    def test_spawn_refuses_a_symlink_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = os.path.join(tmp, "kid.log")
+            victim = os.path.join(tmp, "victim")
+            os.symlink(victim, link)
+            with self.assertRaises(OSError):
+                splice_cli.Children(5).spawn("kid", ["true"], log=link)
+            self.assertFalse(os.path.exists(victim))
+
+    def test_spawn_writes_a_regular_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "kid.log")
+            p = splice_cli.Children(5).spawn("kid", ["true"], log=log)
+            p.wait()
+            self.assertTrue(os.path.isfile(log))
+            self.assertFalse(os.path.islink(log))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "the shm dir lives under /dev/shm")
+    def test_planted_shm_symlink_is_unlinked_not_traversed(self):
+        shm = "/dev/shm/layersplice-s0planted"
+        target = tempfile.mkdtemp()
+        os.symlink(target, shm)
+        try:
+            with mock.patch.object(splice_cli, "Children") as kids, \
+                 mock.patch.object(splice_cli, "banner"), \
+                 mock.patch.object(splice_cli, "port_free", return_value=True), \
+                 mock.patch.object(splice_cli, "http_ok", return_value=True):
+                door = kids.return_value.spawn.return_value
+                door.poll.side_effect = [None, 0]
+                door.returncode = 0
+                plan = dict(session="s0planted", stages=[])
+                splice_cli.run_plan(_args(), None, _route(), plan,
+                                    ["core"], {}, 0, "", "")
+            self.assertFalse(os.path.lexists(shm))
+            self.assertTrue(os.path.isdir(target))
+        finally:
+            if os.path.lexists(shm):
+                os.unlink(shm)
+            shutil.rmtree(target, ignore_errors=True)

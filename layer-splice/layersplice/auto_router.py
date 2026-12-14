@@ -31,6 +31,7 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 from dataclasses import dataclass, field, asdict
 
@@ -370,6 +371,20 @@ def discover_draft(target: ModelProfile, roots: list, explicit: str = "") -> str
 
 # --------------------------------------------------------- engines ---------
 
+# python workers that require mlx in their interpreter
+_MLX_WORKER_NAMES = {"worker_mlx.py", "worker_phosphene.py"}
+
+
+def _py_imports(py: str, module: str) -> bool:
+    try:
+        return subprocess.run(
+            [py, "-c", f"import {module}"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def probe_engines() -> dict:
     """{engine: {'spawnable': bool, 'kind': 'bin'|'py', 'verify': bool}}.
     Spawnable = the binary (or python + worker script) actually exists here
@@ -390,6 +405,12 @@ def probe_engines() -> dict:
         ok = bin_ok or \
             bool(py and worker and os.path.isfile(py)
                  and os.path.isfile(worker))
+        # An mlx-family worker spawns on the spec's interpreter; off macOS
+        # mlx cannot exist there unless a venv carrying it is given, so a
+        # spawn would die on ImportError. Probe the interpreter itself.
+        if (ok and sys.platform != "darwin" and worker
+                and os.path.basename(worker) in _MLX_WORKER_NAMES):
+            ok = _py_imports(py, "mlx")
         out[eng] = {"spawnable": ok and not spec.get("manifest_only", False),
                     "kind": "bin" if binp else "py",
                     "verify": eng.startswith("llamacpp") or
@@ -466,11 +487,17 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
     # worker would spawn, die on parse, and leave requests hanging
     keep = []
     for e in spawn:
-        mts = adapters.SPECS.get(e, {}).get("model_types")
+        spec = adapters.SPECS.get(e, {})
+        mts = spec.get("model_types")
         if mts and p.model_type and p.model_type not in mts:
             r.reasons.append(
                 f"{e} skipped: model_type {p.model_type} not in "
                 f"{sorted(mts)}")
+            continue
+        if p.fmt == "gguf" and spec.get("worker"):
+            r.reasons.append(
+                f"{e} skipped: gguf packs need a native llamacpp-family "
+                f"worker, not an mlx python worker")
             continue
         keep.append(e)
     spawn = keep

@@ -408,7 +408,7 @@ class _Stage:
     def _req_slots(self, n):
         pool = self.runner.req_to_token_pool
         idx = self._batch.req_pool_indices[0]
-        return pool.req_to_token[idx, :n].to(torch.int64)
+        return pool.req_to_token[idx, :n].to(self._torch.int64)
 
     def _kv_layers(self):
         pool = self.runner.token_to_kv_pool
