@@ -64,6 +64,76 @@ class TestSplmCodec(unittest.TestCase):
             with self.assertRaises(ValueError):
                 splm.load(p)
 
+    def _mutated_blob(self, d, patch, tail=None):
+        p, _ = make_blob(d)
+        data = bytearray(Path(p).read_bytes())
+        patch(data)
+        q = os.path.join(d, "mut.splm")
+        Path(q).write_bytes(bytes(data) + (tail or b""))
+        return q
+
+    def _patch_u32(self, off, val):
+        return lambda data: data.__setitem__(
+            slice(off, off + 4), int(val).to_bytes(4, "little"))
+
+    def test_zig_refusals_mirrored(self):
+        """load() must refuse every blob splm.zig's load() refuses."""
+        cases = {
+            "zero_in_dim": self._patch_u32(8, 0),
+            "zero_hidden": self._patch_u32(12, 0),
+            "zero_out_dim": self._patch_u32(16, 0),
+            "in_dim_over_cap": self._patch_u32(8, 129),
+            "raw_feat_gt_in_dim": self._patch_u32(24, 12),
+            "bad_dtype": self._patch_u32(20, 2),
+        }
+        for name, patch in cases.items():
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as d:
+                    with self.assertRaises(ValueError):
+                        splm.load(self._mutated_blob(d, patch))
+
+    def test_truncated_weights_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            p, _ = make_blob(d)
+            data = Path(p).read_bytes()
+            q = os.path.join(d, "mut.splm")
+            Path(q).write_bytes(data[: splm.HEADER_SIZE + 4])
+            with self.assertRaises(ValueError):
+                splm.load(q)
+
+    def test_truncated_norm_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            p, _ = make_blob(d)
+            data = Path(p).read_bytes()
+            q = os.path.join(d, "mut.splm")
+            Path(q).write_bytes(data[:-4])
+            with self.assertRaises(ValueError):
+                splm.load(q)
+
+    def test_bad_norm_block_rejected(self):
+        """Negative, NaN or subnormal std, NaN mean: all refused like Zig."""
+        for name, fill in (("neg_std", -1.0), ("nan_std", float("nan")),
+                           ("subnorm_std", 1e-42)):
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as d:
+                    p, _ = make_blob(d)
+                    data = bytearray(Path(p).read_bytes())
+                    std_off = splm.HEADER_SIZE + (6 * 11 + 6 + 6 + 1) * 4 + 8 * 4
+                    data[std_off:std_off + 4] = np.float32(fill).tobytes()
+                    q = os.path.join(d, "mut.splm")
+                    Path(q).write_bytes(bytes(data))
+                    with self.assertRaises(ValueError):
+                        splm.load(q)
+        with tempfile.TemporaryDirectory() as d:
+            p, _ = make_blob(d)
+            data = bytearray(Path(p).read_bytes())
+            mean_off = splm.HEADER_SIZE + (6 * 11 + 6 + 6 + 1) * 4
+            data[mean_off:mean_off + 4] = np.float32(float("nan")).tobytes()
+            q = os.path.join(d, "mut.splm")
+            Path(q).write_bytes(bytes(data))
+            with self.assertRaises(ValueError):
+                splm.load(q)
+
 
 class TestZigRoundTrip(unittest.TestCase):
     def test_zig_forward_matches_numpy(self):

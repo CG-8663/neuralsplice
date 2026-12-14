@@ -29,6 +29,10 @@ MAGIC = b"SPLM"
 VERSION = 1
 HEADER_SIZE = 40
 FLAG_HAS_NORM = 1
+MAX_IN = 128
+MAX_HIDDEN = 256
+MAX_OUT = 32
+F32_MIN_NORMAL = float(np.finfo(np.float32).tiny)
 
 
 def save(path, w1, b1, w2, b2, raw_feat_dim=0, mean=None, std=None, dtype=np.float32):
@@ -69,8 +73,16 @@ def load(path):
         raise ValueError("unsupported version")
     if hsz != HEADER_SIZE:
         raise ValueError("bad header")
+    if in_dim == 0 or hidden == 0 or out_dim == 0:
+        raise ValueError("bad dims")
+    if in_dim > MAX_IN or hidden > MAX_HIDDEN or out_dim > MAX_OUT or raw_feat_dim > in_dim:
+        raise ValueError("bad dims")
+    if dt > 1:
+        raise ValueError("bad dtype")
     npdt = np.float16 if dt == 1 else np.float32
     esz = np.dtype(npdt).itemsize
+    if len(data) < HEADER_SIZE + esz * (hidden * in_dim + hidden + out_dim * hidden + out_dim):
+        raise ValueError("truncated")
     off = HEADER_SIZE
 
     def take(n):
@@ -85,8 +97,13 @@ def load(path):
     b2 = take(out_dim)
     mean = istd = None
     if flags & FLAG_HAS_NORM and raw_feat_dim > 0:
+        if len(data) < off + 8 * raw_feat_dim:
+            raise ValueError("truncated")
         mean = np.frombuffer(data[off : off + 4 * raw_feat_dim], np.float32).copy()
         std = np.frombuffer(data[off + 4 * raw_feat_dim : off + 8 * raw_feat_dim], np.float32).copy()
+        if (not np.isfinite(mean).all() or not np.isfinite(std).all()
+                or (std < 0).any() or ((std != 0) & (std < F32_MIN_NORMAL)).any()):
+            raise ValueError("bad norm block")
         istd = np.divide(1.0, std, out=np.ones_like(std), where=std != 0)
     return {
         "w1": w1, "b1": b1, "w2": w2, "b2": b2,
