@@ -46,7 +46,10 @@ class Worker:
 
     def verify(self, ids: list[int]) -> list[int]:
         self.send(ids, LSP1_VERIFY)
-        frame, _, _, _ = self.r.recv_frame(deadline_ns=900_000_000_000)
+        # A full-root verify is ~170 chunks of verify_limit rows; on a loaded
+        # shared host that can exceed 15 min. LS_TEST_VERIFY_DEADLINE_S overrides.
+        deadline = int(os.environ.get("LS_TEST_VERIFY_DEADLINE_S", "900"))
+        frame, _, _, _ = self.r.recv_frame(deadline_ns=deadline * 1_000_000_000)
         n = len(frame) // 4
         return list(struct.unpack(f"<{n}I", frame[: 4 * n]))[: len(ids)]
 
