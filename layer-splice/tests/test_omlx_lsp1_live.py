@@ -449,7 +449,7 @@ def test_kv_handoff_across_processes(refs):
                 db.send([seq[-1]])
                 arr, _, _ = db.recv()
                 seq.append(int(arr.flat[0]))
-            assert seq == g["refs"]["hcont"][1:HANDOFF_SUFFIX + 1]
+            assert seq == g["refs"]["hcont"][1:HANDOFF_SUFFIX + 2]
             db.close()
         finally:
             outb = _reap(pb)
