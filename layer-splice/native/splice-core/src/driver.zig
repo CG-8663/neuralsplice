@@ -388,6 +388,32 @@ fn trimKv(ch: *Channel, n: usize) !void {
     if (n > 0) try feed(ch, &.{@intCast(n)}, FLAG.FLAG_COMMIT, false);
 }
 
+/// Root-image control ops (ABI.md CONTROL): a flag-only frame whose reply is a
+/// {1,2,1} u32 record = {status, pos}. status: 0 ok, 1 no live root, 2 snap
+/// write failed, 4 restore failed, 9 unsupported (no HAVE_LLAMA_STATE_SEQ).
+pub const RootAck = struct { status: u32, pos: u32 };
+
+pub fn rootOp(inp: *Channel, out: *Channel, flag: u32, hooks: *const Hooks) !RootAck {
+    try feed(inp, &.{0}, flag, false);
+    try waitFor(out, hooks);
+    const rec = out.peek();
+    defer out.ack();
+    if (rec.shape[0] != 1 or rec.shape[1] != 2 or rec.shape[2] != 1 or rec.nbytes != 8)
+        return error.ProtocolViolation;
+    const w = u32s(rec.payload[0..8]);
+    return .{ .status = w[0], .pos = w[1] };
+}
+
+/// Reseed + freeze a managed root: ingest the root prefix on the live seq
+/// (draining its probe reply — the token a one-shot prefill would emit at the
+/// boundary), then ROOT_SNAP parks an owned host image at the causal
+/// boundary. The caller feeds only the suffix afterwards.
+pub fn rootSeed(alloc: std.mem.Allocator, scratch: *std.ArrayList(u32), drv_in: *Channel, stage_out: *Channel, root_ids: []const u32, tap: ?*telemetry.TelemetryTap, hooks: *const Hooks) !RootAck {
+    try feed(drv_in, root_ids, hooks.pieceFlag(), false);
+    _ = try consumeStep(alloc, scratch, stage_out, tap, hooks);
+    return rootOp(drv_in, stage_out, mailbox.lsp1.LSP1_ROOT_SNAP, hooks);
+}
+
 fn deadlineHit(hooks: *const Hooks) bool {
     if (hooks.deadline_us) |dl| return nowUs() > dl;
     return false;

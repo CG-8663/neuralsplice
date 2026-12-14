@@ -75,7 +75,7 @@ class _RootLease:
     last_revisit: int
     dead: bool = False
 ROLES = frozenset({"prefill", "decode"})
-_ROUTER_KEYS = frozenset({"session", "root_prefix", "decide_only", "parity"})
+_ROUTER_KEYS = frozenset({"session", "root_prefix", "root_epoch", "decide_only", "parity"})
 T = TypeVar("T")
 
 
@@ -95,6 +95,7 @@ class Endpoint:
     prefill_node: str | None = None
     prefix_tokens: int = 0
     offload_proof: Mapping[str, Any] | None = None
+    managed: bool = False  # splice-engine-door: takes session/root_prefix leases on /v1/completions
 
 
 class RouteError(Exception):
@@ -634,6 +635,8 @@ class Router:
         # explicit false stays cold - the lease fields stay honest either
         # way, fills just reports the re-evaluation).
         run_overrides = {"cache_prompt": True} if lease is not None and "cache_prompt" not in body else {}
+        if lease is not None:
+            run_overrides["root_epoch"] = lease.generation
         try:
             try:
                 reply = self._run(self.modes[used][0], body, stages, **run_overrides)
@@ -652,6 +655,8 @@ class Router:
                     if eng is not None:
                         lease, fills = self._root_lease(session, prompt_ids[:root_prefix], eng)
                 run_overrides = {"cache_prompt": True} if lease is not None and "cache_prompt" not in body else {}
+                if lease is not None:
+                    run_overrides["root_epoch"] = lease.generation
                 try:
                     reply = self._run(self.modes[used][0], body, stages, **run_overrides)
                 except (OSError, ValueError) as error2:
@@ -712,8 +717,10 @@ class Router:
         prompt_n = timings.get("prompt_n")
         if suffix_n is not None and isinstance(prompt_n, int):
             timings["fills"] = 1 if prompt_n > suffix_n else 0
-        # restored_n stays ABSENT here: cache_n is slot accounting, not an
-        # independent deserializer cursor - only the worker path can emit it.
+        # A managed door reports a measured restore as `restored`+`root_n`;
+        # cache_n stays slot accounting, never an image cursor.
+        if timings.get("restored") is True and isinstance(timings.get("root_n"), int):
+            timings["restored_n"] = timings["root_n"]
         if lease is not None:
             timings["root_epoch"] = lease.generation
             timings["lease_new"] = fills
@@ -805,7 +812,21 @@ class Router:
     def _complete(self, endpoint: Endpoint, body: Mapping[str, Any], **overrides: Any) -> Mapping[str, Any]:
         # Router-internal keys never reach the engine: session/root leases are
         # a composer concept, decide_only/parity steer the public door only.
-        forward = {k: v for k, v in {**body, **overrides}.items() if k not in _ROUTER_KEYS}
+        merged = {**body, **overrides}
+        forward = {k: v for k, v in merged.items() if k not in _ROUTER_KEYS}
+        if endpoint.managed and merged.get("session") and isinstance(merged.get("root_prefix"), int):
+            # Managed door (splice-engine-door): raw ids and the root lease
+            # ride the OpenAI surface — the door forks on its parked image.
+            # Never the native /completion shortcut here. The door needs an
+            # unseen suffix: root_prefix == prompt length has no boundary
+            # logits to continue from, so refuse before the engine call.
+            prompt = merged.get("prompt")
+            if isinstance(prompt, list) and merged["root_prefix"] >= len(prompt):
+                raise RouteError(400, "root_prefix must leave an unseen suffix for a managed endpoint")
+            forward["session"] = merged["session"]
+            forward["root_prefix"] = merged["root_prefix"]
+            forward["root_epoch"] = merged.get("root_epoch", 0)
+            return complete_json(endpoint.url, endpoint.model, forward, TIMEOUT_S)
         if forward.get("return_tokens") or isinstance(forward.get("prompt"), list):
             # llama.cpp native /completion: token-id prompts, return_tokens
             # (raw ids incl EOS), cache_prompt and native cache_n/prompt_n.
@@ -1025,6 +1046,7 @@ def _endpoint(spec: Mapping[str, Any], base: Path | None = None) -> Endpoint:
         prefill_node=str(prefill_node) if prefill_node else None,
         prefix_tokens=prefix_tokens,
         offload_proof=_offload_proof(spec, base),
+        managed=bool(spec.get("managed")),
     )
 
 
