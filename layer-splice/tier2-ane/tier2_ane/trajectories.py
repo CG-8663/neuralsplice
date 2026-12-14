@@ -110,6 +110,7 @@ class Trajectory:
     prefix: list[tuple[int, int]]
     offsets: list[int]  # tokens already emitted before each decision
     reason: str = "none"
+    step_loses: np.ndarray | None = None  # (T,) float32: 1 when this step's chosen action loses to monolith
 
     def cycle_progress(self, step: int) -> float:
         """Mirror Watchdog.prefix, excluding all IDs produced by this decision."""
@@ -174,9 +175,28 @@ def load_real_trace_trajectories(receipts_root: Path) -> tuple[list[Trajectory],
                 reason=reason, vram_pressure=0.0, kv_occupancy=feats[:, 0].copy(),
                 prefix=prefix, offsets=offsets,
                 prompt_tokens=capture["prompt_tokens"], hardware_flags=0,
-                moe_k_label=np.full(len(rows), -1), route_label=np.full(len(rows), -1),
-            ))
+            moe_k_label=np.full(len(rows), -1), route_label=np.full(len(rows), -1),
+            step_loses=real_step_loses(rows, feats),
+        ))
     return train, held_out
+
+
+def real_step_loses(rows: list[dict], feats: np.ndarray) -> np.ndarray:
+    """Label each decision step 1 when the proposed draft round wasted wall time
+    versus emitting the matched prefix directly (monolith counterfactual).
+
+    A speculative round pays a draft+verify round-trip for `offered` proposals to
+    advance `emitted` accepted tokens. It strictly loses when zero proposals were
+    accepted (emitted falls back to the boundary token only) — the draft+verify
+    cost bought nothing monolith would not have produced. This is the honest
+    causal signal: 'would the action under test have been a net loss'."""
+    loses = np.zeros(len(rows), dtype=np.float32)
+    for t, row in enumerate(rows):
+        offered = int(row["offered"])
+        matched = int(row["matched"])
+        emitted = int(row["accepted"])
+        loses[t] = 1.0 if offered > 0 and matched == 0 and emitted <= 1 else 0.0
+    return loses
 
 
 def simulate_trajectory(seed: int, regime: str, idx: int) -> Trajectory:
@@ -232,6 +252,7 @@ def simulate_trajectory(seed: int, regime: str, idx: int) -> Trajectory:
     draft_k = 4.0
     accept_rate = float(rng.uniform(0.55, 0.78))
     margin = float(rng.uniform(1.0, 1.8))
+    step_loses = np.zeros(T, dtype=np.float32)
     entropy = float(rng.uniform(1.1, 1.8))
     load = 0.20 if regime != "low_vram_offload" else float(rng.uniform(0.72, 0.92))
     drift = 1.0 if regime != "low_vram_offload" else float(rng.uniform(1.38, 2.2))
@@ -319,6 +340,13 @@ def simulate_trajectory(seed: int, regime: str, idx: int) -> Trajectory:
         else:
             moe_lbl[t] = 1  # k=8
 
+        # Causal cost label: a speculative round loses to monolith when the
+        # drafter under test cannot beat the accept floor. accept_rate is the
+        # per-proposal hit prob the simulator commits to; the round offers
+        # draft_k proposals, and loses strictly when none match.
+        offered = int(draft_k)
+        step_loses[t] = 1.0 if (offered > 0 and accept_rate < 0.30) else 0.0
+
         if regime == "xkv_prefill" and ctx_norm >= 0.32:
             route_lbl[t] = TIER2_ROUTE_XKV_PREFILL_OFFLOAD
         elif regime == "dual_quant" and ctx_norm >= 0.18:
@@ -339,6 +367,7 @@ def simulate_trajectory(seed: int, regime: str, idx: int) -> Trajectory:
         hardware_flags=hw_flags,
         moe_k_label=moe_lbl,
         route_label=route_lbl,
+        step_loses=step_loses,
     )
 
 
@@ -365,7 +394,9 @@ def build_dataset(
 
 def extract_windows(
     trajs: list[Trajectory],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    *,
+    include_veto: bool = False,
+):
     """Slice causal W=16 windows and multi-task targets from trajectories.
 
     Returns:
@@ -376,8 +407,9 @@ def extract_windows(
         y_moe: (N,) int64 in {0, 1, 2}
         y_route: (N,) int64 in {0, 1, 2}
         weights: (N,) float32 sample weights
+        y_veto: (N,) float32 binary (this step's proposed action loses to monolith)
     """
-    wins, metas, yh8, yh16, ymoe, yroute, ws = [], [], [], [], [], [], []
+    wins, metas, yh8, yh16, ymoe, yroute, ws, yveto = [], [], [], [], [], [], [], []
     for tr in trajs:
         t_react = tr.reactive_step
         for t, win in enumerate(tr.windows()):
@@ -409,8 +441,12 @@ def extract_windows(
             ymoe.append(int(tr.moe_k_label[t]))
             yroute.append(int(tr.route_label[t]))
             ws.append(w)
+            # Veto only trains on steps that actually offered a speculative round;
+            # monolith steps (draft_k=0) carry no decision to veto.
+            loses = tr.step_loses
+            yveto.append(float(loses[t]) if loses is not None and float(win[-1, 1]) > 0 else -1.0)
 
-    return (
+    out = (
         np.stack(wins).astype(np.float32),
         np.stack(metas).astype(np.float32),
         np.array(yh8, dtype=np.float32),
@@ -419,6 +455,22 @@ def extract_windows(
         np.array(yroute, dtype=np.int64),
         np.array(ws, dtype=np.float32),
     )
+    if include_veto:
+        out = out + (np.array(yveto, dtype=np.float32),)
+    return out
+
+
+def decide_cost_veto(veto_prob: float, draft_k_cur: int) -> int:
+    """Causal short-horizon cost veto: bypass a proposed speculative path the
+    learned head predicts will lose to monolith on the next step.
+
+    Only ever fires on a speculative proposal (draft_k>0) and only ever emits
+    DISABLE_SPEC — never guesses tokens, never touches weights or the sampler.
+    High threshold keeps false vetoes (wrongly blocking a winning draft) rare;
+    a blocked winner shows up as a brief stall, not an error."""
+    if veto_prob >= 0.80 and draft_k_cur > 0:
+        return TIER2_ACTION_DISABLE_SPEC
+    return TIER2_ACTION_NONE
 
 
 def decide_preemptive_action(spiral_h8: float, spiral_h16: float, draft_k_cur: int) -> int:

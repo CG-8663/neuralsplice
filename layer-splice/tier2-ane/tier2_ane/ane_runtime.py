@@ -16,6 +16,7 @@ import numpy as np
 
 from .model import INPUT_DIM, OUT_LOGITS, TemporalContext, TemporalNeuralController, featurize_batch, sigmoid, softmax
 from .shm_bridge import (
+    TIER2_ACTION_NONE,
     TIER2_BACKEND_APPLE_ANE_H13,
     TIER2_BACKEND_APPLE_ANE_H14,
     TIER2_BACKEND_CPU_REF,
@@ -25,7 +26,7 @@ from .shm_bridge import (
     Tier2Advisory,
     Tier2TelemetrySnapshot,
 )
-from .trajectories import decide_preemptive_action
+from .trajectories import decide_cost_veto, decide_preemptive_action
 
 DEFAULT_LOCK_PATH = "/var/tmp/ane-run.lock"
 DEFAULT_ACCEL_DEV = "/dev/accel/accel0"
@@ -376,16 +377,24 @@ class Tier2NeuralEngine:
             self.model.feat_std,
         )[0]
         logits, exec_us, ane_jobs = self.forward_vector(x)
+        veto_prob = 0.0
         if block := self.model.temporal:
             self.history.update(window_features, step, valid)
             pairs = block.encode(self.history.frames, aux_meta, misses, recurrence, cycle_progress)
-            logits = block.decode(self._project(pairs), logits)
+            proj = self._project(pairs)
+            logits = block.decode(proj, logits)
+            if (vl := block.veto_logit(proj)) is not None:
+                veto_prob = float(sigmoid(np.array([vl]))[0])
             ane_jobs = len(self._stages)
             exec_us = (time.perf_counter_ns() - start) / 1000
         p_h8 = float(sigmoid(logits[0:1])[0])
         p_h16 = float(sigmoid(logits[1:2])[0])
         proactive_prob = max(p_h8, p_h16)
         preempt = decide_preemptive_action(p_h8, p_h16, draft_k_cur)
+        # The learned causal veto is strictly stronger than the heuristic spiral
+        # actions when it fires: it targets a losing proposal path, not a hazard.
+        if (veto_act := decide_cost_veto(veto_prob, draft_k_cur)) != TIER2_ACTION_NONE:
+            preempt = veto_act
 
         moe_probs = softmax(logits[2:5])
         moe_cls = int(np.argmax(moe_probs))

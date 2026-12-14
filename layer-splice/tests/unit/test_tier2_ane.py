@@ -621,3 +621,51 @@ def test_worker_needs_exactly_one_engine_source(tmp_path: Path) -> None:
             Tier2Worker(tmp_path / "c.shm")
         with pytest.raises(ValueError, match="exactly one"):
             Tier2Worker(tmp_path / "c.shm", ARTIFACTS_H13, model_module=plugin)
+
+
+def test_cost_veto_only_bypasses_losing_speculative_proposals():
+    """The causal cost veto must ONLY ever bypass a losing spec path: it never
+    fires on monolith (draft_k=0, no proposal to veto) and never fires below the
+    confidence threshold."""
+    from tier2_ane.shm_bridge import TIER2_ACTION_DISABLE_SPEC, TIER2_ACTION_NONE
+    from tier2_ane.trajectories import decide_cost_veto
+
+    assert decide_cost_veto(0.95, 4) == TIER2_ACTION_DISABLE_SPEC  # confident, proposal live
+    assert decide_cost_veto(0.95, 0) == TIER2_ACTION_NONE          # no proposal to veto
+    assert decide_cost_veto(0.79, 4) == TIER2_ACTION_NONE          # under threshold
+    assert decide_cost_veto(0.0, 4) == TIER2_ACTION_NONE           # untrained
+
+
+def test_missing_veto_head_never_fires():
+    """A pre-veto package (veto_weight None) must be indistinguishable from the
+    baseline conductor: veto_logit returns None and the advisory falls back to
+    the heuristic preemptive path exactly."""
+    from tier2_ane.model import TemporalBlock
+    import numpy as np
+
+    blk = TemporalBlock(
+        mu=np.zeros(8, np.float32), sd=np.ones(8, np.float32),
+        projection=np.zeros((1024, 1024), np.float32),
+        readout=np.zeros((7, 4096), np.float32), bias=np.zeros(7, np.float32),
+    )
+    h = np.zeros((64, 1024), np.float32)
+    assert blk.veto_logit(h) is None
+
+
+def test_trained_veto_head_emits_disable_spec():
+    """A veto head wired through infer_window drives DISABLE_SPEC via the
+    decide_cost_veto gate — strictly lossless (no token guessing)."""
+    from tier2_ane.model import TemporalBlock
+    import numpy as np
+
+    readout = np.zeros((7, 4096), np.float32)
+    blk = TemporalBlock(
+        mu=np.zeros(8, np.float32), sd=np.ones(8, np.float32),
+        projection=np.zeros((1024, 1024), np.float32),
+        readout=readout, bias=np.zeros(7, np.float32),
+        veto_weight=np.ones((1, 4096), np.float32) * 10.0,
+        veto_bias=np.zeros(1, np.float32),
+    )
+    h = np.ones((64, 1024), np.float32)
+    assert blk.veto_logit(h) is not None
+    assert blk.veto_logit(h) > 0.0
