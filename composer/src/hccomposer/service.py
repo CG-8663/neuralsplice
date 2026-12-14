@@ -57,7 +57,7 @@ IDENTITIES_NAME = "identities"
 # whose cost model needs more than this to break even is never emitted.
 AUTO_SPEC_ACCEPTANCE = 0.5
 # Per-round door+rollback overhead priced into auto-emitted spec modes.
-# Measured on spark: ~0.2 s/round for an in-process verify on a hybrid
+# Measured ~0.2 s/round for an in-process verify on a hybrid
 # KV cache (checkpoint/restore every step); HTTP-batched verify is
 # cheaper but still pays session bookkeeping. Pairs that only win
 # without this cost never emit — routing stays on single = 1.0x there.

@@ -443,11 +443,19 @@ int main(int argc, char **argv) {
                         llama_batch_ext_set_pos(batch, bidx, gpos.data() + gpos.size() - 1);
                         last_idx = bidx;
                     }
+                    if (last_idx < 0) {
+                        // nothing to feed (e.g. a 0-token prompt block): an
+                        // empty decode would make get_logits_ith(-1) UB
+                        llama_batch_ext_free(batch);
+                        std::fprintf(stderr, "sf1_verify: no uncached token to decode\n");
+                        session_ok = false;
+                        break;
+                    }
                     if (next_tok >= 0) {
                         // the previously generated token is already part of
                         // committed; nothing extra to add
                     }
-                    if (last_idx >= 0) llama_batch_ext_set_output_logits(batch, last_idx, true);
+                    llama_batch_ext_set_output_logits(batch, last_idx, true);
                     if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
                         llama_batch_ext_free(batch);
                         std::fprintf(stderr, "sf1_verify: generate decode failed\n");

@@ -14,9 +14,11 @@ import re
 import shutil
 import time
 from collections.abc import Collection, Mapping
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
+
+from .http_limits import LimitedServer
 
 NAME = re.compile(r"composer-[0-9a-f]{32}\.bin")
 STALE_S = 600.0
@@ -43,7 +45,7 @@ def _loopback(host: str) -> bool:
         return host == "localhost"
 
 
-def make_relay(slot_dir: Path, bind: str, port: int, allow: Collection[str] = ()) -> ThreadingHTTPServer:
+def make_relay(slot_dir: Path, bind: str, port: int, allow: Collection[str] = ()) -> LimitedServer:
     peers = frozenset(_address(peer) for peer in allow)
     if not peers and not _loopback(bind):
         raise ValueError(f"a slot relay bound to {bind!r} needs an allowed peer, such as the router's address")
@@ -91,4 +93,4 @@ def make_relay(slot_dir: Path, bind: str, port: int, allow: Collection[str] = ()
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    return ThreadingHTTPServer((bind, port), Handler)
+    return LimitedServer((bind, port), Handler)

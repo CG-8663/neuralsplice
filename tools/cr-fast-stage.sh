@@ -87,13 +87,19 @@ REMOTE_DIR=$QREMOTE
 SRC_ARG=$QSRC
 MODELS=($QMODELS)
 mkdir -p "\$REMOTE_DIR/runtime" "\$REMOTE_DIR/models"
+LDD_OUT=\$(mktemp)
+trap 'rm -f "\$LDD_OUT"' EXIT
 tar -xzf "\$REMOTE_DIR/runtime.tgz" -C "\$REMOTE_DIR/runtime"
-"\$REMOTE_DIR/runtime/setup.sh" \$SRC_ARG
+if [ -n "\$SRC_ARG" ]; then
+  "\$REMOTE_DIR/runtime/setup.sh" "\$SRC_ARG"
+else
+  "\$REMOTE_DIR/runtime/setup.sh"
+fi
 export LD_LIBRARY_PATH="\$REMOTE_DIR/runtime/lib:\${LD_LIBRARY_PATH:-}"
 for f in "\$REMOTE_DIR/runtime/bin/splice-core" "\$REMOTE_DIR/runtime/bin/ls-worker-llamacpp"; do
   test -x "\$f"
-  ldd "\$f" | tee /tmp/ldd.out >/dev/null
-  ! grep -q 'not found' /tmp/ldd.out
+  ldd "\$f" | tee "\$LDD_OUT" >/dev/null
+  ! grep -q 'not found' "\$LDD_OUT"
 done
 for spec in "\${MODELS[@]}"; do
   repo=\${spec%%:*}
@@ -106,10 +112,14 @@ for spec in "\${MODELS[@]}"; do
   fi
   mkdir -p "\$(dirname "\$dest")"
   if [ ! -s "\$dest" ]; then
-    AUTH=()
-    [ -n "\${HF_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer \$HF_TOKEN")
-    curl -fL --retry 3 --retry-delay 2 -o "\$dest" "\${AUTH[@]}" \
-      "https://huggingface.co/\$repo/resolve/main/\$file?download=true"
+    if [ -n "\${HF_TOKEN:-}" ]; then
+      printf 'header = "Authorization: Bearer %s"\n' "\$HF_TOKEN" | \
+        curl -fL --retry 3 --retry-delay 2 -K - -o "\$dest" \
+          "https://huggingface.co/\$repo/resolve/main/\$file?download=true"
+    else
+      curl -fL --retry 3 --retry-delay 2 -o "\$dest" \
+        "https://huggingface.co/\$repo/resolve/main/\$file?download=true"
+    fi
   fi
   test -s "\$dest"
 done

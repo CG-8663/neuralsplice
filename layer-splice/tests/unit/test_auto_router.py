@@ -453,3 +453,42 @@ def test_public_gguf_plan_includes_native_spec_controls(tmp_path, monkeypatch, c
     assert 'ngram-simple' in variants
     simple = variants['draft-simple']
     assert simple[simple.index('--model-draft') + 1] == str(draft)
+
+
+# ------------------------------------------------- spawnable gating ------
+
+def test_gguf_route_never_picks_an_mlx_worker(tmp_path):
+    f = str(tmp_path / "qwen.gguf")
+    _mk_gguf(f)
+    p = ar.profile_model(f)
+    r = ar.decide(p, _engines(ok=("llamacpp", "mlx-lm", "omarchy-mlx",
+                                  "phosphene")))
+    assert r.engine == "llamacpp"
+    for eng in ("mlx-lm", "omarchy-mlx", "phosphene"):
+        assert any(eng + " skipped" in x for x in r.reasons), eng
+    r = ar.decide(p, _engines(ok=("mlx-lm",)))
+    assert any("mlx-lm skipped" in x for x in r.reasons)
+    assert "no spawnable engines" in r.reasons[-1]
+
+
+def test_mlx_worker_probe_uses_the_spec_interpreter(tmp_path, monkeypatch):
+    """Off macOS a py-worker that needs mlx is spawnable only when the spec's
+    interpreter imports it — a spawn must not die on ImportError."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    bad = tmp_path / "py-no-mlx"
+    bad.write_text("#!/bin/sh\nexit 1\n")
+    bad.chmod(0o755)
+    good = tmp_path / "py-mlx"
+    good.write_text("#!/bin/sh\nexit 0\n")
+    good.chmod(0o755)
+    for eng in ("omarchy-mlx", "mlx-lm", "omlx", "phosphene"):
+        env = f"LS_{eng.upper().replace('-', '_')}_PY"
+        monkeypatch.setenv(env, str(bad))
+        assert not ar.probe_engines()[eng]["spawnable"], eng
+        monkeypatch.setenv(env, str(good))
+        assert ar.probe_engines()[eng]["spawnable"], eng
+        monkeypatch.delenv(env)
+    # macOS keeps the cheap existence check — mlx exists there natively
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("LS_MLX_LM_PY", str(bad))
+    assert ar.probe_engines()["mlx-lm"]["spawnable"]

@@ -43,7 +43,6 @@ class HybridDrafterConfig:
     cooldown_steps: int = 24
     depth_trigger_frac: float = 0.65
 
-    @property
     def trigger_threshold(self, max_drafts: int = 4) -> float:
         """Depth-scaled trigger: min(1.35, 0.65 * max_drafts) — a 1-draft
         request at 100% acceptance can never spuriously probe."""
@@ -117,7 +116,7 @@ class HybridDrafterRouter:
         base = RNG_NAMESPACE_BASE[drafter]
         slots = []
         for _ in range(count):
-            self.rng_counters[drafter] = (self.rng_counters[drafter] + count) & RNG_NAMESPACE_MASK
+            self.rng_counters[drafter] = (self.rng_counters[drafter] + 1) & RNG_NAMESPACE_MASK
             slots.append(base | self.rng_counters[drafter])
         return tuple(slots)
 
@@ -156,8 +155,7 @@ class HybridDrafterRouter:
         in_window = self.pos <= self.cfg.window_edge_pos
         acc_per_step = obs.accepted / max(obs.drafted, 1)
         self._ewma_update(acc_per_step)
-        threshold = min(self.cfg.trigger_acc_per_step,
-                        self.cfg.depth_trigger_frac * self.max_drafts)
+        threshold = self.cfg.trigger_threshold(self.max_drafts)
         # the cooldown gates RE-decisions; the first decision only
         # waits for the decide-window
         cooled = not self.decided_once or self.steps_since_decision > self.cfg.cooldown_steps

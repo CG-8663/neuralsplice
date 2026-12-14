@@ -49,7 +49,7 @@ def test_engine_name_is_label_safe():
     assert service.engine_name(
         _engine("http://127.0.0.1:8080", family="llamacpp")) == "llamacpp-127.0.0.1-8080"
     assert service.engine_name(
-        _engine("http://spark.local:8300/v1", family="merlin")) == "merlin-spark.local-8300"
+        _engine("http://node-b.test:8300/v1", family="merlin")) == "merlin-node-b.test-8300"
     # a family the probe could not confirm still gets a name, not "openai"
     assert service.engine_name(
         _engine("http://127.0.0.1:8000", family="openai")).startswith("engine-")
@@ -109,26 +109,26 @@ VOCAB_OTHER = (32000, 222)
 
 def test_spec_candidates_emits_vocab_matched_pair_on_measured_link():
     snapshot = _snapshot(
-        _engine("http://spark.local:8300", cost=_cost("draft", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://node-b.test:8300", cost=_cost("draft", (0.005, 0.0)), vocab=VOCAB_QWEN),
         _engine("http://127.0.0.1:8080", cost=_cost("target", (0.1, 0.0)), vocab=VOCAB_QWEN),
-        links=(_link("spark.local"),),
+        links=(_link("node-b.test"),),
     )
     modes, links, identities = service.spec_candidates(snapshot, round_overhead_s=0.0)
     [mode] = modes
     assert mode["type"] == "specfabric"
-    assert mode["draft"] == "llamacpp-spark.local-8300"
+    assert mode["draft"] == "llamacpp-node-b.test-8300"
     assert mode["target"] == "llamacpp-127.0.0.1-8080"
-    assert mode["link"] == "spark.local+local"
+    assert mode["link"] == "node-b.test+local"
     assert mode["scoring"] == "batched"
-    assert links["spark.local+local"]["rtt_s"] == pytest.approx(0.0011)
+    assert links["node-b.test+local"]["rtt_s"] == pytest.approx(0.0011)
     [ident_file] = identities
     assert mode["identity"] == f"identities/{ident_file}"
     # the identity a parity gate fingerprints is just the pairing claim
     assert identities[ident_file] == {
         "type": "specfabric",
-        "draft": "llamacpp-spark.local-8300",
+        "draft": "llamacpp-node-b.test-8300",
         "target": "llamacpp-127.0.0.1-8080",
-        "link": "spark.local+local",
+        "link": "node-b.test+local",
         "scoring": "batched",
     }
 
@@ -139,9 +139,9 @@ def test_spec_candidates_priced_overhead_gates_unwinnable_pairs():
     ~2 tokens/round is its ceiling. The pair must not emit, so AUTO
     keeps routing to the single mode (1.0x, never a regression)."""
     snapshot = _snapshot(
-        _engine("http://spark.local:8300", cost=_cost("draft", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://node-b.test:8300", cost=_cost("draft", (0.005, 0.0)), vocab=VOCAB_QWEN),
         _engine("http://127.0.0.1:8080", cost=_cost("target", (0.1, 0.0)), vocab=VOCAB_QWEN),
-        links=(_link("spark.local"),),
+        links=(_link("node-b.test"),),
     )
     modes, _links, identities = service.spec_candidates(snapshot)
     assert modes == []
@@ -151,13 +151,13 @@ def test_spec_candidates_priced_overhead_gates_unwinnable_pairs():
 def test_spec_candidates_rejects_vocab_mismatch_slow_draft_and_missing_link():
     snapshot = _snapshot(
         # wrong tokenizer: not a draft/target pair
-        _engine("http://spark.local:8300", cost=_cost("d1", (0.005, 0.0)), vocab=VOCAB_OTHER),
+        _engine("http://node-b.test:8300", cost=_cost("d1", (0.005, 0.0)), vocab=VOCAB_OTHER),
         _engine("http://127.0.0.1:8080", cost=_cost("t1", (0.1, 0.0)), vocab=VOCAB_QWEN),
         # draft slower than target: cannot win
-        _engine("http://spark.local:8400", cost=_cost("d2", (0.2, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://node-b.test:8400", cost=_cost("d2", (0.2, 0.0)), vocab=VOCAB_QWEN),
         # unmeasured: no honest cost
-        _engine("http://spark.local:8500", vocab=VOCAB_QWEN),
-        links=(_link("spark.local"),),
+        _engine("http://node-b.test:8500", vocab=VOCAB_QWEN),
+        links=(_link("node-b.test"),),
     )
     modes, _, _ = service.spec_candidates(snapshot)
     assert modes == []
@@ -165,7 +165,7 @@ def test_spec_candidates_rejects_vocab_mismatch_slow_draft_and_missing_link():
 
 def test_spec_candidates_skips_pairs_without_a_measured_link():
     snapshot = _snapshot(
-        _engine("http://spark.local:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://node-b.test:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
         _engine("http://127.0.0.1:8080", cost=_cost("t", (0.1, 0.0)), vocab=VOCAB_QWEN),
     )
     modes, _, _ = service.spec_candidates(snapshot)
@@ -175,9 +175,9 @@ def test_spec_candidates_skips_pairs_without_a_measured_link():
 def test_spec_candidates_rejects_pairs_that_cannot_beat_mono():
     # 500ms RTT swallows any draft win: break-even acceptance does not exist
     snapshot = _snapshot(
-        _engine("http://spark.local:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://node-b.test:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
         _engine("http://127.0.0.1:8080", cost=_cost("t", (0.01, 0.0)), vocab=VOCAB_QWEN),
-        links=(_link("spark.local", rtt_us=500_000.0),),
+        links=(_link("node-b.test", rtt_us=500_000.0),),
     )
     modes, _, _ = service.spec_candidates(snapshot)
     assert modes == []
@@ -200,17 +200,17 @@ def test_spec_candidates_same_host_pairs_need_spec_local():
 
 def test_render_plan_writes_spec_identities(tmp_path):
     snapshot = _snapshot(
-        _engine("http://spark.local:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://node-b.test:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
         _engine("http://127.0.0.1:8080", cost=_cost("t", (0.1, 0.0)), vocab=VOCAB_QWEN),
-        links=(_link("spark.local"),),
+        links=(_link("node-b.test"),),
     )
     written = service.write_service_files(tmp_path, snapshot, spec_overhead=0.0)
-    assert written["spec_candidates"] == ["llamacpp-spark.local-8300->llamacpp-127.0.0.1-8080"]
+    assert written["spec_candidates"] == ["llamacpp-node-b.test-8300->llamacpp-127.0.0.1-8080"]
     modes = load_modes(written["plan"])
     labels = [m.label for m, _ in modes]
-    assert "specfabric:llamacpp-spark.local-8300->llamacpp-127.0.0.1-8080 via spark.local+local" in labels
+    assert "specfabric:llamacpp-node-b.test-8300->llamacpp-127.0.0.1-8080 via node-b.test+local" in labels
     # identity file exists and fingerprints to what the ledger gates on
-    ident_path = written["plan"].parent / "identities/specfabric-llamacpp-spark.local-8300-llamacpp-127.0.0.1-8080.json"
+    ident_path = written["plan"].parent / "identities/specfabric-llamacpp-node-b.test-8300-llamacpp-127.0.0.1-8080.json"
     assert ident_path.exists()
     fp = fingerprint(json.loads(ident_path.read_text()))
     spec_mode = [m for m, f in modes if f == fp]
@@ -255,9 +255,9 @@ def test_drop_in_door_routes_a_model_id_request_to_the_active_spec_pair(lab):
 
 def test_render_plan_no_spec_pairs_keeps_hand_authored_only():
     snapshot = _snapshot(
-        _engine("http://spark.local:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
+        _engine("http://node-b.test:8300", cost=_cost("d", (0.005, 0.0)), vocab=VOCAB_QWEN),
         _engine("http://127.0.0.1:8080", cost=_cost("t", (0.1, 0.0)), vocab=VOCAB_QWEN),
-        links=(_link("spark.local"),),
+        links=(_link("node-b.test"),),
     )
     plan, _, identities = service.render_plan(snapshot, spec_pairs=False)
     assert {m["type"] for m in plan["modes"]} == {"single"}
