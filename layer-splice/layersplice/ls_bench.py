@@ -287,8 +287,38 @@ class ModelDrafter:
             self._ingest([drafts[-1]])
 
 
+class MarginVeto:
+    """Tier-2 learned spec-round gate.
+
+    Logistic score over pre-round state features (rolling match rate,
+    accept/reject streaks, last verify's top1-top2 margins); trained by
+    layer-splice/tools/train_margin_veto.py on --veto-log records. A
+    vetoed round takes one plain monolith decode step instead of a
+    draft+verify round; emitted tokens are target argmaxes either way,
+    so the chain stays lossless by construction.
+    """
+    FEATS = ["has_hist", "ema_match", "streak_rej", "streak_acc",
+             "last_match_frac", "last_gap_mean", "last_gap_min",
+             "veto_run"]
+
+    def __init__(self, w, b, thr):
+        self.w, self.b, self.thr = w, b, thr
+
+    @classmethod
+    def load(cls, path):
+        d = json.load(open(path))
+        assert d["feats"] == cls.FEATS, "veto feature order mismatch"
+        return cls(d["w"], d["b"], d["thr"])
+
+    def decide(self, f):
+        z = self.b + sum(wi * fi for wi, fi in zip(self.w, f))
+        return z >= self.thr
+
+
 def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
-                      n_draft=4, drafter=None, want_gaps=False):
+                      n_draft=4, drafter=None, want_gaps=False,
+                      veto=None, rounds_log=None, tie_eps=0.5,
+                      probe_every=0):
     """Lossless speculative decode: CPU n-gram draft + iGPU batch verify.
 
     Each step feeds [committed token] + [drafts] as one VERIFY forward;
@@ -296,6 +326,13 @@ def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
     longest draft-matching prefix plus the target's next token, and the
     commit record trims the rejected KV rows. Emitted tokens are always
     target argmaxes, so the chain is lossless by construction.
+
+    With veto set (specveto arm), each round is first scored by the
+    learned margin veto; a vetoed round emits the target argmax through
+    a plain single-token decode and skips drafting entirely.
+    rounds_log, when given, appends one JSONL record per round carrying
+    the pre-round feature vector plus per-round timings for offline
+    calibration.
     """
     t0 = time.perf_counter()
     drv_in.produce(np.array([chunks[0]], dtype=np.uint32))
@@ -319,7 +356,52 @@ def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
     gaps = []
     pending = None  # (anchor_tok, drafts) optimistic CPU prefetch
     prev_full = False  # prefetch only during accept streaks
+    rlog = open(rounds_log, "a") if rounds_log else None
+    # tier-2 veto state: features are always computed BEFORE the round so
+    # the logged vector is the decision input, not a post-hoc outcome
+    st = {"seen": 0, "ema_match": 0.0, "streak_rej": 0, "streak_acc": 0,
+          "last_match_frac": 0.0, "last_gap_mean": 0.0, "last_gap_min": 0.0,
+          "veto_run": 0, "n_veto": 0, "n_tie_guard": 0}
     while len(tokens) < n_decode:
+        feats = [1.0 if st["seen"] else 0.0, st["ema_match"],
+                 min(st["streak_rej"], 4) / 4.0,
+                 min(st["streak_acc"], 4) / 4.0,
+                 st["last_match_frac"], st["last_gap_mean"],
+                 st["last_gap_min"], min(st["veto_run"], 8) / 8.0]
+        t_r0 = time.perf_counter()
+        probe = (probe_every and st["seen"] and
+                 st["seen"] % probe_every == probe_every - 1)
+        if probe or (veto is not None and veto.decide(feats)):
+            if pending is not None:
+                # prefetch KV holds the anchor row (== last committed
+                # token) plus the first len(pending[1]) - 1 proposal
+                # rows; the last proposal was never ingested, so trim
+                # only the proposal rows before monolith decode
+                drafter._commit(len(pending[1]) - 1,
+                                len(tokens) + 1 >= n_decode)
+                pending = None
+            elif len(tokens) + 1 >= n_decode and drafter:
+                drafter._commit(0, True)
+            drv_in.produce(np.array([[tokens[-1]]], dtype=np.uint32))
+            arr, _ = stage_out.consume(600.0)
+            tok = int(arr.reshape(-1)[0])
+            tokens.append(tok)
+            history.append(tok)
+            st["seen"] += 1
+            st["veto_run"] += 1
+            st["n_veto"] += 1
+            st["streak_rej"] = st["streak_acc"] = 0
+            st["ema_match"] = 0.7 * st["ema_match"] + 0.3
+            st["last_match_frac"] = 1.0
+            prev_full = False
+            if rlog:
+                rlog.write(json.dumps({
+                    "feats": feats, "mono": True, "probe": bool(probe),
+                    "emitted": 1, "offered": 0, "matched": 0,
+                    "t_round_ms": round(
+                        (time.perf_counter() - t_r0) * 1e3, 3)}) + "\n")
+            continue
+        _ing0 = drafter.ingest_ms if drafter else 0.0
         if pending is not None and pending[0] == tokens[-1]:
             draft = pending[1]
             pending = None
@@ -351,40 +433,93 @@ def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
         m = 0
         while m < len(draft) and amax[m] == draft[m]:
             m += 1
-        prev_full = m == len(draft)
-        emit = amax[:m + 1]
+        # near-tie guard: a verify-emitted argmax with margin < tie_eps is
+        # fragile under batch-vs-serial numerics. Keep only the safe
+        # emitted prefix (m_eff matched drafts), commit it, then emit the
+        # fragile position with a serial mono decode -- the same 1-row
+        # path the reference arm uses, so its argmax sees only context
+        # drift rather than a different batch kernel.
+        tie_j = None
+        if want_gaps and tie_eps > 0:
+            tie_j = next((k for k in range(m + 1)
+                          if round_gaps[k] < tie_eps), None)
+        m_eff = tie_j if tie_j is not None else m
+        prev_full = tie_j is None and m == len(draft)
+        emit = amax[:m_eff] if tie_j is not None else amax[:m + 1]
         if os.environ.get("LS_BENCH_DEBUG"):
             print(f"[specdbg] batch={batch} amax={amax} m={m} emit={emit} pos={len(history)}", flush=True)
         if want_gaps:
-            gaps += round_gaps[:m + 1]  # gaps[k] aligns with emitted token k
+            gaps += round_gaps[:len(emit)]
         n_spec_offered += len(draft)
-        n_spec_accepted += m
+        n_spec_accepted += m_eff
         tokens += emit
         history += emit
         done = len(tokens) >= n_decode
         # commit record: trim count = rejected speculative KV rows.
         # FLAG_COMMIT is explicit for the llamacpp verify worker; worker_mlx
         # consumes this frame inside its VERIFY handling either way.
-        drv_in.produce(np.array([[s - 1 - m]], dtype=np.uint32),
+        drv_in.produce(np.array([[s - 1 - m_eff]], dtype=np.uint32),
                        flags=mb.FLAG_COMMIT, end=done)
         if drafter:
             if pref is None:
-                drafter.commit(m, draft, done)
+                drafter.commit(m_eff, draft, done)
             else:
                 k = len(draft)
-                if m < k:
-                    trim = 2 * k - m
+                if m_eff < k or tie_j is not None:
+                    trim = 2 * k - m_eff
                 elif pref[0] == emit[-1]:
                     trim, pending = 0, (emit[-1], pref[1:])
                 else:
                     trim = k
                 if trim or done:
                     drafter._commit(trim, done)
+        mono_emit = False
+        if tie_j is not None:
+            st["n_tie_guard"] += 1
+            if not done:
+                # pos rewound by the COMMIT trim; the serial decode now
+                # lands exactly where the fragile verify row stood
+                drv_in.produce(np.array([[tokens[-1]]], dtype=np.uint32))
+                arr, _ = stage_out.consume(600.0)
+                tok = int(arr.reshape(-1)[0])
+                tokens.append(tok)
+                history.append(tok)
+                gaps.append(round_gaps[tie_j])
+                mono_emit = True
+                done = len(tokens) >= n_decode
+        st["seen"] += 1
+        st["veto_run"] = 0
+        frac = m_eff / max(1, len(draft))
+        st["ema_match"] = 0.7 * st["ema_match"] + 0.3 * frac
+        st["last_match_frac"] = frac
+        st["streak_rej"] = st["streak_rej"] + 1 if m_eff == 0 else 0
+        st["streak_acc"] = st["streak_acc"] + 1 if prev_full else 0
+        if want_gaps:
+            st["last_gap_mean"] = sum(round_gaps[:m_eff + 1]) / (m_eff + 1)
+            st["last_gap_min"] = min(round_gaps[:m_eff + 1])
+        if rlog:
+            rlog.write(json.dumps({
+                "feats": feats, "mono": False,
+                "tie_guard": tie_j is not None,
+                "emitted": len(emit) + (1 if mono_emit else 0),
+                "offered": len(draft), "matched": m_eff,
+                "t_draft_ms": round(
+                    (drafter.ingest_ms - _ing0) if drafter else 0.0, 3),
+                "gap_mean": round(st["last_gap_mean"], 4) if want_gaps
+                else None,
+                "gap_min": round(st["last_gap_min"], 4) if want_gaps
+                else None,
+                "t_round_ms": round(
+                    (time.perf_counter() - t_r0) * 1e3, 3)}) + "\n")
         if done:
             break
     t_decode = time.perf_counter() - t1
+    if rlog:
+        rlog.close()
     return tokens[:n_decode], t_prefill, t_decode, gaps, {
-        "offered": n_spec_offered, "accepted": n_spec_accepted}
+        "offered": n_spec_offered, "accepted": n_spec_accepted,
+        "vetoed": st["n_veto"], "rounds": st["seen"],
+        "tie_guarded": st["n_tie_guard"]}
 
 
 def microbench(session, shape=(1, 1, 2560), iters=300):
@@ -477,6 +612,15 @@ def main():
     ap.add_argument("--prompt-ids-file", default=None,
                     help="json list of pre-tokenized prompt ids "
                     "(transformers-free prompt)")
+    ap.add_argument("--veto-file", default=None,
+                    help="tier-2 margin veto json (specveto arm); trained "
+                    "by layer-splice/tools/train_margin_veto.py")
+    ap.add_argument("--veto-log", default=None,
+                    help="append per-round JSONL records (features + "
+                    "timings) for offline veto calibration")
+    ap.add_argument("--veto-probe-every", type=int, default=0,
+                    help="calibration: force a monolith step every N "
+                    "rounds to sample live mono cost in-window")
     args = ap.parse_args()
 
     py = sys.executable
@@ -522,7 +666,8 @@ def main():
             # capacity+rank must cover a [1,1,V] fp16 logits record (SEND_LOGITS)
             # or a (1,S) u32 argmax record (VERIFY spec decode)
             (out_name, (1, 1, vocab)
-             if (args.send_logits or arm == "specsplit") else (1, 1), "u32")]
+             if (args.send_logits or arm in ("specsplit", "specveto"))
+             else (1, 1), "u32")]
         if arm in ("compsplit", "compsplit_same", "xcompsplit"):
             chans += [("b2a", (1, clen, hidden), "fp32")]
         if arm == "phasesplit":
@@ -666,7 +811,7 @@ def main():
                                   chan_kv_in="kvbc",
                                   report=f"/tmp/ls-c-{sid}.json", ready=rc)
             ready = [ra, rb]
-        elif arm in ("g13c", "b60", "specsplit"):
+        elif arm in ("g13c", "b60", "specsplit", "specveto"):
             envx = B60_ENV if arm == "b60" else {}
             ra = f"/tmp/ls-r-{arm}-{sid}"
             if args.target_bin:
@@ -692,7 +837,7 @@ def main():
                                   report=f"/tmp/ls-{arm}-{sid}.json", ready=ra)
             pb = None
             ready = [ra]
-            if arm == "specsplit" and args.draft_model:
+            if arm in ("specsplit", "specveto") and args.draft_model:
                 # CPU draft-model worker on its own session: driver ->
                 # d2w (ingests + COMMIT trims), worker -> w2d (argmaxes)
                 dsid = sid + "d"
@@ -790,7 +935,7 @@ def main():
         handoff_s = [None]
         spec = {}
         drafter = None
-        if arm == "specsplit" and args.draft_model:
+        if arm in ("specsplit", "specveto") and args.draft_model:
             dsid = sid + "d"
             drafter = ModelDrafter(
                 Chan(mb.ChannelWriter.attach(dsid, "d2w")),
@@ -805,11 +950,17 @@ def main():
                     rb, dec_proc=pb, want_logits=args.send_logits)
                 handoff_s[0] = ho
                 dtok.produce(np.array([[0]], dtype=np.uint32), end=True)
-            elif arm == "specsplit":
+            elif arm in ("specsplit", "specveto"):
+                if arm == "specveto" and not args.veto_file:
+                    raise RuntimeError("specveto requires --veto-file")
+                veto = (MarginVeto.load(args.veto_file)
+                        if arm == "specveto" else None)
                 tokens, tp, td, gaps, spec = run_spec_pipeline(
                     drv2a, b2drv, chunks, prompt_ids, args.n_tokens,
                     n_draft=args.n_draft, drafter=drafter,
-                    want_gaps=args.send_logits)
+                    want_gaps=args.send_logits or arm == "specveto",
+                    veto=veto, rounds_log=args.veto_log,
+                    probe_every=args.veto_probe_every)
             else:
                 tokens, tp, td, gaps = run_pipeline(
                     drv2a, b2drv, chunks, args.n_tokens, repat=repat,
@@ -867,7 +1018,7 @@ def main():
             report["arms"][arm]["handoff_s"] = round(handoff_s[0], 3)
             report["arms"][arm]["prefill_engine"] = args.pengine
             report["arms"][arm]["decode_engine"] = args.dengine
-        if args.send_logits:
+        if args.send_logits or arm == "specveto":
             report["arms"][arm]["logit_top2_gaps"] = [round(g, 4) for g in gaps]
         if arm == "g13c":
             ref_tokens = tokens
