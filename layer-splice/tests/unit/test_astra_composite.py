@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-COMPOSITE_PATH = ROOT / "layer-splice" / "tools" / "astra_composite.py"
+COMPOSITE_PATH = ROOT / "tools" / "astra_composite.py"
 
 
 def _load_composite():

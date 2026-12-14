@@ -5,6 +5,7 @@ name: gates
 # test_transport.py basenames collide under one cross-lane invocation.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -55,8 +56,12 @@ jobs:
       - name: check proofs with the pinned lean-toolchain
         run: |
           set -e
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends elan zstd
+          export PATH="$HOME/.elan/bin:$PATH"
+          if ! command -v lake >/dev/null; then
+            sudo apt-get -o 'APT::Update::Post-Invoke-Success=' update
+            sudo apt-get install -y --no-install-recommends elan zstd
+            elan default "$(cat formal/lean/lean-toolchain)"
+          fi
           cd formal/lean
           lake build
 
