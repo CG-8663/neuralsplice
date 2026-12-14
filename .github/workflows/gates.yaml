@@ -33,8 +33,9 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          python=true; zig=false; lean=false
+          python=true; zig=true; lean=true
           if [ "$EVENT_NAME" != "push" ]; then
+            zig=false; lean=false
             changed="$(git diff --name-only "origin/$BASE_REF...HEAD")"
             docs_only=true
             while IFS= read -r f; do
