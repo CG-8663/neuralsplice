@@ -1,0 +1,20 @@
+Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]Fetching 10 files: 100%|██████████| 10/10 [00:00<00:00, 3319.59it/s]
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[0:native] 0.81 tok/s sha=89fa99f2a2b6b194
+[0:lookup4] 0.76 tok/s sha=89fa99f2a2b6b194
+Traceback (most recent call last):
+  File "/home/joshuawarren/scratch/w7B-ns5060_bench.py", line 98, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/home/joshuawarren/scratch/w7B-ns5060_bench.py", line 75, in main
+    r = run_arm(model, tokenizer, p, arm.split("1")[0] if arm.startswith("lookup") else arm,
+                args.k, args.tokens)
+  File "/home/joshuawarren/scratch/w7B-ns5060_bench.py", line 39, in run_arm
+    for t in gen:
+             ^^^
+  File "/home/joshuawarren/.local/share/coreglass/mlx-lm-series-main/lib/python3.14/site-packages/mlx_lm/generate.py", line 1103, in speculative_generate_step
+    y = _prefill(model, model_cache, y)
+  File "/home/joshuawarren/.local/share/coreglass/mlx-lm-series-main/lib/python3.14/site-packages/mlx_lm/generate.py", line 1071, in _prefill
+    mx.eval([c.state for c in cache])
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: [omarchy] invalid submission: vkQueueSubmit rejected with VK_ERROR_DEVICE_LOST (ordinal=6426 encoder=2 cv=6426 nodes=17 work=12427 command_buffer=1 wait_values=[6425] signal_values=[6426])

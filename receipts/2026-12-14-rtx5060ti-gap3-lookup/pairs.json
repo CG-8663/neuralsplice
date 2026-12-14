@@ -1,0 +1,170 @@
+[
+ {
+  "model": "mlx-community/Qwen3.5-9B-4bit",
+  "session": "ns5060-p0",
+  "engine": "mlx-lm speculative_generate_step (omarchy patch series)",
+  "host": "RTX 5060 Ti 16GB eGPU, aarch64, omarchy-mlx Vulkan",
+  "arms": {
+   "native": {
+    "n_decode": 128,
+    "decode_tok_s": [
+     47.41,
+     44.1
+    ],
+    "sha": [
+     "c895e8bfe22b18ba",
+     "c895e8bfe22b18ba"
+    ]
+   },
+   "lookup4": {
+    "n_decode": 128,
+    "decode_tok_s": [
+     68.32,
+     39.87
+    ],
+    "sha": [
+     "c895e8bfe22b18ba",
+     "c895e8bfe22b18ba"
+    ],
+    "policy": "prompt-lookup self-draft K=4 (speculative_generate_step draft_model=None, ngram 3..2)"
+   }
+  },
+  "prompt": "Explain why a blue sky appears blue to a person standing outside on a clear day.",
+  "n_prefill": 18,
+  "parity_native_vs_lookup4": true,
+  "native_tokens_sha256": [
+   "c895e8bfe22b18ba",
+   "c895e8bfe22b18ba"
+  ],
+  "spec_tokens_sha256": [
+   "c895e8bfe22b18ba",
+   "c895e8bfe22b18ba"
+  ]
+ },
+ {
+  "model": "mlx-community/Qwen3.5-9B-4bit",
+  "session": "ns5060-p1",
+  "engine": "mlx-lm speculative_generate_step (omarchy patch series)",
+  "host": "RTX 5060 Ti 16GB eGPU, aarch64, omarchy-mlx Vulkan",
+  "arms": {
+   "native": {
+    "n_decode": 128,
+    "decode_tok_s": [
+     52.59,
+     43.5
+    ],
+    "sha": [
+     "2eb969ca6a99c990",
+     "2eb969ca6a99c990"
+    ]
+   },
+   "lookup4": {
+    "n_decode": 128,
+    "decode_tok_s": [
+     72.68,
+     39.21
+    ],
+    "sha": [
+     "2eb969ca6a99c990",
+     "2eb969ca6a99c990"
+    ],
+    "policy": "prompt-lookup self-draft K=4 (speculative_generate_step draft_model=None, ngram 3..2)"
+   }
+  },
+  "prompt": "Write a haiku about a robot learning to paint watercolors.",
+  "n_prefill": 13,
+  "parity_native_vs_lookup4": true,
+  "native_tokens_sha256": [
+   "2eb969ca6a99c990",
+   "2eb969ca6a99c990"
+  ],
+  "spec_tokens_sha256": [
+   "2eb969ca6a99c990",
+   "2eb969ca6a99c990"
+  ]
+ },
+ {
+  "model": "mlx-community/Qwen3.5-9B-4bit",
+  "session": "ns5060-p2",
+  "engine": "mlx-lm speculative_generate_step (omarchy patch series)",
+  "host": "RTX 5060 Ti 16GB eGPU, aarch64, omarchy-mlx Vulkan",
+  "arms": {
+   "native": {
+    "n_decode": 128,
+    "decode_tok_s": [
+     54.98,
+     46.62
+    ],
+    "sha": [
+     "bcd654ef9bbb3af8",
+     "bcd654ef9bbb3af8"
+    ]
+   },
+   "lookup4": {
+    "n_decode": 128,
+    "decode_tok_s": [
+     68.91,
+     38.24
+    ],
+    "sha": [
+     "bcd654ef9bbb3af8",
+     "bcd654ef9bbb3af8"
+    ],
+    "policy": "prompt-lookup self-draft K=4 (speculative_generate_step draft_model=None, ngram 3..2)"
+   }
+  },
+  "prompt": "What are three differences between TCP and UDP?",
+  "n_prefill": 9,
+  "parity_native_vs_lookup4": true,
+  "native_tokens_sha256": [
+   "bcd654ef9bbb3af8",
+   "bcd654ef9bbb3af8"
+  ],
+  "spec_tokens_sha256": [
+   "bcd654ef9bbb3af8",
+   "bcd654ef9bbb3af8"
+  ]
+ },
+ {
+  "model": "mlx-community/Qwen3.5-9B-4bit",
+  "session": "ns5060-p3",
+  "engine": "mlx-lm speculative_generate_step (omarchy patch series)",
+  "host": "RTX 5060 Ti 16GB eGPU, aarch64, omarchy-mlx Vulkan",
+  "arms": {
+   "native": {
+    "n_decode": 128,
+    "decode_tok_s": [
+     52.31,
+     42.44
+    ],
+    "sha": [
+     "c7cb3f4439fe753b",
+     "c7cb3f4439fe753b"
+    ]
+   },
+   "lookup4": {
+    "n_decode": 128,
+    "decode_tok_s": [
+     60.56,
+     37.77
+    ],
+    "sha": [
+     "c7cb3f4439fe753b",
+     "c7cb3f4439fe753b"
+    ],
+    "policy": "prompt-lookup self-draft K=4 (speculative_generate_step draft_model=None, ngram 3..2)"
+   }
+  },
+  "prompt": "Summarize the plot of Romeo and Juliet in two sentences.",
+  "n_prefill": 13,
+  "parity_native_vs_lookup4": true,
+  "native_tokens_sha256": [
+   "c7cb3f4439fe753b",
+   "c7cb3f4439fe753b"
+  ],
+  "spec_tokens_sha256": [
+   "c7cb3f4439fe753b",
+   "c7cb3f4439fe753b"
+  ]
+ }
+]
