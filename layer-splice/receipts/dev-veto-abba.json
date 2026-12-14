@@ -1,9 +1,9 @@
 {
   "n_steps": 1970,
   "wall_proxy_units": "avoided losing spec rounds",
-  "calibrated_threshold": 0.55,
+  "calibrated_threshold": 0.5,
   "note": "DEV replay wall proxy; live ABBA still needs a drafting-wins host",
-  "elapsed_s": 1.1,
+  "elapsed_s": 5.7,
   "by_regime": {
     "normal": {
       "spec_steps": 224,
@@ -64,16 +64,34 @@
     "captured": {
       "spec_steps": 653,
       "losing_rounds": 176,
-      "veto_avoided": 9,
-      "wrong_veto_winners": 19,
-      "net_bypass_gain": -10,
-      "avoid_frac": 0.051
+      "veto_avoided": 28,
+      "wrong_veto_winners": 45,
+      "net_bypass_gain": -17,
+      "avoid_frac": 0.159
     }
   },
   "totals": {
     "losing_rounds": 213,
-    "veto_avoided": 9,
-    "wrong_veto_winners": 19,
-    "net_bypass_gain": -10
-  }
+    "veto_avoided": 28,
+    "wrong_veto_winners": 45,
+    "net_bypass_gain": -17
+  },
+  "oracle_margin_tail": {
+    "note": "veto lowest-margin 2% of spec steps",
+    "precision": 0.4,
+    "n": 35,
+    "verdict": "no winning operating point: 60pct wrong vetoes at best oracle threshold"
+  },
+  "lag1_cluster": {
+    "P(lose|prev lose)": 0.321,
+    "P(lose)": 0.255,
+    "verdict": "losses barely cluster (1.2x lift) - content luck dominates"
+  },
+  "feature_means": {
+    "margin_lose": 2.575,
+    "margin_win": 3.721,
+    "accept_lose": 0.564,
+    "accept_win": 0.659
+  },
+  "conclusion": "8-feature window + realized lag-1 outcomes both insufficient; per-round loss on real Qwen4 captures is proposal-content luck. Remaining signal: drafter per-proposal confidence vector (engine-internal, not observable via outcome telemetry)."
 }

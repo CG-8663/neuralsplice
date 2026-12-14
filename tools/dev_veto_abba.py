@@ -37,19 +37,34 @@ def extract_block(trajs):
     X, aux, _, _, _, _, _, veto = t.extract_windows(trajs, include_veto=True)
     live = X[np.any(X != 0, axis=-1)]
     mu, sd = live.mean(0), live.std(0).clip(.01)
-    return X.astype(np.float32), aux.astype(np.float32), veto, mu, sd
+    # Realized per-round outcome features (lag-1), aligned to extract_windows'
+    # row bound per trajectory.
+    outs = []
+    for tr in trajs:
+        bound = tr.reactive_step if tr.reactive_step is not None else tr.features.shape[0]
+        outs.append(t.outcome_features(tr)[:bound])
+    oc = np.concatenate(outs) if outs else np.zeros((0, 4), np.float32)
+    return X.astype(np.float32), aux.astype(np.float32), veto, mu, sd, oc.astype(np.float32)
 
 
-def train_veto_head(X, aux, mu, sd, veto, epochs=40, seed=791):
+def _input_matrix(X, aux, mu, sd, oc):
+    """featurize_batch(16-step window + aux) ++ realized-outcome dims."""
+    from tier2_ane.model import featurize_batch
+    return np.concatenate(
+        [featurize_batch(X, aux, mu, sd).astype(np.float64), oc.astype(np.float64)],
+        axis=1,
+    )
+
+
+def train_veto_head(X, aux, mu, sd, oc, veto, epochs=60, seed=791):
     """Train a DEV logistic veto head on the serve-time window featurizer.
 
     featurize_batch(16-step window + aux) -> logistic regression on the causal
     lose-step label. Numpy GD — torch is pathologically slow on this host
     (~20s/epoch for a 256->1 head); the DEV gate needs the same decision, not
     the same optimizer as production."""
-    from tier2_ane.model import featurize_batch
     rng = np.random.default_rng(seed)
-    Xf = featurize_batch(X, aux, mu, sd).astype(np.float64)  # (N,256)
+    Xf = _input_matrix(X, aux, mu, sd, oc)  # (N, 256+4)
     vv = veto.astype(np.float64)
     lab = vv >= 0
     W = rng.normal(0, 0.01, Xf.shape[1]); b = 0.0
@@ -72,16 +87,14 @@ def main():
              for r, reg in enumerate(REGIMES) for i in range(3)]
     train, val = rt + sim_tr, rv + sim_v
     print(f"train={len(train)} val={len(val)} real={len(rt)}/{len(rv)}", flush=True)
-    X, aux, veto, mu, sd = extract_block(train)
+    X, aux, veto, mu, sd, oc = extract_block(train)
     print(f"windows={X.shape[0]} veto_labeled={int((veto>=0).sum())} veto_pos={int((veto==1).sum())}", flush=True)
-    W, b = train_veto_head(X, aux, mu, sd, veto)
+    W, b = train_veto_head(X, aux, mu, sd, oc, veto)
 
-    # Score each val trajectory's causal windows through the serve-time featurizer.
-    from tier2_ane.model import featurize_batch
-    # One batched featurize+score over all val windows; per-traj split via the
-    # same bound extract_windows applies (steps >= reactive_step are dropped).
-    Xv, auxv, *_ = t.extract_windows(val, include_veto=True)
-    all_probs = sigmoid(featurize_batch(Xv, auxv, mu, sd).astype(np.float64) @ W + b)
+    # Score each val trajectory's causal windows through the serve-time
+    # featurizer + realized-outcome dims (the missing lever under test).
+    Xv, auxv, veto_v, _, _, ocv = extract_block(val)
+    all_probs = sigmoid(_input_matrix(Xv, auxv, mu, sd, ocv) @ W + b)
     val_probs = []
     off = 0
     for tr in val:
@@ -93,7 +106,7 @@ def main():
     # the veto threshold on TRAIN at the operating point that maximizes avoided
     # losses net of wrongly-bypassed winners (the production gate, applied honestly).
     Xl, auxl, *_, vlab = t.extract_windows(train, include_veto=True)
-    tr_probs = sigmoid(featurize_batch(Xl, auxl, mu, sd).astype(np.float64) @ W + b)
+    tr_probs = sigmoid(_input_matrix(Xl, auxl, mu, sd, oc) @ W + b)
     labmask = vlab >= 0
     best_thr, best_net = 0.80, -1
     for thr in np.arange(0.50, 0.96, 0.05):

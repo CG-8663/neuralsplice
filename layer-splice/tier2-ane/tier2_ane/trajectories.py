@@ -111,6 +111,8 @@ class Trajectory:
     offsets: list[int]  # tokens already emitted before each decision
     reason: str = "none"
     step_loses: np.ndarray | None = None  # (T,) float32: 1 when this step's chosen action loses to monolith
+    offered_seq: np.ndarray | None = None  # (T,) float32: proposals offered per decision step
+    matched_seq: np.ndarray | None = None  # (T,) float32: proposals matched per decision step
 
     def cycle_progress(self, step: int) -> float:
         """Mirror Watchdog.prefix, excluding all IDs produced by this decision."""
@@ -177,6 +179,8 @@ def load_real_trace_trajectories(receipts_root: Path) -> tuple[list[Trajectory],
                 prompt_tokens=capture["prompt_tokens"], hardware_flags=0,
             moe_k_label=np.full(len(rows), -1), route_label=np.full(len(rows), -1),
             step_loses=real_step_loses(rows, feats),
+            offered_seq=np.asarray([row["offered"] for row in rows], dtype=np.float32),
+            matched_seq=np.asarray([row["matched"] for row in rows], dtype=np.float32),
         ))
     return train, held_out
 
@@ -253,6 +257,8 @@ def simulate_trajectory(seed: int, regime: str, idx: int) -> Trajectory:
     accept_rate = float(rng.uniform(0.55, 0.78))
     margin = float(rng.uniform(1.0, 1.8))
     step_loses = np.zeros(T, dtype=np.float32)
+    offered_seq = np.zeros(T, dtype=np.float32)
+    matched_seq = np.zeros(T, dtype=np.float32)
     entropy = float(rng.uniform(1.1, 1.8))
     load = 0.20 if regime != "low_vram_offload" else float(rng.uniform(0.72, 0.92))
     drift = 1.0 if regime != "low_vram_offload" else float(rng.uniform(1.38, 2.2))
@@ -350,7 +356,10 @@ def simulate_trajectory(seed: int, regime: str, idx: int) -> Trajectory:
             matched_sim = int(rng.binomial(offered, min(0.98, max(0.0, accept_rate))))
             step_loses[t] = 1.0 if matched_sim == 0 else 0.0
         else:
+            matched_sim = 0
             step_loses[t] = 0.0
+        offered_seq[t] = offered
+        matched_seq[t] = matched_sim
 
         if regime == "xkv_prefill" and ctx_norm >= 0.32:
             route_lbl[t] = TIER2_ROUTE_XKV_PREFILL_OFFLOAD
@@ -373,6 +382,8 @@ def simulate_trajectory(seed: int, regime: str, idx: int) -> Trajectory:
         moe_k_label=moe_lbl,
         route_label=route_lbl,
         step_loses=step_loses,
+        offered_seq=offered_seq,
+        matched_seq=matched_seq,
     )
 
 
@@ -462,6 +473,41 @@ def extract_windows(
     )
     if include_veto:
         out = out + (np.array(yveto, dtype=np.float32),)
+    return out
+
+
+def outcome_features(tr: Trajectory) -> np.ndarray:
+    """Realized per-round outcome features, strictly causal (lag-1 shifted).
+
+    Per decision step t, carries what the LAST completed round actually did —
+    the signal the 8-dim feature window cannot express (its accept_rate is a
+    smoothed EMA; realized matched/offered is what the veto needs):
+      [0] matched_last / offered_last   (realized accept fraction of last spec round, -1 if last was monolith)
+      [1] zero-match run length         (consecutive spec rounds ending in a loss, capped at 8)
+      [2] matched sum over last 4 spec rounds
+      [3] offered_last                  (proposals tested last round, /8 normalized)
+    Steps before any speculative round: zeros — the veto sees 'no evidence'."""
+    T = tr.features.shape[0]
+    out = np.zeros((T, 4), dtype=np.float32)
+    if tr.offered_seq is None or tr.matched_seq is None:
+        return out
+    run = 0.0
+    recent: list[float] = []
+    for t in range(T):
+        if t > 0:
+            offered = float(tr.offered_seq[t - 1])
+            matched = float(tr.matched_seq[t - 1])
+            if offered > 0:
+                out[t, 0] = matched / offered
+                out[t, 3] = offered / 8.0
+                recent.append(matched)
+                recent = recent[-4:]
+                run = run + 1 if matched == 0 else 0
+            else:
+                out[t, 0] = -1.0
+                run = 0
+            out[t, 1] = min(run, 8) / 8.0
+            out[t, 2] = sum(recent) / 8.0 if recent else 0.0
     return out
 
 
