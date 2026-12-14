@@ -970,14 +970,14 @@ test "accessLineBody strips CR/LF from requester-controlled fields" {
     const alloc = arena.allocator();
     const body = try accessLineBody(alloc, .{
         .ts_us = 1_800_000_000 * 1_000_000, .method = "POST",
-        .path = "/v1/chat/completions", .model = "m\n10.0.0.1 admin=true",
+        .path = "/v1/chat/completions", .model = "m\nspoofed-admin admin=true",
         .engine = "spark\r", .status = 200, .wall_us = 42,
         .ttft_us = -1, .completion_toks = 0, .chunks = 0,
         .decode_tok_s = 0.0, .hit_rate = 0.0,
     });
     try std.testing.expect(std.mem.indexOfScalar(u8, body, '\n') == null);
     try std.testing.expect(std.mem.indexOfScalar(u8, body, '\r') == null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "model=m 10.0.0.1 admin=true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "model=m spoofed-admin admin=true") != null);
 }
 
 test "FrameRelay refuses a frame that never terminates" {
