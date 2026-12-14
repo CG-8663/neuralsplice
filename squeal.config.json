@@ -1,0 +1,102 @@
+{
+  "pytest": [
+    {
+      "name": "composer",
+      "cwd": "composer",
+      "include": [
+        "tests/**/test_*.py"
+      ],
+      "exclude": [
+        "**/__pypackages__/**",
+        "**/.*/**",
+        "**/*.egg/**",
+        "**/_darcs/**",
+        "**/build/**",
+        "**/CVS/**",
+        "**/dist/**",
+        "**/node_modules/**",
+        "**/venv/**"
+      ],
+      "python": "../.venv"
+    },
+    {
+      "name": "layer-splice",
+      "cwd": "layer-splice",
+      "include": [
+        "tests/**/test_*.py"
+      ],
+      "exclude": [
+        "**/*_live.py",
+        "**/__pypackages__/**",
+        "**/.*/**",
+        "**/*.egg/**",
+        "**/_darcs/**",
+        "**/build/**",
+        "**/CVS/**",
+        "**/dist/**",
+        "**/node_modules/**",
+        "**/venv/**"
+      ],
+      "python": "../.venv"
+    },
+    {
+      "name": "spec-fabric",
+      "cwd": "spec-fabric",
+      "include": [
+        "tests/**/test_*.py"
+      ],
+      "exclude": [
+        "**/__pypackages__/**",
+        "**/.*/**",
+        "**/*.egg/**",
+        "**/_darcs/**",
+        "**/build/**",
+        "**/CVS/**",
+        "**/dist/**",
+        "**/node_modules/**",
+        "**/venv/**"
+      ],
+      "python": "../.venv"
+    },
+    {
+      "name": "xkv-bridge",
+      "cwd": "xkv-bridge",
+      "include": [
+        "tests/**/test_*.py"
+      ],
+      "exclude": [
+        "**/__pypackages__/**",
+        "**/.*/**",
+        "**/*.egg/**",
+        "**/_darcs/**",
+        "**/build/**",
+        "**/CVS/**",
+        "**/dist/**",
+        "**/node_modules/**",
+        "**/venv/**"
+      ],
+      "python": "../.venv"
+    },
+    {
+      "name": "repo-gates",
+      "include": [
+        "tools/**/test_*.py",
+        "formal/**/test_*.py"
+      ],
+      "exclude": [
+        "**/__pypackages__/**",
+        "**/.*/**",
+        "**/*.egg/**",
+        "**/_darcs/**",
+        "**/build/**",
+        "**/CVS/**",
+        "**/dist/**",
+        "**/node_modules/**",
+        "**/venv/**"
+      ]
+    }
+  ],
+  "shared": {
+    "ref": "refs/squeal"
+  }
+}
