@@ -360,7 +360,7 @@ class Splice:
         for bad in ("logprobs", "top_logprobs", "n"):
             if bad in body and body[bad] not in (None, 1, False):
                 raise RouteError(400, f"{bad} is not supported by the splice front door")
-        if "stream_options" in body and not isinstance(body["stream_options"], Mapping):
+        if body.get("stream_options") is not None and not isinstance(body["stream_options"], Mapping):
             raise RouteError(400, "stream_options must be an object")
         if "prompt" not in body and not (
             isinstance(body.get("messages"), list) and body["messages"]

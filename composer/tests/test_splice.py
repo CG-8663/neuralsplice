@@ -372,6 +372,24 @@ def test_stream_sends_deltas_during_the_backend_call(lab):
     assert sent[-1] == "data: [DONE]\n\n"
 
 
+def test_stream_options_null_is_schema_legal(lab):
+    """Regression: stream_options: null is legal per the OpenAI schema
+    (the field is nullable) — validate must not 400 a present-but-null
+    value on either the complete or stream path."""
+    _route_file(lab)
+    spec = FakeSpec("null-opts text")
+    splice, url = _splice_url(lab, spec=spec)
+    body = {"model": SPEC, "prompt": PROMPT, "max_tokens": 4, "stream_options": None}
+    status, reply = call_splice(url, body)
+    assert status == 200
+    assert reply["choices"][0]["text"] == "null-opts text"
+    sent: list[str] = []
+    splice.stream({**body, "stream": True}, sent.append)
+    assert sent[-1] == "data: [DONE]\n\n"
+    # null opts carry no include_usage, so no usage frame is emitted
+    assert not any('"choices":[]' in s for s in sent)
+
+
 def test_parity_on_an_xkv_split_reports_mode_and_checks(lab):
     """Regression: an xkv reply's `model` is the decode engine's model
     name, not a mode label — indexing modes with it KeyError'd every
