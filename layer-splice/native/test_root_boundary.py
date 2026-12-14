@@ -79,10 +79,19 @@ def run(model: str, root_n: int, n_ctx: int) -> None:
     t0 = time.time()
 
     cold = Worker(model, f"bd-cold-{os.getpid()}", n_ctx)
-    ref = cold.verify(root + kid)[-len(kid):]
-    ref2 = cold.verify(root + kid2)[-len(kid2):]
+    # Each reference replays the warm chunking: prime the root, then verify
+    # only the suffix. A single-shot root+suffix verify chunks positions
+    # differently (verify_limit splits by row count) and is not bit-exact
+    # comparable on CPU. pos must be reset between references — verify()
+    # appends at the live cursor.
+    _ = cold.verify(root)
+    ref = cold.verify(kid)[-len(kid):]
     cold.reset()
-    ref_fk = cold.verify(foreign + fk)[-4:]
+    _ = cold.verify(root)
+    ref2 = cold.verify(kid2)[-len(kid2):]
+    cold.reset()
+    _ = cold.verify(foreign)
+    ref_fk = cold.verify(fk)[-4:]
     cold.close()
     print(f"cold ref {time.time() - t0:.0f}s", flush=True)
 
