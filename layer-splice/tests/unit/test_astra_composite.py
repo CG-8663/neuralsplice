@@ -1,0 +1,62 @@
+"""Astra composite proof runner contract tests.
+
+Pins the invariants headless: every mechanism arm runs, the copy-span arm is
+lossless, the paged pool shares prefix pages, EWMA reset wipes bias, and the
+ABBA ordering interleaves arms. No engines spawned.
+"""
+
+import importlib.util
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+COMPOSITE_PATH = ROOT / "layer-splice" / "tools" / "astra_composite.py"
+
+
+def _load_composite():
+    spec = importlib.util.spec_from_file_location("astra_composite", COMPOSITE_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ac = _load_composite()
+
+
+class TestCompositeArms(unittest.TestCase):
+    def test_copy_span_arm_is_lossless_and_picks_a_winner(self):
+        row = ac.arm_copy_span([1, 2, 3], [1, 2], [1])
+        self.assertEqual(row["arm"], "copy_span")
+        self.assertTrue(row["lossless"])
+        self.assertIn(row["winner"], (0, 1))
+        self.assertEqual(row["kept"], 2)  # branch_a keeps 1,2 of the target
+
+    def test_paged_pool_shares_prefix_pages(self):
+        row = ac.arm_paged_pool()
+        self.assertEqual(row["arm"], "paged_pool")
+        self.assertGreater(row["fetches"][0], 0)  # prefix page fetched, shared
+
+    def test_ewma_reset_wipes_bias(self):
+        row = ac.arm_ewma_switch()
+        self.assertEqual(row["arm"], "ewma_switch")
+        self.assertTrue(row["reset_ok"])
+
+    def test_preffload_offload_gates(self):
+        row = ac.arm_preffload_offload()
+        self.assertEqual(row["arm"], "preffload_offload")
+        self.assertTrue(row["gates_ok"])
+
+    def test_all_arms_run_and_report(self):
+        rows = [arm() for arm in ac.ARMS]
+        self.assertEqual(len(rows), len(ac.ARMS))
+        self.assertTrue(all("arm" in r and "wall_s" in r for r in rows))
+
+    def test_abba_ordering_interleaves(self):
+        rows = [{"arm": f"a{i}"} for i in range(4)]
+        ordered = ac.abba_rows(rows)
+        self.assertEqual(len(ordered), 8)
+        self.assertEqual([r["arm"] for r in ordered[:4]], ["a0", "a1", "a2", "a3"])
+
+    def test_live_legs_exist_on_disk(self):
+        for leg in ac.LIVE_LEGS:
+            self.assertTrue((ROOT / leg).exists(), f"missing live leg {leg}")
