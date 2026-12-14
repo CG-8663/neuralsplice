@@ -113,6 +113,104 @@ def test_job_evidence(monkeypatch):
     assert abba.job_errors(run, {})
 
 
+def _stock_rows(monkeypatch):
+    job = {
+        "roots": {"a": [1]},
+        "waves": [[{"root": "a", "suffix": [2], "id": "q1"},
+                   {"root": "a", "suffix": [2], "id": "q2"}],
+                  [{"root": "a", "suffix": [2], "id": "q3"},
+                   {"root": "a", "suffix": [2], "id": "q4"}]],
+        "n_gen": 2,
+        "palindrome": True,
+    }
+    arm = {"kind": "llama", "url": "local"}
+
+    def honest_post(url, body, *_):
+        # root "a" is one token plus a one-token suffix, so the stub reports
+        # the accounting a real cache-off server would: every input evaluated.
+        evaluated = len(body["prompt"])
+        return 0.1, {
+            "tokens": [9],
+            "stop_type": "eos",
+            "timings": {"cache_n": 0, "prompt_n": evaluated},
+        }
+
+    monkeypatch.setattr(abba, "_post_json", honest_post)
+    return abba.run_job(job, arm)
+
+
+def test_promotion_requires_a_distinct_stock_reference(monkeypatch, tmp_path):
+    import json as _json
+    import sys as _sys
+
+    result = _stock_rows(monkeypatch)
+    cfg = tmp_path / "j.json"
+    out = tmp_path / "o.json"
+    cfg.write_text(_json.dumps({"job": result["inputs"], "arm": {"kind": "llama", "url": "local", "cache_prompt": False}, "out": str(out)}))
+    monkeypatch.setattr(_sys, "argv", ["abba.py", str(cfg)])
+    with pytest.raises(SystemExit, match="promotion requires"):
+        abba.main()
+    signed = copy.deepcopy(result)
+    signed["arm"]["width"] = 1
+    signed["signoff"] = "stock-serial-greedy"
+    # rows already carry the stub's cache_n=0 / prompt_n=3 accounting
+    assert not abba.promotion_errors(signed, result, min_cache={})
+    # structural-only self-check: same inputs, same token stream
+    assert not abba.job_errors(signed, result)
+    # self-reference: a run compared to itself cannot promote
+    assert abba.promotion_errors(signed, signed, min_cache={})
+    self_ref = copy.deepcopy(signed)
+    self_ref["self_reference"] = True
+    assert abba.promotion_errors(self_ref, result, min_cache={})
+    unsigned = copy.deepcopy(signed)
+    unsigned.pop("signoff")
+    assert abba.promotion_errors(unsigned, result, min_cache={})
+    wide = copy.deepcopy(signed)
+    wide["arm"]["width"] = 4
+    assert abba.promotion_errors(wide, result, min_cache={})
+    warm = copy.deepcopy(signed)
+    for row in warm["rows"]:
+        row["cache_n"] = 1
+        row["prompt_n"] = row["prompt_n"] - 1
+    assert abba.promotion_errors(warm, result, min_cache={})
+
+
+def test_outer_palindrome_is_manifest_checked(monkeypatch):
+    # Valid outer palindrome: the second half replays the first half's
+    # requests in reverse. IDs are unique inside each half. The `broken`
+    # job then breaks the reversal, so the manifest check must name it.
+    job = {
+        "roots": {"a": [1]},
+        "waves": [[{"root": "a", "suffix": [2], "id": "x1"},
+                   {"root": "a", "suffix": [3], "id": "x2"}],
+                  [{"root": "a", "suffix": [4], "id": "x3"},
+                   {"root": "a", "suffix": [5], "id": "x4"}],
+                  [{"root": "a", "suffix": [5], "id": "x9"},
+                   {"root": "a", "suffix": [4], "id": "x8"}],
+                  [{"root": "a", "suffix": [3], "id": "x7"},
+                   {"root": "a", "suffix": [2], "id": "x6"}]],
+        "n_gen": 2,
+        "palindrome": True,
+    }
+    monkeypatch.setattr(
+        abba,
+        "_post_json",
+        lambda *_: (
+            0.1,
+            {"tokens": [9], "stop_type": "eos", "timings": {"cache_n": 0, "prompt_n": 3}},
+        ),
+    )
+    good = abba.run_job(job, {"kind": "llama", "url": "local"})
+    assert not any("palindrome" in e for e in good["errors"])
+    assert good["inputs_sha256"]
+    # Break the reversal: the mirrored wave must not match.
+    broken = copy.deepcopy(job)
+    broken["waves"][2] = [{"root": "a", "suffix": [2], "id": "x9"},
+                          {"root": "a", "suffix": [4], "id": "x8"}]
+    broken_out = abba.run_job(broken, {"kind": "llama", "url": "local"})
+    assert any("palindrome" in e or "reversed" in e for e in broken_out["errors"])
+
+
 def test_reject_incomplete_reference_and_unknown_hit(monkeypatch):
     job = {
         "roots": {"a": [1]},

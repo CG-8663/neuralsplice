@@ -187,7 +187,13 @@ def _prepare(job, url):
     waves = [[t | {"suffix": _ids(t["suffix"], url)} for t in wave] for wave in job["waves"]]
     if "max_suffix" in job and any(len(t["suffix"]) > job["max_suffix"] for w in waves for t in w):
         raise ValueError("suffix exceeds the job budget")
-    return {"roots": roots, "waves": waves, "n_gen": job["n_gen"]}
+    prepared = {"roots": roots, "waves": waves, "n_gen": job["n_gen"]}
+    # Keep the referee fields: a dropped palindrome flag silently skips the
+    # manifest check, and a dropped budget makes the SHA cover None.
+    for key in ("palindrome", "root_n", "max_suffix"):
+        if key in job:
+            prepared[key] = job[key]
+    return prepared
 
 
 def _request(arm, job, group, release, index, task):
@@ -243,6 +249,24 @@ def _run_waves(job, arm):
     return rows
 
 
+def _manifest_error(job):
+    """An outer palindrome replays the first half's requests in reverse.
+    Each first-half wave is mirrored by one second-half wave in reverse
+    wave order, and inside a mirrored pair the (root, suffix) requests are
+    reversed too. IDs are not compared: they only need to be unique per
+    half, which run_job already enforces."""
+    waves = job["waves"]
+    n = len(waves)
+    if n < 2 or n % 2:
+        return "outer palindrome needs an even positive wave count"
+    half = n // 2
+    first = [(t.get("root"), tuple(t.get("suffix") or ())) for w in waves[:half] for t in w]
+    second = [(t.get("root"), tuple(t.get("suffix") or ())) for w in waves[half:] for t in w]
+    if first != second[::-1]:
+        return "second half is not the reversed first half"
+    return None
+
+
 def run_job(job, arm):
     """Charge tokenization once per root and suffix; never sum overlapping calls."""
     start = time.monotonic_ns()
@@ -250,7 +274,18 @@ def run_job(job, arm):
     ready = time.monotonic_ns()
     waves = job["waves"]
     ids = [t["id"] for wave in waves for t in wave]
-    if not ids or len(set(ids)) != len(ids) or not all(waves):
+    if job.get("palindrome"):
+        # The second half revisits the first half's IDs in reverse: uniqueness
+        # is per half, not global.
+        half = len(waves) // 2
+        unique_ok = (
+            len(waves) >= 2 and len(waves) % 2 == 0 and all(waves)
+            and len(set(t["id"] for w in waves[:half] for t in w)) == sum(len(w) for w in waves[:half])
+            and len(set(t["id"] for w in waves[half:] for t in w)) == sum(len(w) for w in waves[half:])
+        )
+    else:
+        unique_ok = ids and len(set(ids)) == len(ids) and all(waves)
+    if not unique_ok:
         raise ValueError("expected nonempty waves with unique request IDs")
     if arm["kind"] not in ("llama", "router"):
         raise ValueError("a live endpoint is required")
@@ -264,6 +299,17 @@ def run_job(job, arm):
               "inputs": job, "ready_ns": ready,
               "start_ns": start, "end_ns": end, "wall_s": wall,
               "p50_s": latency[(len(rows) - 1) // 2], "p95_s": latency[(95 * len(rows) - 1) // 100]}
+    manifest = json.dumps(
+        {"roots": job.get("roots"), "waves": job["waves"], "n_gen": job["n_gen"],
+         "root_n": job.get("root_n"), "max_suffix": job.get("max_suffix")},
+        sort_keys=True, separators=(",", ":"))
+    result["inputs_sha256"] = hashlib.sha256(manifest.encode()).hexdigest()
+    # Only a manifest-declared outer palindrome is checked; legacy jobs stay valid.
+    if job.get("palindrome"):
+        palindrome = _manifest_error(job)
+        if palindrome:
+            result["errors"] = [palindrome]
+            return result
     for field in ("cache_n", "prompt_n"):
         if all(type(r.get(field)) is int for r in rows):
             result[field] = sum(r[field] for r in rows)
@@ -341,8 +387,42 @@ def _arm_error(arm, order, limit):
     return None
 
 
+def _stock_reference_error(reference):
+    """The numerical reference is untouched native serial greedy on the same
+    inputs: no speculation, no cache_prompt, no root lease, one width."""
+    arm = reference.get("arm") or {}
+    if reference.get("self_reference"):
+        return "reference run compared against itself"
+    if arm.get("width") not in (None, 1):
+        return "reference must be serial (width 1)"
+    if arm.get("kind") not in ("llama", "router"):
+        return "reference must be a native endpoint receipt"
+    rows = reference.get("rows") or []
+    if any(r.get("cache_n", 0) for r in rows):
+        return "reference must be cache-off serial greedy"
+    if reference.get("signoff") != "stock-serial-greedy":
+        return "reference lacks the stock-serial-greedy signoff"
+    return None
+
+
+def promotion_errors(reference, candidate, *, min_cache=None):
+    """Promotion is stricter than a structural pass. The reference must be a
+    distinct receipt that was signed off as untouched stock serial greedy,
+    and it must carry the same inputs as the candidate. Self-reference is
+    refused before any row is compared."""
+    if reference is candidate or reference.get("self_reference"):
+        return ["reference must be a distinct stock serial receipt"]
+    stock = _stock_reference_error(reference)
+    if stock:
+        return [stock]
+    return job_errors(reference, candidate, min_cache=min_cache)
+
+
 def job_errors(reference, candidate, *, min_cache=None):
-    """A warm claim needs measured hits, not merely cache_prompt=true."""
+    """A warm claim needs measured hits, not merely cache_prompt=true.
+    This is the structural check: same inputs, complete row set, matching
+    token streams. It never promotes on its own; main() runs
+    promotion_errors for that."""
     if not reference.get("rows") or reference.get("inputs") != candidate.get("inputs"):
         return ["absent arm or different inputs"]
     job = reference["inputs"]
@@ -375,9 +455,17 @@ def main():
     cfg = json.loads(Path(sys.argv[1]).read_text())
     if "job" in cfg:
         receipt = run_job(cfg["job"], cfg["arm"])
-        reference = json.loads(Path(cfg["reference"]).read_text()) if "reference" in cfg else receipt
-        receipt["errors"] = job_errors(reference, receipt, min_cache=cfg.get("min_cache"))
-        receipt["compared_to_reference"] = "reference" in cfg
+        reference = json.loads(Path(cfg["reference"]).read_text()) if "reference" in cfg else None
+        if reference is None:
+            # Structural errors still fail the run. Without a reference the
+            # receipt keeps its own rows and exits nonzero naming the reason.
+            receipt["reference_pending"] = True
+            receipt["compared_to_reference"] = False
+            receipt["errors"] = receipt["errors"] + [
+                "promotion requires a signed-off stock serial reference receipt"]
+        else:
+            receipt["errors"] = promotion_errors(reference, receipt, min_cache=cfg.get("min_cache"))
+            receipt["compared_to_reference"] = True
         if receipt["errors"]:
             receipt.pop("useful_ids_s", None)
     else:

@@ -454,6 +454,9 @@ def _splice_needs_router(route: Any) -> bool:
 
 
 def _splice_serve(args: argparse.Namespace) -> int:
+    """Stateful and xkv configs need the Router executor; a plain direct
+    engine-only route keeps the single-binary door. `splice serve` and
+    `splice route` load one schema."""
     if args.spec_url:
         print("splice-engine-door routes by model ID and does not support --spec-url.", file=sys.stderr)
         return 2
