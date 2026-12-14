@@ -2,7 +2,7 @@ diff --git a/build.zig b/build.zig
 index 0000000..0000000 100644
 --- a/build.zig
 +++ b/build.zig
-@@ -150,6 +150,20 @@
+@@ -150,6 +150,21 @@
  
      b.installArtifact(exe);
      b.installArtifact(addSushibar(b, target, optimize, strip, macos_sdk_frameworks));
@@ -14,8 +14,9 @@ index 0000000..0000000 100644
 +        .optimize = optimize,
 +        .strip = strip,
 +    });
-+    ls_mod.addImport("kld");
-+    ls_mod.addImport("mlx");
++    attachEngineDeps(b, ls_mod, target, optimize, strip, macos_sdk, macos_sdk_frameworks);
++    ls_mod.addImport("build_options", build_options_mod);
++    ls_mod.addImport("sushi_exl3", exl3_mod);
 +    ls_mod.addCSourceFile(.{ .file = b.path("src/ls/lsp1.c"), .flags = &.{"-O2"} });
 +    const ls_exe = b.addExecutable(.{ .name = "ls-worker-sushi", .root_module = ls_mod });
 +    b.installArtifact(ls_exe);
@@ -33,8 +34,8 @@ new file mode 100644
 +//! mailbox. macOS-only: sushi's build.zig returns early on non-macOS.
 +
 +const std = @import("std");
-+const kld = @import("kld");
-+const mlx = @import("mlx");
++const kld = @import("kld.zig");
++const mlx = @import("mlx.zig");
 +
 +// No @cImport on zig 0.17 (house pattern, ls_tensorfold.zig:22): declare the
 +// lsp1 C99 mailbox externs locally. Macros are not importable, so the path
@@ -64,12 +65,12 @@ new file mode 100644
 +    die("usage: --model DIR --layers LO:HI --session ID --chan-in NAME --chan-out NAME [--parts all|attn|mlp] [--first] [--last] [--capabilities]", .{});
 +}
 +
-+fn parseArgs(a: Allocator) Args {
-+    var it = std.process.argsWithAllocator(a) catch die("args", .{});
++fn parseArgs(a: Allocator, argv: std.process.Args) Args {
++    var it = std.process.Args.Iterator.initAllocator(argv, a) catch die("args", .{});
 +    defer it.deinit();
 +    _ = it.next(); // argv0
 +    var r: Args = .{};
-+    const need = struct { fn f(i: *std.process.ArgIterator) []const u8 { return i.next() orelse usage(); } }.f;
++    const need = struct { fn f(i: *std.process.Args.Iterator) []const u8 { return i.next() orelse usage(); } }.f;
 +    while (it.next()) |t| {
 +        if (std.mem.eql(u8, t, "--model")) r.model = need(&it)
 +        else if (std.mem.eql(u8, t, "--layers")) r.layers = need(&it)
@@ -90,9 +91,9 @@ new file mode 100644
 +}
 +
 +/// model_type out of the pack's config.json (unquoted-scan).
-+fn modelType(a: Allocator, dir: []const u8) []const u8 {
++fn modelType(io: std.Io, a: Allocator, dir: []const u8) []const u8 {
 +    const cfg = std.fs.path.join(a, &.{ dir, "config.json" }) catch die("model path", .{});
-+    const text = std.fs.cwd().readFileAlloc(a, cfg, 1 << 20) catch die("cannot read {s}/config.json", .{dir});
++    const text = std.Io.Dir.cwd().readFileAlloc(io, cfg, a, .limited(1 << 20)) catch die("cannot read {s}/config.json", .{dir});
 +    const key = "\"model_type\"";
 +    const at = std.mem.indexOf(u8, text, key) orelse die("config.json has no model_type", .{});
 +    var i = at + key.len;
@@ -124,8 +125,8 @@ new file mode 100644
 +
 +pub fn main(init: std.process.Init) !void {
 +    const a = init.gpa;
-+    const args = parseArgs(a);
-+    const mt = modelType(a, args.model);
++    const args = parseArgs(a, init.minimal.args);
++    const mt = modelType(init.io, a, args.model);
 +    if (!claimed(mt))
 +        die("model_type {s} is not a served sushi arch (registered: qwen4_exp qwen4_moe deepseek_v41 glm5_next hy_v4_flash)", .{mt});
 +

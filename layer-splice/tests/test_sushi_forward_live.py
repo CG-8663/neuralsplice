@@ -116,8 +116,8 @@ def test_sushi_forward_live():
     session = "sushi-live"
     sdir = _session_dir(session)
     sdir.mkdir(parents=True, exist_ok=True)
-    in_ch = lsp.create(sdir, "in")
-    out_ch = lsp.create(sdir, "out")
+    in_ch = lsp.create(sdir / "in.shm", "in")
+    out_ch = lsp.create(sdir / "out.shm", "out")
     proc = subprocess.Popen(
         [bin_, "--model", model, "--session", session,
          "--chan-in", "in", "--chan-out", "out"],
