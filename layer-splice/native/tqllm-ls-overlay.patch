@@ -1,0 +1,37 @@
+NeuralSplice LSP1 worker overlay for tqLLM. Applies to f8cbcba857c24e71af8cd0ac4ad5905a739627f4.
+Two added header lines (a forward declaration and one friend line in fn_engine.hpp) and one optional
+CMake target, ls-worker-tqllm, built only with -DNS_LSP1_NATIVE_DIR and -DNS_LSP1_OBJ. No engine
+behaviour changes.
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -539,6 +539,12 @@
+   add_executable(tqserve tools/tqserve.cpp ${TQLLM_FLASHNEXT_SERVE})
+   target_include_directories(tqserve PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tools ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+   target_link_libraries(tqserve PRIVATE tqllm tqjinja CUDA::cudart CUDA::cublas)
++  # NeuralSplice LSP1 worker (tqllm-ls-overlay.patch): the engine objects tqserve serves, behind the LSP1 channel ABI
++  if(NS_LSP1_NATIVE_DIR AND NS_LSP1_OBJ)
++  add_executable(ls-worker-tqllm ${NS_LSP1_NATIVE_DIR}/ls_worker_tqllm.cpp ${NS_LSP1_OBJ} ${TQLLM_FLASHNEXT_SERVE})
++  target_include_directories(ls-worker-tqllm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/generated ${NS_LSP1_NATIVE_DIR})
++  target_link_libraries(ls-worker-tqllm PRIVATE tqllm tqjinja CUDA::cudart CUDA::cublas)
++  endif()
+   # tqkld scores every engine tqserve serves, Flash-Next .tqfn included
+   add_executable(tqkld tools/tqkld.cpp ${TQLLM_FLASHNEXT_SERVE})
+   target_include_directories(tqkld PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+--- a/src/models/qwen/qwen4exp/fn_engine.hpp
++++ b/src/models/qwen/qwen4exp/fn_engine.hpp
+@@ -20,6 +20,7 @@
+ #include "expert_fetch_queue.hpp"
+ #include "fn_host_tier.hpp"
+ 
++namespace lstq { struct LsFlashNext; }  // NeuralSplice LSP1 worker (tqllm-ls-overlay.patch)
+ namespace tqllm::flashnext {
+ using ColdFetchQueue=ExpertFetchQueue<std::array<ExpertPayload,3>>;
+ struct FnServe {
+@@ -56,6 +57,7 @@
+     void fit_tier(uint64_t need);  // the tier's elastic chunks to the RAM available (host_expert_tier.hpp fit_tier_chunks)
+ };
+ class FlashNextEngine final : public tqllm::Engine {
++    friend struct ::lstq::LsFlashNext;  // the LSP1 worker keeps its checkpoints through fn_state_io (tqllm-ls-overlay.patch)
+     FnServe f_; uint32_t context_;
+     const char * vision_mode_error() const;
+     const char * vision_model_error() const;
