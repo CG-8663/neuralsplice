@@ -1,0 +1,37 @@
+{
+  "C14": {
+    "path": "layer-splice/receipts/2026-12-13-public-cuda-14b.json",
+    "sha256": "1bb53e73c0f862f540442e95874e95ce65adba7f830d0449f031d0404b83d2b9"
+  },
+  "FROZEN3": {
+    "path": "receipts/2026-12-14-gap1b-frozen3-5090/frozen3.json",
+    "sha256": "93724f070fcf9afd042fd8023b2afadaaecebb85ce96fddb543f3a562a694303"
+  },
+  "GAP2C": {
+    "path": "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/hq0.json",
+    "sha256": "373bc18483edc59089d7e932ee4a1c53c4e29c3cc60fc559f2111a06832c9e4d"
+  },
+  "HELDOUT5090": {
+    "note": "Neural-reflex held-out RTX 5090 320-call A/B/A vs native and simple-control arms",
+    "path": "layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json",
+    "sha256": "f8ef93689fdb9684355f73b06c03826119fb9de9072d73f7544aaddcb3403650"
+  },
+  "MARGINVETO": {
+    "note": "Tier-2 learned margin veto calibration + held-out evaluation, NET +23 rounds",
+    "path": "layer-splice/receipts/margin-veto-eval.json",
+    "sha256": "d9b27a45a5856eed6197cb35883ce1e28160c3abcc2a5f32c7f979aebb772c28"
+  },
+  "X14": {
+    "path": "xkv-bridge/receipts/2026-12-13-public-14b-radv.json",
+    "sha256": "1376bb0c7879aaa5f977a513b9d2519bb8b07a00e92ae6b38dd248d6065027e1"
+  },
+  "X32": {
+    "path": "xkv-bridge/receipts/2026-12-13-public-32b-vulkan.json",
+    "sha256": "8fb7fc23a6a631cde5cf9ee9a58950281584dee933c3aee6af207ebb533d880d"
+  },
+  "XKVSAMEHOST": {
+    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16",
+    "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
+    "sha256": "aba9a0b25e37078eedaaa4a758665f7bc4a70c698f2b5c32d0d3c771e63d1936"
+  }
+}

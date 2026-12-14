@@ -1,0 +1,59 @@
+{
+  "model": "~/models/qwen4-35b/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+  "session": "q4x86",
+  "arms": {
+    "g13c": {
+      "tokens": [
+        198,
+        13350,
+        1721,
+        2513,
+        1721,
+        1938,
+        1721,
+        371,
+        1721,
+        1251,
+        16356,
+        420,
+        17,
+        731,
+        2473,
+        220,
+        16,
+        15,
+        13,
+        16,
+        318,
+        82892,
+        12173,
+        1251,
+        1419,
+        371,
+        1721,
+        371,
+        1721,
+        1251,
+        29,
+        16
+      ],
+      "prefill_s": 2.475,
+      "decode_s": 5.984,
+      "wall_s": 8.459,
+      "decode_tok_s": 5.18,
+      "n_decode": 32,
+      "n_prefill": 19,
+      "prefill_tok_s": 7.7,
+      "worker_stats": {},
+      "parity_vs_g13c": true,
+      "parity_detail": {
+        "verdict": "exact",
+        "n_tokens": 32,
+        "n_diff": 0,
+        "diffs": []
+      }
+    }
+  },
+  "prompt_file": null,
+  "shm_handoff_us": 10.66
+}
