@@ -32,11 +32,20 @@ def _mk(session, name="ch", cap=4096, dtype=lsp1py.LSP1_DTYPE_FP32):
         lsp1py.channel_path(session, name), name, cap, dtype, 3)
 
 
-def test_session_paths(_lib):
+def test_session_paths(_lib, monkeypatch):
+    monkeypatch.delenv("LSP1_SHM_DIR", raising=False)
     d = lsp1py.session_dir("lspy_paths")
     assert d == b"/dev/shm/layersplice-lspy_paths"
     p = lsp1py.channel_path("lspy_paths", "a2b")
     assert p == b"/dev/shm/layersplice-lspy_paths/a2b.shm"
+
+
+def test_session_dir_env_override(_lib, monkeypatch, tmp_path):
+    # C impl honors LSP1_SHM_DIR on Linux too (mailbox.py/Zig parity).
+    monkeypatch.setenv("LSP1_SHM_DIR", str(tmp_path))
+    assert lsp1py.session_dir("envsess") == str(tmp_path).encode() + b"/layersplice-envsess"
+    monkeypatch.delenv("LSP1_SHM_DIR")
+    assert lsp1py.session_dir("envsess") == b"/dev/shm/layersplice-envsess"
 
 
 @pytest.mark.skipif(not Path("/proc/self/maps").exists(), reason="Linux mapping accounting")

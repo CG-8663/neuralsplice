@@ -116,9 +116,9 @@ pub const Trace = struct {
     request: u64 = 0,
     requests: [RING_CAP]u64 = undefined, // JSONL metadata; preserve the 48-byte binary ABI
     drain: std.atomic.Mutex = .unlocked,
-    head: std.atomic.Value(u32) = .init(0), // next write (monotonic)
-    tail: u32 = 0, // next read (flusher-owned, published)
-    tail_pub: std.atomic.Value(u32) = .init(0),
+    head: std.atomic.Value(u64) = .init(0), // next write (monotonic)
+    tail: u64 = 0, // next read (flusher-owned, published)
+    tail_pub: std.atomic.Value(u64) = .init(0),
     dropped: std.atomic.Value(u64) = .init(0),
     emitted: std.atomic.Value(u64) = .init(0),
     running: std.atomic.Value(bool) = .init(true),
@@ -160,8 +160,8 @@ pub const Trace = struct {
             _ = self.dropped.fetchAdd(1, .monotonic);
             return;
         }
-        self.requests[h & (RING_CAP - 1)] = self.request;
-        self.ring[h & (RING_CAP - 1)] = .{
+        self.requests[@intCast(h & (RING_CAP - 1))] = self.request;
+        self.ring[@intCast(h & (RING_CAP - 1))] = .{
             .features = f,
             .action_id = action_id,
             .accepted_tokens = accepted_tokens,
@@ -184,9 +184,11 @@ pub const Trace = struct {
         var line_buf: [1024]u8 = undefined;
         var t = self.tail;
         const h = self.head.load(.acquire);
-        var pending_drop = self.dropped.swap(0, .acq_rel);
+        // Take the drop count only when there is a line to attach it to;
+        // swapping with an empty ring would lose unreported drops.
+        var pending_drop: u64 = if (t != h) self.dropped.swap(0, .acq_rel) else 0;
         while (t != h) : (t += 1) {
-            var ep = self.ring[t & (RING_CAP - 1)];
+            var ep = self.ring[@intCast(t & (RING_CAP - 1))];
             switch (self.format) {
                 .bin => try writeAll(self.file, std.mem.asBytes(&ep)),
                 .jsonl => {
@@ -198,7 +200,7 @@ pub const Trace = struct {
                         ep.features.v[0], ep.features.v[1], ep.features.v[2], ep.features.v[3],
                         ep.features.v[4], ep.features.v[5], ep.features.v[6], ep.features.v[7],
                         ep.action_id, ep.accepted_tokens, ep.offered, ep.matched, ep.step_ms,
-                        ep.parity_ok, ep.coherence_ok, self.requests[t & (RING_CAP - 1)],
+                        ep.parity_ok, ep.coherence_ok, self.requests[@intCast(t & (RING_CAP - 1))],
                     });
                     const end = if (pending_drop > 0)
                         try std.fmt.bufPrint(line_buf[line.len..], ",\"dropped\":{d}}}\n", .{pending_drop})
@@ -329,4 +331,29 @@ test "JSONL drains subnormals and nonfinite telemetry once" {
     defer alloc.free(data);
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, data, "\n"));
     try std.testing.expect(std.mem.indexOf(u8, data, "inf") == null and std.mem.indexOf(u8, data, "nan") == null);
+}
+
+test "drop count survives a drain with an empty ring" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fpath = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/t.jsonl", .{tmp.sub_path});
+    defer alloc.free(fpath);
+
+    const tr = try Trace.init(alloc, fpath, .{ .spawn_flusher = false });
+    defer tr.deinit();
+    const f = MetaFeatures{ .v = @splat(0.5) };
+
+    // 64 counted drops while the ring is empty must not be swapped away:
+    // an empty drain leaves them in the counter (stats + next line).
+    _ = tr.dropped.fetchAdd(64, .monotonic);
+    try tr.flushOnce();
+    try std.testing.expectEqual(@as(u64, 64), tr.stats().dropped);
+
+    tr.emit(f, 1, 1.0, 1, 1, 1, true, true);
+    try tr.flushOnce();
+    try std.testing.expectEqual(@as(u64, 0), tr.stats().dropped);
+    const data = try readAll(alloc, fpath, 1 << 20);
+    defer alloc.free(data);
+    try std.testing.expect(std.mem.indexOf(u8, data, "\"dropped\":64") != null);
 }

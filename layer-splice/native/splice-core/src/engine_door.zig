@@ -334,7 +334,7 @@ fn printAccess(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, telem_fd
 
 pub const ServeConfig = struct {
     route_json_path: []const u8,
-    listen: []const u8 = "0.0.0.0",
+    listen: []const u8 = "127.0.0.1",
     port: u16 = 18092,
     /// Optional JSONL file (O_APPEND, one object per request): the paired
     /// workload telemetry Joshua #12285/#12286 needs for fleet capacity
@@ -450,6 +450,17 @@ pub fn modelsBody(alloc: std.mem.Allocator, engines: *const Engines) ![]const u8
     return b.written();
 }
 
+/// Replace \r and \n with a space so a crafted model/path string cannot
+/// inject lines into the access log. Returns `s` unchanged when clean.
+fn logSafe(alloc: std.mem.Allocator, s: []const u8) ![]const u8 {
+    if (std.mem.indexOfAny(u8, s, "\r\n") == null) return s;
+    const out = try alloc.dupe(u8, s);
+    for (out) |*c| {
+        if (c.* == '\r' or c.* == '\n') c.* = ' ';
+    }
+    return out;
+}
+
 pub fn accessLineBody(alloc: std.mem.Allocator, line: AccessLine) ![]const u8 {
     const sec: i64 = @intCast(@divTrunc(line.ts_us, 1_000_000));
     var buf: [32]u8 = undefined;
@@ -462,7 +473,8 @@ pub fn accessLineBody(alloc: std.mem.Allocator, line: AccessLine) ![]const u8 {
         dsec.getHoursIntoDay(), dsec.getMinutesIntoHour(), dsec.getSecondsIntoMinute(),
     }) catch return "";
     return std.fmt.allocPrint(alloc, "{s} {s} {s} model={s} engine={s} status={d} wall_us={d} ttft_us={d} ctoks={d} chunks={d} dtok={d:.2} hit={d:.3}", .{
-        tstr, line.method, line.path, line.model, line.engine, line.status, line.wall_us,
+        tstr, try logSafe(alloc, line.method), try logSafe(alloc, line.path),
+        try logSafe(alloc, line.model), try logSafe(alloc, line.engine), line.status, line.wall_us,
         line.ttft_us, line.completion_toks, line.chunks, line.decode_tok_s, line.hit_rate,
     });
 }
@@ -635,6 +647,9 @@ const FrameRelay = struct {
     gpa: std.mem.Allocator,
     done: bool = false,
     feed_buf: std.ArrayList(u8) = .empty,
+    /// Hard cap on one buffered SSE frame: an upstream that never emits a
+    /// blank-line boundary must not grow memory without bound.
+    max_frame_bytes: usize = 8 * 1024 * 1024,
     start_us: i128 = 0, // request start for first-frame TTFT
     first_us: i128 = 0, // µs since start of first completed data frame
     frames: i64 = 0, // data frames forwarded ([DONE] excluded)
@@ -644,6 +659,7 @@ const FrameRelay = struct {
     fn feed(self: *FrameRelay, bytes: []const u8) !void {
         for (bytes) |c| {
             if (self.done) return;
+            if (self.feed_buf.items.len >= self.max_frame_bytes) return error.FrameTooLarge;
             try self.feed_buf.append(self.gpa, c);
             if (c != '\n') continue;
             const frame = self.feed_buf.items;
@@ -766,7 +782,13 @@ fn relayResponse(
             },
         };
         fed = true;
-        try relay.feed(up_reader.buffered());
+        relay.feed(up_reader.buffered()) catch |err| switch (err) {
+            error.FrameTooLarge => {
+                try bw.writer.writeAll("data: {\"error\":{\"message\":\"upstream frame exceeded relay bound\"}}\n\n");
+                break;
+            },
+            else => return err,
+        };
         up_reader.tossBuffered();
         try bw.flush();
     }
@@ -940,4 +962,36 @@ test "ready payload builder shape" {
         "{\"ready\":true,\"runnable\":[\"single:spark\"],\"engines\":2,\"engine_names\":[\"spark\",\"bare\"]}",
         try std.json.Stringify.valueAlloc(alloc, state, .{}),
     );
+}
+
+test "accessLineBody strips CR/LF from requester-controlled fields" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const body = try accessLineBody(alloc, .{
+        .ts_us = 1_800_000_000 * 1_000_000, .method = "POST",
+        .path = "/v1/chat/completions", .model = "m\n10.0.0.1 admin=true",
+        .engine = "spark\r", .status = 200, .wall_us = 42,
+        .ttft_us = -1, .completion_toks = 0, .chunks = 0,
+        .decode_tok_s = 0.0, .hit_rate = 0.0,
+    });
+    try std.testing.expect(std.mem.indexOfScalar(u8, body, '\n') == null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, body, '\r') == null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "model=m 10.0.0.1 admin=true") != null);
+}
+
+test "FrameRelay refuses a frame that never terminates" {
+    var down = std.Io.Writer.Allocating.init(std.testing.allocator);
+    var relay = FrameRelay{ .down = &down.writer, .gpa = std.testing.allocator, .max_frame_bytes = 64 };
+    defer relay.deinit();
+    defer down.deinit();
+    const chunk = "data: no-boundary-ever-xxxx";
+    var fed: usize = 0;
+    while (fed < 128) : (fed += chunk.len) {
+        relay.feed(chunk) catch |err| {
+            try std.testing.expectEqual(error.FrameTooLarge, err);
+            return;
+        };
+    }
+    return error.TestExpectedError; // cap must fire before 128 bytes
 }

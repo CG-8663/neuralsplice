@@ -12,6 +12,7 @@
 //      so Tier-1 continues uninterrupted even if Tier-2 dies or lags.
 //   3. Exact EMNLP 2026 Eq. 4 per-token MoE expert rescaling helper.
 const std = @import("std");
+const builtin = @import("builtin");
 pub const abi = @import("tier2_shm");
 
 // Zig 0.17 has no @fence. Both sides use the same C11 barriers.
@@ -182,6 +183,22 @@ pub const Tier2Bridge = struct {
         const fd = std.c.open(&pz, .{ .ACCMODE = .RDWR }, @as(std.c.mode_t, 0));
         if (fd < 0) return error.OpenFailed;
         defer _ = std.c.close(fd);
+
+        // A truncated region file (create race, or a stale stub) makes the
+        // fixed-size mmap readable but SIGBUS on first access past EOF.
+        const sz: u64 = switch (builtin.os.tag) {
+            .linux => blk: {
+                var sx: std.os.linux.Statx = undefined;
+                if (std.c.statx(fd, "", std.os.linux.AT.EMPTY_PATH, std.os.linux.STATX.BASIC_STATS, &sx) != 0) return error.StatFailed;
+                break :blk @intCast(sx.size);
+            },
+            else => blk: {
+                var st: std.c.Stat = undefined;
+                if (std.c.fstat(fd, &st) != 0) return error.StatFailed;
+                break :blk @intCast(st.size);
+            },
+        };
+        if (sz < SHM_BYTES) return error.FileTooSmall;
 
         const map = try std.posix.mmap(
             null,
@@ -497,4 +514,18 @@ test "tier2_bridge: lock-free pollAdvisory microbenchmark (< 50 ns under SPLICE_
             try testing.expect(ns_per_poll < 50.0);
         }
     }
+}
+
+test "open refuses a truncated region file instead of mapping a SIGBUS trap" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/region.bin", .{tmp.sub_path});
+    defer alloc.free(path);
+    const pz = try std.posix.toPosixPath(path);
+    const fd = std.c.open(&pz, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, @as(std.c.mode_t, 0o600));
+    try std.testing.expect(fd >= 0);
+    _ = std.c.ftruncate(fd, 16);
+    _ = std.c.close(fd);
+    try std.testing.expectError(error.FileTooSmall, Tier2Bridge.open(path));
 }

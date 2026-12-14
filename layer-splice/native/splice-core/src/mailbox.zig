@@ -259,10 +259,16 @@ pub const Channel = struct {
         const shape: [3]u32 = .{ rd32(ch, OFF_SHAPE), rd32(ch, OFF_SHAPE + 4), rd32(ch, OFF_SHAPE + 8) };
         var n: u64 = 1;
         for (shape) |d| {
-            if (d != 0) n *= d;
+            // Corrupt shape words (3 x u32) can overflow u64; nbytes clamps
+            // to capacity anyway, so saturate on overflow instead of
+            // tripping checked-arithmetic panics.
+            if (d != 0) n = std.math.mul(u64, n, d) catch {
+                n = ch.capacity;
+                break;
+            };
         }
         const dt = rd32(ch, OFF_DTYPE);
-        var nb = n * dtypeSize(dt);
+        var nb = std.math.mul(u64, n, dtypeSize(dt)) catch ch.capacity;
         if (nb > ch.capacity) nb = ch.capacity;
         return .{
             .payload = ch.mm[HEADER..][0..@intCast(ch.capacity)],
@@ -293,14 +299,9 @@ pub const Channel = struct {
 /// /dev/shm on Linux; /tmp on macOS (LSP1_SHM_DIR overrides both) —
 /// same mapping as lsp1.c / mailbox.py.
 pub fn sessionDir(buf: []u8, session: []const u8) ![]u8 {
-    var path: []u8 = undefined;
-    if (builtin.os.tag == .macos) {
-        const env = std.c.getenv("LSP1_SHM_DIR");
-        const base: []const u8 = if (env) |e| std.mem.span(e) else "/tmp";
-        path = try std.fmt.bufPrint(buf, "{s}/layersplice-{s}", .{ base, session });
-    } else {
-        path = try std.fmt.bufPrint(buf, "/dev/shm/layersplice-{s}", .{session});
-    }
+    const env = std.c.getenv("LSP1_SHM_DIR");
+    const base: []const u8 = if (env) |e| std.mem.span(e) else if (builtin.os.tag == .macos) "/tmp" else "/dev/shm";
+    const path = try std.fmt.bufPrint(buf, "{s}/layersplice-{s}", .{ base, session });
     const z = try std.posix.toPosixPath(path);
     _ = std.c.mkdir(&z, 0o700);
     return path;
@@ -467,4 +468,29 @@ test "channelPath composes the session shm path" {
     var b: [lsp1.LSP1_PATH_MAX]u8 = undefined;
     const p = try channelPath(&b, "sess1", "drv2a");
     try std.testing.expect(std.mem.endsWith(u8, p, "layersplice-sess1/drv2a.shm"));
+}
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+test "sessionDir honors LSP1_SHM_DIR on every OS" {
+    _ = setenv("LSP1_SHM_DIR", "/tmp/ns-test-shm", 1);
+    defer _ = unsetenv("LSP1_SHM_DIR");
+    var b: [lsp1.LSP1_PATH_MAX]u8 = undefined;
+    const p = try sessionDir(&b, "envsess");
+    try std.testing.expectEqualStrings("/tmp/ns-test-shm/layersplice-envsess", p);
+    const pz = std.posix.toPosixPath(p) catch return;
+    _ = std.c.rmdir(&pz);
+}
+
+test "peek saturates nbytes on a corrupt shape product" {
+    const mm = try std.heap.page_allocator.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), HEADER + 256);
+    defer std.heap.page_allocator.free(mm);
+    var ch = Channel{ .mm = mm, .capacity = 256 };
+    wr32(&ch, OFF_SHAPE, 0xFFFFFFFF);
+    wr32(&ch, OFF_SHAPE + 4, 0xFFFFFFFF);
+    wr32(&ch, OFF_SHAPE + 8, 0xFFFFFFFF);
+    wr32(&ch, OFF_DTYPE, DTYPE_FP32);
+    const rec = ch.peek();
+    try std.testing.expectEqual(@as(u64, 256), rec.nbytes);
 }
