@@ -692,7 +692,7 @@ fn runPipelineHooked(
         // digest, boundary, epoch and owner session all match.
         const parked = if (session.root_digest) |d|
             std.mem.eql(u8, &d, &r.digest) and session.root_n == r.n and session.root_epoch == r.epoch and
-                session.root_owner != null and std.mem.eql(u8, session.root_owner.?, &r.owner)
+                session.root_owner != null and std.mem.eql(u8, &session.root_owner.?, &r.owner)
         else
             false;
         var hit = false;
