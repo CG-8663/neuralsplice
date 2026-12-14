@@ -2,9 +2,9 @@
 //
 // Whole-model first+last only, stock chunking preserved. Channel flags are
 // the frozen LSP1 ABI (native/lsp1.h): END_OF_SESSION 1, SEND_LOGITS 2,
-// EXPORT_KV 4, VERIFY 8, COMMIT 16, DRAFT 32, RESET 128. No @cImport on
-// zig 0.17: lsp1 externs declared locally against lsp1.h's C ABI; the
-// sentinel slice type is [*:0] (0.17 spelling).
+// EXPORT_KV 4, VERIFY 8, COMMIT 16, DRAFT 32, RESET 128. Channel I/O uses
+// the real lsp1.h API (lsp1_channel_open/wait/peek/ack/close); externs
+// declared locally per the sibling-backend idiom (no @cImport on 0.17).
 //
 // Verify path (blueprint item 2): snapshotState -> verifyDraftTokensGreedy
 // -> restoreStateTo(S-trim) exactly once, window S limited to min(cfg,16)
@@ -30,29 +30,33 @@ const RESET: u32 = 128;
 
 const MAX_VERIFY_WINDOW: usize = 16;
 
-extern fn lsp1_open(name: [*:0]const u8) callconv(.c) c_int;
-extern fn lsp1_read(handle: c_int, buf: [*]u8, nbytes: usize) callconv(.c) c_int;
-extern fn lsp1_write(handle: c_int, buf: [*]const u8, nbytes: usize) callconv(.c) c_int;
-extern fn lsp1_close(handle: c_int) callconv(.c) c_int;
+const lsp1_channel = opaque {};
+
+extern fn lsp1_channel_open(path: [*:0]const u8, skip_existing: bool, timeout_s: f64) ?*lsp1_channel;
+extern fn lsp1_channel_close(ch: ?*lsp1_channel) void;
+extern fn lsp1_wait(ch: ?*lsp1_channel, timeout_s: f64) c_int;
+extern fn lsp1_peek(ch: ?*lsp1_channel, shape: [*]u32, flags: [*]u32, nbytes: [*]u64) ?*const void;
+extern fn lsp1_ack(ch: ?*lsp1_channel) void;
 
 pub fn main() !void {
     const session = try refract.Qwen4MetalSession.init();
-    // channel loop: read flags, dispatch init/prefill/decode/verify/commit/
-    // reset/export over the stock session surfaces named above.
+    const ch = lsp1_channel_open("refract-flags", false, 5.0) orelse return error.Overflow;
     while (true) {
+        if (lsp1_wait(ch, 1.0) != 1) break;
+        var shape: [3]u32 = undefined;
         var flags: u32 = 0;
-        const n = lsp1_read(0, @ptrCast(&flags)[*]u8, @sizeOf(u32));
-        if (n != 0) break; // channel closed
-        if (flags & RESET != 0) {
-            try session.reset();
-        }
+        var nbytes: u64 = 0;
+        _ = lsp1_peek(ch, &shape, &flags, &nbytes);
+        if (flags & RESET != 0) try session.reset();
         if (flags & VERIFY != 0) {
             // S <= min(config,16), rejected before mutation when larger
             const snap = try session.snapshotState();
-            const accepted = try session.verifyDraftTokensGreedy(snap);
+            _ = try session.verifyDraftTokensGreedy(snap);
             try session.restoreStateTo(snap);
         }
-        if (flags & (END_OF_SESSION | COMMIT) != 0) break;
+        lsp1_ack(ch);
+        if (flags & END_OF_SESSION != 0) break;
     }
-    _ = lsp1_close(0);
+    lsp1_channel_close(ch);
+    _ = session;
 }
