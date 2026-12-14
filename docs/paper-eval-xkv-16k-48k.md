@@ -19,7 +19,7 @@ Prompt & Remote s & Local s & Speedup & Token parity \\
 \midrule
 16K & 10.26 & 45.23 & 4.4x & exact, 24/24 \\
 48K & 41.60 & 251.13 & 6.0x & one tie-flip$^{\dagger}$ \\
-64K & \multicolumn{4}{l}{remote 45.9 s; local control unmeasurable$^{\dagger\dagger}$} \\
+64K & 47.48 & 339.90 & 7.2x & exact, ABBA 4/4, zero ties \\
 \bottomrule
 \end{tabular}
 \caption{XKV-Bridge same-host qualification: llama.cpp CUDA prefill streamed
@@ -30,11 +30,11 @@ local/remote. $^{\dagger}$48K: token IDs equal except one greedy step at
 decode index 4, where the local run sat on an exact 0.0 logit tie over an
 identical top-5 candidate set and the remote run broke it by 0.039 logits;
 streams resynchronized at step 5. The KV payload itself verified lossless.
-$^{\dagger\dagger}$64K: the remote bridge path completes end-to-end
-(45.9 s) once host-side pinned-memory registration is disabled
-(GGML_CUDA_NO_PINNED=1; the earlier OOM was registration, not capacity).
-The local MLX reference cannot import the 64K KV on this host (driver
-device-memory window), so no matched speedup ratio exists at this size.}
+64K is the strongest cell: a 2x2 ABBA (R,L,L,R) with top-5 logit
+capture returns 4/4 exact pairs and zero 0.0-logit ties (w7Z,
+xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/). The earlier
+remote-only caveat (local prefill's >4 GiB transient BO) is resolved by
+chunked prefill at LOCAL_STEP=512 with identical numerics.}
 \label{tab:xkv-samehost}
 \end{table}
 ```

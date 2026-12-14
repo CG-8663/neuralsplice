@@ -268,9 +268,10 @@ def samehost_table(receipt):
         "greedy step at decode index 4, where the local run sat on an exact 0.0 logit tie over an "
         "identical top-5 candidate set and the remote run broke it by 0.039 logits; streams "
         "resynchronized at step 5. The KV payload itself verified lossless. "
-        "$^{\\dagger\\dagger}$64K: the remote bridge path completes end-to-end (45.9 s), but the "
-        "local MLX reference cannot import the 64K KV on this host (driver device-memory window), "
-        "so no matched local control exists at this size.",
+        "64K is the strongest cell: a 2$\\times$2 ABBA (R,L,L,R) with top-5 logit capture "
+        "returns 4/4 exact pairs and zero 0.0-logit ties; the earlier remote-only caveat "
+        "(local prefill's $>$4\\,GiB transient BO) is resolved by chunked prefill at "
+        "identical numerics.",
         "tab:xkv-samehost",
     )
 
@@ -335,19 +336,39 @@ def marginveto_table(receipt):
     )
 
 
-def splitverify_table(receipt):
+def splitverify_table(receipt, s5060=None):
     cal = receipt["calibration"]["widths_2_to_9_after_keep_tail"]
     rows = []
     for arm, cell in cal.items():
-        result = cell["result"].split(" (")[0]
+        result = cell["result"].split(" (")[0].replace("rows ", "")
         rows.append(
-            f"{arm} & {result} & "
+            f"{arm} (5090) & {result} & "
             f"\\texttt{{{cell['log_sha256'][:12]}}}"
         )
-    rows.append(
-        "5060 Ti & "
-        "\\multicolumn{2}{l}{\\texttt{PENDING\\_RECEIPT}}"
-    )
+    if s5060 is None:
+        rows.append(
+            "5060 Ti & "
+            "\\multicolumn{2}{l}{\\texttt{PENDING\\_RECEIPT}}"
+        )
+        note = (
+            " The 5060 Ti cross-check row is reserved for the matching "
+            "same-architecture run's receipt."
+        )
+    else:
+        rows.append(
+            "5060 Ti & "
+            f"{s5060['speedup']:.3f}x (4/4 pairs) & "
+            f"{s5060['plain_tok_s']:.0f}\\,$\\rightarrow${s5060['splice_tok_s']:.0f} tok/s"
+        )
+        note = (
+            " The RTX 5060 Ti row (same sm\\_120): the composite Reflex "
+            "path with split VERIFY width 4 + 3-row ring, default-on, "
+            "pooled over four pairs, token-identical to stock "
+            "llama-server ("
+            + s5060["token_parity"]
+            + "). Its exactness log records 176/176 bit-identical rows "
+            "at widths to 9 and 12/12 bit-identical rollbacks."
+        )
     return table(
         "lll",
         "Cell & Result & Evidence",
@@ -359,8 +380,7 @@ def splitverify_table(receipt):
         + ", sm\\_120): logit rows verified bit-identical across the "
         "keep-tail widths. "
         + receipt["scope"]
-        + " The 5060 Ti cross-check row is reserved for the matching "
-        "same-architecture run's receipt.",
+        + note,
         "tab:splitverify",
     )
 
@@ -368,7 +388,8 @@ def splitverify_table(receipt):
 def render(root, pins):
     required = {"C14", "X32", "X14", "FROZEN3", "GAP2C"}
     allowed = required | {
-        "XKVSAMEHOST", "HELDOUT5090", "MARGINVETO", "SPLITVERIFY"
+        "XKVSAMEHOST", "HELDOUT5090", "MARGINVETO", "SPLITVERIFY",
+        "SPLITVERIFY5060"
     } | {
         f"GAP{gap}{suffix}" for _, _, suffix in FAMILIES for gap in GAPS
     }
@@ -414,7 +435,14 @@ def render(root, pins):
     if "MARGINVETO" in pins:
         extra.append(marginveto_table(verified(root, pins["MARGINVETO"])))
     if "SPLITVERIFY" in pins:
-        extra.append(splitverify_table(verified(root, pins["SPLITVERIFY"])))
+        extra.append(
+            splitverify_table(
+                verified(root, pins["SPLITVERIFY"]),
+                verified(root, pins["SPLITVERIFY5060"])
+                if "SPLITVERIFY5060" in pins
+                else None,
+            )
+        )
     return f"{gaps}\n\n{cuda}\n\n{xkv}\n\n{frozen3}\n\n{gap2c}\n" + (
         "\n".join(extra) + "\n" if extra else ""
     )

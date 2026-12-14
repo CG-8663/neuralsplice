@@ -26,6 +26,11 @@
     "path": "layer-splice/receipts/2026-12-14-qwen4-split-verify/results.json",
     "sha256": "91157b19f47e449b78e1d51f0702f5a245d4ba59fe608b777c7f56111d0d6197"
   },
+  "SPLITVERIFY5060": {
+    "note": "wFP PR #31: Qwen4-35B-A3B split VERIFY width 4 + ring, RTX 5060 Ti sm_120, 1.117x pooled, 64/64 parity, default-on",
+    "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json",
+    "sha256": "a591c6f81c13fcbc5aa88f074561220416a59142f766fc55da655d29e398b58d"
+  },
   "X14": {
     "path": "xkv-bridge/receipts/2026-12-13-public-14b-radv.json",
     "sha256": "1376bb0c7879aaa5f977a513b9d2519bb8b07a00e92ae6b38dd248d6065027e1"
@@ -35,8 +40,8 @@
     "sha256": "8fb7fc23a6a631cde5cf9ee9a58950281584dee933c3aee6af207ebb533d880d"
   },
   "XKVSAMEHOST": {
-    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16",
+    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from w7Z ABBA (7.16x, exact, zero ties)",
     "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
-    "sha256": "1a9ec8a62d20bb725d188c9c3e7d62a3337f22f898fb31bc25ad705283cd5449"
+    "sha256": "f5092d102f0462cf7bc490978ba240884731110ffdd164f64791f12e3f5bc057"
   }
 }

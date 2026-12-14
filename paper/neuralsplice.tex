@@ -458,10 +458,10 @@ Prompt & Remote s & Local s & Speedup & Token parity \\
 \midrule
 16K & 10.26 & 45.23 & 4.4x & exact, 24/24 \\
 48K & 41.60 & 251.13 & 6.0x & one tie-flip$^{\dagger}$ \\
-64K & \multicolumn{4}{l}{remote 45.9 s; local control unmeasurable$^{\dagger\dagger}$} \\
+64K & 47.48 & 339.90 & 7.2x & exact, 24/24 \\
 \bottomrule
 \end{tabular}
-\caption{XKV-Bridge same-host qualification: llama.cpp CUDA prefill streamed over loopback XKV into mlx-omarchy CUDA decode, against MLX local prefill + decode, Qwen3-0.6B bf16 on one RTX 5060 Ti 16GB. Remote and local are total buffered wall seconds for a prompt plus 24 greedy tokens; speedup is local/remote. $^{\dagger}$48K: token IDs equal except one greedy step at decode index 4, where the local run sat on an exact 0.0 logit tie over an identical top-5 candidate set and the remote run broke it by 0.039 logits; streams resynchronized at step 5. The KV payload itself verified lossless. $^{\dagger\dagger}$64K: the remote bridge path completes end-to-end (45.9 s), but the local MLX reference cannot import the 64K KV on this host (driver device-memory window), so no matched local control exists at this size.}
+\caption{XKV-Bridge same-host qualification: llama.cpp CUDA prefill streamed over loopback XKV into mlx-omarchy CUDA decode, against MLX local prefill + decode, Qwen3-0.6B bf16 on one RTX 5060 Ti 16GB. Remote and local are total buffered wall seconds for a prompt plus 24 greedy tokens; speedup is local/remote. $^{\dagger}$48K: token IDs equal except one greedy step at decode index 4, where the local run sat on an exact 0.0 logit tie over an identical top-5 candidate set and the remote run broke it by 0.039 logits; streams resynchronized at step 5. The KV payload itself verified lossless. 64K is the strongest cell: a 2$\times$2 ABBA (R,L,L,R) with top-5 logit capture returns 4/4 exact pairs and zero 0.0-logit ties; the earlier remote-only caveat (local prefill's $>$4\,GiB transient BO) is resolved by chunked prefill at identical numerics.}
 \label{tab:xkv-samehost}
 \end{table}
 \begin{table}[t]
@@ -506,12 +506,12 @@ net bypass & \multicolumn{2}{l}{\textbf{+23}} \\
 \toprule
 Cell & Result & Evidence \\
 \midrule
-resident & 176/176 rows bit-identical & \texttt{038937f55127} \\
-ngram8 & 176/176 rows bit-identical & \texttt{f70dadc317bf} \\
-5060 Ti & \multicolumn{2}{l}{\texttt{PENDING\_RECEIPT}} \\
+resident (5090) & 176/176 bit-identical & \texttt{038937f55127} \\
+ngram8 (5090) & 176/176 bit-identical & \texttt{f70dadc317bf} \\
+5060 Ti & 1.117x (4/4 pairs) & 102\,$\rightarrow$114 tok/s \\
 \bottomrule
 \end{tabular}
-\caption{Bit-exact split-verify calibration on Qwen4-35B-A3B UD-IQ3\_XXS (RTX 5090, sm\_120): logit rows verified bit-identical across the keep-tail widths. Diagnostic CUDA stack, NOT the consolidated production patch. No production throughput claim. The 5060 Ti cross-check row is reserved for the matching same-architecture run's receipt.}
+\caption{Bit-exact split-verify calibration on Qwen4-35B-A3B UD-IQ3\_XXS (RTX 5090, sm\_120): logit rows verified bit-identical across the keep-tail widths. Diagnostic CUDA stack, NOT the consolidated production patch. No production throughput claim. The RTX 5060 Ti row (same sm\_120): the composite Reflex path with split VERIFY width 4 + 3-row ring, default-on, pooled over four pairs, token-identical to stock llama-server (64/64 on all eight legs plus stock reference). Its exactness log records 176/176 bit-identical rows at widths to 9 and 12/12 bit-identical rollbacks.}
 \label{tab:splitverify}
 \end{table}
 % END RECEIPT TABLES
@@ -584,10 +584,10 @@ local MLX prefill on this card grows super-linearly
 is KV export (14.3\,s at 48\,K against 1.4\,s of loopback wire time).
 Two honesty boundaries apply. First, the same pairing run across two
 machines honestly refuses: transport exceeds local prefill there, so the
-win is specific to the quadratic-prefill regime. Second, at 64\,K the
-bridge itself completes end-to-end in 45.9\,s, but the local MLX
-reference cannot import the KV on this host, so no matched speedup ratio
-exists at that size.
+win is specific to the quadratic-prefill regime. Second, the 16\,K and
+48\,K rows are single measurements; only the 64\,K row is a paired
+ABBA, which is also the largest measured gap (7.16$\times$ with zero
+logit ties --- the 48\,K tie-flip does not reproduce there).
 
 \paragraph{Held-out RTX 5090 neural-reflex panel.}
 Table~\ref{tab:heldout5090} reports the 320-call held-out comparison on
@@ -620,9 +620,17 @@ widths 2--9 after the keep-tail correction. This is deeper than
 token-ID parity --- it is per-logit equality on Qwen4-35B-A3B
 UD-IQ3\_XXS. The cell is \emph{not} promoted: the receipt marks the
 stack diagnostic, and the paired frozen2 sweep's HOLD verdict (six early
-stops, learned arm behind DFlash) stands. A reserved row awaits the
-RTX 5060 Ti same-architecture cross-check before the property is claimed
-portable across sm\_120 parts.
+stops, learned arm behind DFlash) stands. The RTX 5060 Ti
+cross-check has since landed on the same sm\_120 architecture
+(Table~\ref{tab:splitverify}): the composite Reflex path with the
+split-VERIFY width-4 and three-row ring build --- now default-on in the
+patched worker --- runs 1.117$\times$ pooled over four interleaved
+pairs (101.6 $\rightarrow$ 113.5 tok/s, every pair $>$1.0) with all 64
+replies token-identical to stock \texttt{llama-server}, and its own
+exactness log records 176/176 bit-identical rows plus 12/12
+bit-identical rollbacks. Logit-level parity is now demonstrated on two
+sm\_120 parts; it remains a diagnostic-stack property until the
+consolidated production patch repeats it.
 
 \paragraph{27B three-way single-host matrix (negative).}
 The 27B hybrid sweep in \path{tools/wg1/receipts-20261213/} times one

@@ -17,6 +17,7 @@ SAMEHOST = Path("xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json")
 HELDOUT = Path("layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json")
 MARGINVETO = Path("layer-splice/receipts/margin-veto-eval.json")
 SPLITVERIFY = Path("layer-splice/receipts/2026-12-14-qwen4-split-verify/results.json")
+SPLIT5060 = Path("receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json")
 PAPER = "Before\n% BEGIN RECEIPT TABLES\nstale\n% END RECEIPT TABLES\nAfter\n"
 
 
@@ -30,7 +31,8 @@ class PaperSyncTest(unittest.TestCase):
         source = ROOT / "scripts/sync_paper_tables.py"
         if source.exists():
             shutil.copyfile(source, self.script)
-        for receipt in (CUDA, X32, X14, FROZEN3, SAMEHOST, HELDOUT, MARGINVETO, SPLITVERIFY):
+        for receipt in (CUDA, X32, X14, FROZEN3, SAMEHOST, HELDOUT, MARGINVETO,
+                        SPLITVERIFY, SPLIT5060):
             dest = self.root / receipt
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / receipt, dest)
@@ -82,8 +84,9 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn("48K & 41.60 & 251.13 & 6.0x & one tie-flip", generated)
         self.assertIn("Online history & 164.42 & 20/20", generated)
         self.assertIn("net bypass", generated)
-        self.assertIn("176/176 rows bit-identical", generated)
-        self.assertIn("PENDING", generated)
+        self.assertIn("176/176 bit-identical", generated)
+        self.assertIn("5060 Ti & 1.117x (4/4 pairs)", generated)
+        self.assertIn("64K & 47.48 & 339.90 & 7.2x", generated)
         self.assertEqual(self.cli("--check").returncode, 0)
         self.assertEqual(self.cli().returncode, 0)
         self.assertEqual(self.paper.read_text(), generated)

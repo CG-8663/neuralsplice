@@ -1,0 +1,44 @@
+## m1.console
+== COST split-off LS_Q4_SPLIT_VERIFY=unset
+VERIFY_COST width=1 ms_per_batch=9.183 ms_per_row=9.183
+VERIFY_COST width=2 ms_per_batch=12.264 ms_per_row=6.132
+VERIFY_COST width=3 ms_per_batch=15.008 ms_per_row=5.003
+VERIFY_COST width=4 ms_per_batch=18.765 ms_per_row=4.691
+== COST split-on LS_Q4_SPLIT_VERIFY=1
+VERIFY_COST width=1 ms_per_batch=9.194 ms_per_row=9.194
+VERIFY_COST width=2 ms_per_batch=13.622 ms_per_row=6.811
+VERIFY_COST width=3 ms_per_batch=16.975 ms_per_row=5.658
+VERIFY_COST width=4 ms_per_batch=21.443 ms_per_row=5.361
+== ARM control-w4 LS_Q4_SPLIT_VERIFY=unset 
+ARM_RC control-w4 1 20s
+1/36 rows bit-identical (248320 logits/row)
+== ARM split-w4 LS_Q4_SPLIT_VERIFY=1 
+ARM_RC split-w4 1 20s
+8/36 rows bit-identical (248320 logits/row)
+== ARM split-ngram8 LS_Q4_SPLIT_VERIFY=1 --ngram8
+ARM_RC split-ngram8 1 27s
+24/176 rows bit-identical (248320 logits/row)
+== ARM split-resident LS_Q4_SPLIT_VERIFY=1 --resident
+ARM_RC split-resident 1 26s
+24/176 rows bit-identical (248320 logits/row)
+
+## m1b.console
+== ARM split-w4 LS_Q4_SPLIT_VERIFY=1 
+ARM_RC split-w4 0
+36/36 rows bit-identical (248320 logits/row)
+== ARM split-ngram8 LS_Q4_SPLIT_VERIFY=1 --ngram8
+ARM_RC split-ngram8 0
+176/176 rows bit-identical (248320 logits/row)
+== ARM split-resident LS_Q4_SPLIT_VERIFY=1 --resident
+ARM_RC split-resident 0
+176/176 rows bit-identical (248320 logits/row)
+== COST split-on
+VERIFY_COST width=1 ms_per_batch=9.207 ms_per_row=9.207
+VERIFY_COST width=2 ms_per_batch=13.673 ms_per_row=6.836
+VERIFY_COST width=3 ms_per_batch=17.033 ms_per_row=5.678
+VERIFY_COST width=4 ms_per_batch=21.625 ms_per_row=5.406
+
+## m2.console
+RESIDENT_RC 0
+12/12 rollbacks bit-identical
+176/176 rows bit-identical (248320 logits/row)

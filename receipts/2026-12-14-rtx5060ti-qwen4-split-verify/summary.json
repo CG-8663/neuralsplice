@@ -1,0 +1,39 @@
+{
+ "target": "NVIDIA RTX 5060 Ti CUDA sm_120, full offload (42/42); B = composite + Qwen4 split VERIFY width 4 + 3-row ring",
+ "model_sha256": "baab1b276429c3c7146dc6b130ea4312f5439fdac6ac34b5ecedbc35a9d45cd0",
+ "hc_commit": "this branch, opt-in build (LS_Q4_SPLIT_VERIFY=1); see README",
+ "llama_commit": "fb8774a79f7138415cb6d48d5fc85c632bfcdc0f",
+ "pairs": [
+  {
+   "pair": 1,
+   "plain_tok_s": 101.6,
+   "splice_tok_s": 113.5,
+   "speedup": 1.1170212765957448
+  },
+  {
+   "pair": 2,
+   "plain_tok_s": 101.8,
+   "splice_tok_s": 112.9,
+   "speedup": 1.1093474426807761
+  },
+  {
+   "pair": 3,
+   "plain_tok_s": 101.7,
+   "splice_tok_s": 113.9,
+   "speedup": 1.1209964412811386
+  },
+  {
+   "pair": 4,
+   "plain_tok_s": 101.7,
+   "splice_tok_s": 113.9,
+   "speedup": 1.1209964412811386
+  }
+ ],
+ "plain_tok_s": 101.62763001190949,
+ "splice_tok_s": 113.52549889135256,
+ "speedup": 1.1170731707317074,
+ "token_parity": "64/64 on all eight legs plus stock reference",
+ "accepted": 88,
+ "offered": 108,
+ "ring_refused": 0
+}
