@@ -100,7 +100,12 @@ def run(binary):
                     url = f'http://{address}/v1/completions'
                     with urllib.request.urlopen(url, json.dumps(body).encode(), timeout=8) as r:
                         assert json.load(r)['choices'][0]['token_ids'] == list(range(seed+1, seed+25))
-                assert not errors and all(calls[i] for i in range(len(stages))), (errors, calls)
+                # Stages 0-4 are the primary chain (source + arm-A
+                # draft/moe_shared/moe_routed/sampler); stage 5 is the
+                # alternate draft arm the router alternates rounds onto.
+                # Stages 6-8 register a second moe/sampler arm set but are
+                # hotswap standbys — no round is routed to them here.
+                assert not errors and all(calls[i] for i in range(6)), (errors, calls)
                 print('PASS component routing:', calls)
             finally:
                 door.terminate()

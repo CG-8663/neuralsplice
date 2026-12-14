@@ -22,7 +22,7 @@ import numpy as np
 
 import sys
 from pathlib import Path as _P
-_ROOT = _P(__file__).resolve().parents[2]
+_ROOT = _P(__file__).resolve().parents[1]
 for _p in ("composer/src", "spec-fabric/src", "xkv-bridge"):
     sys.path.insert(0, str(_ROOT / _p))
 
