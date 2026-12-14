@@ -70,6 +70,14 @@ pub const TelemetryMeta = struct {
     kv_occupancy: f32 = 0.0,
     prompt_tokens: u32 = 0,
     hardware_flags: u32 = 0,
+    // Realized last-round outcome + per-proposal margins (Owner C lever).
+    // Zeros = engine could not supply them; margin_proposals_n==0 means the
+    // margin vector is absent, NOT a low-confidence signal.
+    offered_last: u32 = 0,
+    matched_last: u32 = 0,
+    zero_match_run: u32 = 0,
+    margin_proposals_n: u32 = 0,
+    margin_last: [abi.TIER2_MAX_PROPOSALS]f32 = @splat(0.0),
 };
 
 pub const Advisory = struct {
@@ -245,6 +253,13 @@ pub const Tier2Bridge = struct {
         reg.telemetry.kv_occupancy = meta.kv_occupancy;
         reg.telemetry.prompt_tokens = meta.prompt_tokens;
         reg.telemetry.hardware_flags = meta.hardware_flags;
+        reg.telemetry.offered_last = meta.offered_last;
+        reg.telemetry.matched_last = meta.matched_last;
+        reg.telemetry.zero_match_run = meta.zero_match_run;
+        reg.telemetry.margin_proposals_n = @min(meta.margin_proposals_n, abi.TIER2_MAX_PROPOSALS);
+        for (0..abi.TIER2_MAX_PROPOSALS) |i| {
+            reg.telemetry.margin_last[i] = if (i < meta.margin_proposals_n) meta.margin_last[i] else 0;
+        }
 
         var mat: [WINDOW_STEPS][FEATURE_DIM]f32 = undefined;
         const valid = self.window.materialize(&mat);

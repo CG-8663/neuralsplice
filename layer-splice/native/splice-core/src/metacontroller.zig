@@ -412,6 +412,11 @@ pub const MetaController = struct {
     spec_rounds_since_enter: u32 = 0,
     last_decision: ?MetaDecision = null,
     decision_features: [trace.N_FEATURES]f32 = @splat(0),
+    /// Realized outcome of the last completed round, published on the next
+    /// push (lag-1 causal telemetry, Owner C lever).
+    last_offered: u32 = 0,
+    last_matched: u32 = 0,
+    zero_match_run: u32 = 0,
     /// online adaptive policy state (mode == .online).
     bandit: OnlineBandit = .{},
     base_samples: u8 = 0,
@@ -522,6 +527,9 @@ pub const MetaController = struct {
         self.spec_rounds_since_enter = 0;
         self.last_decision = null;
         self.decision_features = @splat(0);
+        self.last_offered = 0;
+        self.last_matched = 0;
+        self.zero_match_run = 0;
     }
 
     /// Telemetry hook: one MoE layer's routed expert ids for the current step.
@@ -640,6 +648,9 @@ pub const MetaController = struct {
                 .vram_pressure = feat.vram_pressure,
                 .kv_occupancy = feat.kv_occupancy_ratio,
                 .prompt_tokens = b.prompt_tokens,
+                .offered_last = self.last_offered,
+                .matched_last = self.last_matched,
+                .zero_match_run = self.zero_match_run,
             });
             const message = b.pollAdvisory(step);
             const advice = tier2.interpretAdvisory(message);
@@ -734,6 +745,19 @@ pub const MetaController = struct {
         parity_ok: bool,
     ) void {
         if (prefetch_attempted) self.prefetch_probes +|= 1;
+
+        // Realized round outcome for next-step lag-1 telemetry (Owner C).
+        // Monolith steps carry no proposals: they break a zero-match run and
+        // leave offered/matched at zero so consumers see 'no spec evidence'.
+        if (route_used == .monolith_direct) {
+            self.last_offered = 0;
+            self.last_matched = 0;
+            self.zero_match_run = 0;
+        } else {
+            self.last_offered = @intCast(@min(offered_k, std.math.maxInt(u32)));
+            self.last_matched = @intCast(@min(accepted_m, std.math.maxInt(u32)));
+            self.zero_match_run = if (accepted_m == 0) @min(self.zero_match_run + 1, 8) else 0;
+        }
 
         if (route_used == .monolith_direct) {
             if (self.monolith_lat_ema_ms <= 1e-4) {

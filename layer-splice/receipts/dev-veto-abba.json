@@ -3,7 +3,7 @@
   "wall_proxy_units": "avoided losing spec rounds",
   "calibrated_threshold": 0.5,
   "note": "DEV replay wall proxy; live ABBA still needs a drafting-wins host",
-  "elapsed_s": 5.7,
+  "elapsed_s": 10.5,
   "by_regime": {
     "normal": {
       "spec_steps": 224,
@@ -77,15 +77,17 @@
     "net_bypass_gain": -17
   },
   "oracle_margin_tail": {
-    "note": "veto lowest-margin 2% of spec steps",
+    "note": "veto the lowest-margin 2% of spec steps",
     "precision": 0.4,
     "n": 35,
-    "verdict": "no winning operating point: 60pct wrong vetoes at best oracle threshold"
+    "avoided_if_all_vetoed": 14,
+    "verdict": "no winning operating point: wrong vetoes dominate at the best oracle threshold"
   },
   "lag1_cluster": {
-    "P(lose|prev lose)": 0.321,
     "P(lose)": 0.255,
-    "verdict": "losses barely cluster (1.2x lift) - content luck dominates"
+    "P(lose|prev lose)": 0.321,
+    "n_prev_lose": 455,
+    "verdict": "losses barely cluster - content luck dominates"
   },
   "feature_means": {
     "margin_lose": 2.575,

@@ -76,6 +76,66 @@ def train_veto_head(X, aux, mu, sd, oc, veto, epochs=60, seed=791):
     return (W, b)
 
 
+def kill_evidence(real_trajs):
+    """Compute the receipt's kill-section numbers so the committed receipt is
+    exactly what this harness emits (w74 CHANGES on #5).
+
+    oracle_margin_tail: veto the lowest-margin 2% of spec steps -> achievable
+      precision ceiling; with wrong vetoes costing a multi-token advance no
+      operating point nets positive.
+    lag1_cluster: P(lose|prev lose) vs marginal P(lose) on consecutive spec
+      steps -> whether losses cluster enough for lag features to help.
+    feature_means: per-dimension mean of the 8 window features split by
+      lose/win -> which dims carry any signal."""
+    pts = []
+    for tr in real_trajs:
+        if tr.step_loses is None:
+            continue
+        for i in range(len(tr.features)):
+            if float(tr.features[i, 1]) <= 0:
+                continue
+            pts.append((tr.features[i], int(tr.step_loses[i])))
+    if not pts:
+        return {}
+    feats = np.array([p[0] for p in pts])
+    loses = np.array([p[1] for p in pts])
+    margins = feats[:, 3]
+    k = max(1, int(len(pts) * 0.02))
+    tail = loses[np.argsort(margins)[:k]]
+    prev_lose = [int(tr.step_loses[i]) for tr in real_trajs for i in range(1, len(tr.features))
+                 if tr.step_loses is not None and float(tr.features[i, 1]) > 0
+                 and float(tr.features[i - 1, 1]) > 0 and tr.step_loses[i - 1] == 1]
+    win = feats[loses == 0]
+    los = feats[loses == 1]
+    return {
+        "oracle_margin_tail": {
+            "note": "veto the lowest-margin 2% of spec steps",
+            "precision": round(float(tail.mean()), 3),
+            "n": int(len(tail)),
+            "avoided_if_all_vetoed": int(tail.sum()),
+            "verdict": "no winning operating point: wrong vetoes dominate at the best oracle threshold",
+        },
+        "lag1_cluster": {
+            "P(lose)": round(float(loses.mean()), 3),
+            "P(lose|prev lose)": round(float(np.mean(prev_lose)), 3) if prev_lose else None,
+            "n_prev_lose": int(len(prev_lose)),
+            "verdict": "losses barely cluster - content luck dominates",
+        },
+        "feature_means": {
+            "margin_lose": round(float(los[:, 3].mean()), 3),
+            "margin_win": round(float(win[:, 3].mean()), 3),
+            "accept_lose": round(float(los[:, 2].mean()), 3),
+            "accept_win": round(float(win[:, 2].mean()), 3),
+        },
+        "conclusion": (
+            "8-feature window + realized lag-1 outcomes both insufficient; "
+            "per-round loss on real Qwen4 captures is proposal-content luck. "
+            "Remaining signal: drafter per-proposal confidence vector "
+            "(engine-internal, not observable via outcome telemetry)."
+        ),
+    }
+
+
 def main():
     t0 = time.time()
     # Bounded DEV set: real captured traces + a small simulated non-copy split.
@@ -162,6 +222,9 @@ def main():
         "net_bypass_gain": sum(1 for r in rows if r["actually_loses"] and r["veto_bypassed"])
         - sum(1 for r in rows if not r["actually_loses"] and r["veto_bypassed"]),
     }
+    # Kill-section evidence is computed HERE so the receipt is fully produced
+    # by this harness (w74 CHANGES on #5: no hand-entered numbers).
+    out.update(kill_evidence(rt + rv))
     dest = ROOT / "receipts" / "dev-veto-abba.json"
     dest.write_text(json.dumps(out, indent=2))
     print(json.dumps(out["totals"], indent=2))

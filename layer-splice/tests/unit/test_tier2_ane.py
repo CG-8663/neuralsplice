@@ -652,6 +652,31 @@ def test_missing_veto_head_never_fires():
     assert blk.veto_logit(h) is None
 
 
+def test_telemetry_outcome_and_margin_fields_roundtrip(tmp_path):
+    """offered_last/matched_last/zero_match_run/margin_last must cross the
+    seqlock byte-identically; margin_proposals_n==0 must read as 'absent'
+    (empty tuple), never as a zero-confidence signal."""
+    from tier2_ane.shm_bridge import Tier2ShmClient
+
+    path = tmp_path / 'outcome.shm'
+    with Tier2ShmClient.create(path) as page:
+        page.push_telemetry_window(
+            np.zeros((16, 8), np.float32), 7,
+            offered_last=8, matched_last=3, zero_match_run=0,
+            margin_last=(0.9, 0.4, 0.7, 0.2, 0.1, 0.8, 0.6, 0.5),
+        )
+        snap = page.read_telemetry_window()
+        assert snap.offered_last == 8 and snap.matched_last == 3
+        assert snap.zero_match_run == 0
+        assert snap.margin_proposals_n == 8
+        assert snap.margin_last == pytest.approx((0.9, 0.4, 0.7, 0.2, 0.1, 0.8, 0.6, 0.5))
+        # No margins supplied -> n=0 -> empty tuple (absent, not low confidence)
+        page.push_telemetry_window(np.zeros((16, 8), np.float32), 8, offered_last=4, matched_last=0)
+        snap2 = page.read_telemetry_window()
+        assert snap2.margin_proposals_n == 0 and snap2.margin_last == ()
+        assert snap2.offered_last == 4 and snap2.matched_last == 0
+
+
 def test_trained_veto_head_emits_disable_spec():
     """A veto head wired through infer_window drives DISABLE_SPEC via the
     decide_cost_veto gate — strictly lossless (no token guessing)."""
