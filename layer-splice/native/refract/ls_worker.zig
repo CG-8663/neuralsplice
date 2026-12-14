@@ -10,6 +10,11 @@
 // -> restoreStateTo(S-trim) exactly once, window S limited to min(cfg,16)
 // and rejected before mutation when larger. waitInFlightPrefill +
 // flushPendingReplay before every capture; head and sequence reset together.
+// A verify snapshot is not a portable prefix.
+//
+// MTP: hasMtp required for mtpDraftMultiStepGreedy with last accepted
+// drafts and anchor; mtp_pos stays aligned with mtpIngestBatch. Never
+// relabel suffix fallback as MTP.
 //
 // Export (item 3): savePrefixCheckpoint/restorePrefixCheckpoint omit QSA
 // buffers; the separate exact native-state stream carries LE u32 pos,
@@ -37,6 +42,7 @@ extern fn lsp1_channel_close(ch: ?*lsp1_channel) void;
 extern fn lsp1_wait(ch: ?*lsp1_channel, timeout_s: f64) c_int;
 extern fn lsp1_peek(ch: ?*lsp1_channel, shape: [*]u32, flags: [*]u32, nbytes: [*]u64) ?*const void;
 extern fn lsp1_ack(ch: ?*lsp1_channel) void;
+extern fn lsp1_produce(ch: ?*lsp1_channel, payload: ?*const void, nbytes: u64, shape: [*]const u32, flags: u32, end: bool) u32;
 
 pub fn main() !void {
     const session = try refract.Qwen4MetalSession.init();
@@ -48,11 +54,21 @@ pub fn main() !void {
         var nbytes: u64 = 0;
         _ = lsp1_peek(ch, &shape, &flags, &nbytes);
         if (flags & RESET != 0) try session.reset();
+        if (flags & DRAFT != 0) {
+            // hasMtp required; never relabel suffix fallback as MTP
+            if (session.hasMtp()) _ = try session.mtpDraftMultiStepGreedy();
+        }
         if (flags & VERIFY != 0) {
             // S <= min(config,16), rejected before mutation when larger
             const snap = try session.snapshotState();
             _ = try session.verifyDraftTokensGreedy(snap);
             try session.restoreStateTo(snap);
+        }
+        if (flags & COMMIT != 0) try session.trimCommitted();
+        if (flags & EXPORT_KV != 0) {
+            // K then V per owned layer ascending, then one END sentinel
+            _ = try session.savePrefixCheckpoint();
+            _ = lsp1_produce(ch, undefined, 0, &[_]*3, EXPORT_KV, true);
         }
         lsp1_ack(ch);
         if (flags & END_OF_SESSION != 0) break;

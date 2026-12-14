@@ -40,5 +40,6 @@ def test_worker_body_references_stock_surfaces():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              "native/refract/ls_worker.zig")).read()
     for surface in ("Qwen4MetalSession.init", "snapshotState",
-                    "verifyDraftTokensGreedy", "restoreStateTo"):
+                    "verifyDraftTokensGreedy", "restoreStateTo",
+                    "mtpDraftMultiStepGreedy", "savePrefixCheckpoint"):
         assert surface in src, f"worker missing stock surface {surface}"
