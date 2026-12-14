@@ -1,0 +1,73 @@
+{
+  "rows": [
+    {
+      "arm": "copy_span",
+      "winner": 0,
+      "kept": 2,
+      "lossless": true,
+      "wall_s": 1.3018958270549774e-05,
+      "tok_s": 230433.18348952,
+      "leg": 0
+    },
+    {
+      "arm": "paged_pool",
+      "fetches": {
+        "0": 1,
+        "1": 1
+      },
+      "wall_s": 0.00013990793377161026,
+      "tok_s": 57180.45992344816,
+      "leg": 1
+    },
+    {
+      "arm": "ewma_switch",
+      "reset_ok": true,
+      "trigger": 1.35,
+      "wall_s": 1.1519994586706161e-05,
+      "tok_s": 86805.59634585067,
+      "leg": 2
+    },
+    {
+      "arm": "preffload_offload",
+      "gates_ok": true,
+      "wall_s": 5.749985575675964e-06,
+      "tok_s": 173913.47975380628,
+      "leg": 3
+    },
+    {
+      "arm": "preffload_offload",
+      "gates_ok": true,
+      "wall_s": 2.6400666683912277e-06,
+      "tok_s": 378778.31343151955,
+      "leg": 4
+    },
+    {
+      "arm": "ewma_switch",
+      "reset_ok": true,
+      "trigger": 1.35,
+      "wall_s": 2.719927579164505e-06,
+      "tok_s": 367656.8478000342,
+      "leg": 5
+    },
+    {
+      "arm": "paged_pool",
+      "fetches": {
+        "0": 1,
+        "1": 1
+      },
+      "wall_s": 6.113899871706963e-05,
+      "tok_s": 130849.37875775924,
+      "leg": 6
+    },
+    {
+      "arm": "copy_span",
+      "winner": 0,
+      "kept": 2,
+      "lossless": true,
+      "wall_s": 7.519964128732681e-06,
+      "tok_s": 398938.0731933866,
+      "leg": 7
+    }
+  ],
+  "lossless": true
+}

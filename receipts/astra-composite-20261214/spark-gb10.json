@@ -1,0 +1,73 @@
+{
+  "rows": [
+    {
+      "arm": "copy_span",
+      "winner": 0,
+      "kept": 2,
+      "lossless": true,
+      "wall_s": 6.416114047169685e-06,
+      "tok_s": 467572.7360743187,
+      "leg": 0
+    },
+    {
+      "arm": "paged_pool",
+      "fetches": {
+        "0": 1,
+        "1": 1
+      },
+      "wall_s": 9.526382200419903e-05,
+      "tok_s": 83977.31512018673,
+      "leg": 1
+    },
+    {
+      "arm": "ewma_switch",
+      "reset_ok": true,
+      "trigger": 1.35,
+      "wall_s": 4.4798944145441055e-06,
+      "tok_s": 223219.5465932124,
+      "leg": 2
+    },
+    {
+      "arm": "preffload_offload",
+      "gates_ok": true,
+      "wall_s": 3.2319221645593643e-06,
+      "tok_s": 309413.3921187234,
+      "leg": 3
+    },
+    {
+      "arm": "preffload_offload",
+      "gates_ok": true,
+      "wall_s": 2.0801089704036713e-06,
+      "tok_s": 480744.0447727782,
+      "leg": 4
+    },
+    {
+      "arm": "ewma_switch",
+      "reset_ok": true,
+      "trigger": 1.35,
+      "wall_s": 2.4638138711452484e-06,
+      "tok_s": 405874.81534681533,
+      "leg": 5
+    },
+    {
+      "arm": "paged_pool",
+      "fetches": {
+        "0": 1,
+        "1": 1
+      },
+      "wall_s": 2.7664005756378174e-05,
+      "tok_s": 289184.4395367627,
+      "leg": 6
+    },
+    {
+      "arm": "copy_span",
+      "winner": 0,
+      "kept": 2,
+      "lossless": true,
+      "wall_s": 3.7439167499542236e-06,
+      "tok_s": 801299.8686567164,
+      "leg": 7
+    }
+  ],
+  "lossless": true
+}

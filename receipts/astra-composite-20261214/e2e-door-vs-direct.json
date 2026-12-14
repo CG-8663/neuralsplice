@@ -1,0 +1,73 @@
+{
+ "bench": "zig door :18092 vs direct :8090, same engine swift-g32 Q4_K_M, greedy paired",
+ "host": "spark GB10 loopback",
+ "prompts": 4,
+ "max_tokens": 80,
+ "all_parity_token_ids": false,
+ "all_parity_text": false,
+ "total_tokens": 319,
+ "mean_ttft_direct_ms": 4018.1,
+ "mean_ttft_door_ms": 3861.2,
+ "mean_tok_s_direct": 49.67,
+ "mean_tok_s_door": 48.78,
+ "rows": [
+  {
+   "parity_token_ids": false,
+   "parity_text": false,
+   "direct": {
+    "ttft_s": 0.2673,
+    "tok_s": 51.21,
+    "n": 80
+   },
+   "door": {
+    "ttft_s": 3.8423,
+    "tok_s": 50.95,
+    "n": 80
+   }
+  },
+  {
+   "parity_token_ids": true,
+   "parity_text": true,
+   "direct": {
+    "ttft_s": 1.8753,
+    "tok_s": 44.34,
+    "n": 80
+   },
+   "door": {
+    "ttft_s": 0.4714,
+    "tok_s": 51.14,
+    "n": 80
+   }
+  },
+  {
+   "parity_token_ids": false,
+   "parity_text": false,
+   "direct": {
+    "ttft_s": 12.7484,
+    "tok_s": 51.56,
+    "n": 79
+   },
+   "door": {
+    "ttft_s": 1.1211,
+    "tok_s": 42.04,
+    "n": 79
+   }
+  },
+  {
+   "parity_token_ids": true,
+   "parity_text": true,
+   "direct": {
+    "ttft_s": 1.1814,
+    "tok_s": 51.57,
+    "n": 80
+   },
+   "door": {
+    "ttft_s": 10.0101,
+    "tok_s": 50.99,
+    "n": 80
+   }
+  }
+ ],
+ "door_ratio": 0.9821,
+ "door_ttft_delta_ms": -156.9
+}

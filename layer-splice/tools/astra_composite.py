@@ -5,8 +5,8 @@ ABBA wall/tok/s rows.
 Arms are pure functions of the real mechanism surfaces (no engine spawning
 here; the live legs — root-fork boundary, door chunk pipe, metacontroller —
 are listed in LIVE_LEGS and run by their own harnesses when engines exist).
-Every arm returns a row dict; `abba_rows` orders them A/B/A/B and the
-report writer emits the matched table.
+Every arm returns a row dict; `abba_rows` executes each arm twice in a
+genuine mirrored order (A,B,C,D,D,C,B,A) and tags each leg.
 
 Usage: python3 astra_composite.py [outdir]
 """
@@ -118,15 +118,21 @@ ARMS = (
 )
 
 
-def abba_rows(rows):
-    """Matched ABBA order: A,B,A,B by arm name so walls interleave."""
-    return [rows[i % len(rows)] for i in range(len(rows) * 2)]
+def abba_rows():
+    """Genuine mirrored ABBA: every arm executes twice, second pass in
+    reverse order (A,B,C,D,D,C,B,A), so each pair of measurements is an
+    independent timed run straddling the others. Never copies a timing."""
+    first = [arm() for arm in ARMS]
+    second = [arm() for arm in reversed(ARMS)]
+    rows = first + second
+    for i, r in enumerate(rows):
+        r["leg"] = i
+    return rows
 
 
 def main(outdir=None):
-    rows = [arm() for arm in ARMS]
-    ordered = abba_rows(rows)
-    lossless = all(r.get("lossless", True) for r in rows)
+    ordered = abba_rows()
+    lossless = all(r.get("lossless", True) for r in ordered)
     print(json.dumps({"rows": ordered, "lossless": lossless, "live_legs": list(LIVE_LEGS)}, indent=2))
     if outdir:
         p = Path(outdir)
