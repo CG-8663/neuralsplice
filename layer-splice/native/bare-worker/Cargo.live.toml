@@ -1,0 +1,26 @@
+# Rendered by configure.sh from $BARE_SRC — do not edit in place.
+[package]
+name = "bare-worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+links = "lsp1"  # cargo replays the build script’s -l flag into every bin of this package
+
+[features]
+live = []
+
+[dependencies]
+bare-model = { path = "@BARE_SRC@/crates/bare-model" }
+bare-runtime = { path = "@BARE_SRC@/crates/bare-runtime" }
+
+[[bin]]
+name = "bare-worker"
+path = "src/main.rs"
+required-features = ["live"]
+
+[[bin]]
+name = "bare-worker-abi"
+path = "src/abi_main.rs"
+
+[profile.release]
+opt-level = 3

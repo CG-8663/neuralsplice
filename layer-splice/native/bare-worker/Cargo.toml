@@ -1,0 +1,34 @@
+[package]
+name = "bare-worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+links = "lsp1"  # cargo replays the build script’s -l flag into every bin of this package
+description = "LayerSplice worker driving the BARE Qwen4 CUDA engine over the frozen LSP1 SHM mailbox (private overlay, plan 9/10 bare)"
+
+# Committed manifest builds everywhere: wire codec + LSP1 bindings + ABI
+# selftests, no CUDA. The live engine path (feature `live`, bare-model path
+# dep) is rendered by bare-worker/configure.sh from $BARE_SRC on the GB10
+# host and replaces this file with Cargo.live.toml — see configure.sh.
+[features]
+live = []
+
+[dependencies]
+
+[dev-dependencies]
+
+[lib]
+name = "bare_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bare-worker"
+path = "src/main.rs"
+required-features = ["live"]
+
+[[bin]]
+name = "bare-worker-abi"
+path = "src/abi_main.rs"
+
+[profile.release]
+opt-level = 3
