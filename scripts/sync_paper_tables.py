@@ -335,9 +335,41 @@ def marginveto_table(receipt):
     )
 
 
+def splitverify_table(receipt):
+    cal = receipt["calibration"]["widths_2_to_9_after_keep_tail"]
+    rows = []
+    for arm, cell in cal.items():
+        result = cell["result"].split(" (")[0]
+        rows.append(
+            f"{arm} & {result} & "
+            f"\\texttt{{{cell['log_sha256'][:12]}}}"
+        )
+    rows.append(
+        "5060 Ti & "
+        "\\multicolumn{2}{l}{\\texttt{PENDING\\_RECEIPT}}"
+    )
+    return table(
+        "lll",
+        "Cell & Result & Evidence",
+        rows,
+        "Bit-exact split-verify calibration on "
+        + receipt["model"].replace("_", "\\_")
+        + " ("
+        + receipt["gpu"]
+        + ", sm\\_120): logit rows verified bit-identical across the "
+        "keep-tail widths. "
+        + receipt["scope"]
+        + " The 5060 Ti cross-check row is reserved for the matching "
+        "same-architecture run's receipt.",
+        "tab:splitverify",
+    )
+
+
 def render(root, pins):
     required = {"C14", "X32", "X14", "FROZEN3", "GAP2C"}
-    allowed = required | {"XKVSAMEHOST", "HELDOUT5090", "MARGINVETO"} | {
+    allowed = required | {
+        "XKVSAMEHOST", "HELDOUT5090", "MARGINVETO", "SPLITVERIFY"
+    } | {
         f"GAP{gap}{suffix}" for _, _, suffix in FAMILIES for gap in GAPS
     }
     if not isinstance(pins, dict) or not required <= pins.keys() <= allowed:
@@ -381,6 +413,8 @@ def render(root, pins):
         extra.append(heldout_table(verified(root, pins["HELDOUT5090"])))
     if "MARGINVETO" in pins:
         extra.append(marginveto_table(verified(root, pins["MARGINVETO"])))
+    if "SPLITVERIFY" in pins:
+        extra.append(splitverify_table(verified(root, pins["SPLITVERIFY"])))
     return f"{gaps}\n\n{cuda}\n\n{xkv}\n\n{frozen3}\n\n{gap2c}\n" + (
         "\n".join(extra) + "\n" if extra else ""
     )

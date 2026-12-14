@@ -500,6 +500,20 @@ net bypass & \multicolumn{2}{l}{\textbf{+23}} \\
 \caption{Learned margin veto on live draft-acceptance margins, Qwen3-0.6B-4bit draft to Qwen3-4B-4bit target: a logistic veto calibrated on 394 train rounds avoids 57 losing verify rounds at the cost of 34 wrong vetoes on winners, net +23 held-out rounds. This is a directional round-level bypass on a stand-in pair, not a wall-clock win: the paired live ABBA on this pair still loses to the monolith, and spec tails drift from mono on 2/3 prompts under quantized batched verify.}
 \label{tab:marginveto}
 \end{table}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Cell & Result & Evidence \\
+\midrule
+resident & 176/176 rows bit-identical & \texttt{038937f55127} \\
+ngram8 & 176/176 rows bit-identical & \texttt{f70dadc317bf} \\
+5060 Ti & \multicolumn{2}{l}{\texttt{PENDING\_RECEIPT}} \\
+\bottomrule
+\end{tabular}
+\caption{Bit-exact split-verify calibration on Qwen4-35B-A3B UD-IQ3\_XXS (RTX 5090, sm\_120): logit rows verified bit-identical across the keep-tail widths. Diagnostic CUDA stack, NOT the consolidated production patch. No production throughput claim. The 5060 Ti cross-check row is reserved for the matching same-architecture run's receipt.}
+\label{tab:splitverify}
+\end{table}
 % END RECEIPT TABLES
 
 \paragraph{Secondary cross-family evidence.}
@@ -596,6 +610,19 @@ vetoes on winners, net +23 bypassed rounds. This is a directional
 round-count component result, not a serving claim: the paired live ABBA
 on the same pair still loses to the monolith, and the stand-in pair is
 not the production target.
+
+\paragraph{Split-verify logit bit-exactness (Qwen4-35B-A3B, sm\_120).}
+Table~\ref{tab:splitverify} records the strongest parity evidence we
+hold: on the diagnostic CUDA stack, the managed resident and
+\texttt{ngram8} split-verify paths produce 176/176 logit rows
+bit-identical to the pinned reference (248,320 logits per row) across
+widths 2--9 after the keep-tail correction. This is deeper than
+token-ID parity --- it is per-logit equality on Qwen4-35B-A3B
+UD-IQ3\_XXS. The cell is \emph{not} promoted: the receipt marks the
+stack diagnostic, and the paired frozen2 sweep's HOLD verdict (six early
+stops, learned arm behind DFlash) stands. A reserved row awaits the
+RTX 5060 Ti same-architecture cross-check before the property is claimed
+portable across sm\_120 parts.
 
 \paragraph{27B three-way single-host matrix (negative).}
 The 27B hybrid sweep in \path{tools/wg1/receipts-20261213/} times one
@@ -694,9 +721,21 @@ Context Folding~\cite{harris2026contextfolding}
 SGF~\cite{siemens2026sgf}, StateCake~\cite{wu2026statecake}
 & Fixed-memory cache replacement with disk recall; versioned recurrent-state storage
 & A replacement or branching representation is distinct from moving the state the receiving graph expects. \\
-Medusa~\cite{cai2024medusa}, EAGLE~\cite{li2024eagle}
+Medusa~\cite{cai2024medusa}, EAGLE~\cite{li2024eagle}, EAGLE-3~\cite{li2025eagle3}
 & Additional decoding heads and feature-based proposals
 & Reflex controls work attempted by a proposal method; it is not a new proposal head. \\
+DFlash~\cite{chen2026dflash}
+& Block-diffusion draft model with block verification
+& Our \texttt{dflash} arms run this proposal method inside the same verify path; the comparison isolates the conductor's policy, not the draft. \\
+FleetRSI~\cite{liu2026fleetrsi}, RedRSI-Serve~\cite{wu2026redrsiserve}
+& Agent--GPU-disaggregated and dual-evolving multi-agent RSI under an end-to-end lossless fidelity gate
+& Self-optimizing serving loops gate edits against a pinned engine's own greedy outputs --- the same within-engine reference convention our receipts use --- but the gate does not compose parity across two separately built engines. \\
+CoRE+APP~\cite{ling2026coreapp}
+& Globally shared KV residency across data-parallel instances with adaptive prefix eviction
+& Residency and eviction inside one engine family; XKV exports the payload across an engine boundary and the importer must rebuild the receiving graph's layout. \\
+Megakernel studies~\cite{qiang2026megakernels,chatterjee2026megakernelcuts}
+& Persistent fused GPU programs; learned fusion-boundary selection for streaming inference
+& Choosing fusion boundaries inside one engine's graph is the intra-engine analogue of our typed cut between engines; residency analysis warns the fusion win is operating-point dependent, matching our cell-by-cell gating. \\
 \bottomrule
 \end{tabularx}
 \caption{Related-work matrix: interfaces and scope, not performance comparisons.}
@@ -715,6 +754,18 @@ verification~\cite{bhendawade2025mirrorsd}; our ANE sidecar advises
 whether to speculate rather than serving as that bidirectional drafter.
 This is not a novelty claim for bandits, dynamic depth, or NPU--GPU
 co-execution.
+
+\paragraph{Agent-driven engine optimization.}
+FleetRSI~\cite{liu2026fleetrsi} disaggregates the optimizer's agents
+from accelerator execution, and RedRSI-Serve~\cite{wu2026redrsiserve}
+adds a dual-evolving multi-agent workflow under a lossless fidelity
+gate, reporting crash-free trials and utilization gains across GPU and
+NPU fleets. Both optimize a single engine's stack in place: the fidelity
+gate compares a candidate build to a frozen reference on the same
+binary. \sys{} makes the complementary claim for the other side of the
+boundary --- that two independently built engines can exchange typed
+state and return identical greedy IDs, which a within-engine gate does
+not test.
 
 \paragraph{State and heterogeneity.}
 DistServe splits prefill and decode for serving goodput, and Parallax
@@ -829,8 +880,8 @@ times, an ABBA order or a native token-parity comparison.
 
 \paragraph{Receipts and paper build.}
 The checked JSON paths and exact hashes for C14, X32, X14, FROZEN3,
-GAP2C, XKVSAMEHOST, HELDOUT5090 and MARGINVETO are in the receipt
-registry, \path{paper/verified_receipts.json}. Review raw
+GAP2C, XKVSAMEHOST, HELDOUT5090, MARGINVETO and SPLITVERIFY are in
+the receipt registry, \path{paper/verified_receipts.json}. Review raw
 receipt provenance and engagement logs before pinning any result. The
 synchronizer checks the pin, ABBA sequence, elapsed times and full IDs;
 it cannot attest to the machine that produced a file. For Qwen4 register
