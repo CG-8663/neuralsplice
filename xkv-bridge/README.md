@@ -24,6 +24,9 @@ Milestone 7 un-rotates llama.cpp's default rotated `q8_0` cache on the decode no
 
 Milestone 8 carries hybrid models (2026-12-09, qwen35-9b-hybrid). Qwen3.5-9B keeps KV in 8 of its 32 layers; the other 24 are gated delta-net layers with a fixed-size recurrent state, which XKV sends in `STATE` frames next to the KV. With llama.cpp CUDA prefill on a GB10 host and MLX decode on a 16-inch M1 Max over 2.5GbE, the Mac has its own first token at 16,383 tokens after 6.77 s with q8_0 KV and 8.00 s with f16 KV, against 223.95 s with its own prefill. The stream is 338 MB, of which 52.7 MB is the recurrent state. All 27 remote runs give the same 32 tokens as the Mac's own prefill.
 
+Milestone 10 keeps a shared prefix resident on the decode node (delta-only handoffs; the wire's two-segment form). The agentic case — one conversation prefix, a new turn per request — is CoRE's single shared KV object ([arXiv:2612.16206](https://arxiv.org/abs/2612.16206)); the service retains only the read-only prefix snapshot and never a per-request tail, APP's evict-rewritten-suffixes-first policy for a one-snapshot cache. `tests/unit/test_prefix_residency_e2e.py` runs real loopback sockets at 16,384, 32,768 and 65,536 tokens: a digest hit streams only the tail — received bytes equal `costmodel.stream_bytes` of the hit descriptor exactly — and the assembled layers are byte-identical to a fresh full handoff of the same prompt (strict 1.0 parity, no margin or tolerance). `tools/residency_win.py` prices both arms on every link: at 65,536 tokens a 256-token tail is 0.4% of a q8_0 stream (34.3 MiB of 8,704.6 for Qwen3-32B), 0.12 s instead of 31.0 s at the 2.5GbE ceiling ([receipt](receipts/2026-12-14-prefix-residency-16k-64k.json)). The mainstream pairing the fleet already measured — a consumer NVIDIA prefill host (RTX 5060 Ti 16 GB, [receipt](receipts/2026-12-13-5060ti-m2-q8.json)) streaming to an Apple M2 Max over wired 2.5GbE — is priced on Qwen4-35B-A3B's real config (`--config`, a hybrid: 10 full-attention layers at 2×256 KV plus 30 linear-attention state layers, [config](receipts/qwen4-35b-a3b.json)): 65,536 tokens in q8_0 streams 743.1 MiB cold and 65.7 MiB on a resident hit — 2.65 s → 0.23 s at the 2.5GbE ceiling — because the recurrent state always crosses. `tools/xkv_disagg.py service-sweep` takes an optional `prefix_tokens` argument so a two-host lane can run the resident arm against real engines. The sender still prefills the whole prompt; residency removes transfer and import, not prefill compute.
+
+
 **27B parity failure.** Qwen3.8-27B hybrid runs had **0/12** exact remote sequences: neither f16 nor q8_0 matched the local control. These timings are not lossless speedups. The Apple prefill comparisons above are receiver-only, not comparisons against standalone CUDA. The [32B dual-host crossover test](receipts/2026-12-13-p15-32b-gb10-studio-crossover-negative.json) did not beat both standalone hosts.
 
 | Path | Contents |
@@ -129,6 +132,12 @@ Stream bytes include all framing, with 1024-token chunks. Times are wire ceiling
 | Llama-3.3-70B | 65536 | q8_0 | 10880.6 | 96.947 s | 38.779 s | 9.219 s | 0.922 s | 0.931 s |
 
 `tools/cost_table.py` prints all 27 rows (3 models × 4K/16K/64K tokens × 3 encodings).
+
+## Not in milestone 10
+
+- A two-host resident-prefix run on real engines at 16K-64K. The e2e test is loopback against a positional fake engine; the table's times are wire ceilings, not measured runs. `service-sweep`'s optional `prefix_tokens` is the hook for a hardware lane.
+- Standalone-prefill timing past 16,383 tokens. No receiver prefill baseline is measured at 32K or 64K; only stream bytes are exact.
+- A multi-prefix APP eviction policy or CoRE's global dedup across several instances. The service holds one snapshot.
 
 ## Not in milestone 9
 
