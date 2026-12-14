@@ -13,7 +13,7 @@ struct ls_engine {
     uint32_t n_embd, n_vocab, n_owned;
     uint32_t remaining;
     uint32_t checksum;
-    bool snapshot, forbid_rewind;
+    bool snapshot, forbid_rewind, trace, dirty;
     uint32_t ctx, saved_remaining, saved_checksum;
     int parts;
     bool first, last;
@@ -44,6 +44,7 @@ ls_engine *ls_engine_open(const char *model_path, int lo, int hi, int parts,
     }
     ls_engine * e = calloc(1, sizeof *e);
     e->snapshot = snapshot;
+    e->trace = !strcmp(model_path, "trace");
     e->forbid_rewind = !opened && !strcmp(model_path, "interleave");
     opened = true;
     e->ctx = n_ctx;
@@ -67,6 +68,10 @@ bool ls_engine_is_eog(const ls_engine *e, uint32_t token) {
 int ls_engine_forward(ls_engine * e, int cursor, const void * in,
                       uint32_t n_rows, uint32_t flags, void * out,
                       float *logits_out) {
+    if (e->trace && e->dirty) {
+        e->err = "stale backend";
+        return -1;
+    }
     if (e->snapshot && (flags & LSP1_VERIFY)) {
         e->saved_remaining = e->remaining;
         e->saved_checksum = e->checksum;
@@ -106,6 +111,40 @@ int ls_engine_forward(ls_engine * e, int cursor, const void * in,
     } else {
         memcpy(out, in, (size_t) n_rows * e->n_embd * sizeof(float));
     }
+    return 0;
+}
+
+int ls_engine_draft(ls_engine *e, uint32_t anchor, uint32_t k, uint32_t *out) {
+    (void)anchor;
+    if (!e->trace) {
+        e->err = "draft unsupported";
+        return -1;
+    }
+    if (k > e->remaining) {
+        e->err = "stub context exhausted";
+        return -1;
+    }
+    for (uint32_t i = 0; i < k; i++) out[i] = 100 + i;
+    e->remaining -= k;
+    e->dirty = true;
+    return 0;
+}
+
+int ls_engine_kv_import(ls_engine *e, const ls_kv_desc *desc,
+                        const void *src, size_t nbytes) {
+    (void)src;
+    if (!e->trace) {
+        e->err = "kv import unsupported";
+        return -1;
+    }
+    if (desc->dtype != LSP1_DTYPE_BF16 ||
+        nbytes != (size_t)desc->hkv * desc->t_live * desc->d * 2 ||
+        desc->t_live > e->remaining) {
+        e->err = "kv import refused";
+        return -1;
+    }
+    e->remaining -= desc->t_live;
+    e->dirty = true;
     return 0;
 }
 

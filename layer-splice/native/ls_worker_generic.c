@@ -30,6 +30,33 @@ __attribute__((weak)) uint32_t ls_engine_rewind(ls_engine *e, uint32_t keep) {
     return UINT32_MAX;
 }
 
+__attribute__((weak)) int ls_engine_draft(ls_engine *e, uint32_t anchor,
+                                          uint32_t k, uint32_t *out) {
+    (void)e;
+    (void)anchor;
+    (void)k;
+    (void)out;
+    return -1;
+}
+
+__attribute__((weak)) size_t ls_engine_kv_export(ls_engine *e, ls_kv_desc *desc,
+                                                 void *dst, size_t dst_cap) {
+    (void)e;
+    (void)desc;
+    (void)dst;
+    (void)dst_cap;
+    return 0;
+}
+
+__attribute__((weak)) int ls_engine_kv_import(ls_engine *e, const ls_kv_desc *desc,
+                                              const void *src, size_t nbytes) {
+    (void)e;
+    (void)desc;
+    (void)src;
+    (void)nbytes;
+    return -1;
+}
+
 __attribute__((weak)) bool ls_engine_is_eog(const ls_engine *e, uint32_t token) {
     (void)e;
     (void)token;
@@ -94,7 +121,8 @@ static uint16_t margin(const float *logits, uint32_t vocab, uint32_t best) {
 int main(int argc, char ** argv) {
     const char *model_path = NULL, *session = NULL, *chan_in = NULL,
                *chan_out = NULL, *ready_file = NULL, *report = NULL,
-               *chan_tok = NULL, *chan_out2 = NULL;
+               *chan_tok = NULL, *chan_out2 = NULL,
+               *chan_kv = NULL, *chan_kv_in = NULL;
     int lo = -1, hi = -1, parts = 0;
     bool first = false, last = false, hop_mode = false;
     int n_ctx = 16384;
@@ -112,6 +140,8 @@ int main(int argc, char ** argv) {
         else if (!strcmp(a, "--hop"))       hop_mode = true;
         else if (!strcmp(a, "--chan-tok")  && need) chan_tok = need, i++;
         else if (!strcmp(a, "--chan-out2") && need) chan_out2 = need, i++;
+        else if (!strcmp(a, "--chan-kv") && need) chan_kv = need, i++;
+        else if (!strcmp(a, "--chan-kv-in") && need) chan_kv_in = need, i++;
         else if (!strcmp(a, "--parts")     && need) {
             parts = parts_code(need);
             if (parts < 0) die(NULL, "--parts must be all|attn|mlp|norm|"
@@ -179,9 +209,86 @@ int main(int argc, char ** argv) {
     // whole owned range per record (cursor = -1).
     const bool component = (hop_mode && n_owned > 1);
     int hop = 0;
-    uint32_t pos = 0, verify_start = UINT32_MAX;
-    bool pending_end = false;
+    uint32_t pos = 0, verify_start = UINT32_MAX, import_pos = 0, import_n = 0;
+    bool pending_end = false, have_state = false;
+    ls_kv_desc *import_descs = NULL;
+    uint8_t **import_copies = NULL;
+    size_t *import_lens = NULL;
 
+    lsp1_channel *kv_out = NULL, *kv_in = NULL;
+    if (chan_kv) {
+        char p[LSP1_PATH_MAX];
+        lsp1_channel_path(p, session, chan_kv);
+        kv_out = lsp1_channel_open(p, false, 300.0);
+        if (!kv_out) die(eng, "chan-kv open failed");
+        if (lsp1_channel_dtype(kv_out) != LSP1_DTYPE_BF16)
+            die(eng, "kv export channel is not BF16");
+    }
+    if (chan_kv_in) {
+        char p[LSP1_PATH_MAX];
+        lsp1_channel_path(p, session, chan_kv_in);
+        kv_in = lsp1_channel_open(p, false, 300.0);
+        if (!kv_in) die(eng, "chan-kv-in open failed");
+        if (lsp1_channel_dtype(kv_in) != LSP1_DTYPE_BF16)
+            die(eng, "kv import channel is not BF16");
+        if (n_owned == 0) die(eng, "kv import on empty layer range");
+        if (hop_mode || parts != 0 || !first || !last || lo != 0)
+            die(eng, "kv import requires full-span first+last non-hop parts=all");
+        const uint32_t need = n_owned * 2;
+        ls_kv_desc *descs = calloc(need, sizeof(*descs));
+        uint8_t **copies = calloc(need, sizeof(*copies));
+        size_t *lens = calloc(need, sizeof(*lens));
+        if (!descs || !copies || !lens) die(eng, "alloc failed");
+        uint32_t got = 0;
+        for (;;) {
+            if (lsp1_wait(kv_in, 60.0) <= 0)
+                die(eng, "kv import short stream");
+            uint32_t shape[3], kflags;
+            uint64_t nbytes = 0;
+            const void *view = lsp1_peek(kv_in, shape, &kflags, &nbytes);
+            if (kflags & LSP1_END_OF_SESSION) {
+                lsp1_ack(kv_in);
+                break;
+            }
+            if (got >= need) die(eng, "kv import extra frame before END");
+            if (!shape[0] || !shape[1] || !shape[2])
+                die(eng, "kv import empty shape");
+            const uint64_t expect =
+                (uint64_t)shape[0] * shape[1] * shape[2] * 2;
+            if (nbytes < expect) die(eng, "kv import short frame");
+            if (got && shape[1] != descs[0].t_live)
+                die(eng, "kv import live T mismatch");
+            descs[got].layer = (uint32_t)lo + got / 2;
+            descs[got].which = got % 2;
+            descs[got].dtype = LSP1_DTYPE_BF16;
+            descs[got].hkv = shape[0];
+            descs[got].t_live = shape[1];
+            descs[got].d = shape[2];
+            descs[got].pos = shape[1];
+            descs[got].ring_start = 0;
+            descs[got].capacity = shape[1];
+            copies[got] = malloc(expect);
+            if (!copies[got]) die(eng, "alloc failed");
+            memcpy(copies[got], view, expect);
+            lens[got] = expect;
+            got++;
+            lsp1_ack(kv_in);
+        }
+        if (got != need) die(eng, "kv import short stream");
+        if (descs[0].t_live > (uint32_t)n_ctx)
+            die(eng, "kv import T exceeds --n-ctx");
+        for (uint32_t i = 0; i < got; i++) {
+            if (ls_engine_kv_import(eng, &descs[i], copies[i], lens[i]) != 0)
+                die(eng, "kv import unsupported");
+        }
+        import_descs = descs;
+        import_copies = copies;
+        import_lens = lens;
+        import_n = got;
+        import_pos = descs[0].pos;
+        pos = import_pos;
+        have_state = true;
+    }
     if (ready_file) {
         FILE * f = fopen(ready_file, "w");
         if (f) { fputc('1', f); fclose(f); }
@@ -222,8 +329,10 @@ int main(int argc, char ** argv) {
             const bool reset = (flags & LSP1_RESET) || n_trim == UINT32_MAX;
             if (!reset && n_trim > pos) die(eng, "commit trim underflow");
             if (!reset && n_trim && component) die(eng, "cannot trim component hops");
+            if (!reset && import_n && pos - n_trim < import_pos)
+                die(eng, "unavailable rewind into imported baseline");
             pos = reset ? 0 : pos - n_trim;
-            if (hop && (reset || n_trim)) {
+            if (have_state && (reset || n_trim)) {
                 uint32_t start = !reset && pos >= verify_start
                     ? ls_engine_rewind(eng, pos) : UINT32_MAX;
                 if (start == UINT32_MAX) {
@@ -234,26 +343,86 @@ int main(int argc, char ** argv) {
                     if (ls_engine_n_embd(eng) != n_embd || ls_engine_n_vocab(eng) != n_vocab ||
                         ls_engine_n_owned(eng) != n_owned)
                         die(eng, "engine dimensions changed on reset");
-                    start = 0;
+                    if (reset) {
+                        for (uint32_t i = 0; i < import_n; i++)
+                            free(import_copies[i]);
+                        free(import_descs);
+                        free(import_copies);
+                        free(import_lens);
+                        import_descs = NULL;
+                        import_copies = NULL;
+                        import_lens = NULL;
+                        import_n = 0;
+                        import_pos = 0;
+                        start = 0;
+                    } else {
+                        for (uint32_t i = 0; i < import_n; i++) {
+                            if (ls_engine_kv_import(eng, &import_descs[i],
+                                                    import_copies[i], import_lens[i]) != 0)
+                                die(eng, "kv import unsupported");
+                        }
+                        start = import_pos;
+                    }
                 } else if (start != pos && start != verify_start) {
                     die(eng, "invalid rewind position");
                 }
                 for (uint32_t i = start; i < pos; i += rows[i]) {
+                    if (rows[i] == 0) die(eng, "replay hit a zero row");
                     if (rows[i] > pos - i) rows[i] = pos - i;
                     if (ls_engine_forward(eng, -1, history + i * stride, rows[i], 0,
                                           h_out, logits) != 0) die(eng, "replay failed");
                 }
             }
             verify_start = UINT32_MAX;
-            if (reset) hop = 0;
+            if (reset) { hop = 0; have_state = false; }
             if ((!reset || (flags & LSP1_RESET)) && !last && parts != 3 && !component &&
                 !lsp1_produce(out, buf, 4, shape, flags, pending_end))
                 die(eng, "forward commit failed");
             if (pending_end) break;
             continue;
         }
-        if (flags & LSP1_DRAFT)
-            die(eng, "FLAG_DRAFT unsupported by ls_worker_generic");
+        if (flags & LSP1_DRAFT) {
+            /* Exact {anchor, K}. Checks run before the backend so a
+             * successful draft cannot advance a hop stage or a short reply. */
+            uint64_t nb = lsp1_channel_dtype_size(chan_now);
+            for (int d = 0; d < 3; d++)
+                nb *= shape[d] ? shape[d] : 1;
+            if (nb != 8)
+                die(eng, "FLAG_DRAFT request must be exactly two u32");
+            if (!first || !last || hop_mode || parts != 0)
+                die(eng, "FLAG_DRAFT requires full-span first+last non-hop parts=all");
+            const uint32_t anchor = ((const uint32_t *)buf)[0];
+            const uint32_t k = ((const uint32_t *)buf)[1];
+            if (k == 0 || k > (uint32_t)n_ctx - pos)
+                die(eng, "FLAG_DRAFT K exceeds context");
+            if ((uint64_t)k * 4 > lsp1_channel_capacity(out))
+                die(eng, "FLAG_DRAFT reply exceeds channel");
+            uint32_t *prop = calloc(k, sizeof(uint32_t));
+            if (!prop) die(eng, "alloc failed");
+            if (ls_engine_draft(eng, anchor, k, prop) != 0) {
+                free(prop);
+                die(eng, "FLAG_DRAFT unsupported");
+            }
+            /* K one-row boundaries: anchor, then the first K-1 proposals.
+             * A later COMMIT trims this window; the old verify window is dead. */
+            uint32_t *ids = (uint32_t *)(history + (size_t)pos * stride);
+            ids[0] = anchor;
+            for (uint32_t i = 1; i < k; i++)
+                ids[i] = prop[i - 1];
+            for (uint32_t i = 0; i < k; i++)
+                rows[pos + i] = 1;
+            pos += k;
+            verify_start = UINT32_MAX;
+            have_state = true;
+            uint32_t sh[3] = {1, k, 1};
+            if (!lsp1_produce(out, prop, (uint64_t)k * 4, sh, 0, pending_end)) {
+                free(prop);
+                die(eng, "draft produce failed");
+            }
+            free(prop);
+            if (pending_end) break;
+            continue;
+        }
         const uint32_t S = shape[1] ? shape[1] : shape[0];
         /* wire-controlled row count: a malformed record must not let the
          * engine write past h_out (sized n_ctx rows). */
@@ -305,6 +474,7 @@ int main(int argc, char ** argv) {
         // Only a completed VERIFY can authorize the immediately following trim.
         if (verify) verify_start = pos;
         if (!component) pos += S;
+        have_state = true;
 
         if (is_last) {
             uint32_t oshape[3] = { 1, verify ? S : 1, 1 };
@@ -320,6 +490,38 @@ int main(int argc, char ** argv) {
             if (!lsp1_produce(out_now, h_out, (uint64_t)oshape[1] * 4, oshape,
                               flags & ~LSP1_END_OF_SESSION, pending_end))
                 die(eng, "argmax publish failed");
+            if ((flags & LSP1_EXPORT_KV) && kv_out) {
+                for (uint32_t layer = 0; layer < n_owned; layer++) {
+                    for (uint32_t which = 0; which < 2; which++) {
+                        ls_kv_desc d = {0};
+                        d.layer = (uint32_t)lo + layer;
+                        d.which = which;
+                        const size_t n = ls_engine_kv_export(eng, &d, NULL, 0);
+                        if (n == 0) die(eng, "kv export unsupported");
+                        if (d.dtype != LSP1_DTYPE_BF16)
+                            die(eng, "kv export refused non-BF16");
+                        const uint64_t expect =
+                            (uint64_t)d.hkv * d.t_live * d.d * 2;
+                        if (n != expect || d.t_live != pos)
+                            die(eng, "kv export length mismatch");
+                        void *frame = malloc(n);
+                        if (!frame) die(eng, "alloc failed");
+                        if (ls_engine_kv_export(eng, &d, frame, n) != n) {
+                            free(frame);
+                            die(eng, "kv export short copy");
+                        }
+                        uint32_t ksh[3] = {d.hkv, d.t_live, d.d};
+                        if (!lsp1_produce(kv_out, frame, n, ksh, 0, false)) {
+                            free(frame);
+                            die(eng, "kv export produce failed");
+                        }
+                        free(frame);
+                    }
+                }
+                uint32_t end_shape[3] = {1, 0, 0};
+                if (!lsp1_produce(kv_out, "", 0, end_shape, LSP1_END_OF_SESSION, true))
+                    die(eng, "kv export end failed");
+            }
             if (flags & LSP1_SEND_LOGITS) {
                 if (!verify) {
                     for (uint32_t v = 0; v < n_vocab; v++) logits16[v] = f32_to_f16(logits[v]);
@@ -328,6 +530,8 @@ int main(int argc, char ** argv) {
                 if (!lsp1_produce(out_now, logits16, (uint64_t)(verify ? S : n_vocab) * 2,
                                   oshape, 0, false)) die(eng, "logits publish failed");
             }
+            if ((flags & LSP1_EXPORT_KV) && kv_out)
+                break;
         } else {
             uint32_t oshape[3] = { 1, S, n_embd };
             if (!lsp1_produce(out, h_out, (uint64_t) S * n_embd * 4, oshape,
@@ -349,12 +553,21 @@ int main(int argc, char ** argv) {
             fclose(f);
         }
     }
+    if (import_copies) {
+        for (uint32_t i = 0; i < import_n; i++)
+            free(import_copies[i]);
+    }
+    free(import_descs);
+    free(import_copies);
+    free(import_lens);
     free(history); free(rows);
     free(buf); free(h_out); free(logits); free(logits16);
     lsp1_channel_close(in);
     lsp1_channel_close(out);
     if (in_tok) lsp1_channel_close(in_tok);
     if (out2) lsp1_channel_close(out2);
+    if (kv_out) lsp1_channel_close(kv_out);
+    if (kv_in) lsp1_channel_close(kv_in);
     ls_engine_close(eng);
     return 0;
 }

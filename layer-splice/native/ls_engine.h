@@ -31,6 +31,7 @@
 #ifndef LS_ENGINE_H
 #define LS_ENGINE_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -79,6 +80,41 @@ int ls_engine_forward(ls_engine *e, int cursor, const void *in,
  * checkpoint for suffix replay). UINT32_MAX requests full reopen/replay.
  * The worker provides a weak fallback for engines without this hook. */
 uint32_t ls_engine_rewind(ls_engine *e, uint32_t keep);
+
+/* Optional. DRAFT {anchor, K} writes K proposal ids. Return 0 on success.
+ * Return -1 when this engine has no matching draft head. The worker then
+ * fails the request by name. A missing hook is unsupported, never a
+ * self-draft of the target head. The worker supplies a weak -1 fallback. */
+int ls_engine_draft(ls_engine *e, uint32_t anchor, uint32_t k, uint32_t *out);
+
+/* Attention native-state record. ring_start and capacity are metadata,
+ * not a copy length. Wire bytes are dense and unwrapped: live T only,
+ * no capacity padding and no ring wrap inside the copy. dtype is BF16,
+ * length Hkv * t_live * D * 2. A non-BF16 buffer is a named refusal,
+ * not a cast or a relabel. which 0 = K, which 1 = V. Delta/conv is a
+ * separate image, not this record. The backend must refuse a layer
+ * outside its full model span, or a live length past its capacity.
+ * The worker's lo==0 / parts=all check is not that check. */
+typedef struct ls_kv_desc {
+    uint32_t layer;
+    uint32_t which;
+    uint32_t dtype;
+    uint32_t hkv;
+    uint32_t t_live;
+    uint32_t d;
+    uint32_t pos;
+    uint32_t ring_start;
+    uint32_t capacity;
+} ls_kv_desc;
+
+/* Export: the worker sets layer and which. The engine fills the rest and,
+ * when dst is NULL, returns the byte count without copying. A missing hook
+ * returns 0. Import returns 0 after install, or -1 for a named refusal.
+ * The worker validates every layer and END before the first import call. */
+size_t ls_engine_kv_export(ls_engine *e, ls_kv_desc *desc,
+                           void *dst, size_t dst_cap);
+int ls_engine_kv_import(ls_engine *e, const ls_kv_desc *desc,
+                        const void *src, size_t nbytes);
 
 const char *ls_engine_last_error(const ls_engine *e);
 void ls_engine_close(ls_engine *e);

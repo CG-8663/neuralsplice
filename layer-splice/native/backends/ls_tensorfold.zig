@@ -192,6 +192,16 @@ export fn ls_engine_forward(e: ?*ls_engine, cursor: c_int, in: ?*const anyopaque
     return 0;
 }
 
+export fn ls_engine_draft(e: ?*ls_engine, anchor: u32, k: u32, out: ?[*]u32) c_int {
+    const p = eng(e);
+    _ = anchor;
+    _ = k;
+    _ = out;
+    // A missing MTP head is unsupported. Do not self-draft from the target head.
+    p.fail("draft unsupported: MTP head absent", .{});
+    return -1;
+}
+
 export fn ls_engine_last_error(e: ?*const ls_engine) ?[*:0]const u8 {
     const p: *TfEng = @constCast(@ptrCast(@alignCast(e orelse return null)));
     if (p.err_len == 0) return null;

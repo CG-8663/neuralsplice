@@ -52,10 +52,10 @@ class TestCompositeArms(unittest.TestCase):
         self.assertTrue(all("arm" in r and "wall_s" in r for r in rows))
 
     def test_abba_ordering_interleaves(self):
-        rows = [{"arm": f"a{i}"} for i in range(4)]
-        ordered = ac.abba_rows(rows)
-        self.assertEqual(len(ordered), 8)
-        self.assertEqual([r["arm"] for r in ordered[:4]], ["a0", "a1", "a2", "a3"])
+        ordered = ac.abba_rows()  # merged surface: no args, genuine mirrored runs
+        self.assertEqual(len(ordered), 2 * len(ac.ARMS))
+        self.assertEqual([r["arm"] for r in ordered[:len(ac.ARMS)]],
+                        [r["arm"] for r in ordered[len(ac.ARMS):][::-1]])
 
     def test_live_legs_exist_on_disk(self):
         for leg in ac.LIVE_LEGS:

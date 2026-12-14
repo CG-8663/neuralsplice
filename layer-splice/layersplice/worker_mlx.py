@@ -29,7 +29,10 @@ import time
 
 import numpy as np
 
-import mlx.core as mx
+try:
+    import mlx.core as mx
+except ImportError:  # headless unit tests import the pure helpers only
+    mx = None
 
 END_OF_SESSION = 1
 SEND_LOGITS = 2
@@ -221,8 +224,15 @@ def main():
         # COMMIT 0xFFFFFFFF is the request-boundary reset sentinel: clamp
         # the rollback target at 0 so over-trim restores the pos-0 snap.
         tgt = max(0, untrim_pos - n_trim)
-        for c, s in zip(untrimmable, untrim_snaps.get(tgt) or []):
-            c.state = s
+        if tgt not in untrim_snaps:
+            # a missing checkpoint is a bug, not a counter to advance past
+            raise KeyError(f"no untrim checkpoint at pos {tgt}")
+        for c, s in zip(untrimmable, untrim_snaps[tgt]):
+            # the ArraysCache.state setter assigns only `cache`; restore the
+            # other two components explicitly from the isolated checkpoint
+            c.cache = s[0]
+            c.left_padding = s[1]
+            c.lengths = s[2]
         untrim_pos = tgt
         for k in list(untrim_snaps):
             if k > tgt and k != 0:
@@ -358,6 +368,21 @@ def main():
             else:
                 v_parts[(i // 2) % len(caches)].append(rec)
             i += 1
+        # validate every frame before any install: shape rank/dims must match
+        # the cache contract, and rotating or quantized storage is refused
+        # unless it carries the exact cursor, scales and ring state.
+        for j, c in enumerate(caches):
+            if not k_parts[j] or not v_parts[j]:
+                raise ValueError(f"kv import: layer {j} stream short or empty")
+            kk = np.concatenate(k_parts[j], axis=1)
+            if kk.ndim != 3 or kk.shape[0] != c.keys.shape[0] or kk.shape[2] != c.keys.shape[2]:
+                raise ValueError(f"kv import: layer {j} shape {kk.shape} != cache contract")
+            if getattr(c, "is_rotating", False) or getattr(c, "is_quantized", False):
+                # rotating/quantized storage is refused unless the stream
+                # carries the exact cursor, scales and ring state
+                raise ValueError(
+                    f"kv import: layer {j} storage is rotating/quantized; "
+                    "refusing without exact cursor/scales/ring state")
         for j, c in enumerate(caches):
             kk = np.concatenate(k_parts[j], axis=1)
             vv = np.concatenate(v_parts[j], axis=1)
@@ -415,6 +440,10 @@ def main():
                     {"S": int(h.shape[1]),
                      "ms": round((time.perf_counter() - t0) * 1e3, 2)})
                 if kv_ch is not None and flags & EXPORT_KV:
+                    # .view(uint16) preserves bits, it does not convert fp16
+                    # to bf16: record the native dtype so the receiver
+                    # negotiates dtype 1 explicitly instead of assuming 2.
+                    stats["kv_export_dtype"] = str(h_dtype)
                     with mx.stream(mx.gpu):
                         for c in caches:
                             _produce(kv_ch, np.asarray(
