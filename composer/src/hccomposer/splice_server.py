@@ -80,6 +80,7 @@ class SpecExecutor(Protocol):
         prompt: str,
         max_tokens: int,
         on_text: Callable[[str], None] | None = None,
+        logprobs: bool = False,
     ) -> SpecOutcome: ...
 
 
@@ -359,6 +360,8 @@ class Splice:
         for bad in ("logprobs", "top_logprobs", "n"):
             if bad in body and body[bad] not in (None, 1, False):
                 raise RouteError(400, f"{bad} is not supported by the splice front door")
+        if "stream_options" in body and not isinstance(body["stream_options"], Mapping):
+            raise RouteError(400, "stream_options must be an object")
         if "prompt" not in body and not (
             isinstance(body.get("messages"), list) and body["messages"]
         ):
@@ -589,14 +592,26 @@ class Splice:
         ids = self._ids(reply)
         resp = self._shape(body, text, finish, model, token_ids=ids, usage=usage)
         used = reply.get("model", label)
-        resp["splice"] = {"mode": used, "composer": reply.get("composer", {})}
+        # `used` is the reply's model field: a mode label on the single
+        # path, but an engine model name on the xkv handoff paths — the
+        # mode actually run is the decided label.
+        mode_label = used if used in self._router.modes else label
+        splice = {"mode": mode_label, "composer": reply.get("composer", {})}
+        if used != mode_label:
+            splice["engine"] = used
+        resp["splice"] = splice
         if isinstance(reply.get("timings"), Mapping):
             resp["timings"] = dict(reply["timings"])
         if body.get("parity"):
-            mode = self._router.modes[used][0]
+            mode_entry = self._router.modes.get(mode_label)
+            mode = mode_entry[0] if mode_entry is not None else None
             if isinstance(mode, (Single, XKVBridge)):
                 target = mode.engine if isinstance(mode, Single) else mode.decode
                 resp["splice"]["parity"] = self._parity(target.name, forward, ids)
+            else:
+                resp["splice"]["parity"] = {
+                    "checked": False,
+                    "reason": f"reply model {used!r} names no single/xkv mode"}
         return resp
 
     def _with_ids(self, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -668,7 +683,7 @@ class Splice:
         """Streaming request: each SSE frame goes through `send` the moment
         its delta is produced (spec emits per-session deltas; buffered
         upstreams emit a single content frame)."""
-        sent: list[bool] = []
+        parts: list[str] = []
         chat = "messages" in body
         if self._native_chat(body):
             self._chat_passthrough_stream(body, send)
@@ -691,18 +706,24 @@ class Splice:
             }) + "\n\n"
 
         def emit(text: str) -> None:
-            sent.append(True)
+            parts.append(text)
             send(frame(text))
 
         resp = self.complete(body, on_text=emit)
-        if not sent:
-            choice = resp["choices"][0]
-            text = choice.get("text") or (choice.get("message") or {}).get("content") or ""
-            if text:
-                send(frame(text))
+        choice = resp["choices"][0]
+        text = choice.get("text") or (choice.get("message") or {}).get("content") or ""
+        emitted = "".join(parts)
+        # send only the tail the executor never emitted — a withheld
+        # suffix (e.g. an unfinished stop flush) is still the reply's text
+        if text.startswith(emitted):
+            tail = text[len(emitted):]
+        else:
+            tail = text if not emitted else ""
+        if tail:
+            send(frame(tail))
         send(frame(None, resp["choices"][0]["finish_reason"]))
-        opts = body.get("stream_options") or {}
-        if opts.get("include_usage") and resp.get("usage") is not None:
+        opts = body.get("stream_options")
+        if isinstance(opts, Mapping) and opts.get("include_usage") and resp.get("usage") is not None:
             send("data: " + json.dumps({
                 "id": cid, "object": obj, "created": created, "model": model,
                 "choices": [], "usage": resp["usage"],
