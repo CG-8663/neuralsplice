@@ -13,6 +13,7 @@ the exact code path a real deployment takes.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -76,25 +77,55 @@ class MlxLocalDraft:
         self._depth = depth
         self._max_kv = max_kv
         self._fed: list[int] = []
+        # _ckpt snapshots the whole cache list at the committed boundary so
+        # caches that cannot rewind (iSWA rotating windows, recurrent state)
+        # restore instead of re-evaling the prefix — the O(T)-per-step reset
+        # that otherwise makes draft quadratic on those models.
+        self._ckpt: list | None = None
+        self._ckpt_len = 0
         self.vocab = VocabFingerprint(vocab_size=vocab_size, fingerprint=fingerprint)
         self.name = f"mlx-local-draft({model_path})"
 
-    def _trim(self, n: int) -> None:
+    def _rewind(self, target: int, keep: int) -> None:
+        """Cache state = _fed[:target].
+
+        Trimmable caches back up in place; an unrewindable cache restores
+        the committed-boundary checkpoint (valid while ckpt_len <= keep —
+        the shared prefix proves its tokens are still current); a stale
+        or absent checkpoint falls back to a full reset."""
+        n = len(self._fed) - target
         if n <= 0:
             return
-        for cache in self._cache:
-            if getattr(cache, "is_trimmable", lambda: True)():
+        if all(getattr(cache, "is_trimmable", lambda: True)() for cache in self._cache):
+            for cache in self._cache:
                 cache.trim(n)
-            else:
-                self._reset_cache()
-                return
-        del self._fed[len(self._fed) - n :]
+            del self._fed[target:]
+        elif self._ckpt is not None and self._ckpt_len <= keep:
+            self._cache = copy.deepcopy(self._ckpt)
+            del self._fed[self._ckpt_len :]
+        else:
+            self._reset_cache()
+
+    def _checkpoint_needed(self, rows: int) -> bool:
+        """Snapshot when the speculative feed could leave any cache
+        unrewindable: already non-trimmable now, or a bounded window the
+        rows cross (RotatingKVCache reports max_size)."""
+        for cache in self._cache:
+            if not getattr(cache, "is_trimmable", lambda: True)():
+                return True
+            max_size = getattr(cache, "max_size", 0)
+            offset = getattr(cache, "offset", 0)
+            if isinstance(max_size, int) and isinstance(offset, int) and max_size and offset + rows >= max_size:
+                return True
+        return False
 
     def _reset_cache(self) -> None:
         from mlx_lm.models.cache import make_prompt_cache  # noqa: PLC0415
 
         self._cache = make_prompt_cache(self._model)
         self._fed = []
+        self._ckpt = None
+        self._ckpt_len = 0
 
     def _forward(self, tokens: list[int]) -> "object":
         import mlx.core as mx  # noqa: PLC0415 - optional engine dep
@@ -111,9 +142,9 @@ class MlxLocalDraft:
                     break
                 keep += 1
             if keep >= want:
-                self._trim(len(self._fed) - want)
+                self._rewind(want, keep)
             else:
-                self._trim(len(self._fed) - keep)
+                self._rewind(keep, keep)
                 self._fed = self._fed[:keep]
         if len(self._fed) < want:
             gap = context[len(self._fed) : want]
@@ -128,9 +159,13 @@ class MlxLocalDraft:
         if self._max_kv and len(context) + depth > self._max_kv:
             raise ProtocolError("context exceeds the draft engine KV cap")
         self._ensure(context)
+        k = min(depth, self._depth)
+        if len(self._fed) == len(context) - 1 and self._checkpoint_needed(k):
+            self._ckpt = copy.deepcopy(self._cache)
+            self._ckpt_len = len(self._fed)
         tokens: list[int] = []
         feed = context[-1]
-        for _ in range(min(depth, self._depth)):
+        for _ in range(k):
             logits = self._forward([feed])
             token = int(mx.argmax(logits[0, -1, :]).item())
             tokens.append(token)
@@ -533,26 +568,52 @@ class MlxVerifyGreedy:
         self._cache = make_prompt_cache(self._model)
         self._max_kv = max_kv  # 0 = unlimited; otherwise hard context cap
         self._fed: list[int] = []  # token ids the cache currently holds
+        # _ckpt snapshots the whole cache list at the committed boundary so
+        # caches that cannot rewind (iSWA rotating windows, recurrent state)
+        # restore instead of re-evaling the prefix — the O(T)-per-step reset
+        # that otherwise makes verify quadratic on those models.
+        self._ckpt: list | None = None
+        self._ckpt_len = 0
         self.vocab = VocabFingerprint(vocab_size=vocab_size, fingerprint=fingerprint)
         self.name = f"mlx-verify({model_path})"
 
-    def _trim(self, n: int) -> None:
+    def _rewind(self, target: int, keep: int) -> None:
+        """Cache state = _fed[:target]. Same contract as MlxLocalDraft:
+        trimmable caches back up in place, an unrewindable cache restores
+        the committed-boundary checkpoint (ckpt_len <= keep), else reset."""
+        n = len(self._fed) - target
         if n <= 0:
             return
-        for cache in self._cache:
-            if getattr(cache, "is_trimmable", lambda: True)():
+        if all(getattr(cache, "is_trimmable", lambda: True)() for cache in self._cache):
+            for cache in self._cache:
                 cache.trim(n)
-            else:  # sliding-window caches cannot rewind: rebuild below
-                self._fed = []
-                self._reset_cache()
-                return
-        del self._fed[len(self._fed) - n :]
+            del self._fed[target:]
+        elif self._ckpt is not None and self._ckpt_len <= keep:
+            self._cache = copy.deepcopy(self._ckpt)
+            del self._fed[self._ckpt_len :]
+        else:
+            self._reset_cache()
+
+    def _checkpoint_needed(self, rows: int) -> bool:
+        """Snapshot when the speculative feed could leave any cache
+        unrewindable: already non-trimmable now, or a bounded window the
+        rows cross (RotatingKVCache reports max_size)."""
+        for cache in self._cache:
+            if not getattr(cache, "is_trimmable", lambda: True)():
+                return True
+            max_size = getattr(cache, "max_size", 0)
+            offset = getattr(cache, "offset", 0)
+            if isinstance(max_size, int) and isinstance(offset, int) and max_size and offset + rows >= max_size:
+                return True
+        return False
 
     def _reset_cache(self) -> None:
         from mlx_lm.models.cache import make_prompt_cache  # noqa: PLC0415
 
         self._cache = make_prompt_cache(self._model)
         self._fed = []
+        self._ckpt = None
+        self._ckpt_len = 0
 
     def _forward(self, tokens: list[int]) -> "object":
         import mlx.core as mx  # noqa: PLC0415 - optional engine dep
@@ -573,9 +634,9 @@ class MlxVerifyGreedy:
                     break
                 keep += 1
             if keep >= want:
-                self._trim(len(self._fed) - want)
+                self._rewind(want, keep)
             else:
-                self._trim(len(self._fed) - keep)
+                self._rewind(keep, keep)
                 self._fed = self._fed[:keep]
         if len(self._fed) < want:
             gap = context[len(self._fed) : want]
@@ -584,6 +645,9 @@ class MlxVerifyGreedy:
                 self._forward(gap[off : off + 512])
             self._fed.extend(gap)
         rows = context[want:] + drafted
+        if len(self._fed) == want and self._checkpoint_needed(len(rows)):
+            self._ckpt = copy.deepcopy(self._cache)
+            self._ckpt_len = want
         logits = self._forward(rows)
         import mlx.core as mx  # noqa: PLC0415
 
