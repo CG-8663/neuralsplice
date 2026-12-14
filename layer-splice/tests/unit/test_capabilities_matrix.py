@@ -229,3 +229,21 @@ def test_report_recognizes_annotated_done_and_not_wip(tmp_path, monkeypatch):
     assert entries['nanoattention']['parity_receipt'] == 'unreceipted'
     for engine in ("mlx / mlx-lm", "oMLX", "omarchy-ane", "vLLM"):
         assert entries[engine]["parity_receipt"] == "unreceipted"
+
+
+def test_draft_verify_fold_keeps_the_weakest_state():
+    """draft and verify aliases both map to draft_verify — both must
+    hold, so a non-supported entry wins regardless of arrival order."""
+    man = vc.canonicalize(
+        "e", {"draft": "absent", "verify": "supported"})
+    assert man["cut_points"]["draft_verify"]["state"] == "absent"
+    man = vc.canonicalize(
+        "e", {"verify": "absent", "draft": "supported"})
+    assert man["cut_points"]["draft_verify"]["state"] == "absent"
+    man = vc.canonicalize(
+        "e", {"draft": "supported", "verify": "supported"})
+    assert man["cut_points"]["draft_verify"]["state"] == "supported"
+    man = vc.canonicalize(
+        "e", {"draft": "supported",
+              "verify": "requires-engine.patch"})
+    assert man["cut_points"]["draft_verify"]["state"] == "patch-required"

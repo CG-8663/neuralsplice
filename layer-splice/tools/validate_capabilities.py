@@ -115,12 +115,12 @@ def canonicalize(engine: str, raw_cuts: dict) -> dict:
         canon = ALIASES.get(key, key)
         state, note = norm_state(str(raw))
         if canon in CANONICAL_CUTS:
-            # last writer wins only for draft/verify folding: keep the
-            # stronger claim if both arrive (both must hold for draft_verify)
+            # draft/verify fold into draft_verify: both must hold, so a
+            # non-supported entry always wins over a supported one —
+            # independent of which alias arrives first.
             prev = man["cut_points"].get(canon)
-            if prev is None or prev["state"] != STATE_OK:
-                man["cut_points"][canon] = {"state": state, "note": note}
-            elif state != STATE_OK:
+            if prev is None or (prev["state"] == STATE_OK
+                                and state != STATE_OK):
                 man["cut_points"][canon] = {"state": state, "note": note}
         else:
             man["extra_cuts"][canon] = {"state": state, "note": note}
