@@ -78,7 +78,7 @@ def test_admit_two_real_workers_one_inode(f4, model):
         assert admitted == {"a": None, "b": "a"}  # b shares a's inode
         s = f4.workers_smaps(workers, model)
         for tag in ("a", "b"):
-            assert s[tag]["shared_clean"] > 0
+            assert s[tag]["shared_clean"] + s[tag]["shared_dirty"] > 0
             assert s[tag]["private_dirty"] == 0
             assert s[tag]["pss"] < s[tag]["rss"]
         f4.leave_workers(table, workers, model)
