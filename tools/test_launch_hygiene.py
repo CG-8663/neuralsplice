@@ -55,12 +55,14 @@ def test_personal_paths_and_patch_headers():
 def test_external_patch_budget():
     # Upstream the next adapter or retire equivalent patch surface first.
     patches = sorted(ROOT / p for p in subprocess.check_output(["git", "ls-files", "*.patch"], cwd=ROOT, text=True).splitlines())
-    assert len(patches) <= 12
+    assert len(patches) <= 13
     # Budget raised 9700 -> 9932: nano-ls-partial.patch grew ~70 lines wiring
     # real BF16 KV export/import through the nanoattention shim, and #31's
     # llama-cuda-verify.patch adds +72 plain delta-net op for ubatches with
     # nothing to replay, +54 a graph arena for single-token decode, and +106
     # one replay-pending flag that every recurrent graph reuse check reads.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9932
+    # Count raised 12 -> 13 and budget 9932 -> 9913: #23's tqllm-ls-overlay.patch
+    # adds the tqLLM worker overlay on top of the merged #31/#55 surface.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9913
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
