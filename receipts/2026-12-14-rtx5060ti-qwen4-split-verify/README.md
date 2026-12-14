@@ -48,13 +48,40 @@ online K=3 with split VERIFY. Reference = unpatched stock `llama-server`.
 `calibration rows=0 rollbacks=0` and `verify_limit=4` (`B1.worker.log`); A logs
 `verify_limit=1` (`A1.worker.log`).
 
-## Scope
+## Mixed panel, default-on head `003301b` (`panel-*.json`)
 
-- This run used the opt-in build (`LS_Q4_SPLIT_VERIFY=1`). The branch head makes it the
-  default (opt out with `LS_NO_Q4_SPLIT_VERIFY=1`) and moves calibration onto a throwaway
-  context before the real one, so a mismatch falls back to the snapshot path instead of
-  exiting. The patch comment was shortened to one line to stay inside the patch budget;
-  the code is unchanged.
-- One prompt, copy-heavy: a mechanism result, not a scored panel.
-- One card and one model file. Other Qwen4 files and other GPUs are admitted only if the
-  startup calibration passes on them.
+8 prompts (`panel-prompts.json`), 2 each coding / reasoning / editing / summarization, chat
+template, 128 greedy tokens. A = plain, split VERIFY opted out (the old behavior).
+B = composite online K<=3 with split VERIFY. C = plain with the ring on, one leg.
+Legs C1, A1 B1 B2 A2 A3 B3 B4 A4, one worker per prompt-leg.
+
+Parity: 72/72 prompt-legs equal stock `llama-server` up to its stop, and all 9 legs of
+each prompt are identical over 128 tokens. `sum-2` ends its turn after 1 token in stock,
+so its legs decode past the end of turn (`drive` does not stop at EOG).
+
+| | A plain | B composite | B/A |
+|---|---|---|---|
+| pooled | 101.88 tok/s | 101.00 tok/s | **0.991x** |
+| pairs | | | 1.007 / 1.008 / 1.009 / 0.944 |
+| summarization | 101.3 | 117.9 | 1.164x (344/368 accepted) |
+| editing | 101.8 | 112.8 | 1.108x (488/592) |
+| reasoning | 102.2 | 96.1 | 0.941x (196/384) |
+| coding | 102.3 | 84.4 | 0.825x (68/420) |
+
+Plain decode with the ring on (C) ran 99.57 tok/s, **0.977x** the opted-out plain arm, and
+was 2-3.6% slower on every prompt: llama.cpp replays the last ubatch's GDN inputs on
+each decode when `n_rs_seq > 0`.
+
+## Decision
+
+Split VERIFY is **opt-in** (`LS_Q4_SPLIT_VERIFY=1`), not default. It pays where drafts are
+accepted (summaries, edits, copy-heavy text: up to 1.45x on one prompt) and loses where
+history lookup proposes drafts that get rejected. The online controller with no draft model
+drafts on every 3-token match and does not back off on low acceptance. A rejected 4-row
+batch costs 2.35x a single row, while the old one-row verify stopped at the first rejected
+row. Default-on needs an acceptance-priced draft gate and a ring whose cost is paid only
+while drafting.
+
+The worker calibrates a throwaway context before creating the real one, so a mismatch keeps
+the snapshot path instead of exiting. The patch comment was shortened to one line to stay
+inside the patch budget; the patch code is the code that was tested.

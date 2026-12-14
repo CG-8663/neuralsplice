@@ -300,19 +300,19 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_TOP2
     cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
 #endif
-    // Qwen4 split VERIFY (llama-cuda-verify.patch, sm_120), on by default: batched rows are bit-exact,
-    // and a COMMIT inside the last VERIFY rolls back through a 3-row ring instead of snapshot replay.
-    // Opt out with LS_NO_Q4_SPLIT_VERIFY=1 (or LS_Q4_SPLIT_VERIFY=0). Admission needs a passing calibration below.
+    // Opt-in Qwen4 split VERIFY (LS_Q4_SPLIT_VERIFY=1; llama-cuda-verify.patch, sm_120): batched rows are
+    // bit-exact, and a COMMIT inside the last VERIFY rolls back through a 3-row ring instead of snapshot
+    // replay. Not default: the ring's GDN replay costs plain decode ~2.3% on an RTX 5060 Ti, and a mixed
+    // 8-prompt panel ran 0.991x. Admission also needs a passing calibration below.
     bool q4_ring = false;
 #ifdef HAVE_LLAMA_RS_SEQ
     {
-        const char * no = getenv("LS_NO_Q4_SPLIT_VERIFY");
         const char * flag = getenv("LS_Q4_SPLIT_VERIFY");
         char arch[32] = {};
         llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
         auto reg = ggml_backend_reg_by_name("CUDA");
         const int n_layer = llama_model_n_layer(model);
-        q4_ring = !(no && !strcmp(no, "1")) && !(flag && !strcmp(flag, "0")) && !strcmp(arch, "qwen4exp") && reg &&
+        q4_ring = flag && !strcmp(flag, "1") && !strcmp(arch, "qwen4exp") && reg &&
                   ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1") &&
                   first && last && !hop_mode && !parts && lo <= 0 && (hi < 0 || hi == n_layer) &&
                   n_gpu_layers > n_layer && main_gpu == 0 && chan_kv_in.empty() && n_ctx >= 259;
@@ -342,7 +342,6 @@ int main(int argc, char ** argv) {
         // Calibrate a throwaway context with the runtime parameters, before the real one exists, so a
         // mismatch falls back to the snapshot path instead of failing: every logit of every width 2-4,
         // then every ring rollback of 1-3 rows, at prefixes on both sides of the attention tile.
-        setenv("LS_Q4_SPLIT_VERIFY", "1", 1);   // llama-cuda-verify.patch reads it on each decode
         auto cal = cparams;
         cal.n_rs_seq = CUDA_VERIFY_ROWS - 1;
         int rows = -1, rolls = -1;
