@@ -82,6 +82,61 @@ def _commit_trim(arr, caches):
             c.trim(n_trim)
 
 
+class _UntrimLedger:
+    """Per-position state snapshots for caches that cannot trim.
+
+    Trimmable caches roll back via c.trim() at the call site; this ledger
+    covers the rest (hybrid GDN ArraysCache) by snapshotting
+    (cache, left_padding, lengths) before each forward so a COMMIT can
+    restore the state at pos - n_trim. A worker holding only trimmable
+    caches keeps an empty cache list and every op is a no-op.
+    """
+
+    def __init__(self, caches):
+        self.caches = [c for c in caches
+                       if not getattr(c, "is_trimmable", lambda: False)()]
+        self.pos = 0
+        self.snaps = {}
+
+    def note(self, s_len):
+        """Snapshot the pre-forward position, then advance by s_len."""
+        if not self.caches:
+            return
+        self.snaps[self.pos] = [
+            (list(c.cache), c.left_padding, c.lengths) for c in self.caches]
+        self.pos += s_len
+        if len(self.snaps) > 256:
+            for k in list(self.snaps):
+                if k != 0 and k < self.pos - 128:
+                    del self.snaps[k]
+
+    def rollback(self, n_trim):
+        """Restore the snapshot at pos - n_trim (clamped at 0).
+
+        A target at the live position rolls back nothing — including a
+        pre-first-forward reset and a COMMIT(0). A target behind the
+        position without a snapshot is a sender bug, so it raises.
+        """
+        if not self.caches:
+            return
+        tgt = max(0, self.pos - n_trim)
+        if tgt == self.pos:
+            return
+        if tgt not in self.snaps:
+            # a missing checkpoint is a bug, not a counter to advance past
+            raise KeyError(f"no untrim checkpoint at pos {tgt}")
+        for c, s in zip(self.caches, self.snaps[tgt]):
+            # the ArraysCache.state setter assigns only `cache`; restore the
+            # other two components explicitly from the isolated checkpoint
+            c.cache = s[0]
+            c.left_padding = s[1]
+            c.lengths = s[2]
+        self.pos = tgt
+        for k in list(self.snaps):
+            if k > tgt and k != 0:
+                del self.snaps[k]
+
+
 def _produce(writer, arr, flags=0, end=False):
     arr = np.ascontiguousarray(arr)
     writer.send_frame(arr.tobytes(), tuple(arr.shape),
@@ -214,41 +269,7 @@ def main():
         caches = [mcache.KVCache() for _ in owned]
     # caches that can't trim (hybrid GDN ArraysCache) get per-position
     # state snapshots so COMMIT trims roll them back cleanly
-    untrimmable = [c for c in caches
-                   if not getattr(c, "is_trimmable", lambda: False)()]
-    untrim_pos = 0
-    untrim_snaps = {}
-
-    def _untrim_rollback(n_trim):
-        nonlocal untrim_pos
-        # COMMIT 0xFFFFFFFF is the request-boundary reset sentinel: clamp
-        # the rollback target at 0 so over-trim restores the pos-0 snap.
-        tgt = max(0, untrim_pos - n_trim)
-        if tgt not in untrim_snaps:
-            # a missing checkpoint is a bug, not a counter to advance past
-            raise KeyError(f"no untrim checkpoint at pos {tgt}")
-        for c, s in zip(untrimmable, untrim_snaps[tgt]):
-            # the ArraysCache.state setter assigns only `cache`; restore the
-            # other two components explicitly from the isolated checkpoint
-            c.cache = s[0]
-            c.left_padding = s[1]
-            c.lengths = s[2]
-        untrim_pos = tgt
-        for k in list(untrim_snaps):
-            if k > tgt and k != 0:
-                del untrim_snaps[k]
-
-    def _untrim_note(s_len):
-        nonlocal untrim_pos
-        if untrimmable:
-            untrim_snaps[untrim_pos] = [
-                (list(c.cache), c.left_padding, c.lengths)
-                for c in untrimmable]
-            untrim_pos += s_len
-            if len(untrim_snaps) > 256:
-                for k in list(untrim_snaps):
-                    if k != 0 and k < untrim_pos - 128:
-                        del untrim_snaps[k]
+    untrim = _UntrimLedger(caches)
     lm_head = getattr(model, "lm_head", None)
     if args.last and lm_head is None:
         emb = model.model.embed_tokens
@@ -511,7 +532,7 @@ def main():
             for c in caches:
                 if getattr(c, "is_trimmable", lambda: False)():
                     c.trim(n_trim)
-            _untrim_rollback(n_trim)
+            untrim.rollback(n_trim)
             if not args.last and not args.terminal_hidden:
                 _produce(out_ch, arr, flags=flags, end=end)
             if end:
@@ -528,7 +549,7 @@ def main():
             drafts = []
             for _ in range(k):
                 h = model.model.embed_tokens(mx.array([[t]]))
-                _untrim_note(1)
+                untrim.note(1)
                 h, _ = fwd(h, None, caches)
                 mx.eval(h)
                 normed = model.model.norm(h[:, -1:, :])
@@ -546,7 +567,7 @@ def main():
             h = model.model.embed_tokens(mx.array(arr.reshape(1, -1)))
         else:
             h = mx.array(arr).astype(h_dtype)
-        _untrim_note(int(h.shape[1]))
+        untrim.note(int(h.shape[1]))
         mask = None if hybrid else create_attention_mask(h, caches[0])
         export_q = None
         if kv_ch is not None and flags & EXPORT_KV:
@@ -629,7 +650,7 @@ def main():
                 for c in caches:
                     if getattr(c, "is_trimmable", lambda: False)():
                         c.trim(n_trim)
-                _untrim_rollback(n_trim)
+                untrim.rollback(n_trim)
                 if tend:
                     break
             else:
