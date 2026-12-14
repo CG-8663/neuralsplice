@@ -40,6 +40,48 @@ class PrefillError(RuntimeError):
     """The prefill node could not be reached, or its reply was cut short or malformed."""
 
 
+TIE_EPS = 0.25  # logits; the fragile-position epsilon of tests/cross_engine/parity.py
+
+
+def first_difference(a: list[int], b: list[int]) -> int | None:
+    return next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), None)
+
+
+def parity_audit(a: dict, b: dict, eps: float = TIE_EPS) -> dict:
+    """Compare two greedy runs ({"tokens", "margins"}) token by token.
+
+    tokens_equal is literal. When the first difference sits at a verified
+    near-tie — the smallest available top-1/top-2 margin at that index below
+    eps — the mismatch is a tie_flip: the engines picked between effectively
+    equal logits, which cross-engine numerics decide either way; it is not a
+    transport error. Margins after the first difference describe different
+    token histories and are not audited. resync_at is the first later index
+    where the sequences agree again (None when they never do).
+    """
+    ta, tb = a["tokens"], b["tokens"]
+    d = first_difference(ta, tb)
+    out = {"tokens_equal": d is None and len(ta) == len(tb), "first_difference": d,
+           "tie_flip": False, "min_margin": None, "resync_at": None}
+    if d is None:
+        return out
+    ma, mb = a.get("margins"), b.get("margins")
+    margins = [
+        m
+        for m in (
+            ma[d] if ma is not None and d < len(ma) else None,
+            mb[d] if mb is not None and d < len(mb) else None,
+        )
+        if m is not None
+    ]
+    if margins:
+        out["min_margin"] = float(min(margins))
+        out["tie_flip"] = out["min_margin"] < eps
+    out["resync_at"] = next(
+        (i for i in range(d + 1, min(len(ta), len(tb))) if ta[i] == tb[i]), None
+    )
+    return out
+
+
 def model_config(path: str) -> dict:
     """The KV shape of a Hugging Face config.json (its text_config for a vision-language model).
 

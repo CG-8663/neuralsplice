@@ -96,6 +96,16 @@ digest match skips KV transfer. Tokens, recurrent state and the tail always cros
 
 `margins[i]` is the top-1 minus top-2 logit behind `tokens[i]` (`null` for the prefill node's token). Errors: 400 bad request, 502 prefill node unreachable or its reply cut short, 500 engine failure, each with `{"error"}`. `GET /v1/health` returns the engine and model.
 
+`xkv.node.parity_audit` compares two greedy runs (`{"tokens", "margins"}`) and
+reports `tokens_equal` literally plus `first_difference`, `tie_flip`,
+`min_margin` and `resync_at`. A first difference whose smallest available
+margin is below 0.25 logits is a verified greedy tie flip — cross-engine
+numerics choosing between effectively equal logits — not a transport error;
+`xkv_disagg.py` records these fields per remote run and counts
+`{kind}_tie_flip_runs` in its summary. At 48K tokens on the jw16 same-host
+pair the remote path flipped once at an exact 0.0-margin tie and resynchronized
+on the next token ([receipt](receipts/2026-12-14-wb2-48k-parity-audit.md)).
+
 For Q8_0 handoffs to MLX, a measured gap of 0.125 logits or less triggers
 a full local retry before the buffered response is sent. `path` records
 the attempted transport. `timings.local_replay_at` (composer stage
