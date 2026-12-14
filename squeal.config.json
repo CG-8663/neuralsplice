@@ -98,5 +98,13 @@
   ],
   "shared": {
     "ref": "refs/squeal"
-  }
+  },
+  "checks": [
+    {
+      "name": "python",
+      "at": "manual",
+      "runner": "pytest",
+      "description": "all lane + repo-gate pytest files; CI runs `squeal run python --base origin/main`"
+    }
+  ]
 }
