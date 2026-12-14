@@ -23,6 +23,20 @@ const ls_engine = opaque {};
 const nano_ls = opaque {};
 
 const LSP1_SEND_LOGITS: u32 = 2;
+const LSP1_DTYPE_BF16: u32 = 2;
+
+// Mirrors ls_kv_desc in ls_engine.h (all u32, extern layout).
+const ls_kv_desc = extern struct {
+    layer: u32,
+    which: u32,
+    dtype: u32,
+    hkv: u32,
+    t_live: u32,
+    d: u32,
+    pos: u32,
+    ring_start: u32,
+    capacity: u32,
+};
 
 extern fn nano_ls_open(dir: ?[*:0]const u8, n_ctx: u32, err: ?[*]u8, err_cap: usize) ?*nano_ls;
 extern fn nano_ls_close(h: ?*nano_ls) void;
@@ -35,6 +49,9 @@ extern fn nano_ls_get_hidden(h: ?*nano_ls, dst: ?[*]f32, n: usize) void;
 extern fn nano_ls_step(h: ?*nano_ls, pos: u32, token: c_int, lo: u32, hi: u32, parts: u32, emit: c_int) c_int;
 extern fn nano_ls_argmax(h: ?*nano_ls, logits_out: ?[*]f32) u32;
 extern fn nano_ls_last_error(h: ?*nano_ls) ?[*:0]const u8;
+extern fn nano_ls_kv_dims(h: ?*nano_ls, layer: u32, hkv: ?*u32, d: ?*u32, t_live: ?*u32, ring_start: ?*u32, capacity: ?*u32) c_int;
+extern fn nano_ls_kv_export(h: ?*nano_ls, layer: u32, which: c_int, dst: ?[*]u8, cap: usize) i64;
+extern fn nano_ls_kv_import(h: ?*nano_ls, layer: u32, which: c_int, src: ?[*]const u8, n: usize, hkv: u32, t_live: u32, d: u32) c_int;
 
 const NanoEng = struct {
     h: *nano_ls,
@@ -184,6 +201,32 @@ export fn ls_engine_close(e: ?*ls_engine) void {
     std.heap.c_allocator.destroy(p);
 }
 
+/// Two-call KV export: probe (dst NULL) fills the desc and returns the
+/// wire byte count; the copy call packs the live ring window as dense
+/// BF16 (hkv, t_live, d). The shim refuses bf16-native layers and layers
+/// outside the model span, which surfaces here as 0 ("kv export
+/// unsupported") rather than a partial copy.
+export fn ls_engine_kv_export(e: ?*ls_engine, desc: ?*ls_kv_desc,
+                              dst: ?*anyopaque, dst_cap: usize) usize {
+    const p = eng(e orelse return 0);
+    const d = desc orelse return 0;
+    if (nano_ls_kv_dims(p.h, d.layer, &d.hkv, &d.d, &d.t_live,
+                        &d.ring_start, &d.capacity) != 0) return 0;
+    d.dtype = LSP1_DTYPE_BF16;
+    d.pos = d.t_live;
+    const r = nano_ls_kv_export(p.h, d.layer, @intCast(d.which),
+                                @ptrCast(dst), dst_cap);
+    return if (r < 0) 0 else @intCast(r);
+}
+
+export fn ls_engine_kv_import(e: ?*ls_engine, desc: ?*const ls_kv_desc,
+                              src: ?*const anyopaque, nbytes: usize) c_int {
+    const p = eng(e orelse return -1);
+    const d = desc orelse return -1;
+    return nano_ls_kv_import(p.h, d.layer, @intCast(d.which),
+                             @ptrCast(src), nbytes, d.hkv, d.t_live, d.d);
+}
+
 export fn ls_engine_capabilities() [*:0]const u8 {
     return "engine=nanoattention\n" ++
         "abi=lsp1.1\n" ++
@@ -196,7 +239,7 @@ export fn ls_engine_capabilities() [*:0]const u8 {
         "cap=routed_experts supported (MoE layers; dense = mlp)\n" ++
         "cap=norm_tail supported\n" ++
         "cap=lm_head supported\n" ++
-        "cap=kv_export supported (fp32-packed Buffer words/layer)\n" ++
+        "cap=kv_export supported (bf16 wire, dense unwrapped live-T)\n" ++
         "cap=kv_import supported\n" ++
         "cap=draft_verify absent\n" ++
         "cap=sample argmax\n" ++

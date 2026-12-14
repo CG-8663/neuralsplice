@@ -1,3 +1,7 @@
+LayerSplice: nanoattention (justrach/nanoattention) partial-forward shim.
+Applies to upstream commit 956bd7b (v0.3.86). Regenerate:
+  git -C <nanoattention> apply --check layer-splice/native/nano-ls-partial.patch
+
 diff --git a/build.zig b/build.zig
 index d19b64b..af35cf9 100644
 --- a/build.zig
@@ -40,7 +44,7 @@ new file mode 100644
 index 0000000..d9b5b38
 --- /dev/null
 +++ b/src/ls_partial.zig
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,262 @@
 +//! LayerSplice C ABI shim over nanoattention's Model.forwardPartial
 +//! (added by nano-ls-partial.patch in NeuralSplice/layer-splice).
 +//!
@@ -59,8 +63,9 @@ index 0000000..d9b5b38
 +//!     same position across component records).
 +//!   - token >= 0 embeds the token id into s.x (first stage); token < 0
 +//!     consumes the hidden row already uploaded via nano_ls_set_hidden.
-+//!   - KV export/import moves raw Buffer words (fp32-packed; bf16 layers
-+//!     store two elems per word — the manifest reports the wire format).
++//!   - KV export/import moves the lsp1 wire format: BF16, dense, unwrapped,
++//!     layout (hkv, t_live, d). Ring slots hold fp32 words; bf16-native
++//!     layers are refused (forwardPartial refuses kv_bf16 models anyway).
 +
 +const std = @import("std");
 +const model_mod = @import("model.zig");
@@ -189,31 +194,95 @@ index 0000000..d9b5b38
 +    return best;
 +}
 +
-+/// Bytes per layer's KV buffer element stream (keys or values), raw words.
-+export fn nano_ls_kv_bytes(h: ?*NanoLs, layer: u32) usize {
-+    const p = h orelse return 0;
-+    if (layer >= p.model.layers.len) return 0;
-+    return std.mem.sliceAsBytes(p.model.layers[layer].keys.floats()).len;
++fn f32ToBf16(v: f32) u16 {
++    const bits: u32 = @bitCast(v);
++    return @intCast((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16);
 +}
 +
-+/// 0 = keys, 1 = values. Returns bytes written, or -1.
++fn bf16ToF32(v: u16) f32 {
++    return @bitCast(@as(u32, v) << 16);
++}
++
++/// Ring slot for the t-th live position. Live window is the last
++/// min(position, capacity) positions; their oldest is at ring_start.
++fn kvSlot(capacity: u32, t: usize, live: usize, position: u32) usize {
++    const start: usize = (@as(usize, position) - live) % capacity;
++    return (start + t) % capacity;
++}
++
++/// Per-layer KV geometry for the lsp1 wire descriptor. t_live is the live
++/// window length (model position capped at the layer's ring capacity);
++/// ring_start is the slot holding the window's oldest position.
++/// Returns -1 when the layer index is out of range.
++export fn nano_ls_kv_dims(h: ?*NanoLs, layer: u32, hkv: ?*u32, d: ?*u32,
++                          t_live: ?*u32, ring_start: ?*u32, capacity: ?*u32) c_int {
++    const p = h orelse return -1;
++    if (layer >= p.model.layers.len) return -1;
++    const l = p.model.layers[layer];
++    const live: u32 = @min(p.model.position, l.capacity);
++    if (hkv) |q| q.* = p.model.cfg.num_key_value_heads;
++    if (d) |q| q.* = p.model.cfg.head_dim;
++    if (t_live) |q| q.* = live;
++    if (ring_start) |q| q.* = @intCast((@as(usize, p.model.position) - live) % l.capacity);
++    if (capacity) |q| q.* = l.capacity;
++    return 0;
++}
++
++/// 0 = keys, 1 = values. Wire layout is BF16 dense (hkv, t_live, d) with
++/// the ring unwrapped oldest-first. Returns the required byte count on a
++/// probe (dst NULL or short cap), or -1 on a named refusal.
 +export fn nano_ls_kv_export(h: ?*NanoLs, layer: u32, which: c_int, dst: ?[*]u8, cap: usize) i64 {
 +    const p = h orelse return -1;
 +    if (layer >= p.model.layers.len) return -1;
-+    const buf = if (which == 0) p.model.layers[layer].keys else p.model.layers[layer].values;
-+    const bytes = std.mem.sliceAsBytes(buf.floats());
-+    const n = @min(cap, bytes.len);
-+    if (dst) |q| @memcpy(q[0..n], bytes[0..n]);
-+    return @intCast(n);
++    const l = p.model.layers[layer];
++    if (l.kv_bf16) return -1;
++    const hkv: usize = p.model.cfg.num_key_value_heads;
++    const d: usize = p.model.cfg.head_dim;
++    const live: usize = @min(p.model.position, l.capacity);
++    const need: usize = hkv * live * d * 2;
++    if (dst == null or cap < need) return @intCast(need);
++    const buf = if (which == 0) l.keys else l.values;
++    const words = buf.floats();
++    const out: [*]u16 = @ptrCast(@alignCast(dst.?));
++    var t: usize = 0;
++    while (t < live) : (t += 1) {
++        const slot = kvSlot(l.capacity, t, live, p.model.position);
++        var hh: usize = 0;
++        while (hh < hkv) : (hh += 1) {
++            const src = words[(slot * hkv + hh) * d ..][0..d];
++            const base = (hh * live + t) * d;
++            for (src, 0..) |v, i| out[base + i] = f32ToBf16(v);
++        }
++    }
++    return @intCast(need);
 +}
 +
-+export fn nano_ls_kv_import(h: ?*NanoLs, layer: u32, which: c_int, src: ?[*]const u8, n: usize) c_int {
++/// Import a dense unwrapped (hkv, t_live, d) BF16 stream into slots
++/// 0..t_live-1. Refuses mismatched head geometry or a live length that
++/// exceeds the layer's ring capacity.
++export fn nano_ls_kv_import(h: ?*NanoLs, layer: u32, which: c_int, src: ?[*]const u8, n: usize,
++                            hkv: u32, t_live: u32, d: u32) c_int {
 +    const p = h orelse return -1;
 +    if (layer >= p.model.layers.len) return -1;
-+    const buf = if (which == 0) p.model.layers[layer].keys else p.model.layers[layer].values;
-+    const bytes = std.mem.sliceAsBytes(buf.floats());
-+    const take = @min(n, bytes.len);
-+    if (src) |q| @memcpy(bytes[0..take], q[0..take]);
++    const l = p.model.layers[layer];
++    if (l.kv_bf16) return -1;
++    if (hkv != p.model.cfg.num_key_value_heads or d != p.model.cfg.head_dim) return -1;
++    if (t_live > l.capacity) return -1;
++    const need: usize = @as(usize, hkv) * t_live * d * 2;
++    const q = src orelse return -1;
++    if (n < need) return -1;
++    const buf = if (which == 0) l.keys else l.values;
++    const words = buf.floats();
++    const in: [*]const u16 = @ptrCast(@alignCast(q));
++    var t: usize = 0;
++    while (t < t_live) : (t += 1) {
++        var hh: usize = 0;
++        while (hh < hkv) : (hh += 1) {
++            const base = (hh * t_live + t) * d;
++            const dst = words[(t * hkv + hh) * d ..][0..d];
++            for (dst, 0..) |*w, i| w.* = bf16ToF32(in[base + i]);
++        }
++    }
 +    return 0;
 +}
 +
@@ -228,7 +297,7 @@ index 0000000..d9b5b38
 +        "\"layer_range\",\"embed\",\"attn\",\"mlp\",\"shared_expert\",\"routed_experts\",\"lm_head\",\"kv_export\",\"kv_import\",\"sample_argmax\""
 +    else
 +        "\"layer_range\",\"embed\",\"attn\",\"mlp\",\"shared_expert\",\"lm_head\",\"kv_export\",\"kv_import\",\"sample_argmax\"";
-+    const s = std.fmt.bufPrint(out[0..cap], "{{\"engine\":\"nanoattention\",\"version\":\"{s}\",\"layers\":{d},\"hidden\":{d},\"vocab\":{d},\"cut_points\":[{s}],\"kv_dtype\":\"fp32-words\",\"draft_verify\":\"unwired\",\"notes\":\"shared_expert=dense MLP on dense layers; routed_experts isolates routed via null shared slot\"}}", .{ ver, p.model.layers.len, p.model.cfg.hidden_size, p.model.cfg.vocab_size, cut_points }) catch return 0;
++    const s = std.fmt.bufPrint(out[0..cap], "{{\"engine\":\"nanoattention\",\"version\":\"{s}\",\"layers\":{d},\"hidden\":{d},\"vocab\":{d},\"cut_points\":[{s}],\"kv_dtype\":\"bf16\",\"draft_verify\":\"unwired\",\"notes\":\"shared_expert=dense MLP on dense layers; routed_experts isolates routed via null shared slot\"}}", .{ ver, p.model.layers.len, p.model.cfg.hidden_size, p.model.cfg.vocab_size, cut_points }) catch return 0;
 +    return s.len;
 +}
 +
