@@ -60,7 +60,8 @@ class Prog:
         self.ins = [pdef["inputs"][int(i)] for i in ins.split(",")]
         self.outs = [pdef["outputs"][int(i)] for i in outs.split(",")]
         self.stored = [None] * len(self.outs)      # last exec's tiles
-        self.link_in = {}                          # in_pos -> (src, src_pos)
+        self.stored_in = [None] * len(self.ins)    # last exec's consumed inputs
+        self.link_in = {}                          # in_pos -> (src, src_pos, dir)
         self.linked_out = set()                    # out positions dir-out
 
 
@@ -119,13 +120,32 @@ def main():
             if in_pos in cons.link_in:
                 reply(f"ERR LINK {cons_name} in-busy")
                 continue
+            if not 0 <= in_pos < len(cons.ins):
+                reply(f"ERR LINK {cons_name} bad-in-pos")
+                continue
             if d == "out":
+                if not 0 <= spos < len(src.outs):
+                    reply(f"ERR LINK {cons_name} bad-src-pos")
+                    continue
                 it = cons.ins[in_pos]["allocationBytes"]
                 ot = src.outs[spos]["allocationBytes"]
                 if it != ot:
                     reply(f"ERR LINK {cons_name} tile-bytes-differ")
                     continue
                 src.linked_out.add(spos)
+            elif d == "in":
+                # dir "in" shares the tile src consumes on input spos
+                if not 0 <= spos < len(src.ins):
+                    reply(f"ERR LINK {cons_name} bad-src-pos")
+                    continue
+                it = cons.ins[in_pos]["allocationBytes"]
+                ot = src.ins[spos]["allocationBytes"]
+                if it != ot:
+                    reply(f"ERR LINK {cons_name} tile-bytes-differ")
+                    continue
+            else:
+                reply(f"ERR LINK {cons_name} bad-dir")
+                continue
             cons.link_in[in_pos] = (src, spos, d)
             reply(f"OK LINK {cons_name} {in_pos}")
         elif cmd == "CALL":
@@ -150,14 +170,15 @@ def main():
             for k, iport in enumerate(p.ins):
                 nb = iport["allocationBytes"]
                 if k in p.link_in:
-                    src, spos, _d = p.link_in[k]
-                    tile = src.stored[spos]
+                    src, spos, d = p.link_in[k]
+                    tile = src.stored[spos] if d == "out" else src.stored_in[spos]
                     if tile is None:
                         tile = bytes(nb)
                 else:
                     tile = buf[off:off + nb]
                     off += nb
                 arg[k] = tile
+                p.stored_in[k] = tile
             # deterministic exec: out[k] = sum(inputs)[k] + salt
             for k, oport in enumerate(p.outs):
                 elems = oport["allocationBytes"] // (STRIDE * 2)

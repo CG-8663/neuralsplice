@@ -38,8 +38,10 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 
 def synth_packs(root):
     """Tiny synthetic pack family with the real shexp topology:
-    gate/up = 2 split-K matvec tiles + 1 add; silu = silu(g) then g*up;
-    down = 2 output tiles. x is 128 logical elems, inner 64."""
+    gate/up = 2 split-K matvec tiles + 1 same-slice tile + 1 add;
+    silu = silu(g) then g*up; down = 2 output tiles. The same-slice
+    tile exercises dir-in LINK fan-out. x is 128 logical elems,
+    inner 64."""
     packs = {}
     specs = {
         "g": ("mm_gate", [("program-0.anec",
@@ -49,14 +51,24 @@ def synth_packs(root):
                                             tensor="x"))],
                            [("$p.partial0", 64, None)]),
                           ("program-1.anec",
+                           # identical input slice to program-0: this
+                           # input must arrive via a dir-in LINK, not
+                           # the wire
+                           [("x", 128, dict(elementOffset=0,
+                                            elementCount=64,
+                                            physicalElements=64,
+                                            tensor="x"))],
+                           [("$p.partial2", 64, None)]),
+                          ("program-2.anec",
                            [("x", 128, dict(elementOffset=64,
                                             elementCount=64,
                                             physicalElements=64,
                                             tensor="x"))],
                            [("$p.partial1", 64, None)]),
-                          ("program-2.anec",
+                          ("program-3.anec",
                            [("$p.partial0", 64, None),
-                            ("$p.partial1", 64, None)],
+                            ("$p.partial1", 64, None),
+                            ("$p.partial2", 64, None)],
                            [("$p.product", 64, None)])]),
         "u": ("mm_up", []),
         "s": ("silu_mul", [("program-0.anec",
@@ -129,7 +141,7 @@ def load_topology(plan_path):
             cons, in_pos, src = p[1], int(p[2]), p[3]
             spos = int(p[5])
             CONSUMER_LINKS.setdefault(cons, []).append(
-                (in_pos, (src, spos)))
+                (in_pos, (src, p[4], spos)))
             if p[4] == "out":
                 OUT_LINKED.setdefault(src, set()).add(spos)
 
@@ -155,12 +167,17 @@ def oracle(plan_path, x_f16):
             cur[2].append((int(p[1]), int(p[2]), int(p[5])))
     y = np.zeros(y_elems, dtype=np.float16)
     stored = {}
+    stored_in = {}
     for name, sends, recvs in calls:
         args = {}
         for in_pos, x_off, cnt in sends:
             args[in_pos] = x_f16[x_off:x_off + cnt]
-        for in_pos, (sname, spos) in CONSUMER_LINKS.get(name, []):
-            args[in_pos] = stored[(sname, spos)]
+        for in_pos, (sname, d, spos) in CONSUMER_LINKS.get(name, []):
+            # dir "in" shares the tile sname consumed on input spos
+            args[in_pos] = (stored[(sname, spos)] if d == "out"
+                            else stored_in[(sname, spos)])
+        for in_pos, tile in args.items():
+            stored_in[(name, in_pos)] = tile
         # every exec produces every output port; only wire (recv) ports
         # land in y, but linked-out ports must materialize for consumers
         out_ports = {op: cnt for op, _y, cnt in recvs}
