@@ -53,3 +53,51 @@ static int cuda_verify_failures(llama_context * ctx, llama_batch_ext * batch, in
     }
     return failures;
 }
+
+// A ring rollback (n_rs_seq) of t rows after a full-width VERIFY must leave the state a serial
+// run would have: the next row's logits must match bitwise. Caller owns an empty context.
+static int cuda_rollback_failures(llama_context * ctx, llama_batch_ext * batch, int vocab,
+                                  std::initializer_list<int> prefixes) {
+    auto submit = [&](int pos, int n, bool all) {
+        llama_batch_ext_clear(batch);
+        for (int i = 0; i < n; ++i) {
+            llama_pos p = pos + i;
+            const int idx = llama_batch_ext_add_token(batch, 0, (1000 + 13 * p) % vocab);
+            if (idx < 0) return false;
+            llama_batch_ext_set_pos(batch, idx, &p);
+            llama_batch_ext_set_output_logits(batch, idx, all || i == n - 1);
+        }
+        return llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0;
+    };
+    auto * mem = llama_get_memory(ctx);
+    std::vector<float> ref(vocab);
+    int failures = 0;
+    for (int prefix : prefixes) {
+        for (int t = 1; t < CUDA_VERIFY_ROWS; ++t) {
+            const int keep = CUDA_VERIFY_ROWS - t;
+            llama_memory_clear(mem, true);
+            if (!submit(0, prefix, false)) return -1;
+            for (int j = 0; j <= keep; ++j) if (!submit(prefix + j, 1, true)) return -1;
+            const float * row = llama_get_logits_ith(ctx, 0);
+            if (!row) return -1;
+            std::memcpy(ref.data(), row, sizeof(float) * vocab);
+            llama_memory_clear(mem, true);
+            if (!submit(0, prefix, false) || !submit(prefix, CUDA_VERIFY_ROWS, true)) return -1;
+            if (!llama_memory_seq_rm(mem, 0, prefix + keep, -1)) {
+                std::fprintf(stderr, "FAIL rollback prefix=%d trim=%d refused\n", prefix, t);
+                ++failures;
+                continue;
+            }
+            if (!submit(prefix + keep, 1, true) || !(row = llama_get_logits_ith(ctx, 0))) return -1;
+            for (int k = 0; k < vocab; ++k) {
+                if (std::memcmp(row + k, ref.data() + k, sizeof(float))) {
+                    std::fprintf(stderr, "FAIL rollback prefix=%d trim=%d logit=%d %a vs %a\n",
+                                 prefix, t, k, row[k], ref[k]);
+                    ++failures;
+                    break;
+                }
+            }
+        }
+    }
+    return failures;
+}
