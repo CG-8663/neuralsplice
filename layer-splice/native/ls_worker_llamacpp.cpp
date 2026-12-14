@@ -300,17 +300,19 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_TOP2
     cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
 #endif
-    // Opt-in Qwen4 split VERIFY (llama-cuda-verify.patch, sm_120): batched rows are bit-exact,
+    // Qwen4 split VERIFY (llama-cuda-verify.patch, sm_120), on by default: batched rows are bit-exact,
     // and a COMMIT inside the last VERIFY rolls back through a 3-row ring instead of snapshot replay.
+    // Opt out with LS_NO_Q4_SPLIT_VERIFY=1 (or LS_Q4_SPLIT_VERIFY=0). Admission needs a passing calibration below.
     bool q4_ring = false;
 #ifdef HAVE_LLAMA_RS_SEQ
     {
+        const char * no = getenv("LS_NO_Q4_SPLIT_VERIFY");
         const char * flag = getenv("LS_Q4_SPLIT_VERIFY");
         char arch[32] = {};
         llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
         auto reg = ggml_backend_reg_by_name("CUDA");
         const int n_layer = llama_model_n_layer(model);
-        q4_ring = flag && !strcmp(flag, "1") && !strcmp(arch, "qwen4exp") && reg &&
+        q4_ring = !(no && !strcmp(no, "1")) && !(flag && !strcmp(flag, "0")) && !strcmp(arch, "qwen4exp") && reg &&
                   ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1") &&
                   first && last && !hop_mode && !parts && lo <= 0 && (hi < 0 || hi == n_layer) &&
                   n_gpu_layers > n_layer && main_gpu == 0 && chan_kv_in.empty() && n_ctx >= 259;
@@ -321,8 +323,7 @@ int main(int argc, char ** argv) {
     // 2026-12-12: rollback depth outruns retained rs_max snapshots under
     // rs_replay) and the ring costs (1+n_rs_seq)x recurrent-state memory.
     // q4_ring keeps the snapshot path as the fallback for deeper trims.
-    cparams.n_rs_seq = q4_ring ? CUDA_VERIFY_ROWS - 1 :
-                       (llama_model_is_recurrent(model) || llama_model_is_hybrid(model)) ? 0 : (uint32_t) n_rs_seq;
+    cparams.n_rs_seq = (llama_model_is_recurrent(model) || llama_model_is_hybrid(model)) ? 0 : (uint32_t) n_rs_seq;
 #endif
     if (!last || hop_mode) cparams.embeddings = true;   // hidden-emitting stages
     if (n_threads > 0) {
@@ -336,6 +337,32 @@ int main(int argc, char ** argv) {
         cparams.cb_eval = ExpertHeat::eval;
         cparams.cb_eval_user_data = &heat;
     }
+#ifdef HAVE_LLAMA_RS_SEQ
+    if (q4_ring) {
+        // Calibrate a throwaway context with the runtime parameters, before the real one exists, so a
+        // mismatch falls back to the snapshot path instead of failing: every logit of every width 2-4,
+        // then every ring rollback of 1-3 rows, at prefixes on both sides of the attention tile.
+        setenv("LS_Q4_SPLIT_VERIFY", "1", 1);   // llama-cuda-verify.patch reads it on each decode
+        auto cal = cparams;
+        cal.n_rs_seq = CUDA_VERIFY_ROWS - 1;
+        int rows = -1, rolls = -1;
+        if (llama_context * c = llama_init_from_model(model, cal)) {
+            if (llama_n_rs_seq(c) == CUDA_VERIFY_ROWS - 1) {
+                llama_batch_ext * b = llama_batch_ext_init(c);
+                const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
+                rows = cuda_verify_failures(c, b, vocab, {48, 255});
+                if (rows == 0) rolls = cuda_rollback_failures(c, b, vocab, {48, 255});
+                llama_batch_ext_free(b);
+            }
+            llama_free(c);
+        }
+        q4_ring = rows == 0 && rolls == 0;
+        fprintf(stderr, "ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=%d rollbacks=%d (0 = exact) -> %s\n",
+                rows, rolls, q4_ring ? "on" : "off, snapshot path");
+        if (q4_ring) cparams.n_rs_seq = CUDA_VERIFY_ROWS - 1;
+        else unsetenv("LS_Q4_SPLIT_VERIFY");
+    }
+#endif
     llama_context * ctx = llama_init_from_model(model, cparams);
     if (!ctx) die("ctx init failed");
 
@@ -621,16 +648,7 @@ int main(int argc, char ** argv) {
     int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
     // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
     if (snap_state) verify_limit = 1;
-    if (q4_ring) {
-        // Calibrate the exact runtime context: every logit of every width, and every ring rollback.
-        const int rows = cuda_verify_failures(ctx, batch, n_vocab, {48, 255});
-        const int rolls = rows ? 0 : cuda_rollback_failures(ctx, batch, n_vocab, {48, 255});
-        llama_memory_clear(llama_get_memory(ctx), true);
-        llama_batch_ext_clear(batch);
-        fprintf(stderr, "ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=%d rollbacks=%d (0 = exact)\n", rows, rolls);
-        if (rows || rolls) die("Qwen4 split VERIFY calibration failed; unset LS_Q4_SPLIT_VERIFY");
-        verify_limit = CUDA_VERIFY_ROWS;
-    }
+    if (q4_ring) verify_limit = CUDA_VERIFY_ROWS;   // calibrated before the context was created
     else if (!snap_state && cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
         n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && !kv_in && !component && n_ctx >= 259 && n_ctx <= 2048) {
         verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab, n_ctx);

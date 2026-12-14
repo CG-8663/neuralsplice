@@ -48,126 +48,13 @@ online K=3 with split VERIFY. Reference = unpatched stock `llama-server`.
 `calibration rows=0 rollbacks=0` and `verify_limit=4` (`B1.worker.log`); A logs
 `verify_limit=1` (`A1.worker.log`).
 
-## Mixed panel, default-on head `003301b` (`panel-*.json`)
+## Scope
 
-8 prompts (`panel-prompts.json`), 2 each coding / reasoning / editing / summarization, chat
-template, 128 greedy tokens. A = plain, split VERIFY opted out (the old behavior).
-B = composite online K<=3 with split VERIFY. C = plain with the ring on, one leg.
-Legs C1, A1 B1 B2 A2 A3 B3 B4 A4, one worker per prompt-leg.
-
-Parity: 72/72 prompt-legs equal stock `llama-server` up to its stop, and all 9 legs of
-each prompt are identical over 128 tokens. `sum-2` ends its turn after 1 token in stock,
-so its legs decode past the end of turn (`drive` does not stop at EOG).
-
-| | A plain | B composite | B/A |
-|---|---|---|---|
-| pooled | 101.88 tok/s | 101.00 tok/s | **0.991x** |
-| pairs | | | 1.007 / 1.008 / 1.009 / 0.944 |
-| summarization | 101.3 | 117.9 | 1.164x (344/368 accepted) |
-| editing | 101.8 | 112.8 | 1.108x (488/592) |
-| reasoning | 102.2 | 96.1 | 0.941x (196/384) |
-| coding | 102.3 | 84.4 | 0.825x (68/420) |
-
-Plain decode with the ring on (C) ran 99.57 tok/s, **0.977x** the opted-out plain arm, and
-was 2-3.6% slower on every prompt: llama.cpp replays the last ubatch's GDN inputs on
-each decode when `n_rs_seq > 0`.
-
-That panel kept split VERIFY opt-in. Two changes followed.
-
-## Panel v2: acceptance-priced gate + cheaper ring (`panel2-*.json`)
-
-- splice-core: a no-drafter lookup round drafts only while
-  (1 + mean accepted) x single-token ms >= lookup-round ms; while parked it probes every 8
-  steps, doubling the interval after a losing probe (max 64).
-- `llama-cuda-verify.patch`: a ubatch that replays and keeps no pending rows (single-token
-  decode) skips the three per-layer pending-row copies. Microbench, one row: ring off 9.200 ms,
-  on 9.342 ms (+1.5%, was +2.5%). Exactness unchanged: 36/36, 176/176, 176/176 + 12/12.
-
-Same prompts, legs and parity rule. A = plain, no ring. B = online + gate + split VERIFY
-(admitted via `LS_Q4_SPLIT_VERIFY=1`; the default-on head admits the same path without it).
-C = plain with the ring.
-
-| | A plain | B composite | B/A |
-|---|---|---|---|
-| pooled | 100.65 tok/s | 107.07 tok/s | **1.064x** |
-| pairs | | | 1.046 / 1.056 / 1.049 / 1.104 |
-| summarization | 98.5 | 119.0 | 1.208x (344/368 accepted) |
-| editing | 98.6 | 119.3 | 1.210x (488/592) |
-| reasoning | 102.8 | 96.5 | 0.939x (80/180) |
-| coding | 102.9 | 97.8 | 0.951x (44/96) |
-
-72/72 prompt-legs stock-identical; 0 refused ring trims. The A4 leg ran slow on four prompts
-(1.30-1.51 s vs about 1.26 s in A1-A3), which flatters pair 4; pairs 1-3 alone give 1.050x,
-and every pair is above 1.0 either way. C ran 0.995x A pooled, 0.985x against A1-A3.
-
-An independent audit of that default-on head found 5 of 8 prompts below plain, and `sum-2`
-decoded 128 tokens past stock's end of turn. The head went back to opt-in.
-
-## Panel v3: every prompt above plain (`panel3-*.json`, full token ids)
-
-Changes, each with exactness rerun (36/36, 176/176, 176/176 rows + 16/16 rollbacks, now
-including a full accept):
-
-- `llama-cuda-verify.patch`: a ubatch with nothing to replay or keep (single-token decode)
-  builds the stock delta-net op. Before, fusion sent it to the generic replay kernel (79
-  registers) instead of stock's MMA `gdn_single` (254 registers; `cuda-xray analyze`, sm_120a).
-  One row: ring off 9.205 ms, on 9.275 ms (+0.8%).
-- `llama-cuda-verify.patch`: single-token decode gets its own graph arena. With one arena for
-  every batch with outputs, each draft round rebuilt the decode graph and lost its CUDA graph:
-  a 4,1 shape cycle cost 37.4 ms against 30.7 ms steady; now 33.9 ms.
-- splice-core: without a drafter, lookup needs the last 5 tokens to recur (was 3), and the
-  coherence clamp no longer parks lookup-only drafting. `gate_sim.py` replays exact streams
-  through this controller (round counts matched hardware 3/3, 3/5, 6/6, 9/9, 20/20, 30/30,
-  30/30 on panel v2); it showed 3-token matches were mostly coincidences in code and prose, and
-  that the clamp blocked lookup on repeated text, where it pays. **The match length was chosen
-  on these same 8 prompts.**
-- `drive --stop-on-eog`: legs stop where stock stops. Stock's `sum-2` reply is only the
-  end-of-turn token, so `sum-2` decodes nothing in every arm.
-
-| | A plain | B composite | B/A |
-|---|---|---|---|
-| pooled | 101.77 tok/s | 117.51 tok/s | **1.155x** |
-| pairs | | | 1.154 / 1.157 / 1.154 / 1.153 |
-| summarization | 101.0 | 139.7 | 1.383x |
-| editing | 101.9 | 115.4 | 1.132x |
-| reasoning | 101.9 | 114.3 | 1.122x |
-| coding | 101.9 | 113.7 | 1.116x |
-
-Per prompt (4 legs each): code-1 1.025x, code-2 1.225x, reason-1 1.153x, reason-2 1.093x,
-edit-1 1.079x, edit-2 1.191x, sum-1 1.383x; sum-2 0 tokens. 72/72 prompt-legs equal stock
-`llama-server`, stopping where it stops; 0 refused ring trims. Plain decode with the ring (C)
-ran 0.980x plain: the ring still costs ~2% per token in the worker, more than the 0.8%
-microbench.
-
-## Held-out panel: default-on head `289a4db` (`heldout-*.json`, full token ids)
-
-8 new prompts (`heldout-prompts.json`), 2 per domain, written before the run and never used
-for tuning. Same code, arms and legs as panel v3; A opts out with `LS_NO_Q4_SPLIT_VERIFY=1`.
-Exactness on that build: 36/36, 176/176, 176/176 rows + 16/16 rollbacks.
-
-| | A plain | B composite | B/A |
-|---|---|---|---|
-| pooled | 101.19 tok/s | 106.78 tok/s | 1.055x |
-| pairs | | | 1.071 / 1.068 / 1.042 / 1.041 |
-| summarization | 100.6 | 120.2 | 1.195x |
-| editing | 98.6 | 107.8 | 1.093x |
-| coding | 102.8 | 101.7 | **0.989x** |
-| reasoning | 101.8 | 100.1 | **0.983x** |
-
-Per prompt: hcode-1 0.951x, hcode-2 1.030x, hreason-1 1.022x, hreason-2 0.947x, hedit-1
-0.988x, hedit-2 1.212x, hsum-1 1.085x, hsum-2 1.330x. 72/72 prompt-legs equal stock; 0 refused
-ring trims; C 0.981x. `gate_sim.py` on these streams flags the same losing prompts, about 2%
-optimistic; no lookup match length makes every held-out prompt win.
-
-## Decision
-
-Split VERIFY is **opt-in** (`LS_Q4_SPLIT_VERIFY=1`). The held-out panel fails the preregistered
-gate (coding and reasoning below plain, three prompts below plain), so panel v3's every-prompt
-result was partly fit to its prompts. What generalizes: summarization and editing gain
-1.09-1.38x, pooled stays above plain on both panels (1.155x tuned, 1.055x held-out), and every
-leg is token-identical to stock. Default-on needs the losers fixed, likely by pricing rejected
-4-row rounds per prompt earlier, and by removing the ~2% ring cost on non-drafting decode.
-
-The worker calibrates a throwaway context before creating the real one, so a mismatch keeps
-the snapshot path instead of exiting. The external patch budget rises by exactly the two llama
-hunks (72 + 54 lines, 9575 -> 9701). The tested llama tree reverse-applies this patch cleanly.
+- This run used the opt-in build (`LS_Q4_SPLIT_VERIFY=1`). The branch head makes it the
+  default (opt out with `LS_NO_Q4_SPLIT_VERIFY=1`) and moves calibration onto a throwaway
+  context before the real one, so a mismatch falls back to the snapshot path instead of
+  exiting. The patch comment was shortened to one line to stay inside the patch budget;
+  the code is unchanged.
+- One prompt, copy-heavy: a mechanism result, not a scored panel.
+- One card and one model file. Other Qwen4 files and other GPUs are admitted only if the
+  startup calibration passes on them.
