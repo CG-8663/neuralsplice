@@ -334,10 +334,15 @@ const void *lsp1_peek(lsp1_channel *ch, uint32_t shape[3], uint32_t *flags,
         uint64_t n = 1;
         for (int i = 0; i < 3; i++) {
             uint32_t d = rd32(ch, OFF_SHAPE + 4 * i);
-            if (d)
+            if (d) {
+                /* Corrupt shape words can overflow u64; nbytes clamps to
+                 * capacity anyway, so saturate instead of wrapping. */
+                if (n > UINT64_MAX / d) { n = UINT64_MAX; break; }
                 n *= d;
+            }
         }
-        uint64_t nb = n * lsp1_channel_dtype_size(ch);
+        uint64_t dsz = lsp1_channel_dtype_size(ch);
+        uint64_t nb = (dsz && n > UINT64_MAX / dsz) ? UINT64_MAX : n * dsz;
         *nbytes = nb > ch->capacity ? ch->capacity : nb;
     }
     return ch->mm + LSP1_HEADER_SIZE;
@@ -365,19 +370,18 @@ void lsp1_ack(lsp1_channel *ch) {
 }
 
 char *lsp1_session_dir(char *buf, const char *session_id) {
-#ifdef __APPLE__
-    /* macOS has no /dev/shm; /tmp is a real shared dir on every macOS and
-     * the mailbox is already a plain file, not shm_open. mailbox.py uses
-     * the same mapping (its session_dir consults LSP1_SHM_DIR first). */
+    /* LSP1_SHM_DIR overrides the platform default on every OS — same
+     * mapping as mailbox.py / mailbox.zig. /tmp is the macOS default
+     * (no /dev/shm; the mailbox is already a plain file, not shm_open). */
     const char *base = getenv("LSP1_SHM_DIR");
-    if (snprintf(buf, LSP1_PATH_MAX, "%s/layersplice-%s",
-                 base ? base : "/tmp", session_id) >= LSP1_PATH_MAX)
-        return NULL;
+#ifdef __APPLE__
+    const char *def = "/tmp";
 #else
-    if (snprintf(buf, LSP1_PATH_MAX, "/dev/shm/layersplice-%s", session_id) >=
-        LSP1_PATH_MAX)
-        return NULL;
+    const char *def = "/dev/shm";
 #endif
+    if (snprintf(buf, LSP1_PATH_MAX, "%s/layersplice-%s",
+                 base ? base : def, session_id) >= LSP1_PATH_MAX)
+        return NULL;
     mkdir(buf, 0700);
     return buf;
 }

@@ -224,8 +224,11 @@ pub const Watchdog = struct {
 
         // 3) spec acceptance collapse -> disable the shortcut
         if (self.accept_rounds >= self.params.accept_window) {
-            const w: u64 = @intCast(self.params.accept_window);
-            const mask: u64 = (@as(u64, 1) << @intCast(w)) - 1;
+            // accept_hist holds at most 64 rounds; an accept_window beyond
+            // that degenerates to the full bitset (and must never feed a
+            // u64 shift directly).
+            const w: u64 = @intCast(@min(self.params.accept_window, 64));
+            const mask: u64 = if (w >= 64) ~@as(u64, 0) else (@as(u64, 1) << @intCast(w)) - 1;
             const acc: f32 = @floatFromInt(@popCount(self.accept_hist & mask));
             if (acc / @as(f32, @floatFromInt(w)) < self.params.accept_floor) {
                 self.fire(alloc, .spec_acceptance_collapse, .disable_spec_shortcut);
@@ -315,4 +318,16 @@ test "collapse honors rollback cap even after cooldown" {
     defer w.deinit(testing.allocator);
     for (0..12) |_| _ = w.observe(testing.allocator, .{ .token = 7 });
     try testing.expectEqual(@as(usize, 1), w.events.items.len);
+}
+
+test "watchdog: accept_window beyond the bitset clamps instead of panicking" {
+    var w = try Watchdog.init(testing.allocator, .{ .accept_window = 100 });
+    defer w.deinit(testing.allocator);
+    var a: Action = .none;
+    for (0..110) |i| {
+        const r = w.observe(testing.allocator, .{ .token = @intCast(i + 1), .draft_accepted = false });
+        if (r != .none) a = r;
+    }
+    // 0 accepted over the full 64-bit history must collapse the shortcut.
+    try testing.expect(a == .disable_spec_shortcut);
 }
