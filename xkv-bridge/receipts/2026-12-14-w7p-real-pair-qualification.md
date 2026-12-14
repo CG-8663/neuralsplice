@@ -3,7 +3,7 @@
 Pair: jw16-linux (RTX 5060 Ti 16GB, CUDA sm120 llama.cpp `fb8774a` ergo build)
 prefill -> macstudio (M1 Ultra, mlx 0.32.5 + mlx-lm 0.32.2) decode.
 Model: Qwen3-0.6B bf16 matched pair (matched_gguf from HF snapshot c1899de);
-link: wired LAN 192.168.10.0/24 (~2.5GbE).
+link: wired LAN (~2.5GbE).
 
 ## Checkpoint identity (qualified)
 - content_hash (tools/weight_hash.py, sha256 over HF-name/shape/f32 bytes):
@@ -66,7 +66,7 @@ link: wired LAN 192.168.10.0/24 (~2.5GbE).
   (margin 0.039), local an exact 0.0 logit tie over the identical
   top-5 candidate set; all other margins healthy, resync at step 5.
   The KV transfer itself is lossless; the flip is borderline numerics.
-  Raw: jw16:~/scratch/wAX-xkv/RESULT-48k.json.
+  Raw: jw16 ~wAX-xkv/RESULT-48k.json.
 - KV payload 5.5 GB @48K loopback: export dominates (14.3 s) over wire
   (1.4 s) - same-host transport is cheap; the win is the prefill gap.
 - 64K (wAX, same card): the remote bridge path completes end-to-end at
@@ -78,5 +78,5 @@ link: wired LAN 192.168.10.0/24 (~2.5GbE).
   reference for 64K KV needs a >4GB device BO and hits an Asahi driver
   window limit (VK_ERROR_OUT_OF_DEVICE_MEMORY), so tokens_equal at 64K
   is unmeasurable on this host until that moves (bigger Mac or the
-  100GbE pair). Raw: jw16:~/scratch/wAX-xkv/RESULT-64k-remote.json.
+  100GbE pair). Raw: jw16 ~wAX-xkv/RESULT-64k-remote.json.
   Qwen4-35B-A3B 4bit (~20 GB) still fits neither card.
