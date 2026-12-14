@@ -28,7 +28,8 @@ HOST = HostInventory(
 )
 
 
-def _server(models=("test-model",), props: dict | None = None, down: bool = False):
+def _server(models=("test-model",), props: dict | None = None, down: bool = False,
+            owned_by: str | None = None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             reply: Any = None
@@ -36,7 +37,11 @@ def _server(models=("test-model",), props: dict | None = None, down: bool = Fals
                 self.send_error(500)
                 return
             if self.path == "/v1/models":
-                reply = {"data": [{"id": m} for m in models]}
+                entries = [{"id": m} for m in models]
+                if owned_by is not None:
+                    for e in entries:
+                        e["owned_by"] = owned_by
+                reply = {"data": entries}
             elif self.path == "/props" and props is not None:
                 reply = props
             else:
@@ -98,6 +103,25 @@ def test_detect_family_llamacpp(llamacpp):
 def test_detect_family_generic(live):
     engine = discovery.probe_endpoint(live, clock=__import__("time").perf_counter, now=NOW)
     assert engine.family == "openai"
+
+
+@pytest.fixture
+def mtplx():
+    yield from _server(models=("inkling-2-mini-mtplx", "qwen3.8-flash-next"),
+                       owned_by="mtplx")
+
+
+def test_detect_family_mtplx(mtplx):
+    """MTPLX stamps owned_by='mtplx' on every /v1/models entry (jit_router);
+    that, not the shared :8000 port, is the identity."""
+    engine = discovery.probe_endpoint(mtplx, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.family == "mtplx"
+    assert engine.healthy and engine.models == ("inkling-2-mini-mtplx", "qwen3.8-flash-next")
+
+
+def test_mtplx_port_watched():
+    assert 8000 in discovery.ENGINE_PORTS["mtplx"]
+    assert "http://127.0.0.1:8000" in discovery.default_endpoint_urls()
 
 
 def test_default_endpoints_cover_bus():

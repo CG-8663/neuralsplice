@@ -64,6 +64,10 @@ ENGINE_PORTS: dict[str, tuple[int, ...]] = {
     "tensorfold": (8400,),
     "tqllm": (8500,),
     "plasm": (18563,),
+    # MTPLX (youssofal/MTPLX, Apache-2.0): native-MTP spec decode on Apple
+    # Silicon, `mtplx serve` default 127.0.0.1:8000 — shared with vllm; the
+    # per-URL owned_by probe decides which family is actually live.
+    "mtplx": (8000,),
 }
 
 
@@ -122,6 +126,13 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
     for family in ENGINE_PORTS:
         if family.replace("-", "") in served_by.replace("-", ""):
             return family
+    # MTPLX stamps `owned_by: "mtplx"` on each /v1/models entry (jit_router).
+    data = models_reply.get("data")
+    if isinstance(data, list) and any(
+        isinstance(m, Mapping) and "mtplx" in str(m.get("owned_by", "")).lower()
+        for m in data
+    ):
+        return "mtplx"
     return "openai"
 
 
