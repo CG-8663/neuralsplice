@@ -468,3 +468,79 @@ def test_advisory_file_is_owner_only_on_reuse(tmp_path):
     path.chmod(0o644)
     with Tier2ShmClient.create(path):
         assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_worker_state_round_trips_across_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Margin-calibration window, hysteresis streak and epoch survive a
+    process restart via the per-box checkpoint."""
+    monkeypatch.delenv("SPLICE_NO_PERSIST", raising=False)
+    shm = tmp_path / "persist.shm"
+    state = tmp_path / "conductor.json"
+    with Tier2ShmClient.create(shm):
+        w1 = Tier2Worker(shm, ARTIFACTS_H13, backend="cpu", state_path=state)
+        try:
+            hist = w1.engine.history
+            hist.frames[:] = np.linspace(0, 1, hist.frames.size, dtype=np.float32).reshape(hist.frames.shape)
+            hist.last_step = 41
+            w1.last_step = 41
+            w1.hyst.streak = 1
+            w1.epoch = 7
+            w1._save_state()
+        finally:
+            w1.close()
+        assert state.is_file()
+
+        w2 = Tier2Worker(shm, ARTIFACTS_H13, backend="cpu", state_path=state)
+        try:
+            np.testing.assert_allclose(w2.engine.history.frames, hist.frames, atol=1e-6)
+            assert w2.engine.history.last_step == 41
+            assert w2.last_step == 41
+            assert w2.hyst.streak == 1
+            assert w2.epoch == 7
+        finally:
+            w2.close()
+
+
+def test_worker_state_rejects_foreign_or_corrupt_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SPLICE_NO_PERSIST", raising=False)
+    shm = tmp_path / "badstate.shm"
+    state = tmp_path / "conductor.json"
+    with Tier2ShmClient.create(shm):
+        for doc in ('{"version":99,"frames":[]}', '{"version":1,"frames":"nope"}', "not json"):
+            state.write_text(doc)
+            w = Tier2Worker(shm, ARTIFACTS_H13, backend="cpu", state_path=state)
+            try:
+                assert not w.engine.history.frames.any()
+                assert w.engine.history.last_step == 0
+                assert w.hyst.streak == 0
+                assert w.epoch == 1
+            finally:
+                w.close()
+
+
+def test_worker_persist_opt_out_and_explicit_disable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shm = tmp_path / "optout.shm"
+    with Tier2ShmClient.create(shm):
+        # SPLICE_NO_PERSIST=1 (set suite-wide by conftest) disables the
+        # fingerprinted default path entirely.
+        w = Tier2Worker(shm, ARTIFACTS_H13, backend="cpu")
+        try:
+            assert w.state_path is None
+        finally:
+            w.close()
+        # persist=False does the same even with the env cleared.
+        monkeypatch.delenv("SPLICE_NO_PERSIST", raising=False)
+        monkeypatch.setenv("SPLICE_STATE_DIR", str(tmp_path / "state"))
+        w = Tier2Worker(shm, ARTIFACTS_H13, backend="cpu", persist=False)
+        try:
+            assert w.state_path is None
+        finally:
+            w.close()
+        # Default-on resolves the fingerprinted path under the state root.
+        w = Tier2Worker(shm, ARTIFACTS_H13, backend="cpu")
+        try:
+            assert w.state_path is not None
+            assert w.state_path.parent == tmp_path / "state"
+            assert w.state_path.name.startswith("conductor-")
+        finally:
+            w.close()

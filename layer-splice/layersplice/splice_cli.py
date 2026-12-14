@@ -54,7 +54,7 @@ import urllib.request
 from contextlib import suppress
 from pathlib import Path
 
-from . import adapters, auto_router
+from . import adapters, auto_router, persist_state
 
 HERE = Path(__file__).resolve().parent
 XKV = HERE.parents[1] / "xkv-bridge"
@@ -450,10 +450,13 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
         if args.metacontroller != "off" else ""
     if meta_weights:
         cmd += ["--meta-weights", meta_weights]
+    inputs = (args.model, r.draft_model, meta_weights, args.component_profile, args.meta_trace)
+    input_paths = {Path(f).resolve() for f in inputs if f}
+    for flag, persisted in (("--mc-state", args.mc_state),
+                            ("--router-state", getattr(args, "router_state", ""))):
+        if persisted and Path(persisted).resolve() in input_paths:
+            raise ValueError(f"{flag} must not overwrite a model, profile, weights, trace or router state")
     if args.mc_state:
-        inputs = (args.model, r.draft_model, meta_weights, args.component_profile, args.meta_trace)
-        if Path(args.mc_state).resolve() in {Path(f).resolve() for f in inputs if f}:
-            raise ValueError("--mc-state must not overwrite a model, profile, weights or trace")
         cmd += ["--mc-state", args.mc_state]
     if args.meta_trace:
         cmd += ["--meta-trace", args.meta_trace]
@@ -463,6 +466,8 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
         cmd += ["--tier2-shm", args.tier2_shm]
     if args.component_profile:
         cmd += ["--component-profile", args.component_profile]
+    if getattr(args, "router_state", ""):
+        cmd += ["--router-state", args.router_state]
     cmd += ["--n-ctx", str(args.n_ctx)]
     if sv.get("alt_target"):
         cmd += ["--alt-target", sv["alt_target"]]
@@ -749,6 +754,27 @@ def serve(args) -> int:
 
     if args.hot_experts:
         plan["stages"][0]["argv"].append("--expert-heat")
+    # Default-on per-box persistence: Neural Reflex bandit state and the
+    # hardware component profile survive restarts under the state dir.
+    # Explicit flags win; SPLICE_NO_PERSIST=1 / --no-persist-state opts out.
+    persist = (args.metacontroller == "online"
+               and not getattr(args, "no_persist_state", False)
+               and not persist_state.persist_disabled())
+    if persist:
+        if not args.mc_state:
+            args.mc_state = str(persist_state.reflex_state_path(p, r, args))
+        if not args.component_profile:
+            cached = persist_state.hardware_profile_path(p, args)
+            if cached.is_file():
+                args.component_profile = str(cached)
+            elif not args.dry_run:
+                print(f"[splice] no cached hardware profile; seed it with: "
+                      f"splice-core profile --profile-out {cached}", file=sys.stderr)
+        if not getattr(args, "router_state", ""):
+            args.router_state = str(
+                persist_state.state_root()
+                / f"router-{persist_state.fingerprint(p.arch, getattr(p, 'size_bytes', 0), r.engine, r.mode)}.json")
+
     try:
         door_cmd = build_door_cmd(core, plan, r, args, tok_port, p.params_total)
         if args.hot_experts:
@@ -774,12 +800,14 @@ def serve(args) -> int:
         probe = door_cmd.copy()
         probe[probe.index("--listen") + 1] = f"127.0.0.1:{port}"
         with tempfile.TemporaryDirectory() as tmp:
-            # Admission traffic must not train the persisted production bandit.
-            if args.mc_state:
-                state = Path(tmp, "state.json")
-                if Path(args.mc_state).is_file():
-                    shutil.copyfile(args.mc_state, state)
-                probe[probe.index("--mc-state") + 1] = str(state)
+            # Admission traffic must not train the persisted production bandits.
+            for flag, persisted in (("--mc-state", args.mc_state),
+                                    ("--router-state", getattr(args, "router_state", ""))):
+                if persisted:
+                    state = Path(tmp, f"{flag[2:]}.json")
+                    if Path(persisted).is_file():
+                        shutil.copyfile(persisted, state)
+                    probe[probe.index(flag) + 1] = str(state)
             measured = run_plan(args, p, r, plan, probe, door_env, tok_port, tok_bin, tok_kind, port)
         if not splice_wins(baseline, measured):
             return exec_native(cmd, args.port)
@@ -880,6 +908,11 @@ def main(argv=None) -> int:
     sv.add_argument("--hot-experts", type=int, default=0,
                     help="CPU MoE GGUF only: prefetch this many hot experts per layer (0 disables)")
     sv.add_argument("--mc-state", default="", help="load/checkpoint online bandit state")
+    sv.add_argument("--router-state", default="",
+                    help="load/checkpoint component-router bandit state")
+    sv.add_argument("--no-persist-state", action="store_true",
+                    help="disable default per-box state persistence "
+                         "(SPLICE_NO_PERSIST=1 does the same)")
     sv.add_argument("--tier2-shm", default="", help="Neural Conductor advisory page (fresh path; forces door)")
     sv.add_argument("--tier2-pkg", default="",
                     help="compiled Neural Conductor package dir; supervises the advisory worker beside the door")
@@ -916,8 +949,9 @@ def main(argv=None) -> int:
                 ap.error("--tier2-shm must be distinct from state and trace paths")
         if bad := check_tier2_args(args):
             ap.error(bad)
-        if (args.mc_state or args.component_profile) and args.metacontroller != "online":
-            ap.error("--mc-state and --component-profile require --metacontroller online")
+        if (args.mc_state or args.component_profile or args.router_state) \
+                and args.metacontroller != "online":
+            ap.error("--mc-state, --component-profile and --router-state require --metacontroller online")
         if args.alt_target and args.metacontroller == "off":
             ap.error("--alt-target requires a metacontroller")
         return serve(args)

@@ -164,6 +164,9 @@ pub const Session = struct {
     alt_target: ?driver.TargetChannels = null,
     mc: ?*metacontroller.MetaController = null,
     comp_router: ?*component_router.ComponentRouter = null,
+    /// Per-box component-router bandit checkpoint (JSON), written after
+    /// each completed request and on shutdown alongside mc state.
+    router_state_path: ?[]const u8 = null,
     disconnected: std.atomic.Value(bool) = .init(false),
     /// Channel names for respawn re-attach.
     in_name: []const u8 = "drv2a",
@@ -255,6 +258,10 @@ const Door = struct {
             };
         }
         const st = &res.stats;
+        if (self.session.router_state_path) |p| {
+            if (self.session.comp_router) |r| r.saveState(self.io, p) catch |err|
+                std.debug.print("router-state: checkpoint '{s}' failed: {s}\n", .{ p, @errorName(err) });
+        }
         self.telem_requests += 1;
         self.telem_prompt_toks += n_prompt;
         self.telem_completion_toks += res.tokens.len;
@@ -328,7 +335,12 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
             // Only the accept thread handles shutdown. Never do I/O in a
             // signal handler or race an in-flight decode's bandit updates.
             if (persist and terminating.load(.acquire)) {
-                if (door.mu.tryLock()) session.mc.?.checkpoint();
+                if (door.mu.tryLock()) {
+                    session.mc.?.checkpoint();
+                    if (session.router_state_path) |p| {
+                        if (session.comp_router) |r| r.saveState(io, p) catch {};
+                    }
+                }
                 std.process.exit(0);
             }
             // The supervisor releases the model before exec'ing the measured server.

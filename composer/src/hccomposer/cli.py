@@ -493,6 +493,8 @@ def _up_model(argv: Sequence[str]) -> int:
     parser.add_argument("--port", type=int, default=18092)
     parser.add_argument("--meta-weights", help="Neural Reflex SPLM weights instead of online adaptation")
     parser.add_argument("--tier2-shm", help="fresh advisory page for a separate Neural Conductor worker")
+    parser.add_argument("--no-persist-state", action="store_true",
+                        help="disable default per-box Neural Reflex/Conductor state persistence")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if not (args.weights.is_file() or args.weights.is_dir()):
@@ -508,6 +510,8 @@ def _up_model(argv: Sequence[str]) -> int:
         cmd.extend(["--splice-only", "--meta-weights", args.meta_weights])
     if args.tier2_shm:
         cmd.extend(["--tier2-shm", args.tier2_shm])
+    if args.no_persist_state:
+        cmd.append("--no-persist-state")
     if args.dry_run:
         cmd.append("--dry-run")
     try:

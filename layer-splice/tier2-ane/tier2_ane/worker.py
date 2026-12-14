@@ -3,13 +3,70 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
+import platform
 import signal
+import sys
 import time
 from pathlib import Path
 
 from .ane_runtime import Tier2NeuralEngine
 from .shm_bridge import TIER2_BACKEND_CPU_REF, Tier2Advisory, Tier2ShmClient
 from .trajectories import AlertHysteresis
+
+_STATE_VERSION = 1
+_PERSIST_ENV = "SPLICE_NO_PERSIST"
+_SAVE_EVERY = 32
+
+
+def _persist_disabled() -> bool:
+    return os.environ.get(_PERSIST_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _state_root() -> Path:
+    override = os.environ.get("SPLICE_STATE_DIR")
+    if override:
+        return Path(override)
+    xdg = os.environ.get("XDG_STATE_HOME")
+    if xdg:
+        return Path(xdg) / "neuralsplice"
+    return Path.home() / ".local" / "state" / "neuralsplice"
+
+
+def _machine_id() -> str:
+    try:
+        mid = Path("/etc/machine-id").read_text().strip()
+        if mid:
+            return mid
+    except OSError:
+        pass
+    return f"{platform.node()}:{platform.machine()}"
+
+
+def default_state_path(package_dir: str | Path) -> Path:
+    """Per-box Neural Conductor checkpoint keyed by hardware identity plus
+    the compiled package contents, so a retrained package never inherits
+    another model's runtime calibration."""
+    pkg = Path(package_dir)
+    h = hashlib.sha256(_machine_id().encode())
+    meta = pkg / "tier2_package.json"
+    if meta.is_file():
+        h.update(meta.read_bytes())
+    else:
+        weights = pkg / "weights.npz"
+        if weights.is_file():
+            st = weights.stat()
+            h.update(f"{st.st_size}:{st.st_mtime_ns}".encode())
+    return _state_root() / f"conductor-{h.hexdigest()[:16]}.json"
+
+
+def _atomic_write_json(path: Path, doc: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    tmp.write_text(json.dumps(doc, separators=(",", ":")))
+    os.replace(tmp, path)
 
 
 class Tier2Worker:
@@ -21,6 +78,8 @@ class Tier2Worker:
         backend: str = "auto",
         cadence_ms: float = 1.0,
         ttl_steps: int | None = None,
+        state_path: str | Path | None = None,
+        persist: bool = True,
     ) -> None:
         self.shm = Tier2ShmClient.open(shm_path, timeout_s=5.0)
         self.engine = Tier2NeuralEngine(package_dir, backend=backend)
@@ -30,10 +89,62 @@ class Tier2Worker:
         self.last_step = 0
         self.epoch = 1
         self.hyst = AlertHysteresis(required_streak=2)
+        self._processed = 0
+        if state_path is not None:
+            self.state_path = Path(state_path)
+        elif persist and not _persist_disabled():
+            self.state_path = default_state_path(package_dir)
+        else:
+            self.state_path = None
+        if self.state_path is not None:
+            self._load_state()
         self.shm.set_worker_status(
             online=True,
             ane_hardware=self.engine.backend_kind != TIER2_BACKEND_CPU_REF,
         )
+
+    def _load_state(self) -> None:
+        """Restore the temporal context (margin/entropy calibration
+        window), hysteresis streak and epoch. A missing, truncated or
+        foreign-shaped file cold-starts; never partially restore."""
+        try:
+            doc = json.loads(self.state_path.read_text())
+        except (OSError, ValueError):
+            return
+        if doc.get("version") != _STATE_VERSION:
+            return
+        frames = doc.get("frames")
+        hist = self.engine.history
+        if (isinstance(frames, list) and len(frames) == hist.frames.shape[0]
+                and all(isinstance(row, list) and len(row) == hist.frames.shape[1]
+                        for row in frames)):
+            import numpy as np
+            hist.frames = np.asarray(frames, dtype=np.float32)
+        last_step = doc.get("last_step")
+        if isinstance(last_step, int) and last_step >= 0:
+            hist.last_step = last_step
+            self.last_step = last_step
+        streak = doc.get("streak")
+        if isinstance(streak, int) and streak >= 0:
+            self.hyst.streak = streak
+        epoch = doc.get("epoch")
+        if isinstance(epoch, int) and epoch >= 1:
+            self.epoch = epoch
+
+    def _save_state(self) -> None:
+        if self.state_path is None:
+            return
+        doc = {
+            "version": _STATE_VERSION,
+            "frames": self.engine.history.frames.tolist(),
+            "last_step": int(self.engine.history.last_step),
+            "streak": int(self.hyst.streak),
+            "epoch": int(self.epoch),
+        }
+        try:
+            _atomic_write_json(self.state_path, doc)
+        except OSError as exc:
+            print(f"tier2-worker: state checkpoint failed: {exc}", file=sys.stderr)
 
     def step_once(self) -> bool:
         snap = self.shm.read_telemetry_window()
@@ -69,6 +180,9 @@ class Tier2Worker:
         self.shm.publish_advisory(adv, increment_ane_jobs=self.engine.jobs_per_inference)
         self.last_telem_seq = snap.telem_seq
         self.epoch += 1
+        self._processed += 1
+        if self._processed % _SAVE_EVERY == 0:
+            self._save_state()
         return True
 
     def run_loop(self, max_steps: int | None = None) -> int:
@@ -95,6 +209,7 @@ class Tier2Worker:
         return processed
 
     def close(self) -> None:
+        self._save_state()
         try:
             self.shm.set_worker_status(online=False, ane_hardware=False)
         finally:
@@ -109,9 +224,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--backend", default="auto", choices=["auto", "ane", "cpu"])
     ap.add_argument("--cadence-ms", type=float, default=1.0)
     ap.add_argument("--max-inferences", type=int, default=None)
+    ap.add_argument("--state", default=None,
+                    help="Override the Neural Conductor checkpoint path "
+                         "(default: ~/.local/state/neuralsplice/conductor-*.json)")
+    ap.add_argument("--no-persist-state", action="store_true",
+                    help="Disable runtime state persistence (also SPLICE_NO_PERSIST=1)")
     args = ap.parse_args(argv)
 
-    w = Tier2Worker(args.shm, args.pkg, backend=args.backend, cadence_ms=args.cadence_ms)
+    w = Tier2Worker(args.shm, args.pkg, backend=args.backend, cadence_ms=args.cadence_ms,
+                    state_path=args.state, persist=not args.no_persist_state)
     try:
         n = w.run_loop(max_steps=args.max_inferences)
         print(f"tier2-worker: processed={n} backend={w.engine.backend_kind}")

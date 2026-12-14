@@ -753,6 +753,92 @@ pub const ComponentRouter = struct {
             },
         );
     }
+
+    // ---------------------------------------------------------------
+    // Per-box persistence: bandit pulls/rewards + current selection
+    // survive process restarts. Arms are identified by registration
+    // index; a route change re-registers in the same order, and any
+    // count/id mismatch cold-starts that component rather than trusting
+    // stale priors.
+    // ---------------------------------------------------------------
+
+    const StateArm = struct { id: u16, pulls: u64, reward_ema: f32, healthy: bool };
+    const StateComp = struct {
+        total_pulls: u64,
+        current: u8,
+        arms: []const StateArm,
+    };
+    const StateFile = struct {
+        version: u32,
+        components: [N_COMPONENTS]StateComp,
+    };
+
+    pub fn saveState(self: *const ComponentRouter, io: std.Io, path: []const u8) !void {
+        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+        defer file.deinit(io);
+        var fbuf: [4096]u8 = undefined;
+        var fw = file.file.writer(io, &fbuf);
+        const w = &fw.interface;
+        try w.writeAll("{\"version\":1,\"components\":[");
+        for (0..N_COMPONENTS) |ci| {
+            if (ci > 0) try w.writeByte(',');
+            const n = self.n_arms[ci];
+            try w.print("{{\"total_pulls\":{d},\"current\":{d},\"arms\":[", .{ self.bandit[ci].total_pulls, self.current[ci] });
+            for (0..n) |ai| {
+                if (ai > 0) try w.writeByte(',');
+                const a = &self.arms[ci][ai];
+                try w.print("{{\"id\":{d},\"pulls\":{d},\"reward_ema\":{d:.6},\"healthy\":{s}}}", .{ a.id, a.pulls, a.reward_ema, if (a.healthy) "true" else "false" });
+            }
+            try w.writeAll("]}");
+        }
+        try w.writeAll("]}");
+        try fw.interface.flush();
+        try file.replace(io);
+    }
+
+    /// Restore bandit state into an already-registered router. Any
+    /// structural mismatch (version, arm count, engine id) leaves that
+    /// component cold — never partially trust a foreign route's priors.
+    pub fn loadState(self: *ComponentRouter, alloc: std.mem.Allocator, io: std.Io, path: []const u8) void {
+        const data = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(256 * 1024)) catch return;
+        defer alloc.free(data);
+        const parsed = std.json.parseFromSlice(StateFile, alloc, data, .{}) catch return;
+        defer parsed.deinit();
+        const s = parsed.value;
+        if (s.version != 1) return;
+        for (0..N_COMPONENTS) |ci| {
+            const sc = s.components[ci];
+            const n = self.n_arms[ci];
+            var ok = sc.current < n and sc.arms.len == n;
+            var ai: usize = 0;
+            while (ok and ai < n) : (ai += 1) {
+                ok = self.arms[ci][ai].id == sc.arms[ai].id;
+            }
+            if (!ok) continue;
+            self.bandit[ci].total_pulls = sc.total_pulls;
+            self.current[ci] = sc.current;
+            for (0..n) |i| {
+                const sa = sc.arms[i];
+                if (!std.math.isFinite(sa.reward_ema) or sa.reward_ema < 0) {
+                    ok = false;
+                    break;
+                }
+                self.arms[ci][i].pulls = sa.pulls;
+                self.arms[ci][i].reward_ema = sa.reward_ema;
+                self.arms[ci][i].healthy = sa.healthy;
+            }
+            if (!ok) {
+                // Roll back a partially applied component.
+                self.bandit[ci] = .{};
+                self.current[ci] = 0;
+                for (0..n) |i| {
+                    self.arms[ci][i].pulls = 0;
+                    self.arms[ci][i].reward_ema = 0;
+                    self.arms[ci][i].healthy = true;
+                }
+            }
+        }
+    }
 };
 
 // ---------------------------------------------------------------
@@ -1175,4 +1261,41 @@ test "root eviction: in-flight hold is never the victim" {
     r.rootRelease(8888, 0x9999);
     // the held lease survives pressure
     try testing.expectEqual(@as(?usize, 0), r.rootOwner(.prefill, 7, 0x70));
+}
+
+test "bandit state round-trips across restart; foreign shapes stay cold" {
+    const alloc = std.testing.allocator;
+    const path = try std.fmt.allocPrint(alloc, "/tmp/router-state-{d}.json", .{std.c.getpid()});
+    defer alloc.free(path);
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+
+    var r = ComponentRouter.init();
+    reg2(&r, .dense_ffn);
+    _ = try r.pick(.dense_ffn);
+    for (0..10) |_| {
+        r.record(.dense_ffn, 0, 10_000, 1);
+        r.record(.dense_ffn, 1, 10_000, 4);
+        r.dwell[@intFromEnum(Component.dense_ffn)] = r.min_dwell;
+        _ = try r.pick(.dense_ffn);
+    }
+    try r.saveState(std.testing.io, path);
+
+    // A fresh process re-registers the same arms, then loads the file.
+    var r2 = ComponentRouter.init();
+    reg2(&r2, .dense_ffn);
+    r2.loadState(alloc, std.testing.io, path);
+    const ci = @intFromEnum(Component.dense_ffn);
+    try testing.expectEqual(r.bandit[ci].total_pulls, r2.bandit[ci].total_pulls);
+    try testing.expectEqual(r.current[ci], r2.current[ci]);
+    try testing.expectEqual(r.arms[ci][0].pulls, r2.arms[ci][0].pulls);
+    try testing.expectEqual(r.arms[ci][1].pulls, r2.arms[ci][1].pulls);
+    try testing.expectApproxEqAbs(r.arms[ci][1].reward_ema, r2.arms[ci][1].reward_ema, 1e-6);
+
+    // A route that registered different arms must not inherit priors.
+    var r3 = ComponentRouter.init();
+    _ = r3.register(.dense_ffn, 99, null, null) catch unreachable;
+    r3.loadState(alloc, std.testing.io, path);
+    try testing.expectEqual(@as(u64, 0), r3.bandit[ci].total_pulls);
+    try testing.expectEqual(@as(u64, 0), r3.arms[ci][0].pulls);
+    try testing.expectEqual(@as(f32, 0), r3.arms[ci][0].reward_ema);
 }
