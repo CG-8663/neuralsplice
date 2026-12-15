@@ -11,6 +11,7 @@ well-formed. Raw-id parity vs the serial engine is a separate live gate.
 """
 import ctypes
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -130,3 +131,44 @@ def test_sushi_forward_live():
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+def _extract_hunk(tmp_path, fname):
+    """Pull one file's added lines out of sushi-ls.patch (new-file hunks)."""
+    patch = Path(__file__).resolve().parents[1] / "native" / "sushi-ls.patch"
+    lines, in_hunk = [], False
+    for raw in patch.read_text().splitlines():
+        if raw.startswith("diff --git"):
+            in_hunk = fname in raw
+            continue
+        if in_hunk and raw.startswith("+") and not raw.startswith("+++"):
+            lines.append(raw[1:])
+    assert lines, f"no added lines found for {fname}"
+    out = tmp_path / Path(fname).name
+    out.write_text("\n".join(lines) + "\n")
+    return out
+
+
+def test_patch_zig_sources_ast_clean(tmp_path):
+    """w71: build.zig and ls_worker.zig hunks must pass `zig ast-check`
+    (catches doc-comments in bodies and syntax drift, no full build needed)."""
+    zig = shutil.which("zig")
+    if not zig:
+        pytest.skip("zig not on PATH")
+    # build.zig hunk is a fragment of an enclosing function: wrap it so the
+    # outer identifiers it references are declared; then only genuine AST
+    # defects (doc-comment in body, unbalanced syntax) can fail the check.
+    scaffold = (
+        "const std = @import(\"std\");\n"
+        "fn __patch_probe(b: *std.Build, target: std.Build.ResolvedTarget,\n"
+        "    optimize: std.builtin.OptimizeMode, strip: bool, macos_sdk: ?[]const u8,\n"
+        "    macos_sdk_frameworks: ?[]const u8, build_options_mod: *std.Build.Module,\n"
+        "    exl3_mod: *std.Build.Module, attachEngineDeps: anytype) void {\n"
+    )
+    frag = _extract_hunk(tmp_path, "build.zig").read_text()
+    wrapped = tmp_path / "build_zig_probe.zig"
+    wrapped.write_text(scaffold + frag + "\n}\n")
+    r = subprocess.run([zig, "ast-check", str(wrapped)], capture_output=True, text=True)
+    assert r.returncode == 0, f"build.zig hunk ast-check failed:\n{r.stderr}"
+    worker = _extract_hunk(tmp_path, "src/ls_worker.zig")
+    r = subprocess.run([zig, "ast-check", str(worker)], capture_output=True, text=True)
+    assert r.returncode == 0, f"ls_worker.zig ast-check failed:\n{r.stderr}"

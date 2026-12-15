@@ -2,12 +2,12 @@ diff --git a/build.zig b/build.zig
 index 0000000..0000000 100644
 --- a/build.zig
 +++ b/build.zig
-@@ -150,6 +150,21 @@
+@@ -150,6 +150,23 @@
  
      b.installArtifact(exe);
      b.installArtifact(addSushibar(b, target, optimize, strip, macos_sdk_frameworks));
 +
-+    /// `zig build ls-worker`: LayerSplice lsp1 monolith worker (src/ls_worker.zig).
++    // `zig build ls-worker`: LayerSplice lsp1 monolith worker (src/ls_worker.zig).
 +    const ls_mod = b.createModule(.{
 +        .root_source_file = b.path("src/ls_worker.zig"),
 +        .target = target,
@@ -20,6 +20,8 @@ index 0000000..0000000 100644
 +    ls_mod.addCSourceFile(.{ .file = b.path("src/ls/lsp1.c"), .flags = &.{"-O2"} });
 +    const ls_exe = b.addExecutable(.{ .name = "ls-worker-sushi", .root_module = ls_mod });
 +    b.installArtifact(ls_exe);
++    const ls_step = b.step("ls-worker", "Build the LayerSplice lsp1 monolith worker");
++    ls_step.dependOn(b.addInstallArtifact(ls_exe, .{}));
 +
  
      const run_cmd = b.addRunArtifact(exe);
@@ -193,10 +195,9 @@ new file mode 100644
 +}
 diff --git a/src/ls/lsp1.h b/src/ls/lsp1.h
 new file mode 100644
-index 00000000..2ddba6f3
 --- /dev/null
 +++ b/src/ls/lsp1.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,140 @@
 +/* LSP1 - LayerSplice ABI v1 SPSC shared-memory mailbox.
 + *
 + * Header-clean C99: linkable from C, C++, Zig (@cImport) with no deps beyond
@@ -244,6 +245,38 @@ index 00000000..2ddba6f3
 +#define LSP1_VERIFY          8u
 +#define LSP1_COMMIT         16u
 +#define LSP1_DRAFT          32u
++#define LSP1_NEXT_COMPANION 64u
++/* Pair RESET with legacy COMMIT(UINT32_MAX). */
++#define LSP1_RESET         128u
++/* A distinct reply flag lets legacy workers echo the request unchanged. */
++#define LSP1_WANT_PIECES   256u
++#define LSP1_HAS_PIECES    512u
++/* DRAFT only. A legacy worker may echo the request bit, never the ack. */
++#define LSP1_DRAFT_PENALTY 1024u
++#define LSP1_PENALTY_APPLIED 2048u
++/* Opt-in whole-target MoE: VERIFY requests one anchor-routing record
++ * after any gap record. Only HAS_EXPERTS authorizes a subsequent plan. */
++#define LSP1_WANT_EXPERTS   4096u
++#define LSP1_HAS_EXPERTS    8192u
++#define LSP1_EXPERT_PLAN   16384u
++/* DRAFT reply advertises support for {anchor,K,prior} on the next request. */
++#define LSP1_DRAFT_PAIR    32768u
++/* Root-fork control ops (#12405 M1): SNAP freezes an owned host image of the
++ * seq at a legal boundary, RESTORE puts the live seq back on it, DROP frees
++ * it. Control records carry one u32 arg; replies are {status, pos} u32 pairs. */
++/* Control bits 17-19: bits 0-15 are spoken for, bit 16 is the legacy
++ * draft-adaptive alias and also the low bit of reply-side EOG index
++ * packing (EOG_SHIFT); bits 29-31 are verify/draft flags. */
++#define LSP1_ROOT_SNAP     0x20000u
++#define LSP1_ROOT_RESTORE  0x40000u
++#define LSP1_ROOT_DROP     0x80000u
++/* Request-only hints. Argmax responders replace the entire upper halfword. */
++#define LSP1_VERIFY_PREFIX  0x20000000u
++#define LSP1_VERIFY_STABLE  0x40000000u
++#define LSP1_DRAFT_ADAPTIVE 0x80000000u
++#define LSP1_PIECE_BYTES    64u
++/* Argmax replies only: first model EOG position, one-based (0 = absent). */
++#define LSP1_EOG_SHIFT      16u
 +
 +/* Bounded spin before futex wait, per ABI section 3. */
 +#define LSP1_SPIN_NS 20000u
@@ -307,10 +340,9 @@ index 00000000..2ddba6f3
 +#endif /* LSP1_H */
 diff --git a/src/ls/lsp1.c b/src/ls/lsp1.c
 new file mode 100644
-index 00000000..e5702743
 --- /dev/null
 +++ b/src/ls/lsp1.c
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,396 @@
 +/* LSP1 - LayerSplice ABI v1 SPSC shared-memory mailbox. See lsp1.h.
 + *
 + * Ordering contract (matches layersplice/mailbox.py):
@@ -487,8 +519,12 @@ index 00000000..e5702743
 +    lsp1_channel *ch = calloc(1, sizeof *ch);
 +    if (!ch)
 +        return NULL;
-+    int fd;
++    int fd = -1;
 +    if (create) {
++        if (capacity > INT64_MAX - LSP1_HEADER_SIZE) {
++            errno = EOVERFLOW;
++            goto fail;
++        }
 +        size_t size = LSP1_HEADER_SIZE + (capacity ? capacity : 1);
 +        fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
 +        if (fd < 0 || ftruncate(fd, (off_t) size) < 0)
@@ -502,24 +538,32 @@ index 00000000..e5702743
 +        struct stat st;
 +        if (fstat(fd, &st) < 0)
 +            goto fail;
++        if (st.st_size <= (off_t) LSP1_HEADER_SIZE) {
++            errno = EAGAIN;
++            goto fail;
++        }
 +        ch->size = (size_t) st.st_size;
 +        ch->capacity = ch->size - LSP1_HEADER_SIZE;
 +    }
 +    ch->mm = mmap(NULL, ch->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-+    close(fd);
 +    if (ch->mm == MAP_FAILED)
 +        goto fail;
++    close(fd);
 +    snprintf(ch->name, sizeof ch->name, "%s", name ? name : "");
-+    if (create)
-+        memset(ch->mm, 0, LSP1_HEADER_SIZE);
-+    else if (load_acq(ch, OFF_MAGIC) != LSP1_MAGIC) {
-+        errno = EINVAL;
-+        goto fail;
++    if (!create && load_acq(ch, OFF_MAGIC) != LSP1_MAGIC) {
++        lsp1_channel_close(ch);
++        errno = EAGAIN;
++        return NULL;
 +    }
 +    return ch;
-+fail:
++fail: {
++    int saved = errno;
++    if (fd >= 0)
++        close(fd);
 +    free(ch);
++    errno = saved;
 +    return NULL;
++}
 +}
 +
 +lsp1_channel *lsp1_channel_create(const char *path, const char *name,
@@ -545,29 +589,18 @@ index 00000000..e5702743
 +lsp1_channel *lsp1_channel_open(const char *path, bool skip_existing,
 +                                double timeout_s) {
 +    double deadline = now_s() + timeout_s;
-+    struct stat st;
-+    for (;;) {
-+        if (stat(path, &st) == 0 && st.st_size > (off_t) LSP1_HEADER_SIZE)
-+            break;
-+        if (now_s() > deadline) {
++    lsp1_channel *ch;
++    while (!(ch = map_file(path, NULL, 0, false))) {
++        if (errno != ENOENT && errno != EAGAIN)
++            return NULL;
++        if (now_s() >= deadline) {
 +            errno = ETIMEDOUT;
 +            return NULL;
 +        }
 +        usleep(1000);
 +    }
-+    lsp1_channel *ch;
-+    /* MAGIC is written last by the creator; EINVAL while it is still 0
-+     * means we raced the create - retry until deadline. */
-+    for (;;) {
-+        ch = map_file(path, NULL, 0, false);
-+        if (ch || errno != EINVAL || now_s() > deadline)
-+            break;
-+        usleep(1000);
-+    }
-+    if (!ch)
-+        return NULL;
-+    if (skip_existing)
-+        ch->seen = load_acq(ch, OFF_WSEQ);
++    /* A replacement must resume at the last ack, not replay a full old slot. */
++    ch->seen = load_acq(ch, skip_existing ? OFF_WSEQ : OFF_RSEQ);
 +    return ch;
 +}
 +
@@ -646,10 +679,15 @@ index 00000000..e5702743
 +        uint64_t n = 1;
 +        for (int i = 0; i < 3; i++) {
 +            uint32_t d = rd32(ch, OFF_SHAPE + 4 * i);
-+            if (d)
++            if (d) {
++                /* Corrupt shape words can overflow u64; nbytes clamps to
++                 * capacity anyway, so saturate instead of wrapping. */
++                if (n > UINT64_MAX / d) { n = UINT64_MAX; break; }
 +                n *= d;
++            }
 +        }
-+        uint64_t nb = n * lsp1_channel_dtype_size(ch);
++        uint64_t dsz = lsp1_channel_dtype_size(ch);
++        uint64_t nb = (dsz && n > UINT64_MAX / dsz) ? UINT64_MAX : n * dsz;
 +        *nbytes = nb > ch->capacity ? ch->capacity : nb;
 +    }
 +    return ch->mm + LSP1_HEADER_SIZE;
@@ -677,19 +715,18 @@ index 00000000..e5702743
 +}
 +
 +char *lsp1_session_dir(char *buf, const char *session_id) {
-+#ifdef __APPLE__
-+    /* macOS has no /dev/shm; /tmp is a real shared dir on every macOS and
-+     * the mailbox is already a plain file, not shm_open. mailbox.py uses
-+     * the same mapping (its session_dir consults LSP1_SHM_DIR first). */
++    /* LSP1_SHM_DIR overrides the platform default on every OS — same
++     * mapping as mailbox.py / mailbox.zig. /tmp is the macOS default
++     * (no /dev/shm; the mailbox is already a plain file, not shm_open). */
 +    const char *base = getenv("LSP1_SHM_DIR");
-+    if (snprintf(buf, LSP1_PATH_MAX, "%s/layersplice-%s",
-+                 base ? base : "/tmp", session_id) >= LSP1_PATH_MAX)
-+        return NULL;
++#ifdef __APPLE__
++    const char *def = "/tmp";
 +#else
-+    if (snprintf(buf, LSP1_PATH_MAX, "/dev/shm/layersplice-%s", session_id) >=
-+        LSP1_PATH_MAX)
-+        return NULL;
++    const char *def = "/dev/shm";
 +#endif
++    if (snprintf(buf, LSP1_PATH_MAX, "%s/layersplice-%s",
++                 base ? base : def, session_id) >= LSP1_PATH_MAX)
++        return NULL;
 +    mkdir(buf, 0700);
 +    return buf;
 +}
