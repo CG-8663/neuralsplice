@@ -73,7 +73,15 @@ class Tier2TelemetrySlot(ctypes.Structure):
         ("recurrence", ctypes.c_uint32),
         ("cycle_progress", ctypes.c_float),
         ("window_features", (ctypes.c_float * TIER2_FEATURE_DIM) * TIER2_WINDOW_STEPS),
-        ("_pad2", ctypes.c_uint8 * 384),
+        # Realized last-round outcome + per-proposal margins (Owner C lever).
+        # Zeros = engine could not supply them; margin_proposals_n==0 means the
+        # margin vector is absent, never a low-confidence signal.
+        ("offered_last", ctypes.c_uint32),
+        ("matched_last", ctypes.c_uint32),
+        ("zero_match_run", ctypes.c_uint32),
+        ("margin_proposals_n", ctypes.c_uint32),
+        ("margin_last", ctypes.c_float * 8),
+        ("_pad2", ctypes.c_uint8 * 336),
     ]
 
 
@@ -149,6 +157,11 @@ class Tier2TelemetrySnapshot:
     recurrence: int
     window_features: np.ndarray  # shape (16, 8), dtype float32
     cycle_progress: float = 0.0
+    offered_last: int = 0
+    matched_last: int = 0
+    zero_match_run: int = 0
+    margin_proposals_n: int = 0
+    margin_last: tuple = ()  # per-proposal margins, up to 8; () = engine did not supply
 
 
 @dataclass(frozen=True)
@@ -316,6 +329,10 @@ class Tier2ShmClient:
         misses: int = 0,
         recurrence: int = 0,
         cycle_progress: float = 0.0,
+        offered_last: int = 0,
+        matched_last: int = 0,
+        zero_match_run: int = 0,
+        margin_last: tuple = (),
     ) -> None:
         arr = np.asarray(window_features, dtype=np.float32)
         if arr.shape != (TIER2_WINDOW_STEPS, TIER2_FEATURE_DIM):
@@ -335,6 +352,12 @@ class Tier2ShmClient:
         t.misses = int(misses)
         t.recurrence = int(recurrence)
         t.cycle_progress = cycle_progress
+        t.offered_last = int(offered_last)
+        t.matched_last = int(matched_last)
+        t.zero_match_run = int(zero_match_run)
+        margins = tuple(margin_last)[:8]
+        t.margin_proposals_n = len(margins)
+        np.ctypeslib.as_array(t.margin_last)[:] = list(margins) + [0.0] * (8 - len(margins))
         np.ctypeslib.as_array(t.window_features)[:] = arr
         self._seq.t2_write_end(seq, odd)
 
@@ -357,6 +380,11 @@ class Tier2ShmClient:
             misses = int(t.misses)
             recurrence = int(t.recurrence)
             progress = float(t.cycle_progress)
+            offered_last = int(t.offered_last)
+            matched_last = int(t.matched_last)
+            zero_match_run = int(t.zero_match_run)
+            margin_n = int(t.margin_proposals_n)
+            margins = tuple(float(v) for v in np.ctypeslib.as_array(t.margin_last)[:margin_n])
             win = np.array(np.ctypeslib.as_array(t.window_features), dtype=np.float32, copy=True)
             s2 = self._seq.t2_read_end(seq)
             if s1 == s2:
@@ -375,6 +403,11 @@ class Tier2ShmClient:
                     recurrence=recurrence,
                     cycle_progress=progress,
                     window_features=win,
+                    offered_last=offered_last,
+                    matched_last=matched_last,
+                    zero_match_run=zero_match_run,
+                    margin_proposals_n=margin_n,
+                    margin_last=margins,
                 )
         return None
 

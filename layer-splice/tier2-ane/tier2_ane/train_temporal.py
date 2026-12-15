@@ -12,7 +12,7 @@ def train_temporal(root: Path) -> TemporalBlock:
     torch.manual_seed(791)
     rng = np.random.default_rng(791)
     train, _ = t.build_dataset(root, 24, 0)
-    _, aux, _, _, moe, route, _ = t.extract_windows(train)
+    _, aux, _, _, moe, route, _, veto = t.extract_windows(train, include_veto=True)
     frames = []
     for q in train:
         x = np.pad(q.features, ((63, 0), (0, 0)))
@@ -42,9 +42,11 @@ def train_temporal(root: Path) -> TemporalBlock:
     state = torch.tensor(context, dtype=torch.float32)
     y = torch.tensor(positive, dtype=torch.float32)
     k, route = torch.tensor(moe), torch.tensor(route)
+    veto_t = torch.tensor(veto, dtype=torch.float32)
     projection = nn.Linear(1024, 1024, bias=False)
     readout = nn.Linear(4096, 7)
-    opt = torch.optim.AdamW([*projection.parameters(), *readout.parameters()], lr=.00045)
+    veto_head = nn.Linear(4096, 1)  # causal cost veto: does this step's action lose
+    opt = torch.optim.AdamW([*projection.parameters(), *readout.parameters(), *veto_head.parameters()], lr=.00045)
     ce = nn.CrossEntropyLoss(ignore_index=-1)
     bce = nn.BCEWithLogitsLoss()
     for _ in range(6):
@@ -54,10 +56,16 @@ def train_temporal(root: Path) -> TemporalBlock:
             pairs[:, :, :8] = x[idx]
             pairs[:, :, 8:15] = state[idx, None, :] * 4
             h = projection(pairs).relu()
-            o = readout(torch.cat([h[:, -1], h[:, -8:].mean(1), h.mean(1), h.amax(1)], 1))
-            loss = 2 * bce(o[:, 0], y[idx]) + ce(o[:, 1:4], k[idx]) + ce(o[:, 4:], route[idx])
+            pooled = torch.cat([h[:, -1], h[:, -8:].mean(1), h.mean(1), h.amax(1)], 1)
+            o = readout(pooled)
+            v = veto_head(pooled).squeeze(-1)
+            labeled = veto_t[idx] >= 0
+            veto_loss = bce(v[labeled], veto_t[idx][labeled]) if labeled.any() else v.sum() * 0.0
+            loss = 2 * bce(o[:, 0], y[idx]) + ce(o[:, 1:4], k[idx]) + ce(o[:, 4:], route[idx]) + veto_loss
             opt.zero_grad()
             loss.backward()
             opt.step()
     return TemporalBlock(mu, sd, projection.weight.detach().half().numpy(),
-                         readout.weight.detach().numpy(), readout.bias.detach().numpy())
+                         readout.weight.detach().numpy(), readout.bias.detach().numpy(),
+                         veto_weight=veto_head.weight.detach().numpy(),
+                         veto_bias=veto_head.bias.detach().numpy())

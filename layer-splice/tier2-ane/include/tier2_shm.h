@@ -37,6 +37,8 @@ extern "C" {
 #define TIER2_HW_DUAL_QUANT_DECODE   (1u << 1)
 #define TIER2_HW_LOW_VRAM_OFFLOAD    (1u << 2)
 
+#define TIER2_MAX_PROPOSALS          8u
+
 typedef enum tier2_preemptive_action {
     TIER2_ACTION_NONE               = 0u,
     TIER2_ACTION_ADJUST_SAMPLING    = 1u,
@@ -85,7 +87,17 @@ typedef struct tier2_telemetry_slot {
     uint32_t recurrence; /* longest matching suffix at lags 1..8, capped at 8 */
     float cycle_progress; /* suffix matches / period, capped at two; formerly zero padding */
     float    window_features[TIER2_WINDOW_STEPS][TIER2_FEATURE_DIM];
-    uint8_t  _pad2[384];
+    /* Realized last-round outcome + per-proposal margin vector (Owner C lever).
+       All zeros when the engine cannot supply margins — consumers must treat
+       margin_proposals_n==0 as "no margin data", never as a low-confidence
+       signal. margin_last[i] is the drafter's own confidence for proposal i
+       of the last completed round (engine-internal signal surfaced here). */
+    uint32_t offered_last;
+    uint32_t matched_last;
+    uint32_t zero_match_run;  /* consecutive spec rounds with zero accepts, cap 8 */
+    uint32_t margin_proposals_n; /* 0..TIER2_MAX_PROPOSALS: valid entries in margin_last */
+    float    margin_last[8];  /* per-proposal margins, last draft round */
+    uint8_t  _pad2[336];
 } tier2_telemetry_slot_t;
 
 typedef struct tier2_advisory_slot {

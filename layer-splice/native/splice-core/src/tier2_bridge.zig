@@ -70,6 +70,14 @@ pub const TelemetryMeta = struct {
     kv_occupancy: f32 = 0.0,
     prompt_tokens: u32 = 0,
     hardware_flags: u32 = 0,
+    // Realized last-round outcome + per-proposal margins (Owner C lever).
+    // Zeros = engine could not supply them; margin_proposals_n==0 means the
+    // margin vector is absent, NOT a low-confidence signal.
+    offered_last: u32 = 0,
+    matched_last: u32 = 0,
+    zero_match_run: u32 = 0,
+    margin_proposals_n: u32 = 0,
+    margin_last: [abi.TIER2_MAX_PROPOSALS]f32 = @splat(0.0),
 };
 
 pub const Advisory = struct {
@@ -245,6 +253,13 @@ pub const Tier2Bridge = struct {
         reg.telemetry.kv_occupancy = meta.kv_occupancy;
         reg.telemetry.prompt_tokens = meta.prompt_tokens;
         reg.telemetry.hardware_flags = meta.hardware_flags;
+        reg.telemetry.offered_last = meta.offered_last;
+        reg.telemetry.matched_last = meta.matched_last;
+        reg.telemetry.zero_match_run = meta.zero_match_run;
+        reg.telemetry.margin_proposals_n = @min(meta.margin_proposals_n, abi.TIER2_MAX_PROPOSALS);
+        for (0..abi.TIER2_MAX_PROPOSALS) |i| {
+            reg.telemetry.margin_last[i] = if (i < meta.margin_proposals_n) meta.margin_last[i] else 0;
+        }
 
         var mat: [WINDOW_STEPS][FEATURE_DIM]f32 = undefined;
         const valid = self.window.materialize(&mat);
@@ -465,6 +480,46 @@ test "tier2_bridge: shm publish, poll, TTL expiry, and odd-seqlock fail-open" {
     seq_ptr.store(3, .release);
     try testing.expect(prod.pollAdvisory(20) == null);
     try testing.expectEqual(@as(u64, 1), prod.local_torn);
+}
+
+test "tier2_bridge: lag-1 outcome and margin telemetry round-trips through shm" {
+    // Owner C lever: offered_last/matched_last/zero_match_run/margin_last must
+    // cross the seqlock intact; entries past margin_proposals_n read as zero,
+    // never stale (w71 review probe).
+    const alloc = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/tier2-lag1.shm", .{tmp.sub_path});
+    defer alloc.free(path);
+
+    var prod = try Tier2Bridge.create(path, 16);
+    defer prod.close();
+
+    const f: [FEATURE_DIM]f32 = @splat(0.0);
+    var meta = TelemetryMeta{
+        .step = 3,
+        .draft_k_cur = 4,
+        .offered_last = 8,
+        .matched_last = 3,
+        .zero_match_run = 2,
+        .margin_proposals_n = 3,
+    };
+    meta.margin_last[0] = 0.9;
+    meta.margin_last[1] = 0.4;
+    meta.margin_last[2] = 0.7;
+    prod.pushAndPublish(f, meta);
+
+    var cons = try Tier2Bridge.open(path);
+    defer cons.close();
+    const t = cons.regionConst().telemetry;
+    try testing.expectEqual(@as(u32, 8), t.offered_last);
+    try testing.expectEqual(@as(u32, 3), t.matched_last);
+    try testing.expectEqual(@as(u32, 2), t.zero_match_run);
+    try testing.expectEqual(@as(u32, 3), t.margin_proposals_n);
+    try testing.expectApproxEqAbs(@as(f32, 0.9), t.margin_last[0], 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.4), t.margin_last[1], 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.7), t.margin_last[2], 1e-6);
+    for (t.margin_last[3..]) |m| try testing.expectEqual(@as(f32, 0.0), m);
 }
 
 test "tier2_bridge: lock-free pollAdvisory microbenchmark (< 50 ns under SPLICE_STRICT_SHM_BENCH=1)" {

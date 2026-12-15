@@ -116,6 +116,8 @@ class TemporalBlock:
     projection: np.ndarray
     readout: np.ndarray
     bias: np.ndarray
+    veto_weight: np.ndarray | None = None  # (1,4096) causal cost-veto head
+    veto_bias: np.ndarray | None = None    # (1,)
 
     def encode(self, frames, aux, misses, recurrence, progress):
         z = ((frames - self.mu) / self.sd).clip(-3, 3)
@@ -134,6 +136,14 @@ class TemporalBlock:
         short[0] = max(short[0], scores[0])
         short[2:] = scores[1:]
         return short
+
+    def veto_logit(self, h) -> float | None:
+        """Causal cost-veto logit from the pooled window embedding; None when the
+        loaded package predates the veto head (untrained -> never veto)."""
+        if self.veto_weight is None or self.veto_bias is None:
+            return None
+        pooled = np.concatenate((h[-1], h[-8:].mean(0), h.mean(0), h.max(0)))
+        return float((self.veto_weight @ pooled)[0] + self.veto_bias[0])
 
 
 @dataclass
@@ -205,8 +215,11 @@ class TemporalNeuralController:
         with np.load(path) as d:
             model = cls(*(d[key].astype(np.float32) for key in ("W1", "W2", "W3", "feat_mean", "feat_std")))
             if "projection" in d:
+                # Optional keys (veto head) are absent in pre-veto packages; load
+                # only what exists so the veto head stays untrained -> never fires.
                 model.temporal = TemporalBlock(**{
-                    key: d[key].astype(np.float32) for key in TemporalBlock.__annotations__
+                    key: d[key].astype(np.float32)
+                    for key in TemporalBlock.__annotations__ if key in d
                 })
         model.enforce_invariants()
         return model

@@ -1,0 +1,99 @@
+{
+  "n_steps": 1970,
+  "wall_proxy_units": "avoided losing spec rounds",
+  "calibrated_threshold": 0.5,
+  "note": "DEV replay wall proxy; live ABBA still needs a drafting-wins host",
+  "elapsed_s": 3.6,
+  "by_regime": {
+    "normal": {
+      "spec_steps": 224,
+      "losing_rounds": 2,
+      "veto_avoided": 0,
+      "wrong_veto_winners": 0,
+      "net_bypass_gain": 0,
+      "avoid_frac": 0.0
+    },
+    "hard_reasoning": {
+      "spec_steps": 199,
+      "losing_rounds": 33,
+      "veto_avoided": 0,
+      "wrong_veto_winners": 0,
+      "net_bypass_gain": 0,
+      "avoid_frac": 0.0
+    },
+    "low_vram_offload": {
+      "spec_steps": 193,
+      "losing_rounds": 0,
+      "veto_avoided": 0,
+      "wrong_veto_winners": 0,
+      "net_bypass_gain": 0,
+      "avoid_frac": 0.0
+    },
+    "xkv_prefill": {
+      "spec_steps": 183,
+      "losing_rounds": 2,
+      "veto_avoided": 0,
+      "wrong_veto_winners": 0,
+      "net_bypass_gain": 0,
+      "avoid_frac": 0.0
+    },
+    "dual_quant": {
+      "spec_steps": 211,
+      "losing_rounds": 0,
+      "veto_avoided": 0,
+      "wrong_veto_winners": 0,
+      "net_bypass_gain": 0,
+      "avoid_frac": 0.0
+    },
+    "cot_spiral": {
+      "spec_steps": 180,
+      "losing_rounds": 0,
+      "veto_avoided": 0,
+      "wrong_veto_winners": 0,
+      "net_bypass_gain": 0,
+      "avoid_frac": 0.0
+    },
+    "token_collapse": {
+      "spec_steps": 127,
+      "losing_rounds": 0,
+      "veto_avoided": 0,
+      "wrong_veto_winners": 0,
+      "net_bypass_gain": 0,
+      "avoid_frac": 0.0
+    },
+    "captured": {
+      "spec_steps": 653,
+      "losing_rounds": 176,
+      "veto_avoided": 28,
+      "wrong_veto_winners": 45,
+      "net_bypass_gain": -17,
+      "avoid_frac": 0.159
+    }
+  },
+  "totals": {
+    "losing_rounds": 213,
+    "veto_avoided": 28,
+    "wrong_veto_winners": 45,
+    "net_bypass_gain": -17
+  },
+  "oracle_margin_tail": {
+    "note": "veto the lowest-margin 2% of spec steps",
+    "precision": 0.4,
+    "n": 35,
+    "avoided_if_all_vetoed": 14,
+    "verdict": "no winning operating point: wrong vetoes dominate at the best oracle threshold"
+  },
+  "lag1_cluster": {
+    "P(lose)": 0.255,
+    "P(lose|prev lose)": 0.321,
+    "n_prev_lose": 455,
+    "verdict": "losses barely cluster - content luck dominates"
+  },
+  "feature_means": {
+    "margin_lose": 2.575,
+    "margin_win": 3.721,
+    "accept_lose": 0.564,
+    "accept_win": 0.659
+  },
+  "conclusion": "8-feature window + realized lag-1 outcomes both insufficient; per-round loss on real Qwen4 captures is proposal-content luck. Remaining signal: drafter per-proposal confidence vector (engine-internal, not observable via outcome telemetry)."
+}
