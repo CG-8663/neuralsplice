@@ -175,6 +175,41 @@ $(TF_LS_LIB):
 	@echo "  git -C $(TF_SRC) apply $(abspath tensorfold-ls-partial.patch) && cd $(TF_SRC) && zig build tf-ls" >&2
 	@exit 1
 
+# ls-worker-tqllm: tqLLM's Flash-Next engine behind LSP1. tqLLM is pinned
+# and builds in its own tree with cmake (it needs CUDA): tqllm-ls-overlay.patch
+# adds a friend line there and a target, ls-worker-tqllm, compiled from this
+# directory's ls_worker_tqllm.cpp and lsp1.o with the engine objects tqserve serves.
+# A private target: the default build never names tqLLM.
+TQLLM_SRC    ?= $(HOME)/src/tqllm
+TQLLM_COMMIT = f8cbcba857c24e71af8cd0ac4ad5905a739627f4
+TQLLM_BUILD ?= $(TQLLM_SRC)/build-ls
+TQLLM_WORKER = $(TQLLM_BUILD)/ls-worker-tqllm
+
+ls-worker-tqllm: $(TQLLM_WORKER) lsp1.o
+	@if [ -d $(TQLLM_SRC)/.git ] && [ "$$(git -C $(TQLLM_SRC) rev-parse HEAD)" != "$(TQLLM_COMMIT)" ]; then \
+	    echo "$(TQLLM_SRC) is not at $(TQLLM_COMMIT)" >&2; exit 1; fi
+	cp $(TQLLM_WORKER) $@
+
+$(TQLLM_WORKER): lsp1.o
+	@echo "ls-worker-tqllm missing: apply tqllm-ls-overlay.patch to $(TQLLM_SRC) at $(TQLLM_COMMIT) and build it there" >&2
+	@echo "  git -C $(TQLLM_SRC) apply $(abspath tqllm-ls-overlay.patch)" >&2
+	@echo "  cmake -S $(TQLLM_SRC) -B $(TQLLM_BUILD) -DNS_LSP1_NATIVE_DIR=$(abspath .) -DNS_LSP1_OBJ=$(abspath lsp1.o) && cmake --build $(TQLLM_BUILD) --target ls-worker-tqllm" >&2
+	@exit 1
+
+# The record loop and the session over real channels, with a stand-in engine whose
+# answer depends only on the rows it was fed: a trimmed run must equal a run never trimmed.
+test_tqllm_worker: test_tqllm_worker.cpp ls_tqllm_session.h ls_tqllm_worker.h lsp1.o lsp1.h
+	$(CXX) $(CXXFLAGS) -pthread -o $@ $< lsp1.o
+
+# The live gate's own logic (../tests/test_tqllm_lsp1_live.py) over a stand-in
+# worker with the same command line and record loop: it runs on any host, so a
+# harness bug shows up here and not in a live run.
+test_tqllm_fake_worker: test_tqllm_fake_worker.cpp ls_tqllm_worker.h ls_tqllm_session.h lsp1.o lsp1.h
+	$(CXX) $(CXXFLAGS) -pthread -o $@ $< lsp1.o
+
+test_tqllm_driver: test_tqllm_fake_worker liblsp1.so
+	python3 test_tqllm_driver.py ./test_tqllm_fake_worker $(abspath ../tests/test_tqllm_lsp1_live.py)
+
 test_draft_pick: test_draft_pick.cpp draft_pick.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
@@ -184,10 +219,11 @@ test_reflex_price: test_reflex_price.cpp reflex_price.h
 test_strata_worker: test_strata_worker.cpp ls_strata_worker.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) -o $@ test_strata_worker.cpp lsp1.o -lpthread
 
-test: lsp1_echo test_draft_pick test_reflex_price test_strata_worker
+test: lsp1_echo test_draft_pick test_reflex_price test_strata_worker test_tqllm_worker test_tqllm_driver
 	./test_draft_pick
 	./test_reflex_price
 	./test_strata_worker
+	./test_tqllm_worker
 	./lsp1_echo selftest 1000 2560
 	$(MAKE) ls-worker-generic LS_BACKEND=ls_engine_stub.o
 	$(PYTHON) test_generic_stub.py
@@ -197,6 +233,6 @@ ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_draft_pick test_reflex_price test_strata_worker ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
+	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_draft_pick test_reflex_price test_strata_worker test_tqllm_worker test_tqllm_fake_worker ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
 
-.PHONY: all test clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold
+.PHONY: all test clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold ls-worker-tqllm test_tqllm_driver
