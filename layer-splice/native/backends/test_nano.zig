@@ -1,7 +1,7 @@
 const std = @import("std");
 const nano = @import("ls_nano.zig");
 
-const KvDesc = nano.KvDesc;
+const ls_kv_desc = nano.ls_kv_desc;
 
 const Fake = struct {
     position: u32 = 0,
@@ -96,7 +96,7 @@ export fn nano_ls_last_error(_: ?*anyopaque) ?[*:0]const u8 {
     return null;
 }
 
-export fn nano_ls_kv_desc(h: ?*anyopaque, layer: u32, which: u32, out: ?*KvDesc) c_int {
+export fn nano_ls_kv_desc(h: ?*anyopaque, layer: u32, which: u32, out: ?*ls_kv_desc) c_int {
     if (layer >= 2 or which > 1 or out == null) return -1;
     const pos = fake(h).position;
     out.?.* = .{
@@ -104,7 +104,7 @@ export fn nano_ls_kv_desc(h: ?*anyopaque, layer: u32, which: u32, out: ?*KvDesc)
         .which = which,
         .dtype = fake(h).kv_dtype,
         .hkv = 1,
-        .live_t = pos,
+        .t_live = pos,
         .d = 4,
         .pos = pos,
         .ring_start = 0,
@@ -139,11 +139,11 @@ export fn nano_ls_kv_export(h: ?*anyopaque, layer: u32, which: u32, dst: ?[*]u8,
     return @intCast(cap);
 }
 
-export fn nano_ls_kv_import(h: ?*anyopaque, desc: ?*const KvDesc, src: ?[*]const u8, n: usize) c_int {
+export fn nano_ls_kv_import(h: ?*anyopaque, desc: ?*const ls_kv_desc, src: ?[*]const u8, n: usize) c_int {
     const f = fake(h);
     const q = desc orelse return -1;
     if (q.layer >= 2 or q.which > 1 or q.dtype != 2 or q.hkv != 1 or
-        q.d != 4 or q.live_t != q.pos or n != q.pos * 8) return -1;
+        q.d != 4 or q.t_live != q.pos or n != q.pos * 8) return -1;
     if (src == null) return -1;
     f.kv[q.layer][q.which][0] = src.?[0];
     return 0;
@@ -154,8 +154,8 @@ fn openFull() @TypeOf(nano.ls_engine_open("fake", 0, 2, 0, true, true, 32, null)
     return nano.ls_engine_open("fake", 0, 2, 0, true, true, 32, &err);
 }
 
-fn descFor(e: *Fake, layer: u32, which: u32) !KvDesc {
-    var d: KvDesc = undefined;
+fn descFor(e: *Fake, layer: u32, which: u32) !ls_kv_desc {
+    var d: ls_kv_desc = undefined;
     try std.testing.expectEqual(@as(c_int, 0), nano_ls_kv_desc(e, layer, which, &d));
     return d;
 }
@@ -256,7 +256,7 @@ test "a non-BF16 KV buffer is a named refusal at the size query, never a cast" {
     var token: u32 = 7;
     var out: [2]f32 = .{ 0, 0 };
     try std.testing.expectEqual(@as(c_int, 0), nano.ls_engine_forward(e, -1, &token, 1, 0, &out, null));
-    var d = std.mem.zeroes(KvDesc);
+    var d = std.mem.zeroes(ls_kv_desc);
     var bytes: [64]u8 = undefined;
     // BF16: the size query answers and reports the native dtype.
     try std.testing.expect(nano.ls_engine_kv_export(e, &d, null, 0) > 0);
@@ -280,13 +280,13 @@ test "KV import commits full span and rolls back a truncated later layer" {
     for (0..2) |_|
         try std.testing.expectEqual(@as(c_int, 0), nano.ls_engine_forward(source, -1, &token, 1, 0, &out, null));
     var bytes: [16]u8 = undefined;
-    var d00 = std.mem.zeroes(KvDesc);
+    var d00 = std.mem.zeroes(ls_kv_desc);
     d00.layer = 0;
     d00.which = 0;
     try std.testing.expectEqual(@as(usize, 16), nano.ls_engine_kv_export(source, &d00, null, 0));
     try std.testing.expectEqual(@as(u32, 2), d00.dtype);
     try std.testing.expectEqual(@as(u32, 2), d00.pos);
-    try std.testing.expectEqual(@as(u32, 2), d00.live_t);
+    try std.testing.expectEqual(@as(u32, 2), d00.t_live);
     try std.testing.expectEqual(@as(usize, 16), nano.ls_engine_kv_export(source, &d00, &bytes, bytes.len));
     const dest = openFull() orelse return error.OpenFailed;
     defer nano.ls_engine_close(dest);

@@ -1,3 +1,7 @@
+LayerSplice: nanoattention (justrach/nanoattention) partial-forward shim.
+Applies to upstream commit 956bd7b (v0.3.86). Verify:
+  git -C <nanoattention> apply --check layer-splice/native/nano-ls-partial.patch
+
 diff --git a/build.zig b/build.zig
 index d19b64b..45405ac 100644
 --- a/build.zig

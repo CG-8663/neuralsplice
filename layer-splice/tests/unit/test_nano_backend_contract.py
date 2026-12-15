@@ -59,10 +59,15 @@ def test_declared_caps_are_wired():
 
 
 def test_absent_caps_not_wired():
+    """Every hook-backed cap is declared supported or absent, and an absent
+    one is not wired: the weak fallback would make it a silent no-op."""
     src = _backend()
     manifest = src.split("ls_engine_capabilities", 1)[1]
-    assert "draft_verify absent" in manifest
-    assert "export fn ls_engine_draft(" not in src
+    for cap, hook in CAP_TO_HOOK.items():
+        declared = re.findall(rf"cap={cap} (supported|absent)", manifest)
+        assert declared, f"cap={cap} is neither declared supported nor absent"
+        if "absent" in declared:
+            assert f"export fn {hook}(" not in src, f"manifest declares {cap} absent but {hook} is exported"
 
 
 def test_kv_desc_mirrors_c_header():

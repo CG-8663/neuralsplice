@@ -8,13 +8,16 @@ const ls_engine = opaque {};
 const nano_ls = opaque {};
 
 const LSP1_VERIFY: u32 = 8;
+// Mirror lsp1.h; tests/unit/test_nano_backend_contract.py pins both values.
+const LSP1_DTYPE_BF16: u32 = 2;
+const LSP1_SEND_LOGITS: u32 = 2;
 
-pub const KvDesc = extern struct {
+pub const ls_kv_desc = extern struct {
     layer: u32,
     which: u32,
     dtype: u32,
     hkv: u32,
-    live_t: u32,
+    t_live: u32,
     d: u32,
     pos: u32,
     ring_start: u32,
@@ -36,9 +39,9 @@ extern fn nano_ls_set_partial(h: ?*nano_ls, src: ?[*]const f32, n: usize) c_int;
 extern fn nano_ls_get_partial(h: ?*nano_ls, dst: ?[*]f32, n: usize) c_int;
 extern fn nano_ls_step(h: ?*nano_ls, pos: u32, token: c_int, lo: u32, hi: u32, parts: u32, emit: c_int) c_int;
 extern fn nano_ls_argmax(h: ?*nano_ls, logits_out: ?[*]f32) u32;
-extern fn nano_ls_kv_desc(h: ?*nano_ls, layer: u32, which: u32, out: ?*KvDesc) c_int;
+extern fn nano_ls_kv_desc(h: ?*nano_ls, layer: u32, which: u32, out: ?*ls_kv_desc) c_int;
 extern fn nano_ls_kv_export(h: ?*nano_ls, layer: u32, which: u32, dst: ?[*]u8, cap: usize) i64;
-extern fn nano_ls_kv_import(h: ?*nano_ls, desc: ?*const KvDesc, src: ?[*]const u8, n: usize) c_int;
+extern fn nano_ls_kv_import(h: ?*nano_ls, desc: ?*const ls_kv_desc, src: ?[*]const u8, n: usize) c_int;
 extern fn nano_ls_kv_bytes(h: ?*nano_ls, layer: u32) usize;
 extern fn nano_ls_kv_raw_export(h: ?*nano_ls, layer: u32, which: c_int, dst: ?[*]u8, cap: usize) i64;
 extern fn nano_ls_kv_raw_import(h: ?*nano_ls, layer: u32, which: c_int, src: ?[*]const u8, n: usize) c_int;
@@ -136,8 +139,8 @@ fn fullDrafter(p: *const NanoEng) bool {
     return p.first and p.last and p.parts == 0 and p.lo == 0 and p.hi == p.n_layers;
 }
 
-fn checkedBytes(desc: KvDesc) ?usize {
-    var n = std.math.mul(usize, desc.hkv, desc.live_t) catch return null;
+fn checkedBytes(desc: ls_kv_desc) ?usize {
+    var n = std.math.mul(usize, desc.hkv, desc.t_live) catch return null;
     n = std.math.mul(usize, n, desc.d) catch return null;
     return std.math.mul(usize, n, 2) catch null;
 }
@@ -322,7 +325,7 @@ pub export fn ls_engine_forward(e: ?*ls_engine, cursor: c_int, in: ?*const anyop
             return -1;
         }
     }
-    if (is_last) out_tok[0] = nano_ls_argmax(p.h, if (flags & 2 != 0) logits_out else null);
+    if (is_last) out_tok[0] = nano_ls_argmax(p.h, if (flags & LSP1_SEND_LOGITS != 0) logits_out else null);
     const next_pos = p.pos_base + n_rows;
     if (nano_ls_position(p.h) != next_pos) {
         p.fail("backend cursor diverged: model={d} worker={d}", .{ nano_ls_position(p.h), next_pos });
@@ -408,7 +411,7 @@ pub export fn ls_engine_replay_count(e: ?*const ls_engine) u32 {
     return p.last_replay;
 }
 
-pub export fn ls_engine_kv_export(e: ?*ls_engine, desc: ?*KvDesc, dst: ?[*]u8, cap: usize) usize {
+pub export fn ls_engine_kv_export(e: ?*ls_engine, desc: ?*ls_kv_desc, dst: ?[*]u8, cap: usize) usize {
     const p = eng(e);
     const q = desc orelse {
         p.fail("KV export: null descriptor", .{});
@@ -418,7 +421,7 @@ pub export fn ls_engine_kv_export(e: ?*ls_engine, desc: ?*KvDesc, dst: ?[*]u8, c
         p.fail("KV export: layer outside full model span or invalid selector", .{});
         return 0;
     }
-    var actual: KvDesc = undefined;
+    var actual: ls_kv_desc = undefined;
     if (nano_ls_kv_desc(p.h, q.layer, q.which, &actual) != 0) {
         p.fail("KV export: descriptor rejected", .{});
         return 0;
@@ -426,7 +429,7 @@ pub export fn ls_engine_kv_export(e: ?*ls_engine, desc: ?*KvDesc, dst: ?[*]u8, c
     q.* = actual;
     // Refuse before the size query too: a non-BF16 buffer has no BF16 byte
     // count, and the caller learns the real dtype from the descriptor.
-    if (actual.dtype != 2 or actual.ring_start != 0 or actual.live_t != actual.pos) {
+    if (actual.dtype != LSP1_DTYPE_BF16 or actual.ring_start != 0 or actual.t_live != actual.pos) {
         p.fail("KV export: only dense unwrapped native BF16 is supported (dtype {d})", .{actual.dtype});
         return 0;
     }
@@ -463,7 +466,7 @@ fn importFail(p: *NanoEng, comptime fmt: []const u8, args: anytype) c_int {
     return -1;
 }
 
-pub export fn ls_engine_kv_import(e: ?*ls_engine, desc: ?*const KvDesc, src: ?[*]const u8, n: usize) c_int {
+pub export fn ls_engine_kv_import(e: ?*ls_engine, desc: ?*const ls_kv_desc, src: ?[*]const u8, n: usize) c_int {
     const p = eng(e);
     const q = desc orelse return importFail(p, "KV import: null descriptor", .{});
     if (!p.import_active and (q.layer != 0 or q.which != 0))
@@ -472,7 +475,7 @@ pub export fn ls_engine_kv_import(e: ?*ls_engine, desc: ?*const KvDesc, src: ?[*
         return importFail(p, "KV import: unexpected layer/which order", .{});
     if (q.layer >= p.n_layers or q.which > 1)
         return importFail(p, "KV import: layer outside full model span or invalid selector", .{});
-    if (q.dtype != 2 or q.ring_start != 0 or q.live_t != q.pos)
+    if (q.dtype != LSP1_DTYPE_BF16 or q.ring_start != 0 or q.t_live != q.pos)
         return importFail(p, "KV import: only dense unwrapped native BF16 is supported", .{});
     const bytes = checkedBytes(q.*) orelse return importFail(p, "KV import: byte length overflow", .{});
     if (n != bytes) return importFail(p, "KV import: exact byte count required", .{});
@@ -529,14 +532,14 @@ pub export fn ls_engine_capabilities() [*:0]const u8 {
         "cap=attn supported\n" ++
         "cap=mlp supported\n" ++
         "cap=stage_switch engine-direct (ls_engine_set_stage + ls_engine_set_position)\n" ++
-        "cap=shared_expert engine-direct norm + routed-sum handoff\n" ++
-        "cap=routed_experts engine-direct norm handoff (generic residual-only chain refuses)\n" ++
+        "cap=shared_expert absent (generic wire refuses by name; engine-direct norm + routed-sum handoff composes bit-exact vs the intact MLP)\n" ++
+        "cap=routed_experts absent (generic wire refuses by name; engine-direct norm handoff composes bit-exact vs the intact MLP)\n" ++
         "cap=norm_tail supported\n" ++
         "cap=lm_head supported\n" ++
-        "cap=kv_export dense-unwrapped-native-bf16; fp32 requires dtype3 negotiation\n" ++
-        "cap=kv_import transactional-full-span-native-bf16\n" ++
-        "cap=draft serial-full-model\n" ++
-        "cap=verify pre-draft-snapshot\n" ++
+        "cap=kv_export supported (native BF16 dense unwrapped only; any other dtype is a named refusal on size query and copy)\n" ++
+        "cap=kv_import supported (native BF16 dense unwrapped only; the full span validates before any install)\n" ++
+        "cap=draft supported (serial full-model drafter on a dedicated first+last parts=all engine)\n" ++
+        "cap=verify supported (exact snapshot restore after DRAFT, else the pre-verify checkpoint, else the replay sentinel)\n" ++
         "cap=commit_trim full-partial-zero-acceptance\n" ++
         "cap=sample argmax\n" ++
         "cap=hop supported\n" ++
