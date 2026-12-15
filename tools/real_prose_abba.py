@@ -58,9 +58,10 @@ def post(url, prompt, max_tokens, timeout=600):
         raise ValueError("no completion text for parity comparison")
     usage = d.get("usage") or {}
     n_tok = usage.get("completion_tokens")
-    if n_tok is None:
+    est = n_tok is None
+    if est:
         n_tok = max(1, len(text) // 4)
-    return text, n_tok, wall
+    return text, n_tok, wall, est
 
 
 def run_arm(name, url, prompts, workers):
@@ -71,8 +72,9 @@ def run_arm(name, url, prompts, workers):
         for f in concurrent.futures.as_completed(futs):
             pid = futs[f]
             try:
-                text, n_tok, wall = f.result()
-                out[pid] = {"text": text, "tokens": n_tok, "wall_s": wall}
+                text, n_tok, wall, est = f.result()
+                out[pid] = {"text": text, "tokens": n_tok, "wall_s": wall,
+                            "tokens_estimated": est}
             except Exception as e:  # noqa: BLE001 - record, don't die
                 out[pid] = {"error": str(e)[:200]}
     return out
@@ -86,6 +88,9 @@ def arm_stats(res):
     return {
         "requests": len(res), "errors": len(res) - len(ok),
         "gen_tokens": toks, "wall_s": round(wall, 2),
+        # len(text)//4 estimates, not usage.completion_tokens, when a
+        # server omits usage; tok_s over them is not a measured rate.
+        "tokens_estimated": sum(1 for r in ok if r.get("tokens_estimated")),
         "tok_s": round(toks / wall, 2) if wall else None,
         "tok_s_per_request_p50": (
             round(statistics.median(per), 2) if per else None),

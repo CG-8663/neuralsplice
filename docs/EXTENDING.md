@@ -75,33 +75,51 @@ overrides; one engine per change. New dependency-specific build recipes need a c
 
 ## Seam 2 — a new KV / recurrent-state translator in xkv-bridge
 
-Translators move one engine's recurrent state into canonical XKV wire
-frames (`xkv/wire.py` `Descriptor` + `codecs.py` quantizers) and back.
+Translators move one engine's recurrent state to and from `EncodedTensor`s
+(`xkv/tensor.py`), the canonical unit the wire layer carries. Wire emission
+and receive go through `xkv/wire.py` `Writer`/`Reader`; the descriptor
+(`xkv/desc.py` `Descriptor`) declares the layouts your tensors must match.
 
 Copy-paste template — `xkv-bridge/xkv/engines/mytranslator.py`:
 
 ```python
-"""myengine KV <-> canonical XKV wire."""
-from ..desc import Descriptor            # canonical descriptor
-from .. import codecs                    # quantizer table
+"""myengine KV <-> canonical EncodedTensor pairs."""
+import numpy as np
 
-def export_kv(state, desc: Descriptor) -> bytes:
-    """Engine state -> wire frames. Quantize with codecs, never ad-hoc:
-    the descriptor's per-layer dtype names must match what you emit."""
+from .. import rope
+from ..desc import Descriptor
+from ..tensor import F16, EncodedTensor
+
+def from_myengine(caches, desc: Descriptor):
+    """Engine state -> (k, v) lists of EncodedTensor, one per layer.
+
+    Re-encode only through codecs.py, never ad-hoc: the tensors'
+    encoding/shape/dim_order/rotation must satisfy desc.layer_format()
+    or Writer.chunk() refuses them. Emit rope.HF or rope.GGML_LLAMA_PERMUTED
+    honestly — a wrong flag silently corrupts the remote side."""
     ...
 
-def import_kv(frames: bytes, desc: Descriptor):
-    """Wire frames -> engine state. Validate the descriptor before use:
-    wrong n_layer/n_embd/head_dim must raise ValueError, not misread."""
+def to_myengine(k: list[EncodedTensor], v: list[EncodedTensor], st):
+    """EncodedTensor -> engine state. Validate before unpacking:
+    a tensor that does not match the descriptor must raise ValueError,
+    not misread."""
     ...
 ```
 
-Rules: declare the descriptor you emit (the composer parses replies with
-`Descriptor.from_json`, and a service that moved state it cannot describe
-fails the request); keep layouts in `engines/`, never in
-`wire.py`/`codecs.py`; add your layout to the known-layout list in
-`tools/matched_gguf.py` only if it is a real GGUF layout, otherwise mark it
-replay-only.
+Serve it through `xkv/service.py`: add your engine's `kind` branch to
+`_engine()` (it dispatches `xkv serve <port> <kind>` to a class whose
+handler parses engine state, writes `Writer(desc)` frames, and feeds
+received `Reader` chunks back through `to_myengine`). See
+`engines/ggml_state.py` (`parse`/`emit_parts`) and `engines/mlx_cache.py`
+(`from_mlx`/`to_mlx`) for working translators.
+
+Rules: declare the descriptor you emit (peers check `kv_layers` lengths,
+per-layer formats and the state-layer map before trusting a frame — see
+`desc.py` consistency checks); keep layouts in `engines/`, never in
+`wire.py`/`codecs.py`; if the engine's own dtype is not one the wire can
+encode exactly, dequantize on export and say so (see `_wire_rounding` in
+`engines/mlx_cache.py` — a block it cannot carry losslessly is refused,
+not approximated).
 
 ## Seam 3 — a new Neural Reflex steering rule in splice-core
 
