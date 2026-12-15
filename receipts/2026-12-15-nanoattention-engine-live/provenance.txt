@@ -1,0 +1,31 @@
+Provenance of the binaries and reference used by the live gate, captured
+verbatim from the Mac Studio (2026-12-15) after the gate run.
+
+---- captured output ----
+BOUNDED reclaimable_gb=43 swap_used_mb=14327.31 max_s=300 caps=26000/28000
+SUPERVISOR_PID=955
+host=Apple M1 Ultra arch=arm64 os=macOS 26.6.2 ram_gb=128
+zig=0.17.0
+upstream_pin=956bd7b95c8520f17ded64b7c5632caeb3248497
+libnano_ls.a sha256=d48e80f80024504869671c4970f74dd7fc700d953694b2c9444910d153cf6068
+ls-worker-nanoattention sha256=7f6b181daec3144bdec2b659d21fa1695a0b108bf3c4a07d3002a447c35a1a3b
+ls_nano.o sha256=b72492fecc438d58f6806027b45c8fbc83962931b556400426e3906cca4f6e79
+Mapped 22568912600 checkpoint bytes in 5 shard(s); context=512.
+reply_ids=450,53610,68052,14497,61387,1236,269,2851,12458,9328,471,34611,13,450,53610,68052,14497,61387,1236,269,15751,375,1286,2851,12458,9328,471,34611,6,38298,13,450
+reply_tokens=32
+reply_sha256=15a75769a9cb520ba71e5563b1e68c080cef81973e3dc78a723147b7dbe64acf
+
+---- the verbose rerun, stopped by the runner's own absolute ceiling ----
+This run started 12 minutes after the one above, on the same content, only to
+produce per-test names. It was killed at t=156 s because swap used crossed the
+26 GB ceiling (26,884 MB). At that point the gate had finished one engine-level
+test; a parallel build owned by another lane was running on the host. It is not
+evidence for or against the engine and is recorded only so the stop is visible.
+
+BOUNDED reclaimable_gb=42 swap_used_mb=14327.31 max_s=2400 caps=26000/28000
+SUPERVISOR_PID=1519
+BOUNDED_KILL swap_used_mb=26884.00 at t=156s
+platform darwin -- Python 3.9.6, pytest-8.4.2, pluggy-1.6.0
+collected 16 items
+
+layer-splice/tests/test_nano_lsp1_live.py .
