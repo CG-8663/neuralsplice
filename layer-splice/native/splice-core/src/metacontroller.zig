@@ -164,6 +164,15 @@ pub const PowerMode = enum(u8) {
             .low_power => "low_power",
         };
     }
+
+    /// The names `hccomposer.host_profile.PowerMode` writes. A name this build
+    /// does not know is an error the caller maps to unknown: it changes no decision.
+    pub fn parse(s: []const u8) !PowerMode {
+        if (std.mem.eql(u8, s, "unknown")) return .unknown;
+        if (std.mem.eql(u8, s, "performance")) return .performance;
+        if (std.mem.eql(u8, s, "low_power")) return .low_power;
+        return error.UnknownPowerMode;
+    }
 };
 
 /// What this host can serve, measured once at first boot and refreshed when
@@ -192,6 +201,43 @@ pub const HostProfile = struct {
         return @min(@max(ratio, 0.01), 1.0);
     }
 };
+
+/// Parse a host profile as `hccomposer.host_profile.save` writes it.
+///
+/// Every measured field the file omits is unmeasured (zero), and the policy
+/// prices an unmeasured host exactly as an unprofiled one. Unknown fields and
+/// fields for another version are ignored, so a profile written by a newer
+/// probe degrades instead of failing; only the version itself is refused, and
+/// a version this build does not know must not be misread.
+pub fn parseHostProfile(text: []const u8) !HostProfile {
+    const File = struct {
+        version: u32,
+        power: []const u8 = "unknown",
+        ram_read_Bps: f32 = 0,
+        ssd_seq_read_Bps: f32 = 0,
+        ssd_random_read_Bps: f32 = 0,
+    };
+    // A file with no version is not a host profile this build can read either:
+    // report it as the same refusal, so a caller naming the reason is right.
+    const parsed = std.json.parseFromSlice(File, std.heap.page_allocator, text, .{ .ignore_unknown_fields = true }) catch |err|
+        return if (err == error.MissingField) error.UnsupportedProfile else err;
+    defer parsed.deinit();
+    if (parsed.value.version != 1) return error.UnsupportedProfile;
+    return HostProfile{
+        .ram_read_Bps = parsed.value.ram_read_Bps,
+        .ssd_seq_read_Bps = parsed.value.ssd_seq_read_Bps,
+        .power = PowerMode.parse(parsed.value.power) catch .unknown,
+    };
+}
+/// Read and parse a host profile file. The errors are the ones the caller
+/// wants to name: `FileNotFound` when there is no profile (unprofiled is a
+/// supported state), `UnsupportedProfile` for one this build cannot read.
+/// A profile is a few hundred bytes; the limit refuses anything that is not one.
+pub fn loadHostProfile(alloc: std.mem.Allocator, io: std.Io, path: []const u8) !HostProfile {
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(1024 * 1024));
+    defer alloc.free(data);
+    return parseHostProfile(data);
+}
 
 /// The demand spike at which prefill outruns the RAM tier and a spill starts.
 /// Without a profile it is the fixed 1.25 every host gets today. With one it
@@ -1793,6 +1839,58 @@ test "host profile: the live controller decides unprofiled until a profile is se
     try std.testing.expect(mc.host_profile == null);
     try std.testing.expectEqual(@as(f32, 1.25), mc.spillSpikeThreshold());
 }
+test "host profile: a file loads the fields a decision reads and refuses other versions" {
+    // The exact shape `hccomposer.host_profile.save` writes.
+    const text =
+        \\{"version": 1,
+        \\ "chip": {"family": "M3", "tier": "max"},
+        \\ "power": "low_power", "power_source": "pmset",
+        \\ "ram_read_Bps": 80000000000.0,
+        \\ "ssd_seq_read_Bps": 7000000000.0,
+        \\ "ssd_random_read_Bps": 400000000.0,
+        \\ "accelerators": ["gpu:apple", "npu:apple"],
+        \\ "notes": []}
+    ;
+    const parsed = try parseHostProfile(text);
+    try std.testing.expectEqual(@as(f32, 80e9), parsed.ram_read_Bps);
+    try std.testing.expectEqual(@as(f32, 7e9), parsed.ssd_seq_read_Bps);
+    try std.testing.expectEqual(PowerMode.low_power, parsed.power);
+    // An unmeasured field is zero, and the policy prices it exactly as no profile.
+    const unmeasured = try parseHostProfile("{\"version\":1,\"power\":\"unknown\"}");
+    try std.testing.expectEqual(@as(f32, 0), unmeasured.ram_read_Bps);
+    try std.testing.expectEqual(@as(f32, 1.25), spill_spike_threshold(unmeasured));
+    // A future or absent version is refused rather than misread.
+    try std.testing.expectError(error.UnsupportedProfile, parseHostProfile("{\"version\":2,\"power\":\"unknown\"}"));
+    try std.testing.expectError(error.UnsupportedProfile, parseHostProfile("{\"power\":\"unknown\"}"));
+    // A power name this build does not know is unknown, not a crash: it changes no decision.
+    try std.testing.expectEqual(PowerMode.unknown, (try parseHostProfile("{\"version\":1,\"power\":\"turbo\"}")).power);
+}
+test "host profile: loadHostProfile reads a file and names why it could not" {
+    const alloc = std.testing.allocator;
+    const path = try std.fmt.allocPrint(alloc, "/tmp/host-profile-{d}.json", .{std.c.getpid()});
+    defer alloc.free(path);
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+
+    // A file that does not exist is missing, not unreadable: the caller can say which.
+    try std.testing.expectError(error.FileNotFound, loadHostProfile(alloc, std.testing.io, path));
+
+    // A file of the wrong shape is refused by name, and frees what it read.
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = "{\"version\":99}" });
+    try std.testing.expectError(error.UnsupportedProfile, loadHostProfile(alloc, std.testing.io, path));
+
+    // A profile as the probe writes it loads whole, unmeasured fields included.
+    const text = "{\"version\":1,\"chip\":{\"family\":\"M2\",\"tier\":\"max\"},\"power\":\"low_power\"," ++
+        "\"ram_read_Bps\":100000000.0,\"ssd_seq_read_Bps\":50000000000.0,\"notes\":[]}";
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = text });
+    const loaded = try loadHostProfile(alloc, std.testing.io, path);
+    try std.testing.expectEqual(PowerMode.low_power, loaded.power);
+    try std.testing.expectEqual(@as(f32, 50e9), loaded.ssd_seq_read_Bps);
+    // A spill tier faster than RAM is bounded: it is priced as a RAM-priced spill,
+    // so under low power the threshold is the floor (1.0) widened by the low-power factor.
+    const threshold = spill_spike_threshold(loaded);
+    try std.testing.expect(threshold > 1.59 and threshold < 1.61);
+}
+
 test "host profile: a fast SSD admits the spill at a lower demand spike" {
     const fast = HostProfile{ .ram_read_Bps = 50e9, .ssd_seq_read_Bps = 14e9 };
     // The threshold moved down, so there is a demand the unprofiled policy holds

@@ -120,6 +120,7 @@ pub fn main(init: std.process.Init) !void {
     var engine_dir: ?[]const u8 = null;
     var profile_out: ?[]const u8 = null;
     var component_profile: ?[]const u8 = null;
+    var host_profile: ?[]const u8 = null;
     var profile_port: u16 = 0;
     var native_us: u64 = 0;
     var profile_samples: usize = 5;
@@ -229,6 +230,8 @@ pub fn main(init: std.process.Init) !void {
             profile_out = val.get(&i, args);
         } else if (std.mem.eql(u8, a, "--component-profile")) {
             component_profile = val.get(&i, args);
+        } else if (std.mem.eql(u8, a, "--host-profile")) {
+            host_profile = val.get(&i, args);
         } else if (std.mem.eql(u8, a, "--samples")) {
             profile_samples = try std.fmt.parseInt(usize, val.get(&i, args), 0);
         } else if (std.mem.eql(u8, a, "--warmups")) {
@@ -520,6 +523,18 @@ pub fn main(init: std.process.Init) !void {
             hw_profile = try component_profiler.HardwareProfile.load(gpa, io, p);
             hw_profile.?.seedOnlineBandit(&mc.?.bandit);
             if (router_ptr) |r| hw_profile.?.seedComponentRouter(r);
+        }
+        // The host profile is an optimisation, not a requirement: unprofiled is a
+        // fully supported state that prices every tier as before. So a missing
+        // or unreadable profile warns and continues, where a bad component
+        // profile above aborts: that one seeds the learned router.
+        if (host_profile) |hp| {
+            if (metacontroller.loadHostProfile(gpa, io, hp)) |parsed| {
+                _ = mc.?.setHostProfile(parsed);
+            } else |err| {
+                const why = if (err == error.FileNotFound) "missing" else "unreadable";
+                std.debug.print("host profile '{s}' {s} ({s}); continuing unprofiled\n", .{ hp, why, @errorName(err) });
+            }
         }
     }
     defer if (mc) |*m| m.deinit();
