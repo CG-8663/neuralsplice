@@ -62,7 +62,6 @@ const ChatReq = struct {
     messages: ?[]const Msg = null,
     prompt: ?std.json.Value = null, // string or [int]
     prompt_token_ids: ?[]const u32 = null,
-    return_tokens: bool = false,
     max_tokens: ?usize = null,
     stream: bool = false,
     temperature: f64 = 0,
@@ -506,6 +505,16 @@ fn boundary(text: []const u8, stops: []const []const u8) struct { len: usize, st
     return if (match < text.len) .{ .len = match, .stop = true } else .{ .len = safe, .stop = false };
 }
 
+/// token_ids is the full generated sequence: native raw-token comparisons
+/// (llama.cpp return_tokens) include the verified stop token, not its text.
+fn tokenIds(alloc: std.mem.Allocator, visible: []const u32, terminal_id: ?u32) ![]const u32 {
+    const tid = terminal_id orelse return visible;
+    return try std.mem.concat(alloc, u32, &.{ visible, &.{tid} });
+}
+
+// completion_tokens counts the ids the client received: buffered replies
+// report len(token_ids); streams carry no token_ids, so every generated id
+// including the verified terminal id is counted (llama.cpp accounting).
 const Usage = struct {
     prompt_tokens: usize,
     completion_tokens: usize,
@@ -1143,11 +1152,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     else
         "";
     const visible = if (stops.len > 0) res.tokens[0..sink.ends.items.len] else res.tokens;
-    // Native raw-token comparisons include the verified stop token, not its text.
-    const returned = if (parsed.return_tokens and res.stats.terminal_id != null)
-        try std.mem.concat(alloc, u32, &.{ visible, &.{res.stats.terminal_id.?} })
-    else
-        visible;
+    const returned = try tokenIds(alloc, visible, res.stats.terminal_id);
     var out = std.Io.Writer.Allocating.init(alloc);
     try sink.beginChoice(&out.writer);
     if (is_chat)
@@ -1155,7 +1160,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     else
         try out.writer.print("\"text\":{f}", .{std.json.fmt(text, .{})});
     try out.writer.print(",\"finish_reason\":\"{s}\",\"token_ids\":{f}}}],\"usage\":{f}", .{
-        res.stats.finishReason(), std.json.fmt(returned, .{}), std.json.fmt(Usage.init(ids.len, res.tokens.len), .{}),
+        res.stats.finishReason(), std.json.fmt(returned, .{}), std.json.fmt(Usage.init(ids.len, returned.len), .{}),
     });
     if (root != null) {
         try out.writer.print(",\"timings\":{{\"root_n\":{d},\"restored\":{s},\"snapped\":{s},\"root_status\":{d},\"prompt_n\":{d}", .{
@@ -1193,7 +1198,7 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
     door.recordRequest(ids.len, res, @intCast(nowUs() - started));
     try sink.finish();
 
-    sink.chunk(null, res.stats.finishReason(), Usage.init(ids.len, res.tokens.len)) catch return;
+    sink.chunk(null, res.stats.finishReason(), Usage.init(ids.len, res.tokens.len + @intFromBool(res.stats.terminal_id != null))) catch return;
     try bw.writer.writeAll("data: [DONE]\n\n");
     try bw.end();
     door.checkFloor(started, res.tokens.len);
@@ -1296,6 +1301,29 @@ test "stop strings: earliest complete match, hold partial suffixes, release fals
     try std.testing.expect(match.stop and match.len == 0);
     const miss = boundary("ENx", &stops);
     try std.testing.expect(!miss.stop and miss.len == 3);
+}
+
+test "token_ids appends the verified terminal id once, matching native return_tokens" {
+    const alloc = std.testing.allocator;
+    const visible = [_]u32{ 10, 20, 30 };
+    const ids = try tokenIds(alloc, &visible, 151645);
+    defer alloc.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ 10, 20, 30, 151645 }, ids);
+    const plain = try tokenIds(alloc, &visible, null);
+    try std.testing.expectEqualSlices(u32, &visible, plain);
+}
+
+test "buffered and streamed usage.completion_tokens count the same ids" {
+    const alloc = std.testing.allocator;
+    const tokens = [_]u32{ 10, 20, 30 };
+    const terminal: ?u32 = 151645;
+    const returned = try tokenIds(alloc, &tokens, terminal);
+    defer alloc.free(returned);
+    const buffered = Usage.init(5, returned.len);
+    const streamed = Usage.init(5, tokens.len + @intFromBool(terminal != null));
+    try std.testing.expectEqual(buffered.completion_tokens, streamed.completion_tokens);
+    try std.testing.expectEqual(@as(usize, 4), buffered.completion_tokens);
+    try std.testing.expectEqual(@as(usize, 9), buffered.total_tokens);
 }
 
 test "splitWorkerCmd parses argv and ready file" {

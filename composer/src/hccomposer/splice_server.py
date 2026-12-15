@@ -552,6 +552,8 @@ class Splice:
                 return result
             usage: dict[str, int] = {"prompt_tokens": int(decision["prompt_tokens"])}
             if outcome.token_ids:
+                # token_ids already carries the verified terminal id (native
+                # return_tokens convention), so completion_tokens counts it.
                 usage["completion_tokens"] = len(outcome.token_ids)
                 usage["total_tokens"] = usage["prompt_tokens"] + len(outcome.token_ids)
             resp = self._shape(body, outcome.text, outcome.finish, model,
