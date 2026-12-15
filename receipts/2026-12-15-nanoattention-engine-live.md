@@ -1,11 +1,23 @@
 # nanoattention behind the generic hooks: live raw-ID parity (engine closeout Plan 6/10)
 
 **Date:** 2026-12-15
-**Tested commit:** `f5d600a87d11e671d0c23f82b6d26aa84369f1f4` (the commit after it adds only this receipt)
+**Engine commit:** `a246cc04241e6f5b34dea2803799023de62e8221`; contract commit `99f58053de9d4520ab67ac42800b2b345a0bbcea` (the commit after them rewrites only this receipt)
+**Status of this head:** draft. The full run below was taken before the branch was rebased onto main and before the contract commit; the rerun at this exact head is owed (see "What changed since the run").
 **Host:** Mac Studio, Apple M1 Ultra, 128 GB unified memory, macOS 26.6.2, arm64
 **Question:** Driven through the shared generic hooks and the real SHM worker, does the nanoattention engine reproduce its own public driver's greedy token ids without loss, across partial forward, DRAFT, rewind and KV transfer?
 
 **Answer:** Yes for everything this fixture can exercise: **15 passed, 1 skipped** in one full run (1005.40 s). The skip is the EOS finish path and is **not verified**. Two contract paths are refused by name on this model and therefore have no positive hardware evidence here (the BF16 wire KV handoff, and the generic residual-only MoE chain).
+
+## What changed since the run, and why a rerun is still owed
+
+The run below was taken at the engine commit's pre-rebase content, on base `20f5254`. Since then:
+
+- **Mailbox** (`lsp1.c`, `lsp1.h`, from main): saturating arithmetic on corrupt shape words, and `LSP1_SHM_DIR` honored on every OS (the macOS default path is unchanged). No change to frame shape, flags or timeouts.
+- **Backend** (`ls_nano.zig`, contract commit): the KV descriptor mirror renamed to the header's names (same layout; a unit test now compares it field for field with `ls_engine.h`), the dtype and flag literals replaced by constants pinned to `lsp1.h`, and the capability text reworded to the validator's states.
+- **Patch**: a four-line header naming its base. The diff body is byte-identical to the run's (compared against the pre-rebase commit).
+- **Driver and live test file**: byte-identical to the run's.
+
+None of that is expected to move a hardware result, and none of it is assumed to. The gate is being rerun at this head on the same host from the committed tree (nine repo files and five upstream files hash-compared, worker clean-rebuilt from those sources). That rerun has been stopped more than once by its own memory ceiling while other lanes' work pushed the Studio's swap up, and it restarts only in a quiet window. Until its result replaces this section, the per-test table below is evidence for the pre-rebase content only.
 
 ## Build under test
 
@@ -78,7 +90,9 @@ The checkpoint is memory-mapped: one engine instance adds about 185 MB of anonym
 
 ## Runner
 
-The gate ran under a lease and absolute ceilings, chosen so they need no attribution: launch only with at least 30 GB reclaimable, and kill the job if swap used exceeds 26 GB, the swap file exceeds 28 GB, or reclaimable memory falls below 2 GB. A later verbose rerun for per-test names, on the same content, was stopped by that ceiling at 156 s when another lane's parallel build pushed swap past 26 GB; its output is in `provenance.txt` for visibility and is not evidence either way. The per-test names in the table come from the collection order of the committed file and the skip position in the quiet run's progress line.
+The run above used a lease and absolute ceilings, chosen so they need no attribution: launch only with at least 30 GB reclaimable (free plus file-backed pages), and kill the job if swap used exceeds 26 GB, the swap file exceeds 28 GB, or reclaimable memory falls below 2 GB. The rerun at this head uses tighter swap ceilings for a box whose swap file is smaller and busier: launch with at least 20 GB reclaimable, and only when swap used is under 13 GB and stable for two minutes; kill if swap used exceeds 16 GB, the swap file exceeds 18 GB, or reclaimable memory falls below 2 GB. The job's own footprint is under 1 GB anonymous (see Memory), so these ceilings stop it for the box's sake, not its own.
+
+The quiet run names no tests. The per-test names in the table come from the collection order of the committed file and the position of the single skip in its progress line (13th of 16), which is `test_live_eos_finish_counts`. A verbose rerun for per-test names, on the pre-rebase content, was stopped by the 26 GB ceiling at 156 s when another lane's parallel build pushed swap past it; its output is in `provenance.txt` for visibility and is not evidence either way.
 
 ## Reproduce
 
