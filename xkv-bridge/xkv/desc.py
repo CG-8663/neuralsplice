@@ -100,6 +100,15 @@ class Descriptor:
         if d["version"] != VERSION:
             raise ValueError(f"unsupported XKV version {d['version']}")
         d["k"], d["v"] = TensorFormat(**d["k"]), TensorFormat(**d["v"])
+        for name in ("n_layer", "n_head_kv", "head_dim", "head_dim_v"):
+            if type(d[name]) is not int or d[name] < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        for name in ("n_tokens", "pos0"):
+            if type(d[name]) is not int or d[name] < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        nt = d.get("next_token", -1)
+        if type(nt) is not int or not -1 <= nt < 2**32:
+            raise ValueError("next_token must be -1 or a u32 token id")
         tail = d.get("tail_offset_tokens", 0)
         if type(tail) is not int or not 0 <= tail <= d["n_tokens"]:
             raise ValueError("tail_offset_tokens must be an integer within n_tokens")
@@ -107,6 +116,23 @@ class Descriptor:
             raise ValueError("extra must be an object")
         if not isinstance(d.get("prefix_hash", ""), str):
             raise ValueError("prefix_hash must be a string")
+        kv = d.get("kv_layers", [])
+        if (not isinstance(kv, list)
+                or (kv and (len(kv) != d["n_layer"] or len(set(kv)) != len(kv)))
+                or any(type(i) is not int or i < 0 for i in kv)):
+            raise ValueError("kv_layers must be n_layer distinct non-negative model layer ids")
+        sl = d.get("state_layers", [])
+        if (not isinstance(sl, list) or len(set(sl)) != len(sl)
+                or any(type(i) is not int or i < 0 for i in sl)):
+            raise ValueError("state_layers must be distinct non-negative model layer ids")
+        if set(sl) & set(kv or range(d["n_layer"])):
+            raise ValueError("a model layer cannot carry both KV and a recurrent state")
+        ss = d.get("state_shapes", {})
+        if (not isinstance(ss, dict)
+                or any(k not in STATE_KINDS or not isinstance(s, list) or not s
+                       or any(type(x) is not int or x < 1 for x in s)
+                       for k, s in ss.items())):
+            raise ValueError("state_shapes must name STATE_KINDS with positive int shapes")
         lf = d.get("layer_formats", [])
         if not isinstance(lf, list) or len(lf) not in (0, d["n_layer"]):
             raise ValueError("layer_formats must be empty or cover n_layer")
