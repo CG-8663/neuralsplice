@@ -23,6 +23,7 @@ jobs:
   # narrow changes skip the suites they cannot affect. Push events run all.
   scope:
     runs-on: [self-hosted]
+    timeout-minutes: 25
     outputs:
       python: ${{ steps.classify.outputs.python }}
       zig: ${{ steps.classify.outputs.zig }}
@@ -63,6 +64,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.python == 'true'
     runs-on: [self-hosted]
+    timeout-minutes: 25
     outputs:
       fallback: ${{ steps.squeal_gate.outputs.fallback }}
     steps:
@@ -163,6 +165,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.lean == 'true'
     runs-on: [self-hosted]
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: check proofs with the pinned lean-toolchain
@@ -181,6 +184,8 @@ jobs:
     needs: scope
     if: needs.scope.outputs.zig == 'true'
     runs-on: [self-hosted]
+    # warm zig builds ~1 min; cold cache needs more headroom than the 25 others get
+    timeout-minutes: 60
     env:
       # Keep zig state beside the checkout, not inside it: actions/checkout
       # cleans the worktree every run, while the runner workspace parent
