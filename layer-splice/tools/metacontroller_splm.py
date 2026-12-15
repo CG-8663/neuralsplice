@@ -10,9 +10,11 @@ Exact mirror of native/splice-core/src/splm.zig. Layout (little-endian):
   16      4     u32 out_dim     (1 = reward score)
   20      4     u32 dtype       (0=f32, 1=f16 weights on disk)
   24      4     u32 raw_feat_dim (leading inputs normalized; 0=none)
-  28      4     u32 flags       (bit0: has_norm block appended)
+  28      4     u32 flags       (bit0: has_norm block appended;
+                             bit1: `reserved` carries the oracle-covered
+                             action bitmask, bit a = action a covered)
   32      4     u32 header_size (=40)
-  36      4     reserved (=0)
+  36      4     reserved / action_mask (0 unless flags bit1 set)
   40      ...   W1 hidden*in_dim | b1 hidden | W2 out*hidden | b2 out
                 (dtype-sized, row-major)
   then, if flags&1: mean[raw_feat_dim] f32 | std[raw_feat_dim] f32
@@ -33,10 +35,16 @@ MAX_IN = 128
 MAX_HIDDEN = 256
 MAX_OUT = 32
 F32_MIN_NORMAL = float(np.finfo(np.float32).tiny)
+FLAG_HAS_ACTION_MASK = 2
 
 
-def save(path, w1, b1, w2, b2, raw_feat_dim=0, mean=None, std=None, dtype=np.float32):
-    """Write an SPLM v1 blob. dtype np.float32 or np.float16."""
+def save(path, w1, b1, w2, b2, raw_feat_dim=0, mean=None, std=None, dtype=np.float32,
+         action_mask=None):
+    """Write an SPLM v1 blob. dtype np.float32 or np.float16.
+
+    action_mask: bitmask of oracle-covered action ids (bit a = action a
+    covered by a training episode). When set, the Zig argmax never selects
+    an uncovered action - the Gap-1 uncovered-extrapolation guard."""
     w1 = np.asarray(w1, dtype=dtype)
     b1 = np.asarray(b1, dtype=dtype)
     w2 = np.asarray(w2, dtype=dtype)
@@ -46,9 +54,12 @@ def save(path, w1, b1, w2, b2, raw_feat_dim=0, mean=None, std=None, dtype=np.flo
     dt = 1 if dtype == np.float16 else 0
     has_norm = mean is not None and std is not None and raw_feat_dim > 0
     flags = FLAG_HAS_NORM if has_norm else 0
+    if action_mask is not None:
+        flags |= FLAG_HAS_ACTION_MASK
     hdr = struct.pack(
         "<4s9I", MAGIC, VERSION, in_dim, hidden, out_dim, dt,
-        raw_feat_dim if has_norm else 0, flags, HEADER_SIZE, 0,
+        raw_feat_dim if has_norm else 0, flags, HEADER_SIZE,
+        action_mask if action_mask is not None else 0,
     )
     body = w1.tobytes() + b1.tobytes() + w2.tobytes() + b2.tobytes()
     if has_norm:
@@ -64,7 +75,7 @@ def load(path):
         data = f.read()
     if len(data) < HEADER_SIZE:
         raise ValueError("truncated")
-    magic, version, in_dim, hidden, out_dim, dt, raw_feat_dim, flags, hsz, _ = struct.unpack(
+    magic, version, in_dim, hidden, out_dim, dt, raw_feat_dim, flags, hsz, action_mask = struct.unpack(
         "<4s9I", data[:HEADER_SIZE]
     )
     if magic != MAGIC:
@@ -110,6 +121,7 @@ def load(path):
         "in_dim": in_dim, "hidden_dim": hidden, "out_dim": out_dim,
         "raw_feat_dim": raw_feat_dim if (flags & FLAG_HAS_NORM and raw_feat_dim > 0) else 0,
         "mean": mean, "istd": istd,
+        "action_mask": action_mask if flags & FLAG_HAS_ACTION_MASK else None,
     }
 
 
