@@ -139,11 +139,34 @@ edit-1 1.079x, edit-2 1.191x, sum-1 1.383x; sum-2 0 tokens. 72/72 prompt-legs eq
 ran 0.980x plain: the ring still costs ~2% per token in the worker, more than the 0.8%
 microbench.
 
+## Held-out panel: default-on head `289a4db` (`heldout-*.json`, full token ids)
+
+8 new prompts (`heldout-prompts.json`), 2 per domain, written before the run and never used
+for tuning. Same code, arms and legs as panel v3; A opts out with `LS_NO_Q4_SPLIT_VERIFY=1`.
+Exactness on that build: 36/36, 176/176, 176/176 rows + 16/16 rollbacks.
+
+| | A plain | B composite | B/A |
+|---|---|---|---|
+| pooled | 101.19 tok/s | 106.78 tok/s | 1.055x |
+| pairs | | | 1.071 / 1.068 / 1.042 / 1.041 |
+| summarization | 100.6 | 120.2 | 1.195x |
+| editing | 98.6 | 107.8 | 1.093x |
+| coding | 102.8 | 101.7 | **0.989x** |
+| reasoning | 101.8 | 100.1 | **0.983x** |
+
+Per prompt: hcode-1 0.951x, hcode-2 1.030x, hreason-1 1.022x, hreason-2 0.947x, hedit-1
+0.988x, hedit-2 1.212x, hsum-1 1.085x, hsum-2 1.330x. 72/72 prompt-legs equal stock; 0 refused
+ring trims; C 0.981x. `gate_sim.py` on these streams flags the same losing prompts, about 2%
+optimistic; no lookup match length makes every held-out prompt win.
+
 ## Decision
 
-Split VERIFY is **on by default** (opt out `LS_NO_Q4_SPLIT_VERIFY=1`): pooled 1.155x, every pair,
-domain and prompt above plain decode. Limits: the lookup match length was tuned on this panel;
-a worker that never drafts pays ~2%; one card and one model file.
+Split VERIFY is **opt-in** (`LS_Q4_SPLIT_VERIFY=1`). The held-out panel fails the preregistered
+gate (coding and reasoning below plain, three prompts below plain), so panel v3's every-prompt
+result was partly fit to its prompts. What generalizes: summarization and editing gain
+1.09-1.38x, pooled stays above plain on both panels (1.155x tuned, 1.055x held-out), and every
+leg is token-identical to stock. Default-on needs the losers fixed, likely by pricing rejected
+4-row rounds per prompt earlier, and by removing the ~2% ring cost on non-drafting decode.
 
 The worker calibrates a throwaway context before creating the real one, so a mismatch keeps
 the snapshot path instead of exiting. The external patch budget rises by exactly the two llama
