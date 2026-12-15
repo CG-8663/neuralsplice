@@ -29,7 +29,13 @@ def delta_desc(desc: wire.Descriptor, prefix: int) -> wire.Descriptor:
     return replace(desc, prefix_hash="resident", tail_offset_tokens=prefix, extra={**desc.extra, "prefix_hit": True})
 
 
-def _row(name: str, desc: wire.Descriptor, enc: str, tail: int) -> dict:
+def _row(name: str, desc: wire.Descriptor, enc: str, tail: int) -> dict | None:
+    # A tail that is not a strict subsequence of the prompt leaves no resident
+    # prefix: the hit arm would be a full stream (or, past it, a negative
+    # tail_offset_tokens that inflates stream_bytes), so the row is skipped
+    # rather than priced as a meaningless ratio.
+    if not 0 < tail < desc.n_tokens:
+        return None
     full = costmodel.stream_bytes(desc, CHUNK)
     hit = costmodel.stream_bytes(delta_desc(desc, desc.n_tokens - tail), CHUNK)
     return {
@@ -48,18 +54,29 @@ def _row(name: str, desc: wire.Descriptor, enc: str, tail: int) -> dict:
 
 
 def rows(tail: int = TAIL, configs: list[str] = ()) -> list[dict]:
-    out = []
+    out, skipped = [], set()
     for name, (layers, h, d) in MODELS.items():
         for n in LENGTHS:
             for enc, fmt in FORMATS.items():
                 desc = wire.Descriptor(name, layers, h, d, d, "split_half", 5e5, n, 0, fmt, fmt)
-                out.append(_row(name, desc, enc, tail))
+                row = _row(name, desc, enc, tail)
+                if row is None:
+                    skipped.add(n)
+                else:
+                    out.append(row)
     for path in configs:
         c = node.model_config(path)
         name = Path(path).stem
         for n in LENGTHS:
             for enc, fmt in FORMATS.items():
-                out.append(_row(name, node.descriptor(c, n, model_id=name, k=fmt), enc, tail))
+                row = _row(name, node.descriptor(c, n, model_id=name, k=fmt), enc, tail)
+                if row is None:
+                    skipped.add(n)
+                else:
+                    out.append(row)
+    if skipped:
+        print(f"residency_win: --tail {tail} leaves no resident prefix at token counts "
+              f"{sorted(skipped)}; those rows are skipped, not priced", file=sys.stderr)
     return out
 
 
