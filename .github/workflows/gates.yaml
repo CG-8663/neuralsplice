@@ -11,14 +11,69 @@ on:
 permissions:
   contents: read
 
+env:
+  SQUEAL_PIN_SHA256: b9c87af1d8213b2f979b0847839d53dc83cef2353732d99f71b94004b51fe813
+
 jobs:
-  python-gates:
+  # Classify the PR diff once so docs-only changes skip every suite and
+  # narrow changes skip the suites they cannot affect. Push events run all.
+  scope:
     runs-on: [self-hosted]
+    outputs:
+      python: ${{ steps.classify.outputs.python }}
+      zig: ${{ steps.classify.outputs.zig }}
+      lean: ${{ steps.classify.outputs.lean }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          python=true; zig=true; lean=true
+          if [ "$EVENT_NAME" != "push" ]; then
+            zig=false; lean=false
+            changed="$(git diff --name-only "origin/$BASE_REF...HEAD")"
+            docs_only=true
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              case "$f" in
+                *.md|docs/*) ;;
+                *) docs_only=false ;;
+              esac
+              case "$f" in
+                formal/lean/*|.github/workflows/*) lean=true ;;
+              esac
+              case "$f" in
+                layer-splice/native/*|layer-splice/tools/*|composer/*|spec-fabric/*|xkv-bridge/*|tools/*|formal/*|squeal.config.json|.github/workflows/*) zig=true ;;
+              esac
+            done <<< "$changed"
+            [ "$docs_only" = true ] && python=false
+          fi
+          { echo "python=$python"; echo "zig=$zig"; echo "lean=$lean"; } >> "$GITHUB_OUTPUT"
+
+  python-gates:
+    needs: scope
+    if: needs.scope.outputs.python == 'true'
+    runs-on: [self-hosted]
+    outputs:
+      fallback: ${{ steps.squeal_gate.outputs.fallback }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: unpack pinned squeal
+        run: bash tools/ci-squeal-install.sh
 
       - name: smoke non-editable wheels outside the source import path
         run: |
@@ -33,17 +88,66 @@ jobs:
           PY
 
       - name: install lanes + test deps
-        run: pip install -e ./composer -e ./layer-splice -e ./spec-fabric -e ./xkv-bridge pytest numpy
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -e ./composer -e ./layer-splice -e ./spec-fabric -e ./xkv-bridge pytest numpy
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: build lsp1 mailbox (tests link the shared lib)
         run: make -C layer-splice/native
 
+      - name: keep build dirs out of squeal's change list
+        run: |
+          { echo ".venv/"; echo "squeal-parts/"; echo "*.pyc"; } >> .git/info/exclude
+
+      - name: impact-scoped pytest via squeal (pull_request)
+        if: github.event_name == 'pull_request'
+        id: squeal_gate
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -e
+          node "$SQUEAL_CLI" start >/dev/null || true
+          # Wait for the shared export (published on every main push) to be
+          # imported by the local daemon; without one there is no baseline,
+          # so fall back to the classic loop.
+          imported=0
+          for i in $(seq 1 24); do
+            imported=$(node "$SQUEAL_CLI" status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("importedCount",0))' || echo 0)
+            [ "$imported" -gt 0 ] && break
+            sleep 5
+          done
+          if [ "$imported" -eq 0 ]; then
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+            echo "no squeal export imported; running the classic lane loop"
+            exit 0
+          fi
+          set +e
+          node "$SQUEAL_CLI" run python --base "origin/$BASE_REF" --wait 1200000 --json > squeal-run.json
+          python3 tools/ci_squeal_gate.py squeal-run.json
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "squeal passed its selected files" >&2
+          elif [ "$rc" -eq 1 ]; then
+            exit 1
+          else
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+            echo "squeal inconclusive; falling back to the classic lane loop" >&2
+          fi
+
+      - name: stop squeal daemon
+        if: always()
+        run: node "$SQUEAL_CLI" stop >/dev/null 2>&1 || true
+
       - name: repo gates (launch hygiene + boundaries + TLC rollback)
+        if: github.event_name == 'push' || steps.squeal_gate.outputs.fallback == 'true'
         run: python3 -m pytest tools formal -q
 
       - name: lane suites
         # *_live.py gates need real engines/models and fail closed by
         # design; they run explicitly with their inputs exported.
+        if: github.event_name == 'push' || steps.squeal_gate.outputs.fallback == 'true'
         run: |
           set -e
           for lane in composer layer-splice spec-fabric xkv-bridge; do
@@ -52,6 +156,8 @@ jobs:
           done
 
   lean:
+    needs: scope
+    if: needs.scope.outputs.lean == 'true'
     runs-on: [self-hosted]
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +174,8 @@ jobs:
           lake build
 
   splice-core-zig:
+    needs: scope
+    if: needs.scope.outputs.zig == 'true'
     runs-on: [self-hosted]
     env:
       # Keep zig state beside the checkout, not inside it: actions/checkout

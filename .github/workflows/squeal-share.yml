@@ -1,0 +1,71 @@
+name: Squeal CI share
+
+# Publish Squeal test results to refs/squeal/<commit> so worktree daemons
+# import them (squeal.config.json sets shared.ref: refs/squeal).
+# `ci record` writes per-file parts for Vitest and node:test runs only; for
+# the pytest projects it records environment metadata, while `squeal run
+# --base` selections on PRs come from the daemon's own store plus static
+# import analysis — no export data is required for that path.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "formal/lean/**"
+
+permissions:
+  contents: write
+
+env:
+  SQUEAL_PIN_SHA256: b9c87af1d8213b2f979b0847839d53dc83cef2353732d99f71b94004b51fe813
+
+jobs:
+  publish:
+    runs-on: [self-hosted]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: unpack pinned squeal
+        run: bash tools/ci-squeal-install.sh
+      - name: install lanes + test deps
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -e ./composer -e ./layer-splice -e ./spec-fabric -e ./xkv-bridge pytest numpy
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: build lsp1 mailbox (tests link the shared lib)
+        run: make -C layer-splice/native
+      - name: keep build dirs out of squeal's change list
+        run: |
+          { echo ".venv/"; echo "squeal-parts/"; echo "*.pyc"; } >> .git/info/exclude
+      - name: record the test run
+        # Same suite as gates.yaml's classic loop, wrapped so squeal records
+        # each project's environment. The exit code stays the suite's.
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          node "$SQUEAL_CLI" ci record --out squeal-parts/ -- bash -c '
+            set -e
+            python3 -m pytest tools formal -q
+            for lane in composer layer-splice spec-fabric xkv-bridge; do
+              echo "=== $lane"
+              (cd "$lane" && python3 -m pytest tests --ignore-glob="*_live.py" -q)
+            done
+          '
+      - name: export
+        run: |
+          if [ -d squeal-parts ] && [ -n "$(ls -A squeal-parts 2>/dev/null)" ]; then
+            node "$SQUEAL_CLI" ci export --parts squeal-parts/ --out "squeal-results-${GITHUB_SHA::8}.json.gz"
+          else
+            echo "no per-file parts recorded for this runner; exporting environment only"
+            node "$SQUEAL_CLI" ci export --parts squeal-parts/ --out "squeal-results-${GITHUB_SHA::8}.json.gz" || true
+          fi
+      - name: publish to refs/squeal
+        run: node "$SQUEAL_CLI" ci publish "squeal-results-${GITHUB_SHA::8}.json.gz"
+      - name: stop squeal daemon
+        if: always()
+        run: node "$SQUEAL_CLI" stop >/dev/null 2>&1 || true
