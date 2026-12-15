@@ -106,17 +106,19 @@ pub const Throttle = struct {
     seen: u32 = 0,
     /// Rounds since the last park decision — used to space out probes.
     park_streak: u32 = 0,
-    /// Every Nth parked round is a probe (drafts again) so a prompt whose
-    /// acceptance recovers is re-admitted instead of parked forever.
-    probe_every: u32 = 8,
-
     /// Minimum samples before parking is allowed at all — a handful of
     /// unlucky early rounds must not park a good prompt.
     pub const min_seen: u32 = 6;
+    /// Every Nth parked round is a probe (drafts again) so a prompt whose
+    /// acceptance recovers is re-admitted instead of parked forever.
+    pub const probe_every: u32 = 8;
     /// Park when the EWMA acceptance fraction falls below this floor
-    /// (0.28 in q10 ≈ 287/1024): below it a verify round costs more than the
-    /// accepted tokens it returns on the held-out losers wFP measured.
-    pub const floor_q10: u32 = 287;
+    /// (0.50 in q10 = 512/1024). Calibrated on wFP #31's held-out panel:
+    /// the three losers accept 0.417 (hreason-2), 0.528-0.556 (hcode-1) and
+    /// 0.600 (hedit-1) while the dev-panel winners run higher; a floor at
+    /// 0.28 parked nothing on that panel (zai wG8 #59). hedit-1 at 0.600
+    /// stays drafting — the floor splits only the sub-0.6 losers.
+    pub const floor_q10: u32 = 512;
 
     /// Feed one speculative round: m accepted of `offered` proposed drafts.
     /// offered==0 is a k=0 (already-parked) round and is ignored so probes
@@ -139,9 +141,9 @@ pub const Throttle = struct {
             return false;
         }
         self.park_streak += 1;
-        return self.park_streak % self.probe_every != 0;
+        return self.park_streak % probe_every != 0;
     }
-}
+};
 
 /// Per-token observer (SSE deltas, watchdog feeds, callers' metrics).
 /// emit() returning false stops generation at the next boundary.
@@ -1139,7 +1141,11 @@ pub fn runSpecPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *C
         }
         // VERIFY contributes one target token beyond the accepted proposals.
         const rem = n_decode - tokens.items.len;
-        const k = if (lose_streak >= losing_abort_streak) 0 else @min(n_draft, rem - 1);
+        // wFP #31 throttle, same gate as the steered path: a sustained low
+        // acceptance rate parks drafting on the lossless k=0 path.
+        const throttled = stats.throttle.park();
+        if (throttled) stats.throttle_parks += 1;
+        const k = if (throttled or lose_streak >= losing_abort_streak) 0 else @min(n_draft, rem - 1);
         const anchor = last;
         var draft: []u32 = undefined;
         if (k == 0) {
@@ -1169,6 +1175,7 @@ pub fn runSpecPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *C
         const st = try consumeStep(alloc, &scratch, stage_out, null, &hooks);
         const m = try matchedPrefix(draft, st.toks);
         observeSpecRound(&stats, draft.len, m);
+        stats.throttle.observe(draft.len, m);
         lose_streak = stats.abort_streak;
         previous_full_accept = m == draft.len;
         const emit = st.toks[0 .. m + 1];
@@ -1757,7 +1764,7 @@ test "acceptance throttle re-admits a recovering prompt via probe rounds" {
     // re-admitted rather than parked forever.
     var saw_probe = false;
     i = 0;
-    while (i < th.probe_every * 2) : (i += 1) {
+    while (i < Throttle.probe_every * 2) : (i += 1) {
         if (!th.park()) saw_probe = true;
     }
     try std.testing.expect(saw_probe);

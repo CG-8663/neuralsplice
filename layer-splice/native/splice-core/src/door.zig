@@ -221,6 +221,7 @@ const Door = struct {
     telem_completion_toks: u64 = 0,
     telem_offered: u64 = 0,
     telem_accepted: u64 = 0,
+    telem_throttle_parks: u64 = 0,
     telem_decode_us: u64 = 0,
     telem_engines: [component_router.MAX_ENGINES]EngineTelem = @splat(.{}),
     telem_active_arm: u8 = 0,
@@ -260,6 +261,7 @@ const Door = struct {
         self.telem_completion_toks += res.tokens.len;
         self.telem_offered += st.offered;
         self.telem_accepted += st.accepted;
+        self.telem_throttle_parks += st.throttle_parks;
         self.telem_decode_us += @intFromFloat(@max(st.t_decode_s, 0) * 1e6);
         for (0..component_router.MAX_ENGINES) |i| {
             self.telem_engines[i].completion_toks += st.arm_toks[i];
@@ -903,8 +905,8 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         else
             0.0;
         try b.writer.print(
-            "{{\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
-            .{ up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
+            "{{\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4},\"throttle_parks\":{d}}}",
+            .{ up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate, door.telem_throttle_parks },
         );
         // Per-engine lossless savings + active engine (Joshua #12286).
         try b.writer.writeAll(",\"engines\":[");

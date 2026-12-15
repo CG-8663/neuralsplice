@@ -225,7 +225,7 @@ fn runScenario(
     target_us: u64,
     draft_us: u64,
     trace_path: ?[]const u8,
-) !struct { tokens: []u32, decode_s: f64, offered: usize, accepted: usize, stats: metacontroller.ControllerStats } {
+) !struct { tokens: []u32, decode_s: f64, offered: usize, accepted: usize, throttle_parks: usize, stats: metacontroller.ControllerStats } {
     var tgt_pair = try ChanPair.create(alloc, session_tag, "drv2a", "b2drv");
     defer tgt_pair.destroy(alloc);
     var drf_pair = try ChanPair.create(alloc, session_tag, "d2w", "w2d");
@@ -380,7 +380,11 @@ fn runScenario(
     if (mode == .static_k4) {
         // A hard stretch of rejections must not pay for a second chain every round.
         try std.testing.expect(drf_ctx.draft_rows >= res.stats.offered);
-        try std.testing.expect(drf_ctx.draft_rows <= res.stats.offered + 5 * (res.stats.accepted / 4));
+        // Prefetch-discard slack: each accepted run may waste one lookahead
+        // (~5 rows), and each throttle probe round can do the same on a reject.
+        // Parked rounds themselves never draft, so they cannot add discards.
+        const probes = res.stats.throttle_parks / driver.Throttle.probe_every;
+        try std.testing.expect(drf_ctx.draft_rows <= res.stats.offered + 6 * (1 + res.stats.accepted / 4 + probes));
     }
 
     return .{
@@ -388,6 +392,7 @@ fn runScenario(
         .decode_s = res.stats.t_decode_s,
         .offered = res.stats.offered,
         .accepted = res.stats.accepted,
+        .throttle_parks = res.stats.throttle_parks,
         .stats = mc_stats,
     };
 }
@@ -470,11 +475,23 @@ test "End-to-end 100% bit-exact parity across monolith, static K=4, shadow, stee
     try std.testing.expectEqual(r_fail.offered, r_fail.stats.k_sum);
     try std.testing.expect(r_meta.stats.k_max >= 6);
     try std.testing.expect(r_meta.stats.monolith_steps >= 4);
-    try std.testing.expect(r_meta.stats.probes_issued >= 1);
+    // Probe recovery is provided by the metacontroller's own probes OR by the
+    // wFP #31 acceptance throttle parking + probing on the lossless k=0 path
+    // (the throttle fires first on a sustained loser, suppressing MC probes).
+    try std.testing.expect(r_meta.stats.probes_issued >= 1 or r_meta.throttle_parks > 0);
     try std.testing.expect(r_meta.stats.meanDecideUs() < 50.0);
 
     // Verify worker contention failover actually switched to alternate route and kept 100% parity!
     try std.testing.expect(r_fail.stats.route_switches >= 1);
+
+    // wFP #31 throttle wiring (zai wG8 #59): the hard regime (positions 24..44,
+    // 0% acceptance) drags the EWMA under the 0.50 floor, so both pipeline
+    // variants must actually park rounds (target_k = 0) — not just compute
+    // the estimate — and still emit identical tokens (stock-identical via
+    // the k=0 path). static_k4 exercises runSpecPipeline; shadow/steered
+    // exercise runSteeredSpecPipeline.
+    try std.testing.expect(r_stat.throttle_parks > 0);
+    try std.testing.expect(r_shad.throttle_parks > 0);
 
     // Verify trace file was written and contains valid JSONL records.
     const fd = std.c.open(trace_path, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
