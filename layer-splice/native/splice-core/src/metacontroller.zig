@@ -657,6 +657,17 @@ pub const MetaController = struct {
                 if (self.cfg.mode != .shadow) self.stats.tier2_overrides += 1;
             }
         }
+        // Self-drafting engine: enforce the stand-down on EVERY decision
+        // from every policy source (heuristic/online/SPLM) plus tier2
+        // advice — stacking door-side draft arms on engine-side
+        // speculation is the double-speculation this flag exists to remove.
+        if (self.cfg.has_self_draft) {
+            policy_dec.draft_k = 0;
+            policy_dec.route_mode = .monolith_direct;
+            policy_dec.prefetch_enabled = false;
+            policy_dec.is_probe = false;
+            policy_dec.action_id = MetaDecision.encodeActionId(0, .monolith_direct, false, policy_dec.worker_route);
+        }
         policy_dec.kv_policy = kvPolicyOf(feat.vram_pressure, feat.kv_occupancy_ratio, feat.lat_stage_spike_ratio);
 
         const dt_ns: u64 = @intCast(@max(0, nowNs() - t0));
@@ -665,19 +676,22 @@ pub const MetaController = struct {
         if (dt_ns > self.stats.max_decide_ns) self.stats.max_decide_ns = dt_ns;
 
         if (self.cfg.mode == .shadow) {
-            const base_route: RouteMode = if (self.cfg.base_k == 0)
+            // Self-drafting engine: the static baseline itself stands down
+            // (k=0 monolith) so shadow execution never engages door-side arms.
+            const base_k: u8 = if (self.cfg.has_self_draft) 0 else self.cfg.base_k;
+            const base_route: RouteMode = if (base_k == 0)
                 .monolith_direct
             else if (self.cfg.has_drafter)
                 .spec_model_draft
             else
                 .spec_ngram_draft;
-            const overlap = self.cfg.has_drafter and !self.cfg.shared_gpu and self.cfg.base_k > 0;
+            const overlap = self.cfg.has_drafter and !self.cfg.shared_gpu and base_k > 0;
             const passthrough = MetaDecision{
-                .draft_k = self.cfg.base_k,
+                .draft_k = base_k,
                 .route_mode = base_route,
                 .prefetch_enabled = overlap,
                 .worker_route = .primary,
-                .action_id = MetaDecision.encodeActionId(self.cfg.base_k, base_route, overlap, .primary),
+                .action_id = MetaDecision.encodeActionId(base_k, base_route, overlap, .primary),
                 .confidence = policy_dec.confidence,
                 .source = .shadow_passthrough,
                 .is_probe = false,
@@ -852,6 +866,23 @@ pub const MetaController = struct {
         const wroute = self.chooseWorkerRoute(f);
         const coherence_alert = f.token_loop_count >= 3.0 or f.ngram_repeat_score >= 0.80;
         const kv_pressure_alert = f.vram_pressure >= 0.85 or f.kv_occupancy_ratio >= 0.90;
+
+        // Self-drafting engine: stand down on EVERY decision, not just
+        // init/resetSession — the engine's internal speculation carries
+        // the speedup, so no probe or recovery path may re-arm n-gram.
+        if (self.cfg.has_self_draft) {
+            return .{
+                .draft_k = 0,
+                .route_mode = .monolith_direct,
+                .prefetch_enabled = false,
+                .worker_route = wroute,
+                .action_id = MetaDecision.encodeActionId(0, .monolith_direct, false, wroute),
+                .confidence = 0.80,
+                .source = .heuristic_linear,
+                .coherence_alert = coherence_alert,
+                .kv_pressure_alert = kv_pressure_alert,
+            };
+        }
 
         if (self.tap.round_count == 0 or max_k == 0) {
             const k0: u8 = @min(self.cfg.base_k, max_k);
@@ -1062,6 +1093,9 @@ pub const MetaController = struct {
 
     fn actionAllowed(self: *const MetaController, act: usize) bool {
         if (act == 0) return true; // monolith_direct always allowed
+        // Self-drafting engine: door-side speculation arms stay off, so
+        // acts 13 (ngram draft) and 14 (prefetch draft) are never selected.
+        if (self.cfg.has_self_draft and (act == 13 or act == 14)) return false;
         if (act <= MAX_K) return act <= self.cfg.max_k;
         if (act == 13) return self.cfg.max_k >= 1; // spec_ngram_draft
         if (act == 14) return !self.cfg.shared_gpu and self.cfg.has_drafter and self.cfg.max_k >= 2;
@@ -1791,6 +1825,35 @@ test "self-drafting engine stands down door-side speculation" {
     var mcn = MetaController.init(alloc, .{ .mode = .on, .base_k = 4 });
     defer mcn.deinit();
     try std.testing.expectEqual(RouteMode.spec_ngram_draft, mcn.cur_route);
+}
+
+test "self-draft stand-down survives every decide round" {
+    // w71: init/resetSession arming is not enough — the first real
+    // decision must not re-arm door-side speculation. Drive 8 heuristic
+    // rounds under repeat-recovery pressure (repeat 0.9, fallback 3+):
+    // pre-fix, round 4+ probes spec_ngram_draft.
+    const alloc = std.testing.allocator;
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_self_draft = true });
+    defer mc.deinit();
+    mc.tap.features.ngram_repeat_score = 0.9;
+    var round: usize = 0;
+    while (round < 8) : (round += 1) {
+        const dec = mc.decide();
+        try std.testing.expectEqual(RouteMode.monolith_direct, dec.route_mode);
+        try std.testing.expectEqual(@as(u8, 0), dec.draft_k);
+        try std.testing.expectEqual(@as(u16, 0), dec.action_id);
+        try std.testing.expect(!dec.is_probe);
+        const ids = [_]u32{ 1, 2, 3, 4 };
+        mc.recordOutcome(&ids, 0, 0, .monolith_direct, false, false, 9.0, true);
+    }
+    // Shadow mode: the static baseline itself stands down (k=0 monolith),
+    // so shadow execution never engages door-side arms either.
+    var mcs = MetaController.init(alloc, .{ .mode = .shadow, .base_k = 4, .has_self_draft = true });
+    defer mcs.deinit();
+    const decs = mcs.decide();
+    try std.testing.expectEqual(RouteMode.monolith_direct, decs.route_mode);
+    try std.testing.expectEqual(@as(u8, 0), decs.draft_k);
+    try std.testing.expectEqual(@as(u16, 0), decs.action_id);
 }
 
 test "self-draft match mirrors the composer discovery rule" {
