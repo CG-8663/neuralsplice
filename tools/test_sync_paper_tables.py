@@ -226,7 +226,9 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn("coding & 102.83 & 101.67 & 0.989$\\times$", generated)
         self.assertIn("pooled & 101.19 & 106.78 & 1.055$\\times$", generated)
         self.assertIn("plain + ring control & -- & 99.31", generated)
-        self.assertIn("8 measured prompts x 128 tokens", generated)
+        # hedit-1/hedit-2 decode 79/83 tokens (stock stops early), so
+        # the cap must read "up to", not "x 128 tokens" (w71 nit).
+        self.assertIn("8 measured prompts x up to 128 tokens", generated)
         self.assertIn("Coding, reasoning sit below plain decode, so the "
                       "every-prompt gate fails", generated)
         self.register_pin(
@@ -253,7 +255,7 @@ class PaperSyncTest(unittest.TestCase):
                     "prose-1": {"plain_s": 1.0, "splice_s": 1.0,
                                 "tokens": 128},
                     "prose-2": {"plain_s": 1.0, "splice_s": 1.0,
-                                "tokens": 128},
+                                "tokens": 64},
                     "prose-3": {"plain_s": 0.0, "splice_s": 0.0,
                                 "tokens": 0},
                 },
@@ -280,7 +282,7 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn("plain + ring control & -- & 98.00", generated)
         # "code" stems do not prefix "coding" -- prompt ownership must
         # use the longest common prefix, not str.startswith (wFW).
-        self.assertIn("3 measured prompts x 128 tokens", generated)
+        self.assertIn("3 measured prompts x up to 128 tokens", generated)
         self.assertIn("prose-3 produced no stock output and is "
                       "excluded from every rate", generated)
         self.assertIn("The coding row rests on one measured prompt",

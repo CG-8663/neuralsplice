@@ -537,7 +537,7 @@ summarization & 100.60 & 120.19 & 1.195$\times$ \\
 plain + ring control & -- & 99.31 & 0.981$\times$ \\
 \bottomrule
 \end{tabular}
-\caption{Proof 2 held-out panel (multi-domain \qwen{}): 8 measured prompts x 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.041--1.071$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. Prompts written before the run, never used for tuning, same code and harness as Table~\ref{tab:proof2}. Coding, reasoning sit below plain decode, so the every-prompt gate fails and the patch stays opt-in. Plain decode with the ring pays the control row.}
+\caption{Proof 2 held-out panel (multi-domain \qwen{}): 8 measured prompts x up to 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.041--1.071$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. Prompts written before the run, never used for tuning, same code and harness as Table~\ref{tab:proof2}. Coding, reasoning sit below plain decode, so the every-prompt gate fails and the patch stays opt-in. Plain decode with the ring pays the control row.}
 \label{tab:proof2heldout}
 \end{table}
 \begin{figure}[t]

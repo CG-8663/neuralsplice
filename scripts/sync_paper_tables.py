@@ -490,6 +490,13 @@ def _proof2_panel(receipt, label, title, note):
         f"{n_measured} measured prompts",
         receipt["panel"],
     )
+    cap_m = re.search(r"x (\d+) tokens", receipt["panel"])
+    if cap_m and measured:
+        cap = int(cap_m.group(1))
+        if min(per_prompt[k]["tokens"] for k in measured) < cap:
+            panel = panel.replace(
+                f"x {cap} tokens", f"x up to {cap} tokens", 1
+            )
     stock_lens = receipt.get("stock_lengths", {})
     parts = []
     for k in excluded:
