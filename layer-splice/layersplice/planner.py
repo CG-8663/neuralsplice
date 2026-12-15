@@ -93,8 +93,12 @@ def _ulp_diff(a: memoryview, b: memoryview, dtype: int) -> int:
 
 
 def parity_ok(reference: memoryview, got: memoryview, dtype: int) -> bool:
-    """Cosine gate for fp16/bf16, ULP gate for fp32; both must be within tol.
+    """Cosine + norm gate for fp16/bf16, cosine + ULP gate for fp32.
 
+    Cosine is scale-invariant, so a uniform magnitude error (a dropped
+    scale, a missing norm gain) cannot ride through it: fp32 catches the
+    same error in the ULP gate, and fp16/bf16 catch it in the norms,
+    which must agree within the same per-dtype tolerance.
     NaN/Inf activations never pass: non-finite inputs are rejected outright,
     and the cosine comparison is written so a NaN result fails the gate
     (NaN >= t is False).
@@ -106,10 +110,15 @@ def parity_ok(reference: memoryview, got: memoryview, dtype: int) -> bool:
         for x in v:
             if not math.isfinite(x):
                 return False
-    cos = _cosine_v(va, vb)
+    na = math.sqrt(sum(x * x for x in va))
+    nb = math.sqrt(sum(x * x for x in vb))
+    dot = sum(x * y for x, y in zip(va, vb))
+    cos = dot / (na * nb) if na and nb else 0.0
     if not cos >= 1.0 - COS_TOL[dtype]:
         return False
-    return dtype != 3 or _ulp_diff_v(va, vb) <= MAX_ULP
+    if dtype == 3:
+        return _ulp_diff_v(va, vb) <= MAX_ULP
+    return abs(na - nb) <= COS_TOL[dtype] * max(na, nb)
 
 
 def solve(

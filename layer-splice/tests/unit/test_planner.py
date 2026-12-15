@@ -136,6 +136,36 @@ def test_parity_fp16_catches_flip():
     assert not planner.parity_ok(a, b, 1)
 
 
+def test_parity_catches_uniform_scale():
+    """Cosine is scale-invariant: a 2x activation is direction-perfect but
+    magnitude-wrong (a dropped scale or norm gain). fp32 refused it via the
+    ULP gate; fp16/bf16 must refuse it on the norms."""
+    f = _pack([0.5, -1.25, 3.0, 0.001], "f")
+    f2 = _pack([1.0, -2.5, 6.0, 0.002], "f")
+    assert not planner.parity_ok(f, f2, 3)
+    h = _pack([0.5, -1.25, 3.0, 0.001], "e")
+    h2 = _pack([1.0, -2.5, 6.0, 0.002], "e")
+    assert not planner.parity_ok(h, h2, 1)
+
+    def bf16(vals):
+        return memoryview(
+            b"".join(
+                struct.pack("<H", struct.unpack("<I", struct.pack("<f", v))[0] >> 16)
+                for v in vals
+            )
+        )
+
+    assert not planner.parity_ok(
+        bf16([0.5, -1.25, 3.0, 0.001]), bf16([1.0, -2.5, 6.0, 0.002]), 2)
+
+
+def test_parity_norm_perturbation_within_tol_passes():
+    """A norm drift inside the dtype's own tolerance is still parity."""
+    a = _pack([0.5, -1.25, 3.0, 0.001], "e")
+    b = _pack([0.5004, -1.2509, 3.0015, 0.001], "e")  # ~0.05% norm off, < 1e-3
+    assert planner.parity_ok(a, b, 1)
+
+
 def test_parity_bf16_identical():
     import array as _arr
 
