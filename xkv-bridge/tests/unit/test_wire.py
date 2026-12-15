@@ -442,6 +442,43 @@ def test_null_layer_inherits_and_prefix_bounds_are_checked_by_descriptor_parser(
             wire.Descriptor.from_json(json.dumps(fields).encode())
 
 
+def test_descriptor_parser_refuses_inconsistent_dimensions():
+    fields = json.loads(_desc(wire.TensorFormat(F16)).to_json())
+    for name, invalid in (("n_layer", (0, -2, 1.5, "3")),
+                          ("n_head_kv", (0,)),
+                          ("head_dim", (0,)),
+                          ("head_dim_v", (0,)),
+                          ("n_tokens", (-1, 1.5)),
+                          ("pos0", (-1,)),
+                          ("next_token", (-2, 2**32))):
+        for value in invalid:
+            bad = dict(fields, **{name: value})
+            with pytest.raises(ValueError, match=name):
+                wire.Descriptor.from_json(json.dumps(bad).encode())
+    # kv_layers, when present, names n_layer distinct model layer ids
+    for kv in ([0, 1], [0, 0, 1], [0, 1, -1], "01", [0, 1, 2, 3]):
+        with pytest.raises(ValueError, match="kv_layers"):
+            wire.Descriptor.from_json(json.dumps(dict(fields, kv_layers=kv)).encode())
+    # a model layer cannot carry both a KV tensor and a recurrent state
+    with pytest.raises(ValueError, match="both KV"):
+        wire.Descriptor.from_json(json.dumps(
+            dict(fields, kv_layers=[0, 1, 2], state_layers=[2])).encode())
+    with pytest.raises(ValueError, match="state_layers"):
+        wire.Descriptor.from_json(json.dumps(
+            dict(fields, state_layers=[5, 5])).encode())
+    # state kinds are fixed by the ABI; shapes must be positive int lists
+    for ss in ({"rope": [4]}, {"delta": []}, {"delta": [4, 0]},
+               {"delta": "4"}, "delta", {"delta": [4, 1.5]}):
+        with pytest.raises(ValueError, match="state_shapes"):
+            wire.Descriptor.from_json(json.dumps(
+                dict(fields, state_shapes=ss)).encode())
+    # the consistent hybrid case parses
+    desc = wire.Descriptor.from_json(json.dumps(
+        dict(fields, n_layer=2, kv_layers=[0, 2], state_layers=[4],
+             state_shapes={"delta": [8, 4]})).encode())
+    assert desc.kv_layers == [0, 2] and desc.state_layers == [4]
+
+
 def test_cached_prefix_without_a_private_tail():
     d, frames, cache, ks, vs, p, _ = _prefix_setup()
     wire.read(b"".join(frames), cache)
