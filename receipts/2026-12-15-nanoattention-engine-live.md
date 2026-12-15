@@ -6,7 +6,7 @@
 **Host:** Mac Studio, Apple M1 Ultra, 128 GB unified memory, macOS 26.6.2, arm64
 **Question:** Driven through the shared generic hooks and the real SHM worker, does the nanoattention engine reproduce its own public driver's greedy token ids without loss, across partial forward, DRAFT, rewind and KV transfer?
 
-**Answer:** Yes for everything this fixture can exercise. At this head: **9 passed, 0 skipped** among the nine single-engine tests that the selection ran (390.57 s); two more single-engine tests were dropped by that selection and are not rerun (see below). On the pre-rebase content: **15 passed, 1 skipped** in one full run (1005.40 s), the skip being the EOS finish path. Two contract paths are refused by name on this model and therefore have no positive hardware evidence here (the BF16 wire KV handoff, and the generic residual-only MoE chain).
+**Answer:** Yes for everything this fixture can exercise. At this head: **9 passed, 0 skipped**, which is every test that holds at most one loaded model (390.57 s). The seven tests that hold two engines or a worker chain were not rerun at this head (see below). On the pre-rebase content: **15 passed, 1 skipped** in one full run (1005.40 s), the skip being the EOS finish path. Two contract paths are refused by name on this model and therefore have no positive hardware evidence here (the BF16 wire KV handoff, and the generic residual-only MoE chain).
 
 ## What was rerun at this head, and what was not
 
@@ -14,10 +14,18 @@ The Mac Studio had 13 to 28 GB reclaimable (free plus file-backed pages) during 
 
 Two things this receipt got wrong about that, corrected in Memory. Weights are not copied: each engine wraps the memory-mapped checkpoint (`newBufferWithBytesNoCopy`), so an engine does not hold a private 22.6 GB copy and the 55 GB and 30 GB floors are not derived from a measured cost. And what the load does ask for that displaced other pages was never measured. The full gate did complete once at 33 GB reclaimable under absolute ceilings. One of the seven multi-engine tests holds four stage workers at once (the MoE test's wire part), and the gate's peak concurrent memory was never measured.
 
-Two more single-engine tests (serial DRAFT and DRAFT-before-first-VERIFY) were dropped by the selection expression and are not rerun at this head, so the single-engine result is 9 of 11, not a complete pass. They need only one engine at a time.
+How many loaded models each test holds, counted from the driver (`eng_open` calls held at once per scenario, and `spawn_chain` per wire scenario):
 
-- **Rerun at this head: nine tests that hold one loaded model at a time**, selected by a name filter that excludes `draft` and the multi-engine tests (full span, the rewind matrix, the KV descriptor/export test, fresh-process import, the refusal matrix, payload corruption, EOS finish, truncation finish). Launched with 37 GB reclaimable and 13.4 GB of swap used, under a 1.5 GB swap-growth cap, from the committed tree: nine repo files and five upstream files hash-compared, worker and objects clean-rebuilt from those sources. Result: 9 passed in 390.57 s, no stop. Raw output: `gate-single-engine.txt`.
-- **Not rerun at this head:** the seven multi-engine tests (adjacent split, the MoE test with its wire part, the wire DRAFT matrix, the ingest-order test, lifecycle), plus two single-engine tests the same filter dropped (serial DRAFT, DRAFT-before-first-VERIFY). For all nine the evidence is the full run on the pre-rebase content.
+| holds at once | tests |
+|---|---|
+| one engine, no worker | 1, 6, 8 (descriptor/export), 9 (fresh-process import), 10 (refusal matrix), 11 (corruption) |
+| no model (a Zig unit test of the descriptor helper) | 12 |
+| a worker chain, one worker | 13 (EOS finish), 14 (truncation finish) |
+| two engines | 2 (adjacent split), 4 and 5 (serial DRAFT) |
+| a worker chain (one worker per stage; four for the MoE chain) | 3, 7, 15, 16 |
+
+- **Rerun at this head: all nine tests that hold at most one loaded model**, 1, 6, 8, 9, 10, 11, 12, 13, 14. Launched with 37 GB reclaimable and 13.4 GB of swap used, under a 1.5 GB swap-growth cap, from the committed tree: nine repo files and five upstream files hash-compared, worker and objects clean-rebuilt from those sources. Result: 9 passed in 390.57 s, no stop. Raw output: `gate-single-engine.txt`. This set is complete: no single-engine test was left out.
+- **Not rerun at this head:** the seven tests that hold two engines or a worker chain (2, 3, 4, 5, 7, 15, 16). For these the evidence is the full run on the pre-rebase content. An earlier version of this receipt said the two serial DRAFT tests (4, 5) were single-engine tests the selection had dropped. They are not: `cmd_draft_serial` holds two engines at once.
 
 What differs between the two contents, measured with `git diff --stat` over the files the gate exercises:
 
@@ -25,7 +33,7 @@ What differs between the two contents, measured with `git diff --stat` over the 
 - **Backend** (`ls_nano.zig`, contract commit): the KV descriptor mirror renamed to the header's names (same layout; a unit test compares it field for field with `ls_engine.h`), the dtype and flag literals replaced by constants pinned to `lsp1.h`, and the capability text reworded to the validator's states.
 - **Patch**: a four-line header naming its base. The diff body is byte-identical to the full run's.
 - **Makefile and the backend's fake device** (`test_nano.zig`): the nanoattention rules, and the same rename in the test device.
-- **Unchanged:** the driver, the live test file, the shared header and the generic worker.
+- **Unchanged:** the live test file, the shared header and the generic worker. The driver differs by three comment lines only (a rationale that had cited the withdrawn per-engine weight copy); `git diff` against the single-engine run's head shows zero non-comment lines changed.
 
 None of that is assumed to leave a hardware result unchanged; the single-engine tests above are the measurement.
 

@@ -680,9 +680,9 @@ static int cmd_chain(Ctx *cx, int mode, uint32_t split_k, const uint32_t *ids,
 
     /* One layer at a time, in model order: attn -> routed_experts ->
      * shared_expert, then norm(lm_head) after the last layer. ONE model
-     * instance plays every stage through ls_engine_set_stage, because each
-     * engine holds a private copy of the weights and a stage-per-engine chain
-     * would need one copy per stage. The driver positions every stage. The
+     * instance plays every stage through ls_engine_set_stage because the two
+     * out-of-band handoffs below live in this process, so a stage per process
+     * could not carry them. The driver positions every stage. The
      * pre-MLP norm and the routed stage's unmerged expert sum are handed over
      * out of band, so the residual is added once, as the intact
      * fused_down_reduce does. The intact MLP of the same layer on the same
