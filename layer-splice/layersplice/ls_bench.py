@@ -380,8 +380,13 @@ def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
                 drafter._commit(len(pending[1]) - 1,
                                 len(tokens) + 1 >= n_decode)
                 pending = None
-            elif len(tokens) + 1 >= n_decode and drafter:
-                drafter._commit(0, True)
+            elif drafter:
+                # the drafter must ingest the same anchor row the target
+                # is about to consume, or the next draft() runs over a
+                # context missing this token
+                drafter._ingest([tokens[-1]])
+                if len(tokens) + 1 >= n_decode:
+                    drafter._commit(0, True)
             drv_in.produce(np.array([[tokens[-1]]], dtype=np.uint32))
             arr, _ = stage_out.consume(600.0)
             tok = int(arr.reshape(-1)[0])
@@ -458,7 +463,11 @@ def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
         # commit record: trim count = rejected speculative KV rows.
         # FLAG_COMMIT is explicit for the llamacpp verify worker; worker_mlx
         # consumes this frame inside its VERIFY handling either way.
-        drv_in.produce(np.array([[s - 1 - m_eff]], dtype=np.uint32),
+        # When the tie guard fired, the last emitted draft keeps no row:
+        # the serial decode below re-feeds it, so trim one more row or the
+        # target KV grows a duplicate for that token.
+        drv_in.produce(np.array([[s - 1 - m_eff + (tie_j is not None)]],
+                                dtype=np.uint32),
                        flags=mb.FLAG_COMMIT, end=done)
         if drafter:
             if pref is None:
