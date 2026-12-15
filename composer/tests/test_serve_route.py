@@ -112,38 +112,63 @@ def test_splice_serve_picks_downstream_and_arrays(tmp_path, monkeypatch, statefu
     try:
         import time
 
-        deadline = time.monotonic() + 10
         body = json.dumps({"model": "composer", "prompt": "hello world",
                            "max_tokens": 5}).encode()
         reply = None
         last = None
-        while time.monotonic() < deadline:
-            try:
-                req = urllib.request.Request(
-                    f"http://127.0.0.1:{port}/v1/completions", data=body,
-                    headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=2) as resp:
-                    reply = json.load(resp)
-                break
-            except urllib.error.HTTPError as error:
-                last = error
-                detail = error.read().decode()
-                if error.code == 503 and "not ready" in detail:
-                    time.sleep(0.2)
-                    continue
-                reply = json.loads(detail)
-                break
-            except (urllib.error.URLError, ConnectionError, OSError) as error:
-                last = error
-                time.sleep(0.1)
         if stateful:
-            assert reply is not None, f"router executor never served: {last}"
+            # The Router binds in milliseconds, but on a loaded self-hosted
+            # runner a fresh handler thread can starve for seconds: polling
+            # POSTs at 2 s timeouts burned the whole 10 s budget that way
+            # (CI run 49430175965). Poll the cheap /health for liveness, then
+            # give the one real POST the rest of a 30 s budget.
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                try:
+                    with urllib.request.urlopen(
+                            f"http://127.0.0.1:{port}/health", timeout=1) as resp:
+                        if resp.status == 200:
+                            break
+                except (urllib.error.URLError, ConnectionError, OSError) as error:
+                    last = error
+                time.sleep(0.1)
+            else:
+                raise AssertionError(f"router executor never served: {last}")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/completions", data=body,
+                headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(
+                        req, timeout=max(1.0, deadline - time.monotonic())) as resp:
+                    reply = json.load(resp)
+            except urllib.error.HTTPError as error:
+                reply = json.loads(error.read().decode())
             choice = reply["choices"][0]
             ids = choice.get("token_ids") or reply.get("token_ids")
             assert isinstance(ids, list) and len(ids) == 5
             assert all(isinstance(t, int) for t in ids)
             assert not picked, "a stateful route must not exec the door"
         else:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v1/completions", data=body,
+                        headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(req, timeout=2) as resp:
+                        reply = json.load(resp)
+                    break
+                except urllib.error.HTTPError as error:
+                    last = error
+                    detail = error.read().decode()
+                    if error.code == 503 and "not ready" in detail:
+                        time.sleep(0.2)
+                        continue
+                    reply = json.loads(detail)
+                    break
+                except (urllib.error.URLError, ConnectionError, OSError) as error:
+                    last = error
+                    time.sleep(0.1)
             assert picked == ["door"], "a direct route must exec the door"
     finally:
         if server.is_alive() if hasattr(server, "is_alive") else True:
