@@ -144,9 +144,12 @@ def main():
     by_key = {}
     for r in all_rows:
         by_key.setdefault((r['rep'], r['name']), {})[r['arm']] = r.get('ids')
-    same = sum(1 for v in by_key.values()
-               if len({json.dumps(x) for x in v.values() if x}) <= 1 and v)
-    print(f'parity: {same}/{len(by_key)} (rep,name) groups identical token ids')
+    scored = {k: {a: v for a, v in v.items() if v} for k, v in by_key.items()}
+    scored = {k: v for k, v in scored.items() if len(v) >= 2}
+    same = sum(1 for v in scored.values()
+               if len({json.dumps(x) for x in v.values()}) == 1)
+    print(f'parity: {same}/{len(scored)} (rep,name) groups with ids on >=2 arms identical '
+          f'({len(scored)}/{len(by_key)} groups had ids on >=2 arms)')
 
 
 if __name__ == '__main__':

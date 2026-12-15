@@ -28,16 +28,44 @@ not a same-session pair)
 - dflash2: **median 83.47 tok/s** over 12 completions (range 64.6-97.7);
   draft acceptance ~25-30% of proposed tokens.
 - Reference points: frozen5q4 natorig median **64.50 tok/s** on the same
-  target/host class (~1.27x); door specsplit path **31.39 tok/s** (~2.7x).
+  target/host class (83.47/64.50 = 1.29x, frozen5q4 reference — not a
+  paired arm); door specsplit path **31.39 tok/s** (~2.7x).
 - foobarbif README constraints observed: `n_max` clamped to 4, no
   `--spec-draft-p-min`.
 
+## Second run: wFP 8-prompt panel, gufo Q4_K_M drafter (same day, ~13:00 CST)
+
+Same `build-ls` server and Swift Q4_K_M target; drafter swapped to
+`gufo` DFlash2 Q4_K_M. Prompts: `wFP-q4panel-prompts.json` — 8 prompts
+(code x2, reasoning x2, editing x2, summarization x2), one user message on
+`/v1/chat/completions`, `max_tokens=128`, `temperature=0`, `seed=1`.
+Driver order plain,dflash2,dflash2,plain — a real paired same-session arm.
+
+- Acceptance (`draft_n_accepted/draft_n`), Q4_K_M vs wFP's IQ2X run:
+  code-1 0.55/0.47, code-2 0.39/0.24, reason-1 0.74/0.34, reason-2 0.37/0.39,
+  edit-1 0.76/0.44, edit-2 0.40/0.36, sum-1 0.35/0.41, sum-2 0.55.
+  Q4_K_M accepts markedly better on 6/7 shared prompts — the low IQ2X
+  acceptance is mostly a quant effect.
+- Wall-clock dflash2/plain ratio 1.38-2.13x, mean ~1.68x; peak 130 tok/s
+  (edit-1); plain arm ~50-69 tok/s.
+- Greedy parity capture (full response text, content + reasoning_content):
+  stock draft-dflash2 is **NOT token-identical** on GB10 — content
+  identical on 5/8 prompts, `reasoning_content` diverges on 4/8, real
+  flips on code-2, edit-2, sum-2. Cause: the batched target forward's
+  MMVQ reduction order differs from the single-row decode on promoted
+  quant types — the same divergence class PR #70 gates. Nothing gates it
+  on the stock server path; under the door with `LS_Q4_SPLIT_VERIFY=1`
+  the same panel is 8/8 text-identical (see the fused-verify follow-up).
+- Conclusion: ~1.68x is a spec-decode number, not a lossless-verified one.
+  The gated splice_q4 path is the exactness route.
+
 ## NOT yet proven (honest gaps)
 
-- Paired same-session natorig arm and greedy token-id parity — the run was
-  interrupted by the Spark OOM/thrash event (~11:00 CST); w86 recovery
-  pending. Rerun `tools/dflash2_bench.py` on Spark to completion.
+- Token-id parity (`return_tokens`) on the paired panel — the second run
+  compared full response text, not raw ids. The harness parity line now
+  requires ids on >=2 arms before counting a group.
 - Whether Proof 2 counts engine-internal `draft-dflash2` spec behind the
   door or requires the splice verify path itself — flagged to Main.
 - B=8 verify widening for the 8-token DFlash2 draft width is PR #68
-  (`wAY/q4exp-verify-limit`), untested pending Spark.
+  (`wAY/q4exp-verify-limit`), superseded by the 4+4 physical-ubatch
+  approach; untested pending Spark.
