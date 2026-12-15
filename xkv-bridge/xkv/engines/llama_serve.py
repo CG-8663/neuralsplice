@@ -90,7 +90,9 @@ class LlamaServe:
         rotations = {(k.hadamard, v.hadamard) for k, v in zip(seq.k, seq.v, strict=True)}
         if len(rotations) != 1:
             raise ValueError("llama.cpp requires uniform per-layer K/V rotations")
-        state = ggml_state.GgmlSeqState(0, np.arange(n, dtype=np.int32), False, *rotations.pop(), seq.k, seq.v)
+        state = ggml_state.GgmlSeqState(
+            0, seq.desc.pos0 + np.arange(n, dtype=np.int32), False, *rotations.pop(), seq.k, seq.v
+        )
         with self._state() as f:
             f.writelines(ggml_state.emit_parts(state))
             f.flush()
