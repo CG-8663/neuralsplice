@@ -1,13 +1,18 @@
-"""Static contract checks for the nanoattention LSP1 backend.
+"""Contract checks for the nanoattention LSP1 backend.
 
 Runs on any host (no Metal, no model): asserts the Zig backend exports
 the full ls_engine.h surface it advertises, the manifest only claims
 wired capabilities, the ls_kv_desc mirror matches the C header field
 order, and the shim patch still provides every extern the backend binds.
+One test executes the backend's DRAFT and rewind path against its fake
+device; that one needs Zig and skips by name without it.
 """
 import re
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 NATIVE = Path(__file__).resolve().parents[2] / "native"
 BACKEND = NATIVE / "backends" / "ls_nano.zig"
@@ -59,10 +64,15 @@ def test_declared_caps_are_wired():
 
 
 def test_absent_caps_not_wired():
+    """Every hook-backed cap is declared supported or absent, and an absent
+    one is not wired: the weak fallback would make it a silent no-op."""
     src = _backend()
     manifest = src.split("ls_engine_capabilities", 1)[1]
-    assert "draft_verify absent" in manifest
-    assert "export fn ls_engine_draft(" not in src
+    for cap, hook in CAP_TO_HOOK.items():
+        declared = re.findall(rf"cap={cap} (supported|absent)", manifest)
+        assert declared, f"cap={cap} is neither declared supported nor absent"
+        if "absent" in declared:
+            assert f"export fn {hook}(" not in src, f"manifest declares {cap} absent but {hook} is exported"
 
 
 def test_kv_desc_mirrors_c_header():
@@ -110,3 +120,19 @@ def test_patch_is_wellformed_and_pinned(tmp_path):
     text = PATCH.read_text()
     assert "956bd7b" in text and "v0.3.86" in text, \
         "patch header must pin the upstream commit it applies to"
+
+def test_draft_and_rewind_execute_against_the_fake_device():
+    """The DRAFT path, executed rather than declared: ls_engine_draft and
+    ls_engine_rewind from ls_nano.zig run against the fake shim device in
+    backends/test_nano.zig (the draft advances k tokens; the native rewind
+    restores the pre-verify state and replays only the accepted ones). The
+    lane CI runner has no Zig, so this skips by name there, and a skip is
+    not a pass: run `make -C layer-splice/native test-nano` to see it run."""
+    if not shutil.which("zig"):
+        pytest.skip("zig not on PATH: run `make -C layer-splice/native test-nano`")
+    run = subprocess.run(["zig", "test", "-lc", "backends/test_nano.zig"], cwd=NATIVE,
+                         text=True, capture_output=True, check=False)
+    assert run.returncode == 0, run.stderr[-2000:]
+    ran = re.findall(r"\d+/\d+ (test_nano\.test\..*?)\.\.\.OK", run.stdout + run.stderr)
+    assert any("draft" in name for name in ran), ran
+    assert any("rewind" in name for name in ran), ran

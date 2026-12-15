@@ -139,9 +139,16 @@ ls-worker-%: backends/ls_%.c ls_worker_generic.o lsp1.o ls_engine.h
 ls-worker-splash: ls_worker_generic.o ls_splash.o lsp1.o ls_engine.h
 	$(CXX) $(CXXFLAGS) -o $@ ls_worker_generic.o ls_splash.o lsp1.o -lpthread
 
+# NANO_SRC must hold a ReleaseFast build (zig build nano-ls -Doptimize=ReleaseFast):
+# a Debug library carries UBSan handlers this link does not provide.
 ls-worker-nanoattention: $(NANO_LS_LIB) ls_worker_generic.o ls_nano.o lsp1.o ls_engine.h
-	$(CXX) $(CXXFLAGS) -o $@ ls_worker_generic.o ls_nano.o lsp1.o \
+	zig c++ $(CXXFLAGS) -o $@ ls_worker_generic.o ls_nano.o lsp1.o \
 	    $(NANO_LS_LIB) $(NANO_LIBS) -lpthread
+
+# Backend state-machine tests against a fake device. Needs zig, so it stays
+# out of `test`, which hosts without a Zig toolchain must keep running.
+test-nano:
+	zig test -lc backends/test_nano.zig
 
 ls-worker-ane: ls_worker_generic.o ls_ane.o lsp1.o ls_engine.h
 	$(CXX) $(CXXFLAGS) -o $@ ls_worker_generic.o ls_ane.o lsp1.o -lpthread -lm
@@ -162,8 +169,8 @@ ls-worker-ollama: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h lsp1.o lsp1.
 	ln -sf $(OLLAMA_BUILD)/bin/libggml-*.so .
 
 $(NANO_LS_LIB):
-	@echo "libnano_ls.a missing: apply nano-ls-partial.patch to $(NANO_SRC) and run 'zig build nano-ls' there" >&2
-	@echo "  git -C $(NANO_SRC) apply $(abspath nano-ls-partial.patch) && cd $(NANO_SRC) && zig build nano-ls" >&2
+	@echo "libnano_ls.a missing: apply nano-ls-partial.patch to $(NANO_SRC) and run 'zig build nano-ls -Doptimize=ReleaseFast' there" >&2
+	@echo "  git -C $(NANO_SRC) apply $(abspath nano-ls-partial.patch) && cd $(NANO_SRC) && zig build nano-ls -Doptimize=ReleaseFast" >&2
 	@exit 1
 
 ls-worker-tensorfold: $(TF_LS_LIB) ls_worker_generic.o ls_tensorfold.o lsp1.o ls_engine.h
@@ -235,4 +242,4 @@ ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
 clean:
 	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_draft_pick test_reflex_price test_strata_worker test_tqllm_worker test_tqllm_fake_worker ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
 
-.PHONY: all test clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold ls-worker-tqllm test_tqllm_driver
+.PHONY: all test test-nano clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold ls-worker-tqllm test_tqllm_driver

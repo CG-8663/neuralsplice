@@ -56,17 +56,21 @@ def test_external_patch_budget():
     # Upstream the next adapter or retire equivalent patch surface first.
     patches = sorted(ROOT / p for p in subprocess.check_output(["git", "ls-files", "*.patch"], cwd=ROOT, text=True).splitlines())
     assert len(patches) <= 13
-    # Budget raised 9700 -> 9932: nano-ls-partial.patch grew ~70 lines wiring
-    # real BF16 KV export/import through the nanoattention shim, and #31's
-    # llama-cuda-verify.patch adds +72 plain delta-net op for ubatches with
-    # nothing to replay, +54 a graph arena for single-token decode, and +106
-    # one replay-pending flag that every recurrent graph reuse check reads.
+    # Budget raised 9700 -> 9932: #31's llama-cuda-verify.patch adds +72 plain
+    # delta-net op for ubatches with nothing to replay, +54 a graph arena for
+    # single-token decode, and +106 one replay-pending flag that every
+    # recurrent graph reuse check reads.
     # Count raised 12 -> 13 and budget 9932 -> 9913: #23's tqllm-ls-overlay.patch
     # adds the tqLLM worker overlay on top of the merged #31/#55 surface.
     # Budget 9913 -> 9960: llama-cuda-verify.patch +47 closes two inexact
     # verify-width paths on Qwen4-exp MoE (mmq-few ids gate, per-column MMVQ).
     # Budget 9960 -> 9961: the splice_q4 proc gate narrows to NVIDIA cc
     # [BLACKWELL, RUBIN) so Rubin/HIP/MUSA never resolve it.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9961
+    # Budget 9961 -> 10207, the exact new total over every tracked patch
+    # (git ls-files "*.patch"): nano-ls-partial.patch goes from 487 to 733
+    # lines (+246) because it now carries the whole partial-forward shim
+    # (forwardPartial, transactional rewind, validated KV) in place of the
+    # KV-only wiring. Measured total at this commit is 10207.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10207
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

@@ -1,0 +1,31 @@
+layer-splice/tests/test_nano_lsp1_live.py at commit a4296513c816 (content-identical to the Studio tree by file hash)
+Mac Studio, Apple M1 Ultra, 128 GB, macOS 26.6.2; Zig 0.17.0; model flint-int4 (FP32 K/V, 49 layers, 2 dense FFN + 47 MoE)
+selection: the nine tests that hold ONE loaded model at a time (seven dual-engine tests deselected)
+
+--- waiter log (launch state and bounds actually used) ---
+ROOM reclaimable_gb=37 swap_used_mb=13350.50 at t=2040s; launching gate1
+BOUNDED reclaimable_gb=37 swap_used_mb=13350.50 swap_total_mb=14336.00 max_s=3000 growth_cap_mb=1500
+SUPERVISOR_PID=36279
+GATE_EXIT rc=0 mode=gate1
+
+--- bounded-run.log (pytest output; verbatim except rootdir, reduced to its last two directories) ---
+============================= test session starts ==============================
+platform darwin -- Python 3.9.6, pytest-8.4.2, pluggy-1.6.0
+rootdir: wB4-nanoattention/hc-final
+plugins: anyio-12.1
+collected 16 items / 7 deselected / 9 selected
+
+layer-splice/tests/test_nano_lsp1_live.py .........                      [100%]
+
+================= 9 passed, 7 deselected in 390.57s (0:06:30) ==================
+
+--- selected tests (pytest --collect-only -q, same -k expression) ---
+test_partial_full_span_ids_match_nano_run_json
+test_rewind_transactional_acceptance_matrix_and_ring_wrap
+test_kv_export_descriptor_bytes_exact_bf16_boundary
+test_kv_import_fresh_process_exact_round_trip
+test_kv_refusal_rollback_truncation_stale_window_dtype
+test_kv_payload_corruption_has_no_checksum_contract
+test_kv_descriptor_layout_and_validation
+test_live_eos_finish_counts
+test_live_verify_truncation_counts

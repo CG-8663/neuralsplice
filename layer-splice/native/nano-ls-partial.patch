@@ -1,60 +1,230 @@
 LayerSplice: nanoattention (justrach/nanoattention) partial-forward shim.
-Applies to upstream commit 956bd7b (v0.3.86). Regenerate:
+Applies to upstream commit 956bd7b (v0.3.86). Verify:
   git -C <nanoattention> apply --check layer-splice/native/nano-ls-partial.patch
 
 diff --git a/build.zig b/build.zig
-index d19b64b..af35cf9 100644
+index d19b64b..45405ac 100644
 --- a/build.zig
 +++ b/build.zig
-@@ -189,6 +189,32 @@ pub fn build(b: *std.Build) void {
+@@ -189,6 +189,18 @@ pub fn build(b: *std.Build) void {
      b.installArtifact(nano_lib);
      b.getInstallStep().dependOn(&b.addInstallFile(b.path("include/nano.h"), "include/nano.h").step);
  
-+    // libnano_ls: LayerSplice partial-forward C ABI (src/ls_partial.zig) for
-+    // NeuralSplice's native split workers. Same module imports as
-+    // the other src/ consumers plus the Metal bridge.
 +    const nano_ls_module = b.createModule(.{
 +        .root_source_file = b.path("src/ls_partial.zig"),
 +        .target = target,
 +        .optimize = optimize,
 +        .link_libc = true,
-+        .imports = &.{
-+            .{ .name = "weights", .module = shared },
-+            .{ .name = "build_options", .module = build_opts_mod },
-+        },
++        .imports = &.{.{ .name = "build_options", .module = build_opts_mod }},
 +    });
 +    addMetalSdk(b, nano_ls_module, sdk);
-+    // clang links the worker against this archive with the platform toolchain,
-+    // so bundle compiler_rt (f128 builtins) and drop C-UBSan instrumentation —
-+    // neither runtime ships with a static zig archive otherwise.
-+    nano_ls_module.sanitize_c = .off;
 +    const nano_ls_lib = b.addLibrary(.{ .linkage = .static, .name = "nano_ls", .root_module = nano_ls_module });
-+    nano_ls_lib.bundle_compiler_rt = true;
 +    const install_nano_ls = b.addInstallArtifact(nano_ls_lib, .{});
-+    // Named step, not installArtifact: the default install graph runs the
-+    // Lean proof check unconditionally (tools/check_resident_proofs.py needs
-+    // lake) — libnano_ls has no need of it.
-+    b.step("nano-ls", "Build only zig-out/lib/libnano_ls.a (LayerSplice)").dependOn(&install_nano_ls.step);
++    b.step("nano-ls", "Build the LayerSplice partial-forward static library").dependOn(&install_nano_ls.step);
 +
      const wav_mod = b.createModule(.{
          .root_source_file = b.path("src/parakeet/wav.zig"),
          .target = target,
+@@ -275,9 +287,11 @@ pub fn build(b: *std.Build) void {
+         .imports = &.{.{ .name = "build_options", .module = build_opts_mod }},
+     });
+     addMetalSdk(b, module, sdk);
++    const skip_proofs = b.option(bool, "skip-proofs", "Skip Lean proof check") orelse false;
+     const exe = b.addExecutable(.{ .name = "flint", .root_module = module });
+-    exe.step.dependOn(&proofs.step);
+-    b.installArtifact(exe);
++    if (!skip_proofs) exe.step.dependOn(&proofs.step);
++    const install_flint = b.addInstallArtifact(exe, .{});
++    b.step("flint", "Build only zig-out/bin/flint").dependOn(&install_flint.step);
+     const bench_module = b.createModule(.{
+         .root_source_file = b.path("src/benchmark.zig"),
+         .target = target,
+@@ -301,7 +315,6 @@ pub fn build(b: *std.Build) void {
+     speculative_bench.step.dependOn(&proofs.step);
+     b.installArtifact(speculative_bench);
+     const nano = b.addExecutable(.{ .name = "nano", .root_module = nano_module });
+-    const skip_proofs = b.option(bool, "skip-proofs", "Skip Lean proof check") orelse false;
+     if (!skip_proofs) nano.step.dependOn(&proofs.step);
+     const install_nano = b.addInstallArtifact(nano, .{});
+     b.getInstallStep().dependOn(&install_nano.step);
+diff --git a/src/kernels.metal b/src/kernels.metal
+index f3ce348..024d147 100644
+--- a/src/kernels.metal
++++ b/src/kernels.metal
+@@ -297,6 +297,52 @@ kernel void fused_gate_up(device const MLP *experts [[buffer(0)]], device const
+     if (lane == 0) activation[route * p.k + row] = swiglu_product(gate, up);
+ }
+ 
++// LayerSplice component split of fused_down_reduce (the staged_row_tile=1
++// path). The routed stage stores the running sum fused_down_reduce holds after
++// its routed routes; the shared stage continues it and adds the residual once.
++// Every statement mirrors fused_down_reduce so the split stays bit-exact.
++kernel void fused_down_routed_partial(device const MLP *experts [[buffer(0)]], device const float *activation [[buffer(1)]],
++                                      device const uint *ids [[buffer(2)]], device const float *weights [[buffer(3)]],
++                                      device const float *residual [[buffer(4)]], device float *partial [[buffer(5)]],
++                                      constant P &p [[buffer(8)]], uint i [[thread_position_in_grid]],
++                                      uint lane [[thread_index_in_simdgroup]]) {
++    uint row = i / 32;
++    if (row >= p.dim) return;
++#if defined(FLINT_MLX_MATH) && FLINT_MLX_MATH
++    float output = 0;
++#else
++    float output = lane == 0 ? residual[row] : 0;
++#endif
++    for (uint route = 0; route < p.n; ++route) {
++        device const Matrix &down = experts[ids[route]].down;
++        float sum = matrix_dot(down, activation + route * p.k, row, lane);
++        sum = simd_sum(sum);
++        if (lane == 0) output += mixture_product(sum, weights[route]);
++    }
++    if (lane == 0) partial[row] = output;
++}
++
++// Shared stage: p.n is 0, so the shared activation sits at offset 0 and the
++// expert is p.m, exactly as fused_gate_up lays it out. `partial` takes the
++// route-weights slot.
++kernel void fused_down_shared_merge(device const MLP *experts [[buffer(0)]], device const float *activation [[buffer(1)]],
++                                    device const uint *ids [[buffer(2)]], device const float *partial [[buffer(3)]],
++                                    device float *residual [[buffer(4)]], constant P &p [[buffer(8)]],
++                                    uint i [[thread_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
++    uint row = i / 32;
++    if (row >= p.dim) return;
++    float output = lane == 0 ? partial[row] : 0;
++    device const Matrix &down = experts[p.m].down;
++    float sum = matrix_dot(down, activation, row, lane);
++    sum = simd_sum(sum);
++    if (lane == 0) output += mixture_product(sum, 1.0f);
++#if defined(FLINT_MLX_MATH) && FLINT_MLX_MATH
++    if (lane == 0) residual[row] = residual[row] + output;
++#else
++    if (lane == 0) residual[row] = output;
++#endif
++}
++
+ // Fuses every selected down projection, mixture weighting, shared expert, and
+ // residual addition. A dispatch boundary supplies the required device-wide barrier.
+ kernel void fused_down_reduce(device const MLP *experts [[buffer(0)]], device const float *activation [[buffer(1)]],
+diff --git a/src/model.zig b/src/model.zig
+index 7f4e0b9..a7c9e1c 100644
+--- a/src/model.zig
++++ b/src/model.zig
+@@ -1139,6 +1139,100 @@ pub const Model = struct {
+         }
+         try self.trace(i, "output", s.x, c.hidden_size);
+     }
++    /// The one kernel set the component split mirrors statement for statement:
++    /// default row tiles and none of the prepared/affine/fixed/parallel variants.
++    fn ordinaryMoeKernels(self: *const Model) bool {
++        return self.staged_row_tile == 1 and self.gate_row_tile == 0 and self.down_row_tile == 0 and
++            !self.affine_loads and !self.fixed_loops and !self.prepared_inputs and !self.parallel_down;
++    }
++    pub fn forwardPartial(self: *Model, pos: u32, token: ?u32, lo: u32, hi: u32, parts: u32, emit_logits: bool, norm_supplied: bool) ![]const f32 {
++        if (self.failed) return error.ModelNeedsReset;
++        if (pos != self.position) return error.PositionMismatch;
++        if (hi > self.layers.len or (parts == 3 and lo > hi) or (parts != 3 and lo >= hi)) return error.InvalidLayerRange;
++        if (self.position >= self.context) return error.ContextExhausted;
++        if (self.kv_bf16 and !self.mlx_attention) return error.Bf16KvRequiresMatchedStaged;
++        if (self.batch != null or self.prepared_inputs or self.fast_decode or self.resident_execution != null) return error.PartialRequiresOrdinaryMatched;
++        // The untouched whole-model span keeps the upstream full forward; any
++        // proper sub-span (parts == 0, lo/hi inside the model) takes the same
++        // per-layer calls below so adjacent spans compose to the full span.
++        if (parts == 0 and lo == 0 and hi == self.layers.len) return self.forwardImpl(token orelse return error.TokenRequired, emit_logits);
++        if (emit_logits and hi != self.layers.len) return error.LogitsRequireFullSpan;
++        if (token) |t| if (t >= self.cfg.vocab_size) return error.InvalidToken;
++        // Request validation, not model failure: a refused MoE stage leaves
++        // the engine usable, so one instance can be probed and then composed.
++        if (parts == 4 or parts == 5) {
++            for (self.layers[lo..hi]) |layer| {
++                if (layer.dense != null)
++                    return if (parts == 5) error.RoutedExpertsRequireMoeLayer else error.SharedExpertRequiresMoeLayer;
++            }
++            if (!norm_supplied) return error.MoeNormHandoffRequired;
++            if (!self.ordinaryMoeKernels()) return error.UnsupportedPartialMoeMode;
++        }
++        const c = self.cfg;
++        const s = self.scratch;
++        const before = self.ctx.stats();
++        errdefer self.failed = true;
++        s.route_error.structs(u32)[0] = 0;
++        try self.store.resident(self.ctx);
++        if (token) |t| {
++            var ep = self.embedding.params();
++            ep.n = c.hidden_size;
++            ep.pos = t;
++            if (self.embedding.quant) |q| {
++                try self.ctx.dispatch("qembedding", &.{ self.embedding.buffer, q.scales, q.biases, s.x }, ep, c.hidden_size, 128);
++            } else {
++                try self.ctx.dispatch("embedding", &.{ self.embedding.buffer, s.x }, ep, c.hidden_size, 128);
++            }
++        }
++        for (self.layers[lo..hi], lo..) |layer, i| {
++            switch (parts) {
++                0 => {
++                    try self.encodeInput(layer, i, false);
++                    try self.encodeAttention(layer, i);
++                    try self.matvecTiled(layer.o, s.attention, s.projection, if (self.projection_row_tile == 0) self.staged_row_tile else self.projection_row_tile);
++                    try self.encodePostNorm(layer, i);
++                    try self.encodeMlp(layer, i, null);
++                },
++                1 => {
++                    try self.encodeInput(layer, i, false);
++                    try self.encodeAttention(layer, i);
++                    try self.matvecTiled(layer.o, s.attention, s.projection, if (self.projection_row_tile == 0) self.staged_row_tile else self.projection_row_tile);
++                    try self.encodePostNorm(layer, i);
++                },
++                2 => try self.encodeMlp(layer, i, null),
++                4 => {
++                    // Shared expert only, continuing the routed stage's stored
++                    // running sum so the residual is added exactly once.
++                    const stride = @max(c.moe_intermediate_size, c.shared_expert_intermediate_size);
++                    const p: metal.Params = .{ .n = 0, .m = c.num_experts, .k = stride, .dim = c.hidden_size };
++                    try self.ctx.dispatch("fused_gate_up", &.{ layer.descriptors, s.norm, s.route_ids, s.activation }, p, @as(usize, stride) * 32, 128);
++                    try self.ctx.dispatch("fused_down_shared_merge", &.{ layer.descriptors, s.activation, s.route_ids, s.projection, s.x }, p, c.hidden_size * 32, 128);
++                },
++                5 => {
++                    // Routed experts only; the unmerged sum is left in s.projection.
++                    try self.matvec(layer.router.?, s.norm, s.router);
++                    const route_kernel: [:0]const u8 = if (c.num_experts <= resident.certified.cached_router_experts) "route_topk_cached" else "route_topk";
++                    try self.ctx.dispatch(route_kernel, &.{ s.router, layer.bias.?, s.route_ids, s.route_weights, s.route_error }, .{ .n = c.num_experts_per_tok, .m = c.num_experts }, 32, 32);
++                    const stride = @max(c.moe_intermediate_size, c.shared_expert_intermediate_size);
++                    const p: metal.Params = .{ .n = c.num_experts_per_tok, .m = c.num_experts, .k = stride, .dim = c.hidden_size };
++                    try self.ctx.dispatch("fused_gate_up", &.{ layer.descriptors, s.norm, s.route_ids, s.activation }, p, @as(usize, c.num_experts_per_tok) * stride * 32, 128);
++                    try self.ctx.dispatch("fused_down_routed_partial", &.{ layer.descriptors, s.activation, s.route_ids, s.route_weights, s.x, s.projection }, p, c.hidden_size * 32, 128);
++                },
++                3 => {},
++                else => unreachable,
++            }
++        }
++        if (emit_logits) {
++            try self.norm(self.final_norm, s.x, s.norm, 1, c.hidden_size);
++            try self.matvecTiled(self.head, s.norm, s.logits, if (self.head_row_tile == 0) self.staged_row_tile else self.head_row_tile);
++        }
++        try self.ctx.finish();
++        const after = self.ctx.stats();
++        self.last_execution = .{ .submissions = after.submissions - before.submissions, .dispatches = after.dispatches - before.dispatches, .barriers = after.barriers - before.barriers, .gpu_seconds = after.gpu_seconds - before.gpu_seconds };
++        if (s.route_error.structs(u32)[0] != 0) return error.NonFiniteLogits;
++        self.position += 1;
++        return if (emit_logits) s.logits.floats() else &.{};
++    }
+     fn forwardImpl(self: *Model, token: u32, emit_logits: bool) ![]const f32 {
+         if (self.batch) |b| if (b.count != 0) return error.BatchPendingCommit;
+         if (self.kv_bf16 and !self.mlx_attention) return error.Bf16KvRequiresMatchedStaged;
 diff --git a/src/ls_partial.zig b/src/ls_partial.zig
 new file mode 100644
-index 0000000..d9b5b38
+index 0000000..18ab87f
 --- /dev/null
 +++ b/src/ls_partial.zig
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,433 @@
 +//! LayerSplice C ABI shim over nanoattention's Model.forwardPartial
-+//! (added by nano-ls-partial.patch in NeuralSplice/layer-splice).
++//! (added by nano-ls-partial.patch in heterogeneous-composer/layer-splice).
 +//!
 +//! A LayerSplice stage owns a layer range [lo, hi) plus a component part
 +//! (0=all 1=attn 2=mlp 3=norm-tail 4=shared_expert 5=routed_experts) and
 +//! moves post-residual fp32 hidden rows [S,D] over lsp1 shm mailboxes.
 +//! This library exposes the minimal engine surface the generic worker's
-+//! Zig backend (backends/ls_nano.zig) binds: open/close, dims, hidden
-+//! upload/download, one-position partial forward, argmax+logits, per-layer
-+//! KV export/import, and a machine-readable cut-point manifest.
++//! Zig backend (backends/ls_nano.zig) binds: open/close, dims, exact hidden
++//! upload/download, one-position partial forward, argmax+logits, absolute
++//! position, synchronized per-layer KV export/import, and full-ring snapshots.
 +//!
 +//! Conventions:
 +//!   - hidden rows are fp32 [D] in s.x; forwardPartial leaves the result in
@@ -63,19 +233,28 @@ index 0000000..d9b5b38
 +//!     same position across component records).
 +//!   - token >= 0 embeds the token id into s.x (first stage); token < 0
 +//!     consumes the hidden row already uploaded via nano_ls_set_hidden.
-+//!   - KV export/import moves the lsp1 wire format: BF16, dense, unwrapped,
-+//!     layout (hkv, t_live, d). Ring slots hold fp32 words; bf16-native
-+//!     layers are refused (forwardPartial refuses kv_bf16 models anyway).
++//!   - KV transfers gather logical tokens oldest-first. BF16 is native packed
++//!     storage, never a downcast; FP32 is a separately negotiated exact image.
 +
 +const std = @import("std");
 +const model_mod = @import("model.zig");
 +const metal = @import("metal.zig");
++const kv = @import("ls_kv.zig");
 +
 +const Model = model_mod.Model;
-+
-+/// Mirrors build.zig.zon's package version (kept manual: the CLI's
-+/// version constant lives in src/mega/cli.zig which we do not link).
 +const nano_version = "0.3.86";
++
++pub const KvDesc = extern struct {
++    layer: u32,
++    which: u32,
++    dtype: u32,
++    hkv: u32,
++    live_t: u32,
++    d: u32,
++    pos: u32,
++    ring_start: u32,
++    capacity: u32,
++};
 +
 +pub const NanoLs = struct {
 +    gpa: std.mem.Allocator,
@@ -83,6 +262,7 @@ index 0000000..d9b5b38
 +    model: Model,
 +    err: [256]u8 = undefined,
 +    err_len: usize = 0,
++    norm_supplied: bool = false,
 +
 +    fn fail(self: *NanoLs, comptime fmt: []const u8, args: anytype) void {
 +        const s = std.fmt.bufPrint(&self.err, fmt, args) catch |e| blk: {
@@ -101,22 +281,34 @@ index 0000000..d9b5b38
 +    return null;
 +}
 +
-+export fn nano_ls_open(dir: ?[*:0]const u8, n_ctx: u32, err: ?[*]u8, err_cap: usize) ?*NanoLs {
++fn openMode(dir: ?[*:0]const u8, n_ctx: u32, kv_bf16: bool, err: ?[*]u8, err_cap: usize) ?*NanoLs {
 +    const gpa = std.heap.c_allocator;
 +    const h = gpa.create(NanoLs) catch return null;
 +    h.gpa = gpa;
 +    h.err_len = 0;
 +    h.ctx = undefined;
 +    h.model = undefined;
-+    const path = if (dir) |d| std.mem.span(d) else
-+        return openFail(h, err, err_cap, "model path is null", .{});
++    const path = if (dir) |d| std.mem.span(d) else return openFail(h, err, err_cap, "model path is null", .{});
 +    h.ctx = metal.Context.init() catch |e|
 +        return openFail(h, err, err_cap, "metal.Context.init: {s}", .{@errorName(e)});
-+    h.model = Model.init(gpa, h.ctx, path, n_ctx) catch |e| {
++    h.model = Model.initWithKv(gpa, h.ctx, path, n_ctx, kv_bf16) catch |e| {
 +        h.ctx.deinit();
-+        return openFail(h, err, err_cap, "Model.init: {s}", .{@errorName(e)});
++        return openFail(h, err, err_cap, "Model.initWithKv: {s}", .{@errorName(e)});
++    };
++    h.model.setStagedRowTile(1) catch |e| {
++        h.model.deinit();
++        h.ctx.deinit();
++        return openFail(h, err, err_cap, "Model.setStagedRowTile: {s}", .{@errorName(e)});
 +    };
 +    return h;
++}
++
++export fn nano_ls_open(dir: ?[*:0]const u8, n_ctx: u32, err: ?[*]u8, err_cap: usize) ?*NanoLs {
++    return openMode(dir, n_ctx, false, err, err_cap);
++}
++
++export fn nano_ls_open_bf16(dir: ?[*:0]const u8, n_ctx: u32, err: ?[*]u8, err_cap: usize) ?*NanoLs {
++    return openMode(dir, n_ctx, true, err, err_cap);
 +}
 +
 +export fn nano_ls_close(h: ?*NanoLs) void {
@@ -148,37 +340,86 @@ index 0000000..d9b5b38
 +    for (p.model.layers) |layer| if (layer.dense != null) return 1;
 +    return 0;
 +}
-+
-+/// Copy an incoming fp32 hidden row into s.x (non-first stages).
-+export fn nano_ls_set_hidden(h: ?*NanoLs, src: ?[*]const f32, n: usize) void {
-+    const p = h orelse return;
-+    const s = p.model.scratch.x.floats();
-+    const take = @min(n, s.len);
-+    if (src) |q| @memcpy(s[0..take], q[0..take]);
++export fn nano_ls_position(h: ?*NanoLs) u32 {
++    const p = h orelse return 0;
++    return p.model.position;
++}
++export fn nano_ls_set_position(h: ?*NanoLs, pos: u32) c_int {
++    const p = h orelse return -1;
++    if (pos > p.model.context) return -1;
++    p.model.position = pos;
++    return 0;
 +}
 +
-+/// Read the post-forward hidden row out of s.x.
-+export fn nano_ls_get_hidden(h: ?*NanoLs, dst: ?[*]f32, n: usize) void {
-+    const p = h orelse return;
++export fn nano_ls_set_hidden(h: ?*NanoLs, src: ?[*]const f32, n: usize) c_int {
++    const p = h orelse return -1;
 +    const s = p.model.scratch.x.floats();
-+    const take = @min(n, s.len);
-+    if (dst) |q| @memcpy(q[0..take], s[0..take]);
++    const input = src orelse return -1;
++    if (n != s.len) return -1;
++    @memcpy(s, input[0..n]);
++    return 0;
 +}
 +
-+/// One position through the owned range. token >= 0 embeds (first stage);
-+/// emit != 0 runs final_norm + lm_head and leaves logits in s.logits.
++export fn nano_ls_get_hidden(h: ?*NanoLs, dst: ?[*]f32, n: usize) c_int {
++    const p = h orelse return -1;
++    const s = p.model.scratch.x.floats();
++    const out = dst orelse return -1;
++    if (n != s.len) return -1;
++    @memcpy(out[0..n], s);
++    return 0;
++}
++
++export fn nano_ls_set_norm(h: ?*NanoLs, src: ?[*]const f32, n: usize) c_int {
++    const p = h orelse return -1;
++    const s = p.model.scratch.norm.floats();
++    const input = src orelse return -1;
++    if (n != s.len) return -1;
++    @memcpy(s, input[0..n]);
++    p.norm_supplied = true;
++    return 0;
++}
++
++export fn nano_ls_get_norm(h: ?*NanoLs, dst: ?[*]f32, n: usize) c_int {
++    const p = h orelse return -1;
++    const s = p.model.scratch.norm.floats();
++    const out = dst orelse return -1;
++    if (n != s.len) return -1;
++    @memcpy(out[0..n], s);
++    return 0;
++}
++
++// The routed stage's unmerged expert sum (s.projection), handed to the shared
++// stage so the residual is added exactly once.
++export fn nano_ls_set_partial(h: ?*NanoLs, src: ?[*]const f32, n: usize) c_int {
++    const p = h orelse return -1;
++    const s = p.model.scratch.projection.floats();
++    const input = src orelse return -1;
++    if (n != s.len) return -1;
++    @memcpy(s, input[0..n]);
++    return 0;
++}
++
++export fn nano_ls_get_partial(h: ?*NanoLs, dst: ?[*]f32, n: usize) c_int {
++    const p = h orelse return -1;
++    const s = p.model.scratch.projection.floats();
++    const out = dst orelse return -1;
++    if (n != s.len) return -1;
++    @memcpy(out[0..n], s);
++    return 0;
++}
++
 +export fn nano_ls_step(h: ?*NanoLs, pos: u32, token: c_int, lo: u32, hi: u32, parts: u32, emit: c_int) c_int {
 +    const p = h orelse return -1;
 +    const embed: ?u32 = if (token >= 0) @intCast(token) else null;
-+    _ = p.model.forwardPartial(pos, embed, lo, hi, parts, emit != 0) catch |e| {
++    const supplied = p.norm_supplied;
++    p.norm_supplied = false;
++    _ = p.model.forwardPartial(pos, embed, lo, hi, parts, emit != 0, supplied) catch |e| {
 +        p.fail("forwardPartial(pos={d} lo={d} hi={d} parts={d}): {s}", .{ pos, lo, hi, parts, @errorName(e) });
 +        return -1;
 +    };
 +    return 0;
 +}
 +
-+/// Argmax over s.logits (after a step with emit=1); also copies fp32 logits
-+/// to logits_out when non-null.
 +export fn nano_ls_argmax(h: ?*NanoLs, logits_out: ?[*]f32) u32 {
 +    const p = h orelse return 0;
 +    const logits = p.model.scratch.logits.floats()[0..p.model.cfg.vocab_size];
@@ -194,110 +435,210 @@ index 0000000..d9b5b38
 +    return best;
 +}
 +
-+fn f32ToBf16(v: f32) u16 {
-+    const bits: u32 = @bitCast(v);
-+    return @intCast((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16);
-+}
-+
-+fn bf16ToF32(v: u16) f32 {
-+    return @bitCast(@as(u32, v) << 16);
-+}
-+
-+/// Ring slot for the t-th live position. Live window is the last
-+/// min(position, capacity) positions; their oldest is at ring_start.
-+fn kvSlot(capacity: u32, t: usize, live: usize, position: u32) usize {
-+    const start: usize = (@as(usize, position) - live) % capacity;
-+    return (start + t) % capacity;
-+}
-+
-+/// Per-layer KV geometry for the lsp1 wire descriptor. t_live is the live
-+/// window length (model position capped at the layer's ring capacity);
-+/// ring_start is the slot holding the window's oldest position.
-+/// Returns -1 when the layer index is out of range.
-+export fn nano_ls_kv_dims(h: ?*NanoLs, layer: u32, hkv: ?*u32, d: ?*u32,
-+                          t_live: ?*u32, ring_start: ?*u32, capacity: ?*u32) c_int {
-+    const p = h orelse return -1;
-+    if (layer >= p.model.layers.len) return -1;
++fn descriptorAt(p: *NanoLs, layer: u32, which: u32, position: u32) kv.Error!kv.Descriptor {
++    if (layer >= p.model.layers.len) return error.InvalidDimensions;
++    if (which > 1) return error.InvalidSelector;
 +    const l = p.model.layers[layer];
-+    const live: u32 = @min(p.model.position, l.capacity);
-+    if (hkv) |q| q.* = p.model.cfg.num_key_value_heads;
-+    if (d) |q| q.* = p.model.cfg.head_dim;
-+    if (t_live) |q| q.* = live;
-+    if (ring_start) |q| q.* = @intCast((@as(usize, p.model.position) - live) % l.capacity);
-+    if (capacity) |q| q.* = l.capacity;
++    if (position > p.model.context) return error.InvalidLiveLength;
++    const live = @min(position, l.capacity);
++    const start = if (position > l.capacity) (position - l.capacity) % l.capacity else 0;
++    return .{
++        .layer = layer,
++        .which = which,
++        .dtype = if (l.kv_bf16) kv.dtype_bf16 else kv.dtype_fp32,
++        .hkv = p.model.cfg.num_key_value_heads,
++        .live_t = live,
++        .d = p.model.cfg.head_dim,
++        .pos = position,
++        .ring_start = start,
++        .capacity = l.capacity,
++    };
++}
++
++fn descriptor(p: *NanoLs, layer: u32, which: u32) kv.Error!kv.Descriptor {
++    return descriptorAt(p, layer, which, p.model.position);
++}
++
++export fn nano_ls_kv_desc(h: ?*NanoLs, layer: u32, which: u32, out: ?*KvDesc) c_int {
++    const p = h orelse return -1;
++    const out_ptr = out orelse return -1;
++    const d = descriptor(p, layer, which) catch return -1;
++    out_ptr.* = .{
++        .layer = d.layer,
++        .which = d.which,
++        .dtype = d.dtype,
++        .hkv = d.hkv,
++        .live_t = d.live_t,
++        .d = d.d,
++        .pos = @intCast(d.pos),
++        .ring_start = d.ring_start,
++        .capacity = d.capacity,
++    };
 +    return 0;
 +}
 +
-+/// 0 = keys, 1 = values. Wire layout is BF16 dense (hkv, t_live, d) with
-+/// the ring unwrapped oldest-first. Returns the required byte count on a
-+/// probe (dst NULL or short cap), or -1 on a named refusal.
-+export fn nano_ls_kv_export(h: ?*NanoLs, layer: u32, which: c_int, dst: ?[*]u8, cap: usize) i64 {
-+    const p = h orelse return -1;
-+    if (layer >= p.model.layers.len) return -1;
-+    const l = p.model.layers[layer];
-+    if (l.kv_bf16) return -1;
-+    const hkv: usize = p.model.cfg.num_key_value_heads;
-+    const d: usize = p.model.cfg.head_dim;
-+    const live: usize = @min(p.model.position, l.capacity);
-+    const need: usize = hkv * live * d * 2;
-+    if (dst == null or cap < need) return @intCast(need);
-+    const buf = if (which == 0) l.keys else l.values;
-+    const words = buf.floats();
-+    const out: [*]u16 = @ptrCast(@alignCast(dst.?));
-+    var t: usize = 0;
-+    while (t < live) : (t += 1) {
-+        const slot = kvSlot(l.capacity, t, live, p.model.position);
-+        var hh: usize = 0;
-+        while (hh < hkv) : (hh += 1) {
-+            const src = words[(slot * hkv + hh) * d ..][0..d];
-+            const base = (hh * live + t) * d;
-+            for (src, 0..) |v, i| out[base + i] = f32ToBf16(v);
-+        }
-+    }
-+    return @intCast(need);
-+}
-+
-+/// Import a dense unwrapped (hkv, t_live, d) BF16 stream into slots
-+/// 0..t_live-1. Refuses mismatched head geometry or a live length that
-+/// exceeds the layer's ring capacity.
-+export fn nano_ls_kv_import(h: ?*NanoLs, layer: u32, which: c_int, src: ?[*]const u8, n: usize,
-+                            hkv: u32, t_live: u32, d: u32) c_int {
-+    const p = h orelse return -1;
-+    if (layer >= p.model.layers.len) return -1;
-+    const l = p.model.layers[layer];
-+    if (l.kv_bf16) return -1;
-+    if (hkv != p.model.cfg.num_key_value_heads or d != p.model.cfg.head_dim) return -1;
-+    if (t_live > l.capacity) return -1;
-+    const need: usize = @as(usize, hkv) * t_live * d * 2;
-+    const q = src orelse return -1;
-+    if (n < need) return -1;
-+    const buf = if (which == 0) l.keys else l.values;
-+    const words = buf.floats();
-+    const in: [*]const u16 = @ptrCast(@alignCast(q));
-+    var t: usize = 0;
-+    while (t < t_live) : (t += 1) {
-+        var hh: usize = 0;
-+        while (hh < hkv) : (hh += 1) {
-+            const base = (hh * t_live + t) * d;
-+            const dst = words[(t * hkv + hh) * d ..][0..d];
-+            for (dst, 0..) |*w, i| w.* = bf16ToF32(in[base + i]);
-+        }
-+    }
++fn sync(p: *NanoLs) c_int {
++    p.ctx.finish() catch |e| {
++        p.fail("KV synchronize: {s}", .{@errorName(e)});
++        return -1;
++    };
 +    return 0;
 +}
 +
-+/// Composable cut-point manifest: which lsp1 compositions
-+/// this engine+model supports, as JSON. Returns bytes written (0 on error).
++export fn nano_ls_sync(h: ?*NanoLs) c_int {
++    const p = h orelse return -1;
++    return sync(p);
++}
++
++fn layerBuffer(p: *NanoLs, layer: u32, which: u32) @TypeOf(p.model.layers[0].keys) {
++    return if (which == 0) p.model.layers[layer].keys else p.model.layers[layer].values;
++}
++
++fn exportLive(p: *NanoLs, d: kv.Descriptor, dst: ?[*]u8, cap: usize) i64 {
++    const out = dst orelse return -1;
++    const bytes = kv.byteLen(d) catch return -1;
++    if (cap != bytes) return -1;
++    if (sync(p) != 0) return -1;
++    const buf = layerBuffer(p, d.layer, d.which);
++    if (d.dtype == kv.dtype_bf16) {
++        const src = buf.structs(u16);
++        for (0..d.hkv) |h_idx| for (0..d.live_t) |t| for (0..d.d) |col| {
++            const logical_slot = kv.slot(d, @intCast(t)) catch return -1;
++            const src_idx = logical_slot * d.hkv * d.d + h_idx * d.d + col;
++            const dst_idx = (h_idx * d.live_t + t) * d.d + col;
++            const bits = src[src_idx];
++            @memcpy(out[dst_idx * 2 ..][0..2], std.mem.asBytes(&bits));
++        };
++    } else {
++        const src = buf.floats();
++        for (0..d.hkv) |h_idx| for (0..d.live_t) |t| for (0..d.d) |col| {
++            const logical_slot = kv.slot(d, @intCast(t)) catch return -1;
++            const src_idx = logical_slot * d.hkv * d.d + h_idx * d.d + col;
++            const dst_idx = (h_idx * d.live_t + t) * d.d + col;
++            const bits = src[src_idx];
++            @memcpy(out[dst_idx * 4 ..][0..4], std.mem.asBytes(&bits));
++        };
++    }
++    return @intCast(bytes);
++}
++
++export fn nano_ls_kv_export(h: ?*NanoLs, layer: u32, which: u32, dst: ?[*]u8, cap: usize) i64 {
++    const p = h orelse return -1;
++    const d = descriptor(p, layer, which) catch return -1;
++    return exportLive(p, d, dst, cap);
++}
++
++fn importLive(p: *NanoLs, d: kv.Descriptor, src: ?[*]const u8, n: usize) c_int {
++    const input = src orelse return -1;
++    const actual = descriptorAt(p, d.layer, d.which, @intCast(d.pos)) catch return -1;
++    inline for (.{ "hkv", "live_t", "d", "pos", "ring_start", "capacity", "dtype" }) |field| {
++        if (@field(actual, field) != @field(d, field)) return -1;
++    }
++    if (sync(p) != 0) return -1;
++    kv.validateTransfer(d, n) catch return -1;
++    const buf = layerBuffer(p, d.layer, d.which);
++    if (d.dtype == kv.dtype_bf16) {
++        const dst = buf.structs(u16);
++        for (0..d.hkv) |h_idx| for (0..d.live_t) |t| for (0..d.d) |col| {
++            const logical_slot = kv.slot(d, @intCast(t)) catch return -1;
++            const dst_idx = logical_slot * d.hkv * d.d + h_idx * d.d + col;
++            const src_idx = (h_idx * d.live_t + t) * d.d + col;
++            dst[dst_idx] = @as(u16, input[src_idx * 2]) | (@as(u16, input[src_idx * 2 + 1]) << 8);
++        };
++    } else {
++        const dst = buf.floats();
++        for (0..d.hkv) |h_idx| for (0..d.live_t) |t| for (0..d.d) |col| {
++            const logical_slot = kv.slot(d, @intCast(t)) catch return -1;
++            const dst_idx = logical_slot * d.hkv * d.d + h_idx * d.d + col;
++            const src_idx = (h_idx * d.live_t + t) * d.d + col;
++            const bits = @as(u32, input[src_idx * 4]) |
++                (@as(u32, input[src_idx * 4 + 1]) << 8) |
++                (@as(u32, input[src_idx * 4 + 2]) << 16) |
++                (@as(u32, input[src_idx * 4 + 3]) << 24);
++            dst[dst_idx] = @bitCast(bits);
++        };
++    }
++    return sync(p);
++}
++
++export fn nano_ls_kv_import(h: ?*NanoLs, desc: ?*const KvDesc, src: ?[*]const u8, n: usize) c_int {
++    const p = h orelse return -1;
++    const q = desc orelse return -1;
++    const d = kv.Descriptor{
++        .layer = q.layer,
++        .which = q.which,
++        .dtype = q.dtype,
++        .hkv = q.hkv,
++        .live_t = q.live_t,
++        .d = q.d,
++        .pos = q.pos,
++        .ring_start = q.ring_start,
++        .capacity = q.capacity,
++    };
++    return importLive(p, d, src, n);
++}
++
++export fn nano_ls_kv_bytes(h: ?*NanoLs, layer: u32) usize {
++    const p = h orelse return 0;
++    if (layer >= p.model.layers.len) return 0;
++    return std.mem.sliceAsBytes(p.model.layers[layer].keys.floats()).len;
++}
++
++// shortcut: raw full-ring FP32 K/V transfer is a test-only ABI beside the
++// descriptor path (BF16-only by contract); upgrade when the descriptor
++// carries FP32 natively rather than growing a second wire format.
++export fn nano_ls_kv_raw_export(h: ?*NanoLs, layer: u32, which: c_int, dst: ?[*]u8, cap: usize) i64 {
++    const p = h orelse return -1;
++    if (layer >= p.model.layers.len or which < 0 or which > 1) {
++        p.fail("raw KV export: invalid layer or selector", .{});
++        return -1;
++    }
++    const bytes = std.mem.sliceAsBytes(layerBuffer(p, layer, @intCast(which)).floats());
++    if (cap != bytes.len) {
++        p.fail("raw KV export: exact byte count required", .{});
++        return -1;
++    }
++    if (sync(p) != 0) return -1;
++    if (dst) |q| @memcpy(q[0..bytes.len], bytes);
++    return @intCast(bytes.len);
++}
++
++export fn nano_ls_kv_raw_import(h: ?*NanoLs, layer: u32, which: c_int, src: ?[*]const u8, n: usize) c_int {
++    const p = h orelse return -1;
++    if (layer >= p.model.layers.len or which < 0 or which > 1) {
++        p.fail("raw KV import: invalid layer or selector", .{});
++        return -1;
++    }
++    const bytes = std.mem.sliceAsBytes(layerBuffer(p, layer, @intCast(which)).floats());
++    if (n != bytes.len) {
++        p.fail("raw KV import: exact byte count required", .{});
++        return -1;
++    }
++    if (sync(p) != 0) return -1;
++    if (src) |q| @memcpy(bytes[0..n], q[0..n]);
++    return sync(p);
++}
++
 +export fn nano_ls_manifest(h: ?*NanoLs, buf: ?[*]u8, cap: usize) usize {
 +    const p = h orelse return 0;
 +    const out = buf orelse return 0;
 +    const has_moe = p.model.cfg.num_experts > 0;
 +    const ver = nano_version;
 +    const cut_points = if (has_moe)
-+        "\"layer_range\",\"embed\",\"attn\",\"mlp\",\"shared_expert\",\"routed_experts\",\"lm_head\",\"kv_export\",\"kv_import\",\"sample_argmax\""
++        "\"layer_range\",\"embed\",\"attn\",\"mlp\",\"shared_expert\"," ++
++            "\"routed_experts\",\"lm_head\",\"kv_export\",\"kv_import\",\"sample_argmax\""
 +    else
-+        "\"layer_range\",\"embed\",\"attn\",\"mlp\",\"shared_expert\",\"lm_head\",\"kv_export\",\"kv_import\",\"sample_argmax\"";
-+    const s = std.fmt.bufPrint(out[0..cap], "{{\"engine\":\"nanoattention\",\"version\":\"{s}\",\"layers\":{d},\"hidden\":{d},\"vocab\":{d},\"cut_points\":[{s}],\"kv_dtype\":\"bf16\",\"draft_verify\":\"unwired\",\"notes\":\"shared_expert=dense MLP on dense layers; routed_experts isolates routed via null shared slot\"}}", .{ ver, p.model.layers.len, p.model.cfg.hidden_size, p.model.cfg.vocab_size, cut_points }) catch return 0;
++        "\"layer_range\",\"embed\",\"attn\",\"mlp\",\"shared_expert\"," ++
++            "\"lm_head\",\"kv_export\",\"kv_import\",\"sample_argmax\"";
++    const layers = p.model.layers.len;
++    const hidden = p.model.cfg.hidden_size;
++    const vocab = p.model.cfg.vocab_size;
++    const s = std.fmt.bufPrint(out[0..cap], "{{\"engine\":\"nanoattention\",\"version\":\"{s}\",\"layers\":{d}," ++
++        "\"hidden\":{d},\"vocab\":{d},\"cut_points\":[{s}]," ++
++        "\"kv_dtype\":\"native-bf16-or-negotiated-fp32\"," ++
++        "\"draft\":\"serial-full-model\",\"verify\":\"pre-draft-snapshot\"," ++
++        "\"commit_trim\":\"full-partial-zero-acceptance\"," ++
++        "\"notes\":\"MoE part cuts require an exact pre-MLP norm handoff\"}}", .{ ver, layers, hidden, vocab, cut_points }) catch return 0;
 +    return s.len;
 +}
 +
@@ -307,181 +648,86 @@ index 0000000..d9b5b38
 +    p.err[p.err_len] = 0;
 +    return @ptrCast(&p.err);
 +}
-diff --git a/src/model.zig b/src/model.zig
-index 7f4e0b9..fec2f6e 100644
---- a/src/model.zig
-+++ b/src/model.zig
-@@ -20,6 +20,9 @@ const Layer = struct {
-     dense: ?MLP = null,
-     experts: []MLP = &.{},
-     shared: ?MLP = null,
-+    /// LayerSplice: 3 f32 zeros backing the null shared-expert descriptor
-+    /// slot (descriptors[num_experts + 1]) used by the routed-only cut-point.
-+    zero_mlp: ?Buffer = null,
-     router: ?Weight = null,
-     bias: ?Buffer = null,
-     descriptors: Buffer = undefined,
-@@ -231,7 +234,7 @@ pub const Model = struct {
-             }
-             layer.qkv_descriptors = try self.alloc(3 * @sizeOf(metal.Matrix) / 4);
-             @memcpy(layer.qkv_descriptors.structs(metal.Matrix), &[_]metal.Matrix{ layer.q.matrix(), layer.k.matrix(), layer.v.matrix() });
--            const count: usize = if (layer.dense != null) 1 else @as(usize, cfg.num_experts) + 1;
-+            const count: usize = if (layer.dense != null) 1 else @as(usize, cfg.num_experts) + 2;
-             layer.descriptors = try self.alloc(count * @sizeOf(metal.MLP) / @sizeOf(f32));
-             const descriptors = layer.descriptors.structs(metal.MLP);
-             if (layer.dense) |dense| {
-@@ -239,6 +242,14 @@ pub const Model = struct {
-             } else {
-                 for (layer.experts, 0..) |expert, j| descriptors[j] = describe(expert);
-                 descriptors[cfg.num_experts] = describe(layer.shared.?);
-+                // LayerSplice routed-experts cut-point: a null shared slot
-+                // (1x1 f32 zero matrices) so fusedMLP's always-on shared route
-+                // contributes exactly zero.
-+                layer.zero_mlp = try self.alloc(3);
-+                @memset(layer.zero_mlp.?.floats(), 0);
-+                const zaddr = layer.zero_mlp.?.address();
-+                const zm: metal.Matrix = .{ .weight = zaddr, .rows = 1, .cols = 1, .dtype = 0 };
-+                descriptors[cfg.num_experts + 1] = .{ .gate = zm, .up = zm, .down = zm };
-             }
-         }
-         const hidden = cfg.hidden_size;
-@@ -1123,22 +1134,30 @@ pub const Model = struct {
-         if (layer.dense != null) {
-             try self.fusedMLP(layer, 0, 0, c.intermediate_size, next_norm);
-         } else {
--            try self.matvec(layer.router.?, s.norm, s.router);
--            try self.trace(i, "router", s.router, c.num_experts);
--            const route_kernel: [:0]const u8 = if (self.fast_decode and c.num_experts == 256)
--                "route_topk_fast"
--            else if (c.num_experts <= resident.certified.cached_router_experts)
--                "route_topk_cached"
--            else
--                "route_topk";
--            const route_threads: usize = if (std.mem.eql(u8, route_kernel, "route_topk_fast")) 256 else 32;
--            try self.ctx.dispatch(route_kernel, &.{ s.router, layer.bias.?, s.route_ids, s.route_weights, s.route_error }, .{ .n = c.num_experts_per_tok, .m = c.num_experts }, route_threads, route_threads);
--            try self.trace(i, "route_ids", s.route_ids, c.num_experts_per_tok);
--            try self.trace(i, "route_weights", s.route_weights, c.num_experts_per_tok);
--            try self.fusedMLP(layer, c.num_experts_per_tok, c.num_experts, @max(c.moe_intermediate_size, c.shared_expert_intermediate_size), next_norm);
-+            try self.encodeMlpRouted(layer, i, c.num_experts, next_norm);
-         }
-         try self.trace(i, "output", s.x, c.hidden_size);
-     }
-+    /// Router + top-k routing + fused routed/shared MLP. `shared_index` is the
-+    /// descriptor slot fusedMLP treats as the always-on shared expert; passing
-+    /// num_experts + 1 selects the null slot so only routed experts contribute.
-+    fn encodeMlpRouted(self: *Model, layer: Layer, i: usize, shared_index: u32, next_norm: ?Weight) !void {
-+        const c = self.cfg;
-+        const s = self.scratch;
-+        try self.matvec(layer.router.?, s.norm, s.router);
-+        try self.trace(i, "router", s.router, c.num_experts);
-+        const route_kernel: [:0]const u8 = if (self.fast_decode and c.num_experts == 256)
-+            "route_topk_fast"
-+        else if (c.num_experts <= resident.certified.cached_router_experts)
-+            "route_topk_cached"
-+        else
-+            "route_topk";
-+        const route_threads: usize = if (std.mem.eql(u8, route_kernel, "route_topk_fast")) 256 else 32;
-+        try self.ctx.dispatch(route_kernel, &.{ s.router, layer.bias.?, s.route_ids, s.route_weights, s.route_error }, .{ .n = c.num_experts_per_tok, .m = c.num_experts }, route_threads, route_threads);
-+        try self.trace(i, "route_ids", s.route_ids, c.num_experts_per_tok);
-+        try self.trace(i, "route_weights", s.route_weights, c.num_experts_per_tok);
-+        try self.fusedMLP(layer, c.num_experts_per_tok, shared_index, @max(c.moe_intermediate_size, c.shared_expert_intermediate_size), next_norm);
-+    }
-     fn forwardImpl(self: *Model, token: u32, emit_logits: bool) ![]const f32 {
-         if (self.batch) |b| if (b.count != 0) return error.BatchPendingCommit;
-         if (self.kv_bf16 and !self.mlx_attention) return error.Bf16KvRequiresMatchedStaged;
-@@ -1214,6 +1233,95 @@ pub const Model = struct {
-         self.position += 1;
-         return if (emit_logits) s.logits.floats() else &.{};
-     }
-+    /// LayerSplice partial forward: one position at `pos`. When `embed_token`
-+    /// is set, s.x = embedding[token] (first-stage worker); else the caller
-+    /// already uploaded the incoming hidden row into s.x. Runs owned layers
-+    /// [lo, hi) restricted to `parts` (0=all 1=attn 2=mlp 3=norm-tail
-+    /// 4=shared_expert 5=routed_experts), then final_norm + lm_head when
-+    /// emit_logits. self.position is SET from `pos` (not incremented): the
-+    /// caller owns absolute positions so component/hop replays reproduce the
-+    /// monolithic sequence. Returns s.logits.floats() when emitting, else
-+    /// s.x.floats() — both fp32 host-visible scratch, valid until the next call.
-+    pub fn forwardPartial(self: *Model, pos: u32, embed_token: ?u32, lo: usize, hi: usize, parts: u32, emit_logits: bool) ![]const f32 {
-+        if (self.batch) |b| if (b.count != 0) return error.BatchPendingCommit;
-+        if (self.resident_execution != null) return error.PartialConflictsWithResident;
-+        if (self.kv_bf16) return error.PartialRequiresFp32Kv;
-+        if (self.fast_decode or self.prepared_inputs or self.attention_chunk != 0) return error.PartialRequiresPlainDecode;
-+        if (self.failed) return error.ModelNeedsReset;
-+        if (embed_token) |t| if (t >= self.cfg.vocab_size) return error.InvalidToken;
-+        if (pos >= self.context) return error.ContextExhausted;
-+        if (hi < lo or hi > self.layers.len) return error.InvalidLayerRange;
-+        if (parts > 5) return error.InvalidParts;
-+        errdefer self.failed = true;
-+        const c = self.cfg;
-+        const s = self.scratch;
-+        const before = self.ctx.stats();
-+        s.route_error.structs(u32)[0] = 0;
-+        try self.store.resident(self.ctx);
-+        self.position = pos;
-+        if (embed_token) |token| {
-+            var ep = self.embedding.params();
-+            ep.n = c.hidden_size;
-+            ep.pos = token;
-+            if (self.embedding.quant) |q| {
-+                try self.ctx.dispatch("qembedding", &.{ self.embedding.buffer, q.scales, q.biases, s.x }, ep, c.hidden_size, 128);
-+            } else {
-+                try self.ctx.dispatch("embedding", &.{ self.embedding.buffer, s.x }, ep, c.hidden_size, 128);
-+            }
-+            try self.trace(0, "embedding", s.x, c.hidden_size);
-+        }
-+        const tile = self.staged_row_tile;
-+        for (self.layers[lo..hi], lo..) |layer, i| {
-+            switch (parts) {
-+                0 => {
-+                    try self.encodeInput(layer, i, false);
-+                    try self.encodeAttention(layer, i);
-+                    try self.matvecTiled(layer.o, s.attention, s.projection, if (self.projection_row_tile == 0) tile else self.projection_row_tile);
-+                    try self.trace(i, "projection", s.projection, c.hidden_size);
-+                    try self.encodePostNorm(layer, i);
-+                    try self.encodeMlp(layer, i, null);
-+                },
-+                1 => {
-+                    try self.encodeInput(layer, i, false);
-+                    try self.encodeAttention(layer, i);
-+                    try self.matvecTiled(layer.o, s.attention, s.projection, if (self.projection_row_tile == 0) tile else self.projection_row_tile);
-+                    try self.add(s.x, s.projection, 1);
-+                },
-+                2 => {
-+                    try self.norm(layer.post_norm, s.x, s.norm, 1, c.hidden_size);
-+                    try self.encodeMlp(layer, i, null);
-+                },
-+                3 => {},
-+                4 => {
-+                    if (layer.dense != null) {
-+                        try self.norm(layer.post_norm, s.x, s.norm, 1, c.hidden_size);
-+                        try self.fusedMLP(layer, 0, 0, c.intermediate_size, null);
-+                    } else if (layer.shared != null) {
-+                        try self.norm(layer.post_norm, s.x, s.norm, 1, c.hidden_size);
-+                        try self.fusedMLP(layer, 0, c.num_experts, c.shared_expert_intermediate_size, null);
-+                    }
-+                },
-+                5 => {
-+                    if (layer.dense == null) {
-+                        try self.norm(layer.post_norm, s.x, s.norm, 1, c.hidden_size);
-+                        try self.encodeMlpRouted(layer, i, c.num_experts + 1, null);
-+                    }
-+                },
-+                else => unreachable,
-+            }
-+            try self.trace(i, "output", s.x, c.hidden_size);
-+        }
-+        if (emit_logits) {
-+            try self.norm(self.final_norm, s.x, s.norm, 1, c.hidden_size);
-+            try self.matvecTiled(self.head, s.norm, s.logits, if (self.head_row_tile == 0) tile else self.head_row_tile);
-+        }
-+        try self.ctx.finish();
-+        const after = self.ctx.stats();
-+        self.last_execution = .{ .submissions = after.submissions - before.submissions, .dispatches = after.dispatches - before.dispatches, .barriers = after.barriers - before.barriers, .gpu_seconds = after.gpu_seconds - before.gpu_seconds };
-+        if (s.route_error.structs(u32)[0] != 0) return error.NonFiniteLogits;
-+        self.position = pos + 1;
-+        return if (emit_logits) s.logits.floats() else s.x.floats();
-+    }
- };
- 
- test "prepared single-token input cache rejects speculative batch APIs before allocation" {
+diff --git a/src/ls_kv.zig b/src/ls_kv.zig
+new file mode 100644
+index 0000000..d8dc4be
+--- /dev/null
++++ b/src/ls_kv.zig
+@@ -0,0 +1,77 @@
++const std = @import("std");
++
++pub const dtype_bf16: u32 = 2;
++pub const dtype_fp32: u32 = 3;
++
++pub const Descriptor = struct {
++    layer: u32,
++    which: u32,
++    dtype: u32,
++    hkv: u32,
++    live_t: u32,
++    d: u32,
++    pos: u64,
++    ring_start: u32,
++    capacity: u32,
++};
++
++pub const Error = error{
++    InvalidSelector,
++    InvalidDtype,
++    InvalidDimensions,
++    InvalidLiveLength,
++    InvalidRing,
++    InvalidPosition,
++    LengthOverflow,
++    LengthMismatch,
++};
++
++pub fn elementBytes(dtype: u32) Error!usize {
++    return switch (dtype) {
++        dtype_bf16 => 2,
++        dtype_fp32 => 4,
++        else => Error.InvalidDtype,
++    };
++}
++
++pub fn byteLen(desc: Descriptor) Error!usize {
++    if (desc.which > 1) return Error.InvalidSelector;
++    const elem = try elementBytes(desc.dtype);
++    if (desc.hkv == 0 or desc.d == 0 or desc.capacity == 0) return Error.InvalidDimensions;
++    if (desc.live_t > desc.capacity) return Error.InvalidLiveLength;
++    if (desc.ring_start >= desc.capacity) return Error.InvalidRing;
++    if (desc.pos < desc.live_t) return Error.InvalidPosition;
++    const elements = std.math.mul(usize, desc.hkv, desc.live_t) catch return Error.LengthOverflow;
++    const scalars = std.math.mul(usize, elements, desc.d) catch return Error.LengthOverflow;
++    return std.math.mul(usize, scalars, elem) catch Error.LengthOverflow;
++}
++
++pub fn validateTransfer(desc: Descriptor, wire_bytes: usize) Error!void {
++    if (try byteLen(desc) != wire_bytes) return Error.LengthMismatch;
++}
++
++pub fn slot(desc: Descriptor, logical: u32) Error!u32 {
++    _ = try byteLen(desc);
++    if (logical >= desc.live_t) return Error.InvalidLiveLength;
++    return @intCast((@as(u64, desc.ring_start) + logical) % desc.capacity);
++}
++
++test "attention descriptors preserve exact BF16 and FP32 transfer lengths and ring order" {
++    const b = Descriptor{ .layer = 2, .which = 0, .dtype = dtype_bf16, .hkv = 4, .live_t = 3, .d = 128, .pos = 9, .ring_start = 6, .capacity = 8 };
++    try validateTransfer(b, 4 * 3 * 128 * 2);
++    try std.testing.expectEqual(@as(u32, 6), try slot(b, 0));
++    try std.testing.expectEqual(@as(u32, 0), try slot(b, 2));
++    const f = Descriptor{ .layer = 0, .which = 1, .dtype = dtype_fp32, .hkv = 2, .live_t = 1, .d = 64, .pos = 1, .ring_start = 0, .capacity = 4 };
++    try validateTransfer(f, 2 * 64 * 4);
++    const empty = Descriptor{ .layer = 0, .which = 0, .dtype = dtype_fp32, .hkv = 1, .live_t = 0, .d = 8, .pos = 0, .ring_start = 0, .capacity = 2 };
++    try validateTransfer(empty, 0);
++    try std.testing.expectError(Error.LengthMismatch, validateTransfer(b, 1));
++    try std.testing.expectError(Error.InvalidSelector, byteLen(.{ .which = 2, .dtype = dtype_bf16, .hkv = 1, .live_t = 0, .d = 1, .pos = 0, .ring_start = 0, .capacity = 1, .layer = 0 }));
++    try std.testing.expectError(Error.InvalidDtype, byteLen(.{ .which = 0, .dtype = 1, .hkv = 1, .live_t = 0, .d = 1, .pos = 0, .ring_start = 0, .capacity = 1, .layer = 0 }));
++    try std.testing.expectError(Error.InvalidDimensions, byteLen(.{ .which = 0, .dtype = dtype_fp32, .hkv = 0, .live_t = 0, .d = 1, .pos = 0, .ring_start = 0, .capacity = 1, .layer = 0 }));
++    try std.testing.expectError(Error.InvalidLiveLength, byteLen(.{ .which = 0, .dtype = dtype_fp32, .hkv = 1, .live_t = 2, .d = 1, .pos = 2, .ring_start = 0, .capacity = 1, .layer = 0 }));
++    try std.testing.expectError(Error.InvalidRing, byteLen(.{ .which = 0, .dtype = dtype_fp32, .hkv = 1, .live_t = 0, .d = 1, .pos = 0, .ring_start = 1, .capacity = 1, .layer = 0 }));
++    try std.testing.expectError(Error.InvalidPosition, byteLen(.{ .which = 0, .dtype = dtype_fp32, .hkv = 1, .live_t = 1, .d = 1, .pos = 0, .ring_start = 0, .capacity = 1, .layer = 0 }));
++    try std.testing.expectError(Error.LengthOverflow, byteLen(.{ .which = 0, .dtype = dtype_fp32, .hkv = std.math.maxInt(u32), .live_t = std.math.maxInt(u32), .d = std.math.maxInt(u32), .pos = std.math.maxInt(u32), .ring_start = 0, .capacity = std.math.maxInt(u32), .layer = 0 }));
++    std.debug.print("NANO_KV_OK\n", .{});
++}

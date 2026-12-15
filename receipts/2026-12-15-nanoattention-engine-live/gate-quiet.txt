@@ -1,0 +1,32 @@
+Raw output of the full live gate at the committed content, captured verbatim
+from the bounded runner's stdout (2026-12-15, Mac Studio M1 Ultra 128 GB,
+macOS 26.6.2, Python 3.9.6, pytest 8.4.2).
+
+Command: pytest -q layer-splice/tests/test_nano_lsp1_live.py   (16 tests)
+
+Reading the progress line: the 13th collected test is the only skip
+(test_live_eos_finish_counts); the other 15 passed.
+
+---- captured output ----
+BOUNDED reclaimable_gb=33 swap_used_mb=13486.31 max_s=2400 caps=26000/28000
+SUPERVISOR_PID=74642
+............s...                                                         [100%]
+15 passed, 1 skipped in 1005.40s (0:16:45)
+
+---- collection order (pytest --collect-only -q, same commit) ----
+ 1 test_partial_full_span_ids_match_nano_run_json
+ 2 test_partial_adjacent_span_split_ids_exact
+ 3 test_partial_moe_shared_routed_part_cuts
+ 4 test_partial_serial_draft_k1_k3_k8_pos_history
+ 5 test_partial_draft_before_first_verify
+ 6 test_rewind_transactional_acceptance_matrix_and_ring_wrap
+ 7 test_wire_full_commit_reset_three_orders_exact
+ 8 test_kv_export_descriptor_bytes_exact_bf16_boundary
+ 9 test_kv_import_fresh_process_exact_round_trip
+10 test_kv_refusal_rollback_truncation_stale_window_dtype
+11 test_kv_payload_corruption_has_no_checksum_contract
+12 test_kv_descriptor_layout_and_validation
+13 test_live_eos_finish_counts
+14 test_live_verify_truncation_counts
+15 test_live_draft_acceptance_matrix_k13_8
+16 test_lifecycle_reset_cancel_interleave_handoff_counters
