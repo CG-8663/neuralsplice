@@ -6,6 +6,7 @@ ABBA ordering interleaves arms. No engines spawned.
 """
 
 import importlib.util
+import json
 import unittest
 from pathlib import Path
 
@@ -30,14 +31,18 @@ class TestCompositeArms(unittest.TestCase):
         self.assertTrue(row["lossless"])
         self.assertIn(row["winner"], (0, 1))
         self.assertEqual(row["kept"], 2)  # branch_a keeps 1,2 of the target
+        json.dumps(row)  # rows are json.dumps'd by the runner; a bound method
+        #                 in any field must fail here, not in the tool
 
     def test_paged_pool_shares_prefix_pages(self):
         row = ac.arm_paged_pool()
         self.assertEqual(row["arm"], "paged_pool")
         self.assertGreater(row["fetches"][0], 0)  # prefix page fetched, shared
+        json.dumps(row)
 
     def test_ewma_reset_wipes_bias(self):
         row = ac.arm_ewma_switch()
+        json.dumps(row)
         self.assertEqual(row["arm"], "ewma_switch")
         self.assertTrue(row["reset_ok"])
 
@@ -54,6 +59,7 @@ class TestCompositeArms(unittest.TestCase):
 
     def test_preffload_offload_gates(self):
         row = ac.arm_preffload_offload()
+        json.dumps(row)
         self.assertEqual(row["arm"], "preffload_offload")
         self.assertTrue(row["gates_ok"])
 
