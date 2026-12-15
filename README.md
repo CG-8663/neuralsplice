@@ -95,7 +95,24 @@ hardware and models. Set `LS_CUDA_VERIFY=0` to turn it off.
 
 ## What runs where
 
-- **One endpoint.** `splice-engine-door` routes by model ID. For acceleration,
+**Serve modes — what is actually accelerating.** A splice deployment runs in
+exactly one of these modes; every splice door states its mode on `/health`
+and `/v1/splice/stats` (`"mode"` + `"spec_decode_active"`), and the startup
+log prints it:
+
+- **`http-proxy`** — `splice-engine-door` routes by model ID to engine-native
+  decode over plain HTTP. **No Splice spec-decode is active**: token counts
+  come from the engine; `spec.offered`/`accepted` are honestly zero. Do not
+  read proxying as acceleration (Joshua #12956).
+- **`managed-decode`** — the single-model splice door drives the decode loop
+  itself with draft/verify active; `spec` counters and `decode_tok_s` are
+  real ([formats](docs/metacontroller-formats.md#native-serving-floor-splice-door-serve)).
+- **`xkv-bridge`** — a split route whose decode side serves through
+  [xkv-bridge](xkv-bridge/README.md); stats carry per-engine counters and
+  the bridge's conversion volumes.
+
+- **One endpoint.** `splice-engine-door` routes by model ID (mode
+  `http-proxy`). For acceleration,
   [the single-model supervisor](docs/metacontroller-formats.md#native-serving-floor-splice-door-serve)
   compares routes with standalone servers at startup. If standalone
   wins, it takes over the port directly. No proxy stays in the way.

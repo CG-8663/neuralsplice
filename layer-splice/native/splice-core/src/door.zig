@@ -1095,8 +1095,10 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
                 @as(f64, @floatFromInt(door.telem_offered))
         else
             0.0;
+        // Joshua #12956: state the serve mode; this door drives decode with
+        // draft/verify active, so its spec counters are real.
         try b.writer.print(
-            "{{\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
+            "{{\"mode\":\"managed-decode\",\"spec_decode_active\":true,\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
             .{ up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
         );
         // Per-engine lossless savings + active engine (Joshua #12286).

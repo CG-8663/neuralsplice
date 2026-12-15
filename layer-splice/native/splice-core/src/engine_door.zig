@@ -372,6 +372,9 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
     log.print("engine-door serving {d} engines on {s}:{d}\n", .{
         engines.list.len, cfg.listen, cfg.port,
     }) catch {};
+    // Wiktor #12956: state the mode so nobody reads a plain proxy as
+    // NeuralSplice-accelerated decode.
+    log.print("engine-door mode=http-proxy: engine-native decode only, no Splice spec-decode active\n", .{}) catch {};
     while (true) {
         const stream = server.accept(io) catch continue;
         if (connections.fetchAdd(1, .monotonic) >= 32) {
@@ -571,7 +574,7 @@ fn handleReqME(
     const path = try alloc.dupe(u8, req.head.target);
     const method = @tagName(req.head.method);
     if (req.head.method == .GET and std.mem.eql(u8, path, "/health")) {
-        try writeJson(req, .ok, "{\"status\":\"ok\",\"door\":\"engine\"}");
+        try writeJson(req, .ok, "{\"status\":\"ok\",\"door\":\"engine\",\"mode\":\"http-proxy\"}");
         printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 200, .wall_us = nowUs() - started });
         return;
     }
@@ -580,6 +583,26 @@ fn handleReqME(
         const ok = state.ready;
         try writeJson(req, if (ok) .ok else .service_unavailable, try std.json.Stringify.valueAlloc(alloc, state, .{}));
         printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = if (ok) 200 else 503, .wall_us = nowUs() - started });
+        return;
+    }
+    // splice doors proxy engine-native decode; no Splice spec-decode runs
+    // here (Joshua #12956), so the counters are honestly zero and mode is
+    // stated so stats consumers never infer acceleration from this door.
+    if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/splice/stats")) {
+        var sb = std.Io.Writer.Allocating.init(alloc);
+        try sb.writer.print(
+            "{{\"mode\":\"http-proxy\",\"spec\":{{\"offered\":0,\"accepted\":0,\"accept_rate\":0.0}},\"engines\":[",
+            .{},
+        );
+        var first = true;
+        for (engines.list) |e| {
+            if (!first) try sb.writer.writeAll(",");
+            first = false;
+            try sb.writer.print("{{\"name\":{f},\"model\":{f}}}", .{ std.json.fmt(e.name, .{}), std.json.fmt(e.model, .{}) });
+        }
+        try sb.writer.writeAll("],\"spec_decode_active\":false}");
+        try writeJson(req, .ok, sb.written());
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 200, .wall_us = nowUs() - started });
         return;
     }
     if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/models")) {

@@ -125,3 +125,20 @@ def test_upstream_limits(door, stream):
     assert request(door, prompt='redirect', stream=stream)[0] in (307, 502)
     status, body = request(door, prompt='large', stream=stream)
     assert status == 502 and json.loads(body)['error']
+
+
+def test_mode_labels_http_proxy(door):
+    """Joshua #12956: the engine door is an HTTP proxy only — health, stats,
+    and the startup log must say mode=http-proxy with spec-decode inactive,
+    so nobody reads proxying as NeuralSplice acceleration."""
+    conn = http.client.HTTPConnection('127.0.0.1', door[0], timeout=3)
+    conn.request('GET', '/health')
+    health = json.loads(conn.getresponse().read())
+    assert health['mode'] == 'http-proxy'
+
+    conn.request('GET', '/v1/splice/stats')
+    stats = json.loads(conn.getresponse().read())
+    assert stats['mode'] == 'http-proxy'
+    assert stats['spec_decode_active'] is False
+    assert stats['spec']['offered'] == 0 and stats['spec']['accepted'] == 0
+    assert any(e['name'] == 'local' and e['model'] == 'test' for e in stats['engines'])
