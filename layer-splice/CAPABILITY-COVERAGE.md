@@ -2,7 +2,7 @@
 
 Regenerate with `tools/validate_capabilities.py --md CAPABILITY-COVERAGE.md` — the framing below is part of the generator, do not hand-edit.
 
-Rows are adapter probes (including the conformance fixture, excluding unimplemented matrix rows) (19 rows), **not** verified engines. The honest split:
+Rows are adapter probes (including the conformance fixture, excluding unimplemented matrix rows) (20 rows), **not** verified engines. The honest split:
 
 - **Live-verified** — engine families exercised end-to-end on real hardware and wired into the standing dogfood surface with committed evidence: llama.cpp. This is a capability-coverage axis, **not** the ENGINE-MATRIX Tier-1 column — the matrix reserves Tier-1 for the five engines under the live smoke workflow (`tools/tier1_smoke.py`).
 - **Experimental / adapter-exists** — the adapter exists and its manifest validates; parity evidence is a one-off receipt at best, a manifest declaration at worst.
@@ -20,7 +20,7 @@ Rows are adapter probes (including the conformance fixture, excluding unimplemen
 |---|--------|---------|----------|-------|------------------|--------|
 | 5 | llama.cpp | `native/ls_worker_llamacpp.cpp` | 13/13 cuts declared | static | yes | receipted |
 
-## Experimental / adapter-exists (18 rows)
+## Experimental / adapter-exists (19 rows)
 
 | # | Engine | Adapter | Manifest | Probe | Refusal-verified | Parity |
 |---|--------|---------|----------|-------|------------------|--------|
@@ -41,6 +41,7 @@ Rows are adapter probes (including the conformance fixture, excluding unimplemen
 | 16 | Phosphene | `layersplice/worker_phosphene.py` | 13/13 cuts declared | static | yes | receipted |
 | 17 | emmy | `layersplice/ls_worker_gpu.py + emmy_backend` | 13/13 cuts declared | live | yes | receipted |
 | 18 | sushi | `native/sushi-ls.patch` | 13/13 cuts declared | static | yes | unreceipted |
+| 20 | solospec | `external SGLang+SoloSpec patch (composer discovery 'solospec')` | adapter not yet in tree | none | n/a | unreceipted |
 | — | lsp1-conformance-stub | `native/ls_engine_stub.c` | 13/13 cuts declared | live | yes | unreceipted |
 
 ## What this document does NOT claim

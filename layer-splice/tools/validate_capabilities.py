@@ -464,6 +464,12 @@ def adapters(root: str) -> list:
          lambda: gpu_probe("emmy")),
         (18, "sushi",         "native/sushi-ls.patch", sushi_probe),
         (19, "mtplx",         "layersplice/adapters.py(mtplx)", none_probe),
+        # solospec is an external SGLang server + SoloSpec patch reached via
+        # composer discovery (hccomposer 'solospec' family); no in-tree
+        # adapter or manifest exists, so the probe reports none.
+        (20, "solospec",
+         "external SGLang+SoloSpec patch (composer discovery 'solospec')",
+         none_probe),
         ("—", "lsp1-conformance-stub", "native/ls_engine_stub.c", stub_probe),
     ]
 

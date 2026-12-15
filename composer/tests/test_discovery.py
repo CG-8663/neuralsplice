@@ -78,6 +78,11 @@ def llamacpp():
 def dead():
     yield from _server(down=True)
 
+
+@pytest.fixture
+def solospec():
+    yield from _server(models=("nvidia/Qwen3.8-27B-SoloSpec",))
+
 def test_probe_endpoint_healthy(live):
     engine = discovery.probe_endpoint(live, clock=__import__("time").perf_counter, now=NOW)
     assert engine.healthy and engine.models == ("test-model",) and engine.error is None
@@ -122,6 +127,13 @@ def test_detect_family_mtplx(mtplx):
 def test_mtplx_port_watched():
     assert 8000 in discovery.ENGINE_PORTS["mtplx"]
     assert "http://127.0.0.1:8000" in discovery.default_endpoint_urls()
+def test_detect_family_solospec(solospec):
+    engine = discovery.probe_endpoint(solospec, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.family == "solospec"
+
+
+def test_solospec_port_watched():
+    assert discovery.ENGINE_PORTS["solospec"] == (30000,)
 
 
 def test_default_endpoints_cover_bus():

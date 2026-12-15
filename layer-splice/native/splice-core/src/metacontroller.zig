@@ -228,11 +228,44 @@ pub const MetaDecision = struct {
     }
 };
 
+/// True when the served model self-drafts in-engine (SoloSpec LoRA+LiteTree
+/// today; the flag itself is engine-agnostic and an MTPLX native-MTP lane
+/// can arm it the same way): the door must stand down its own draft arms.
+/// Matches the composer discovery rule (`"solospec" in model id`,
+/// case-insensitive) so both layers agree on which engines self-draft.
+pub fn servesSelfDraft(model_name: []const u8, model_id: ?[]const u8) bool {
+    return containsFold(model_name, "solospec") or
+        (if (model_id) |id| containsFold(id, "solospec") else false);
+}
+
+fn containsFold(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        var ok = true;
+        for (needle, 0..) |nc, j| {
+            if (std.ascii.toLower(haystack[i + j]) != nc) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
 pub const Config = struct {
     mode: Mode = .off,
     base_k: u8 = 4,
     max_k: u8 = MAX_K,
     has_drafter: bool = false,
+    /// The served engine drafts internally (self-speculation: SoloSpec
+    /// LoRA+LiteTree, MTPLX native-MTP). The door runs monolith_direct
+    /// and lets the engine carry speculation: no external draft worker
+    /// to pair, no n-gram fallback (stacking door-side speculation on
+    /// engine-side speculation would double-speculate), no KV export.
+    has_self_draft: bool = false,
     // A speculative second chain competes with VERIFY for the same memory bandwidth.
     shared_gpu: bool = false,
     has_alt_route: bool = false,
@@ -399,6 +432,8 @@ pub const MetaController = struct {
             .monolith_direct
         else if (cfg.has_drafter)
             .spec_model_draft
+        else if (cfg.has_self_draft)
+            .monolith_direct
         else
             .spec_ngram_draft;
 
@@ -472,6 +507,8 @@ pub const MetaController = struct {
             .monolith_direct
         else if (self.cfg.has_drafter)
             .spec_model_draft
+        else if (self.cfg.has_self_draft)
+            .monolith_direct
         else
             .spec_ngram_draft;
         self.cur_worker_route = .primary;
@@ -620,6 +657,17 @@ pub const MetaController = struct {
                 if (self.cfg.mode != .shadow) self.stats.tier2_overrides += 1;
             }
         }
+        // Self-drafting engine: enforce the stand-down on EVERY decision
+        // from every policy source (heuristic/online/SPLM) plus tier2
+        // advice — stacking door-side draft arms on engine-side
+        // speculation is the double-speculation this flag exists to remove.
+        if (self.cfg.has_self_draft) {
+            policy_dec.draft_k = 0;
+            policy_dec.route_mode = .monolith_direct;
+            policy_dec.prefetch_enabled = false;
+            policy_dec.is_probe = false;
+            policy_dec.action_id = MetaDecision.encodeActionId(0, .monolith_direct, false, policy_dec.worker_route);
+        }
         policy_dec.kv_policy = kvPolicyOf(feat.vram_pressure, feat.kv_occupancy_ratio, feat.lat_stage_spike_ratio);
 
         const dt_ns: u64 = @intCast(@max(0, nowNs() - t0));
@@ -628,19 +676,22 @@ pub const MetaController = struct {
         if (dt_ns > self.stats.max_decide_ns) self.stats.max_decide_ns = dt_ns;
 
         if (self.cfg.mode == .shadow) {
-            const base_route: RouteMode = if (self.cfg.base_k == 0)
+            // Self-drafting engine: the static baseline itself stands down
+            // (k=0 monolith) so shadow execution never engages door-side arms.
+            const base_k: u8 = if (self.cfg.has_self_draft) 0 else self.cfg.base_k;
+            const base_route: RouteMode = if (base_k == 0)
                 .monolith_direct
             else if (self.cfg.has_drafter)
                 .spec_model_draft
             else
                 .spec_ngram_draft;
-            const overlap = self.cfg.has_drafter and !self.cfg.shared_gpu and self.cfg.base_k > 0;
+            const overlap = self.cfg.has_drafter and !self.cfg.shared_gpu and base_k > 0;
             const passthrough = MetaDecision{
-                .draft_k = self.cfg.base_k,
+                .draft_k = base_k,
                 .route_mode = base_route,
                 .prefetch_enabled = overlap,
                 .worker_route = .primary,
-                .action_id = MetaDecision.encodeActionId(self.cfg.base_k, base_route, overlap, .primary),
+                .action_id = MetaDecision.encodeActionId(base_k, base_route, overlap, .primary),
                 .confidence = policy_dec.confidence,
                 .source = .shadow_passthrough,
                 .is_probe = false,
@@ -815,6 +866,23 @@ pub const MetaController = struct {
         const wroute = self.chooseWorkerRoute(f);
         const coherence_alert = f.token_loop_count >= 3.0 or f.ngram_repeat_score >= 0.80;
         const kv_pressure_alert = f.vram_pressure >= 0.85 or f.kv_occupancy_ratio >= 0.90;
+
+        // Self-drafting engine: stand down on EVERY decision, not just
+        // init/resetSession — the engine's internal speculation carries
+        // the speedup, so no probe or recovery path may re-arm n-gram.
+        if (self.cfg.has_self_draft) {
+            return .{
+                .draft_k = 0,
+                .route_mode = .monolith_direct,
+                .prefetch_enabled = false,
+                .worker_route = wroute,
+                .action_id = MetaDecision.encodeActionId(0, .monolith_direct, false, wroute),
+                .confidence = 0.80,
+                .source = .heuristic_linear,
+                .coherence_alert = coherence_alert,
+                .kv_pressure_alert = kv_pressure_alert,
+            };
+        }
 
         if (self.tap.round_count == 0 or max_k == 0) {
             const k0: u8 = @min(self.cfg.base_k, max_k);
@@ -1025,6 +1093,9 @@ pub const MetaController = struct {
 
     fn actionAllowed(self: *const MetaController, act: usize) bool {
         if (act == 0) return true; // monolith_direct always allowed
+        // Self-drafting engine: door-side speculation arms stay off, so
+        // acts 13 (ngram draft) and 14 (prefetch draft) are never selected.
+        if (self.cfg.has_self_draft and (act == 13 or act == 14)) return false;
         if (act <= MAX_K) return act <= self.cfg.max_k;
         if (act == 13) return self.cfg.max_k >= 1; // spec_ngram_draft
         if (act == 14) return !self.cfg.shared_gpu and self.cfg.has_drafter and self.cfg.max_k >= 2;
@@ -1732,6 +1803,65 @@ test "paired lookup depths never silently switch to model drafting" {
     try std.testing.expectEqual(4, pick.action_id);
     try std.testing.expectEqual(RouteMode.spec_ngram_draft, pick.route_mode);
     try std.testing.expect(!pick.prefetch_enabled);
+}
+
+test "self-drafting engine stands down door-side speculation" {
+    // Covers in-engine drafters: door goes monolith, engine-internal
+    // speculation carries the speedup, no n-gram fallback. The SoloSpec
+    // arm derives the flag through servesSelfDraft exactly the way
+    // main.zig arms Config, proving the wired path end to end.
+    const alloc = std.testing.allocator;
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_self_draft = servesSelfDraft("nvidia/Qwen3.8-27B-SoloSpec", null) });
+    defer mc.deinit();
+    try std.testing.expectEqual(RouteMode.monolith_direct, mc.cur_route);
+    mc.resetSession(128);
+    try std.testing.expectEqual(RouteMode.monolith_direct, mc.cur_route);
+    // An attached external drafter still wins: explicit pairing beats the
+    // in-engine default.
+    var mcd = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true, .has_self_draft = true });
+    defer mcd.deinit();
+    try std.testing.expectEqual(RouteMode.spec_model_draft, mcd.cur_route);
+    // Neither flag: the classic n-gram fallback is unchanged.
+    var mcn = MetaController.init(alloc, .{ .mode = .on, .base_k = 4 });
+    defer mcn.deinit();
+    try std.testing.expectEqual(RouteMode.spec_ngram_draft, mcn.cur_route);
+}
+
+test "self-draft stand-down survives every decide round" {
+    // w71: init/resetSession arming is not enough — the first real
+    // decision must not re-arm door-side speculation. Drive 8 heuristic
+    // rounds under repeat-recovery pressure (repeat 0.9, fallback 3+):
+    // pre-fix, round 4+ probes spec_ngram_draft.
+    const alloc = std.testing.allocator;
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_self_draft = true });
+    defer mc.deinit();
+    mc.tap.features.ngram_repeat_score = 0.9;
+    var round: usize = 0;
+    while (round < 8) : (round += 1) {
+        const dec = mc.decide();
+        try std.testing.expectEqual(RouteMode.monolith_direct, dec.route_mode);
+        try std.testing.expectEqual(@as(u8, 0), dec.draft_k);
+        try std.testing.expectEqual(@as(u16, 0), dec.action_id);
+        try std.testing.expect(!dec.is_probe);
+        const ids = [_]u32{ 1, 2, 3, 4 };
+        mc.recordOutcome(&ids, 0, 0, .monolith_direct, false, false, 9.0, true);
+    }
+    // Shadow mode: the static baseline itself stands down (k=0 monolith),
+    // so shadow execution never engages door-side arms either.
+    var mcs = MetaController.init(alloc, .{ .mode = .shadow, .base_k = 4, .has_self_draft = true });
+    defer mcs.deinit();
+    const decs = mcs.decide();
+    try std.testing.expectEqual(RouteMode.monolith_direct, decs.route_mode);
+    try std.testing.expectEqual(@as(u8, 0), decs.draft_k);
+    try std.testing.expectEqual(@as(u16, 0), decs.action_id);
+}
+
+test "self-draft match mirrors the composer discovery rule" {
+    try std.testing.expect(servesSelfDraft("nvidia/Qwen3.8-27B-SoloSpec", null));
+    try std.testing.expect(servesSelfDraft("sglang", "org/SOLOSPEC-7b"));
+    try std.testing.expect(!servesSelfDraft("splice", null));
+    try std.testing.expect(!servesSelfDraft("llama", "meta/Llama-3-8B"));
+    try std.testing.expect(!servesSelfDraft("engine", "vllm/qwen"));
 }
 
 test "Shadow mode preserves static baseline action while logging policy decision" {
