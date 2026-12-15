@@ -558,7 +558,7 @@ door t1 & 164.3 & +9.8\% \\
 door t2 + tier-2 & 160.8 & +7.5\% \\
 \bottomrule
 \end{tabular}
-\caption{Proof 3 (Tier-2 Conductor serving run): 12 domains $\times$ 2 reps $\times$ 8 counterbalanced legs on one RTX 5090, Qwen3-14B with a 4B draft, ctx 2048, \texttt{verify\_limit} 4. Median tok/s per arm; deltas against the first leg's arm. The tier-2 advisory fired 9 causal overrides on the live trajectory. 20/24 (domain, rep) groups are token-identical across all arms; the 4 exceptions match on the shared prefix with the door t1, door t2 + tier-2 arms stopping one token earlier (the disclosed door convention). The ctx-8192 sibling run at \texttt{verify\_limit} 1 is the admission-gate negative.}
+\caption{Proof 3 (Tier-2 Conductor serving run): 12 domains $\times$ 2 reps $\times$ 8 counterbalanced legs on one RTX 5090, Qwen3-14B with a 4B draft, ctx 2048, \texttt{verify\_limit} 4. Median tok/s per arm; deltas against the first leg's arm. The tier-2 advisory fired 9 causal overrides on the live trajectory. 20/24 (domain, rep) groups are token-identical across all arms; the 4 exceptions match on the shared prefix with the door t1, door t2 + tier-2 arms stopping one token earlier (the disclosed door convention). The ctx-8192 sibling run at \texttt{verify\_limit} 1 is the admission-gate negative. Admission requires full GPU offload (\texttt{--n-gpu-layers} 99); without it \texttt{verify\_limit} stays 1 by design.}
 \label{tab:proof3}
 \end{table}
 \begin{figure}[t]
@@ -708,7 +708,9 @@ the shared prefix with the door arms stopping one token earlier, the
 disclosed door convention. The ctx-8192 sibling run is why the gate
 exists: at that context the admission check drops
 \texttt{verify\_limit} to 1 and the same setup loses 42\% to serial
-verify. The fix removing the \texttt{n\_ctx} bound is in review.
+verify. The gate also holds \texttt{verify\_limit} at 1 whenever the
+model is not fully GPU-resident (\texttt{--n-gpu-layers} 99). The
+fix removing the \texttt{n\_ctx} bound is in review.
 
 \paragraph{27B three-way single-host matrix (negative).}
 A separate 27B hybrid sweep times one GB10-class CUDA endpoint against

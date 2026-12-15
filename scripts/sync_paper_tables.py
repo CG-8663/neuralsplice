@@ -691,7 +691,10 @@ def proof3_table(receipt=None):
         "\\texttt{verify\\_limit} 4. Median tok/s per arm; deltas "
         "against the first leg's arm."
         + over_note + prefix_note + " The ctx-8192 sibling run at "
-        "\\texttt{verify\\_limit} 1 is the admission-gate negative."
+        "\\texttt{verify\\_limit} 1 is the admission-gate negative. "
+        "Admission requires full GPU offload "
+        "(\\texttt{--n-gpu-layers} 99); without it "
+        "\\texttt{verify\\_limit} stays 1 by design."
     )
     return table(
         "lrr",
