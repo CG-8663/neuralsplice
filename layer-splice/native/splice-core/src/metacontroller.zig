@@ -1142,8 +1142,10 @@ pub const MetaController = struct {
         const kv_pressure_alert = f.vram_pressure >= 0.85 or f.kv_occupancy_ratio >= 0.90;
 
         // Numerical-anomaly clamp: sustained non-finite/z-scored margins mean
-        // the box is drifting; park on monolith until the signal clears.
-        if (self.tap.symptoms.anomaly_score > 0.6 or coherence_alert or kv_pressure_alert) {
+        // the box is drifting; park on monolith until the signal clears. History lookup without a
+        // drafter verifies every row, and repeated text is where it pays, so repetition does not park it.
+        const lookup_only = !self.cfg.has_drafter and !self.cfg.has_alt_route;
+        if (self.tap.symptoms.anomaly_score > 0.6 or (coherence_alert and !lookup_only) or kv_pressure_alert) {
             var d = self.decodeAction(0, f, 0.4, coherence_alert, kv_pressure_alert);
             d.source = .online_bandit;
             return d;
@@ -2058,8 +2060,19 @@ test "online without a draft model spends no rows without a real history match" 
     defer mc.deinit();
     try std.testing.expectEqual(0, mc.decideWithCopy(false).draft_k);
     try std.testing.expectEqual(3, mc.decideWithCopy(true).draft_k);
+    // Repeated output still drafts: every row is verified, and repetition is where lookup pays.
+    mc.tap.features.ngram_repeat_score = 1;
+    mc.tap.features.token_loop_count = 4;
+    try std.testing.expectEqual(3, mc.decideWithCopy(true).draft_k);
     mc.tap.features.vram_pressure = 1;
     try std.testing.expectEqual(0, mc.decideWithCopy(true).draft_k);
+}
+
+test "coherence alerts still park a model drafter" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3 });
+    defer mc.deinit();
+    mc.tap.features.ngram_repeat_score = 1;
+    try std.testing.expectEqual(0, mc.decideWithCopy(false).draft_k);
 }
 
 test "online without a draft model drafts only while lookup rounds pay, and probes while parked" {

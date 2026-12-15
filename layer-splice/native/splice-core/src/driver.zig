@@ -1273,10 +1273,14 @@ pub fn runSteeredSpecPipeline(
         if (mc.cfg.tier2_bridge) |b| {
             b.prefix = if (hooks.watch) |w| w.prefix() else .{};
         }
+        // Without a drafter, shorter matches are mostly coincidences in code and prose: a replay of exact
+        // RTX 5060 Ti panel streams keeps every prompt above plain decode at 5 tokens, not at 3 or 4.
         const copy: []const u32 = if (!mc.pairedPolicy() and mc.cfg.mode != .online)
             &.{}
-        else if (mc.pairedPolicy() or drafter == null)
+        else if (mc.pairedPolicy())
             historyContinuation(history.items, 3)
+        else if (drafter == null)
+            historyContinuation(history.items, 5)
         else if (mc.cfg.shared_gpu) blk: {
             const prompt = promptContinuation(prompt_ids, tokens.items);
             break :blk if (prompt.len > 0) prompt else historyContinuation(tokens.items, 4);
