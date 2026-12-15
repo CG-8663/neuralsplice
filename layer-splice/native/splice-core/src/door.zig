@@ -69,8 +69,47 @@ const ChatReq = struct {
     top_p: f64 = 1,
     n: usize = 1,
     stop: ?std.json.Value = null,
+    // Managed root lease (xkv-bridge session contract): `session` names the
+    // lease owner, `root_prefix` counts prompt rows that form the frozen
+    // causal root, `root_epoch` is the router's generation stamp.
+    session: ?[]const u8 = null,
+    root_prefix: ?usize = null,
+    root_epoch: ?u64 = null,
 };
 const Msg = struct { role: []const u8 = "user", content: []const u8 = "" };
+
+const RootReq = struct {
+    n: usize,
+    digest: [32]u8,
+    epoch: u64,
+    owner: [32]u8,
+};
+
+/// What the parked worker root image did for this request, measured.
+const RootEvidence = struct {
+    n: usize = 0,
+    restored: bool = false,
+    snapped: bool = false,
+    status: u32 = 0,
+    ms: ?i128 = null, // set only when a RESTORE was actually attempted
+    prompt_n: usize = 0,
+};
+
+fn rootDigest(ids: []const u32) [32]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    for (ids) |t| h.update(std.mem.asBytes(&std.mem.nativeToLittle(u32, t)));
+    var out: [32]u8 = undefined;
+    h.final(&out);
+    return out;
+}
+
+fn rootOwner(name: []const u8) [32]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update(name);
+    var out: [32]u8 = undefined;
+    h.final(&out);
+    return out;
+}
 
 fn nowUs() i128 {
     var ts: std.c.timespec = undefined;
@@ -173,6 +212,13 @@ pub const Session = struct {
     out_name: []const u8 = "b2drv",
     draft_in_name: []const u8 = "d2w",
     draft_out_name: []const u8 = "w2d",
+    /// The worker's parked root image as last SNAP'd under Door.mu: digest of
+    /// the root prefix ids, its boundary, and the router's epoch. Null when
+    /// nothing is parked (never snapped, dropped, or the worker respawned).
+    root_digest: ?[32]u8 = null,
+    root_n: usize = 0,
+    root_epoch: u64 = 0,
+    root_owner: ?[32]u8 = null,
 };
 
 /// Per-engine-arm live counters surfaced on /v1/splice/stats
@@ -589,6 +635,8 @@ fn runPipelineHooked(
     n_max: usize,
     sink: ?*const driver.StepSink,
     deadline_us: i128,
+    root: ?RootReq,
+    ev: ?*RootEvidence,
 ) !driver.PipeResult {
     var chunks = [_][]const u32{ids};
     const spec_k = if (cfg.spec_k > 0) cfg.spec_k else 4;
@@ -636,9 +684,74 @@ fn runPipelineHooked(
     // Request boundary: resident workers keep KV across requests, so each
     // request must reset every channel it may decode on — otherwise the
     // prompt lands mid-sequence and output depends on request history.
-    try driver.resetWorkerKv(session.drv_in);
-    if (session.drafter) |d| try driver.resetWorkerKv(d.inp);
-    if (session.alt_target) |at| try driver.resetWorkerKv(at.in_ch);
+    var feed_ids = ids;
+    var scratch: std.ArrayList(u32) = .empty;
+    defer scratch.deinit(alloc);
+    if (root) |r| {
+        // Managed root lease: the parked image is a lease hit only when the
+        // digest, boundary, epoch and owner session all match.
+        const parked = if (session.root_digest) |d|
+            std.mem.eql(u8, &d, &r.digest) and session.root_n == r.n and session.root_epoch == r.epoch and
+                session.root_owner != null and std.mem.eql(u8, &session.root_owner.?, &r.owner)
+        else
+            false;
+        var hit = false;
+        if (parked) {
+            const t0 = nowUs();
+            const ack = try driver.rootOp(session.drv_in, session.stage_out, mailbox.lsp1.LSP1_ROOT_RESTORE, &hooks);
+            if (ev) |e| {
+                e.status = ack.status;
+                e.ms = @divTrunc(nowUs() - t0, 1000);
+            }
+            if (ack.status == 0) {
+                hit = true;
+                if (ev) |e| e.restored = true;
+            } else {
+                // Refused restore: the image is dead, drop it and reseed.
+                session.root_digest = null;
+                session.root_owner = null;
+                _ = driver.rootOp(session.drv_in, session.stage_out, mailbox.lsp1.LSP1_ROOT_DROP, &hooks) catch {};
+            }
+        }
+        if (!hit) {
+            if (session.root_digest != null) {
+                // Root mutated or epoch moved: release the stale image.
+                _ = driver.rootOp(session.drv_in, session.stage_out, mailbox.lsp1.LSP1_ROOT_DROP, &hooks) catch {};
+                session.root_digest = null;
+                session.root_owner = null;
+            }
+            try driver.resetWorkerKv(session.drv_in);
+            const ack = try driver.rootSeed(alloc, &scratch, session.drv_in, session.stage_out, ids[0..r.n], null, &hooks);
+            if (ev) |e| {
+                e.status = ack.status;
+                e.snapped = ack.status == 0;
+            }
+            if (ack.status == 0) {
+                session.root_digest = r.digest;
+                session.root_n = r.n;
+                session.root_epoch = r.epoch;
+                session.root_owner = r.owner;
+            }
+        }
+        // The live seq sits at the root boundary either way (restored or
+        // just seeded): only the suffix reaches the pipeline.
+        feed_ids = ids[r.n..];
+        if (ev) |e| {
+            e.n = r.n;
+            e.prompt_n = if (hit) feed_ids.len else ids.len;
+        }
+        if (session.drafter) |d| try driver.resetWorkerKv(d.inp);
+        if (session.alt_target) |at| try driver.resetWorkerKv(at.in_ch);
+    } else {
+        // Unmanaged request: the worker RESET below drops its parked image,
+        // so the door's lease bookkeeping goes with it.
+        session.root_digest = null;
+        session.root_owner = null;
+        try driver.resetWorkerKv(session.drv_in);
+        if (session.drafter) |d| try driver.resetWorkerKv(d.inp);
+        if (session.alt_target) |at| try driver.resetWorkerKv(at.in_ch);
+    }
+    chunks[0] = feed_ids;
     if (session.mc != null and session.mc.?.cfg.mode != .off) {
         const result = try driver.runSteeredSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, session.drafter, session.alt_target, session.comp_router, session.mc.?, false, hooks);
         if (draft_arm) |ix| {
@@ -659,7 +772,7 @@ fn runPipelineHooked(
 /// the channel files so a zombie can't hold the shared memory), sleeps a
 /// bounded exponential backoff, and retries — up to cfg.respawn_max.
 /// Only retry before any stream bytes have been sent.
-fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, ids: []const u32, n_max: usize, text: *TextSink) !driver.PipeResult {
+fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, ids: []const u32, n_max: usize, text: *TextSink, root: ?RootReq, ev: ?*RootEvidence) !driver.PipeResult {
     const sink = driver.StepSink{ .ctx = text, .emit = TextSink.emit };
     const use_sink = text.needsPieces();
     var attempt: usize = 0;
@@ -668,7 +781,7 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
         // model reload must not be charged against the failed attempt's
         // deadline
         const deadline = nowUs() + @as(i128, @intFromFloat(cfg.timeout_s * 1e6));
-        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, deadline) catch |e| {
+        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, deadline, root, ev) catch |e| {
             if (e == error.Stop or e == error.Detokenize) return e;
             // A late component reply cannot cross requests. Sink errors above consumed the reply.
             if (door.session.comp_router) |r| {
@@ -692,6 +805,9 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
                     if (attempt == cfg.respawn_max) return err;
                     continue;
                 };
+                // A respawned worker carries no parked image.
+                door.session.root_digest = null;
+                door.session.root_owner = null;
                 break;
             }
             continue;
@@ -996,12 +1112,25 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
 
     if (n_max == 0 or ids.len == 0)
         return writeJson(req, .bad_request, "{\"error\":\"empty prompt or zero max_tokens\"}");
+    // Managed root lease: session+root_prefix mark the frozen causal prefix.
+    var root: ?RootReq = null;
+    if (parsed.root_prefix != null or parsed.session != null) {
+        const s = parsed.session orelse
+            return writeJson(req, .bad_request, "{\"error\":\"session required with root_prefix\"}");
+        const rn = parsed.root_prefix orelse
+            return writeJson(req, .bad_request, "{\"error\":\"root_prefix required with session\"}");
+        if (s.len == 0 or rn == 0 or rn >= ids.len)
+            return writeJson(req, .bad_request, "{\"error\":\"bad session or root_prefix\"}");
+        root = .{ .n = rn, .digest = rootDigest(ids[0..rn]), .epoch = parsed.root_epoch orelse 0, .owner = rootOwner(s) };
+    }
+    var rev: RootEvidence = .{};
+    const root_ev: ?*RootEvidence = if (root != null) &rev else null;
     var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat };
-    if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started);
+    if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root);
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
-    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, &sink) catch |e| switch (e) {
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, &sink, root, root_ev) catch |e| switch (e) {
         error.Timeout, error.Deadline => return writeJson(req, .gateway_timeout, "{\"error\":\"deadline\"}"),
         error.Detokenize => return writeJson(req, .bad_gateway, "{\"error\":\"detokenize\"}"),
         else => return writeJson(req, .internal_server_error, "{\"error\":\"pipeline\"}"),
@@ -1025,14 +1154,22 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         try out.writer.print("\"message\":{{\"role\":\"assistant\",\"content\":{f}}}", .{std.json.fmt(text, .{})})
     else
         try out.writer.print("\"text\":{f}", .{std.json.fmt(text, .{})});
-    try out.writer.print(",\"finish_reason\":\"{s}\",\"token_ids\":{f}}}],\"usage\":{f}}}", .{
+    try out.writer.print(",\"finish_reason\":\"{s}\",\"token_ids\":{f}}}],\"usage\":{f}", .{
         res.stats.finishReason(), std.json.fmt(returned, .{}), std.json.fmt(Usage.init(ids.len, res.tokens.len), .{}),
     });
+    if (root != null) {
+        try out.writer.print(",\"timings\":{{\"root_n\":{d},\"restored\":{s},\"snapped\":{s},\"root_status\":{d},\"prompt_n\":{d}", .{
+            rev.n, if (rev.restored) "true" else "false", if (rev.snapped) "true" else "false", rev.status, rev.prompt_n,
+        });
+        if (rev.ms) |ms| try out.writer.print(",\"root_restore_ms\":{d}", .{ms});
+        try out.writer.writeAll("}");
+    }
+    try out.writer.writeAll("}");
     try writeJson(req, .ok, out.written());
     door.checkFloor(started, res.tokens.len);
 }
 
-fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, sink: *TextSink, req: *std.http.Server.Request, ids: []const u32, n_max: usize, started: i128) !void {
+fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, sink: *TextSink, req: *std.http.Server.Request, ids: []const u32, n_max: usize, started: i128, root: ?RootReq) !void {
     var sbuf: [8 * 1024]u8 = undefined;
     var bw = req.respondStreaming(&sbuf, .{ .respond_options = .{
         .extra_headers = &.{
@@ -1046,7 +1183,7 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
-    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink) catch {
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink, root, null) catch {
         // mid-stream failure: terminal error frame, then DONE
         bw.writer.writeAll("data: {\"error\":{\"message\":\"pipeline\",\"type\":\"server_error\"}}\n\n") catch {};
         bw.writer.writeAll("data: [DONE]\n\n") catch {};

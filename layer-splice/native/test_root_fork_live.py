@@ -53,7 +53,7 @@ class Worker:
             "./ls-worker-llamacpp", "--model", model, "--session", session,
             "--layers", "0:99", "--first", "--last",
             "--chan-in", "rin", "--chan-out", "rout",
-            "--n-ctx", str(n_ctx), "--threads", "4", "--n-gpu-layers", "0"])
+            "--n-ctx", str(n_ctx), "--threads", os.environ.get("LS_TEST_THREADS", "4"), "--n-gpu-layers", "0"])
         self.r = mailbox.ChannelReader.open(session, "rout", timeout_s=120)
         self.cap = self.w.info.capacity
 
@@ -93,6 +93,8 @@ class Worker:
 
 def run(model: str, root_len: int = 48) -> None:
     root = mk_ids(11, root_len)
+    foreign = mk_ids(4242, root_len)  # equal length, disjoint ids
+    fk = mk_ids(555, 4)  # foreign sibling suffix
     kids_a, kids_b, kids_c = mk_suffixes(101, 4), mk_suffixes(401, 4), mk_suffixes(701, 2)
 
     # Cold reference: every sibling as a full independent prefill; the last
@@ -103,6 +105,10 @@ def run(model: str, root_len: int = 48) -> None:
         for k in kids:
             cold.reset()
             refs.append(cold.verify(root + k)[-len(k):])
+    cold.reset()
+    ref_foreign = cold.verify(foreign)[-4:]
+    cold.reset()
+    ref_fk = cold.verify(foreign + fk)[-4:]
     cold.close()
 
     w = Worker(model, f"fork-warm-{os.getpid()}")
@@ -145,12 +151,46 @@ def run(model: str, root_len: int = 48) -> None:
     w.ctl(ROOT_RESTORE)  # the image itself stays clean through the poisoning
     assert w.verify(kids_c[1]) == ref_c[1], "image corrupted by a poisoned seq"
 
+    # A/B/A/A: alternating sibling revisits stay exact in either order.
+    w.ctl(ROOT_RESTORE)
+    assert w.verify(kids_a[0]) == ref_a[0], "A after poison diverged"
+    w.ctl(ROOT_RESTORE)
+    assert w.verify(kids_b[0]) == ref_b[0], "B after A diverged"
+    w.ctl(ROOT_RESTORE)
+    assert w.verify(kids_a[0]) == ref_a[0], "A revisit diverged"
+    w.ctl(ROOT_RESTORE)
+    assert w.verify(kids_a[0]) == ref_a[0], "A second revisit diverged"
+
+    # Reversed sibling order: tail-to-head revisits stay exact.
+    for k, ref in zip(reversed(kids_a), reversed(ref_a), strict=True):
+        w.ctl(ROOT_RESTORE)
+        assert w.verify(k) == ref, f"reversed sibling diverged at {k[:3]}"
+
+    # Equal-length foreign prefix: RESET drops the parked image (drop on
+    # reset is load-bearing), so restore must refuse; the disjoint root of
+    # the same length then re-seeds and forks bit-exactly on its own.
+    w.reset()
+    assert w.ctl(ROOT_RESTORE)[0] != 0, "restore accepted after reset"
+    assert w.verify(foreign)[-4:] == ref_foreign, "foreign prefix contaminated by image"
+    assert w.ctl(ROOT_SNAP)[0] == 0, "ROOT_SNAP refused on foreign root"
+    w.ctl(ROOT_RESTORE)
+    assert w.verify(fk) == ref_fk, "foreign image diverged"
+
     w.ctl(ROOT_DROP)
     status = w.ctl(ROOT_RESTORE)
     assert status[0] != 0, "restore accepted after ROOT_DROP"
     w.close()
-    print(f"PASS root-fork: 4+3+2 siblings, cancel, drift, replay-falsifier, drop (root={len(root)})")
+
+    # Restart: no image crosses a process boundary; a fresh worker refuses.
+    fresh = Worker(model, f"fork-restart-{os.getpid()}")
+    assert fresh.ctl(ROOT_RESTORE)[0] != 0, "restore accepted on a fresh worker"
+    fresh.close()
+    print(f"PASS root-fork: 4+3+2 siblings, cancel, drift, replay-falsifier, "
+          f"ABAA, reversed, reset-drop, foreign re-fork, drop, restart (root={len(root)})")
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 48)
+    model = sys.argv[1]
+    lengths = [int(a) for a in sys.argv[2:]] or [48]
+    for n in lengths:
+        run(model, n)

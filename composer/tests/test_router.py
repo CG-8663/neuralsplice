@@ -68,7 +68,8 @@ PLAN = {
         },
     ],
 }
-LOGGED = ("model", "max_tokens", "id_slot", "cache_prompt", "temperature", "stop")
+LOGGED = ("model", "max_tokens", "id_slot", "cache_prompt", "temperature", "stop",
+          "session", "root_prefix", "root_epoch")
 
 
 def tokens_for(numerics: str, prompt: str, count: int) -> list[str]:
@@ -108,6 +109,7 @@ class FakeLlama:
         self.fault: str | None = None
         self.tokenized = 0
         self.last_prompt: Any = None
+        self.last_path: str | None = None
         self.hold: threading.Event | None = None  # completions wait for this event after setting `entered`
         self.entered = threading.Event()
         self.erase_hold: threading.Event | None = None  # slot erases wait for this event
@@ -144,6 +146,9 @@ class FakeLlama:
         }
         if self.fault != "notimings":
             reply["timings"] = {"cache_n": reused, "prompt_n": len(words) - reused, "predicted_n": len(out)}
+        if self.fault == "rootrestored":
+            # splice-engine-door managed reply: a measured root restore.
+            reply["timings"].update({"restored": True, "root_n": 3, "root_restore_ms": 1.5})
         if self.fault == "badids":
             reply["token_ids"] = "boom"
         elif self.fault == "doorids":
@@ -226,6 +231,7 @@ class FakeLlama:
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 url = urllib.parse.urlsplit(self.path)
+                fake.last_path = url.path
                 if url.path == "/v1/decode":
                     remote = body["prefill"] is not None
                     fake.log.append((fake.name, "decode", {"remote": remote}))
@@ -1363,6 +1369,41 @@ def test_a_dropped_root_lease_refills_with_a_new_generation(lab):
     # fills is a MEASURED refill: the engine's slot still held the root rows
     # (cache_prompt reuse), so no physical refill happened this call.
     assert second["timings"]["fills"] == 0
+
+
+def test_a_managed_endpoint_gets_the_root_lease_verbatim(lab):
+    """splice-engine-door: session/root_prefix/root_epoch ride /v1/completions
+    with the raw id array - never the native /completion shortcut - and a
+    measured restore surfaces as restored_n plus the real restore ms."""
+    _, url = lab.router(specs={"apple": {"managed": True}})
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3,
+            "model": "single:apple"}
+    _, first = call(url, body)
+    lab.engines["apple"].fault = "rootrestored"
+    _, second = call(url, body)
+    sent = [e for e in lab.log if e[0] == "apple" and e[1] == "complete"]
+    assert sent[-1][2]["session"] == "jobA"
+    assert sent[-1][2]["root_prefix"] == 3
+    assert sent[-1][2]["root_epoch"] == first["timings"]["root_epoch"]
+    assert lab.engines["apple"].last_path == "/v1/completions"
+    assert lab.engines["apple"].last_prompt == IDS
+    timings = second["timings"]
+    assert timings["restored_n"] == 3 and timings["root_restore_ms"] == 1.5
+    assert timings["root_epoch"] == first["timings"]["root_epoch"]
+    # A root that consumes the whole prompt leaves no unseen suffix: 400,
+    # never an engine round-trip.
+    status, _ = call(url, {**body, "root_prefix": len(IDS)})
+    assert status == 400
+
+
+def test_an_unmanaged_endpoint_never_sees_lease_keys(lab):
+    """Without managed:true the router strips session/root_* before the engine call."""
+    _, url = lab.router()
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3,
+            "model": "single:apple"}
+    call(url, body)
+    sent = [e for e in lab.log if e[0] == "apple" and e[1] == "complete"]
+    assert "session" not in sent[-1][2] and "root_prefix" not in sent[-1][2]
 
 
 def _acquire(router, session, ids, engine="apple"):

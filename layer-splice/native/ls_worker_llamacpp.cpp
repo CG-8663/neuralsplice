@@ -446,6 +446,9 @@ int main(int argc, char ** argv) {
 
     llama_batch_ext * batch = llama_batch_ext_init(ctx);
     llama_pos pos = 0;
+    /* pos == root_pos alone is not image identity: the no-op restore shortcut
+       is allowed only while no frame has touched the seq since SNAP/RESTORE. */
+    bool root_live = false;
     const bool dbg = getenv("LS_DEBUG") != nullptr;
 #ifdef HAVE_LLAMA_LS
     llama_ls_set_pos_repeat(batch, hop_mode);
@@ -712,6 +715,7 @@ int main(int argc, char ** argv) {
             uint32_t status = 0;
             if (flags & LSP1_ROOT_DROP) {
                 root_buf.clear(); root_len = 0; root_pos = -1; root_history.clear();
+                root_live = false;
             } else if (flags & LSP1_ROOT_SNAP) {
                 /* Host image: flags=NONE keeps the bytes in owned host RAM, so a
                    later ON_DEVICE COMMIT snapshot can never invalidate it. */
@@ -729,6 +733,7 @@ int main(int argc, char ** argv) {
                     root_prompt_rows = prompt_rows;
                     root_history = history;
                     root_gen += 1;
+                    root_live = true;
                     /* The live seq must sit exactly on the frozen image for the
                        next sibling restore to be a no-op. */
                     snap_pos = -1;
@@ -739,8 +744,8 @@ int main(int argc, char ** argv) {
                    stale/foreign ROOT is a routing-layer (lease) concern. */
                 if (root_pos < 0 || root_len == 0) {
                     status = 1; /* no live root */
-                } else if (pos == root_pos) {
-                    /* Already parked on the root: free no-op. */
+                } else if (pos == root_pos && root_live) {
+                    /* Proven still parked on the image: free no-op. */
                 } else {
                     if (llama_state_seq_set_data(ctx, root_buf.data(), root_len, 0) == 0)
                         status = 4;
@@ -748,6 +753,7 @@ int main(int argc, char ** argv) {
                         pos = root_pos;
                         prompt_rows = root_prompt_rows;
                         history = root_history;
+                        root_live = true;
                         snap_pos = -1; /* a restore re-bases the COMMIT window */
                     }
                 }
@@ -783,6 +789,7 @@ int main(int argc, char ** argv) {
             nb *= lsp1_channel_dtype_size(chan_now);
             if (nb < 4) die("commit payload < 4 bytes");
             const uint32_t n_trim = *(const uint32_t *) buf.data();
+            root_live = false; /* RESET and COMMIT both move the live seq off the image */
             if ((flags & LSP1_RESET) || n_trim == UINT32_MAX) {
                 auto mem = llama_get_memory(ctx);
                 if (!llama_memory_seq_rm(mem, 0, 0, -1))
@@ -870,6 +877,9 @@ int main(int argc, char ** argv) {
             if (pending_end) { if (resident) pending_end = false; else break; }
             continue; /* control op: emit nothing */
         }
+        /* Every frame past the control ops ingests or drafts tokens: the live
+           seq leaves the parked image, so a later pos==root_pos is not proof. */
+        root_live = false;
 #ifdef HAVE_LLAMA_TOP2
         // Changing sampler bindings rebuilds the CUDA scheduler. Keep it across
         // greedy prefills/resets; raw-vocab operations make a one-way transition.
