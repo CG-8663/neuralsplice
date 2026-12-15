@@ -132,6 +132,7 @@ pub fn main(init: std.process.Init) !void {
     var meta_weights: ?[]const u8 = null;
     var meta_trace: ?[]const u8 = null;
     var mc_state: ?[]const u8 = null;
+    var router_state: ?[]const u8 = null;
     var tier2_path: ?[]const u8 = null;
     var meta_max_k: u8 = metacontroller.MAX_K;
     var alt_target_chans: ?[]const u8 = null;
@@ -261,6 +262,10 @@ pub fn main(init: std.process.Init) !void {
             mc_state = val.get(&i, args);
         } else if (std.mem.startsWith(u8, a, "--mc-state=")) {
             mc_state = a["--mc-state=".len..];
+        } else if (std.mem.eql(u8, a, "--router-state")) {
+            router_state = val.get(&i, args);
+        } else if (std.mem.startsWith(u8, a, "--router-state=")) {
+            router_state = a["--router-state=".len..];
         } else if (std.mem.eql(u8, a, "--alt-target")) {
             alt_target_chans = val.get(&i, args);
         } else if (std.mem.startsWith(u8, a, "--alt-target=")) {
@@ -466,6 +471,15 @@ pub fn main(init: std.process.Init) !void {
             out_ch.dtypeCode() != (if (hidden) mailbox.DTYPE_FP32 else mailbox.DTYPE_U32)) return error.BadArm;
     }
     const router_ptr = if (router) |*r| r else null;
+    // Restore per-box router bandits before the first pick; a missing or
+    // foreign-shaped file cold-starts (loadState validates structure).
+    if (router_ptr != null and router_state != null) {
+        router_ptr.?.loadState(gpa, io, router_state.?);
+    }
+    // Drive/serve teardown checkpoint for non-door exits (door.serve
+    // checkpoints per request and on shutdown itself).
+    defer if (router_ptr != null and router_state != null)
+        router_ptr.?.saveState(io, router_state.?) catch {};
     if (host_kv_arm) |arm| {
         if (router_ptr == null) die("--kv-host-arm requires --alt-target", .{});
         router_ptr.?.host_kv_arm = arm;
@@ -514,6 +528,7 @@ pub fn main(init: std.process.Init) !void {
             .alt_target = alt_target,
             .comp_router = router_ptr,
             .mc = if (mc) |*m| m else null,
+            .router_state_path = router_state,
             .in_name = in_name,
             .out_name = out_name,
             .draft_in_name = din,

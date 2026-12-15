@@ -17,6 +17,10 @@ import pytest
 for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(key, "1")
 
+# Unit tests must never read or write the operator's real per-box state
+# (~/.local/state/neuralsplice). Persistence tests opt back in explicitly.
+os.environ.setdefault("SPLICE_NO_PERSIST", "1")
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NATIVE = os.path.normpath(os.path.join(_HERE, os.pardir, "native"))
 _LIB = os.path.join(_NATIVE, "liblsp1.so")

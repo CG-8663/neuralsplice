@@ -108,6 +108,48 @@ Arrays always contain 16 f32 entries. Missing or corrupt state is not an
 error: the bandit cold-starts with exploration. The file contains no model,
 prompt, token, hostname or hardware identity.
 
+### Default-on per-box persistence
+
+`splice serve` (and `splice up`, which drives it) enables persistence by
+default whenever `--metacontroller online` is active: the online bandit
+state, the component-router bandit state, and a cached hardware component
+profile are read from and atomically rewritten under
+`$SPLICE_STATE_DIR`, else `$XDG_STATE_HOME/neuralsplice`, else
+`~/.local/state/neuralsplice`. Each artifact name carries a fingerprint of
+the machine identity (`/etc/machine-id`, hostname+arch fallback) plus the
+model and route identity, so one box serving several models keeps
+independent bandits and a copied home directory cannot leak one machine's
+priors onto another. Explicit `--mc-state` / `--router-state` /
+`--component-profile` paths always win over the defaults.
+`--no-persist-state` or `SPLICE_NO_PERSIST=1` disables the defaults; the
+admission probe always runs against throwaway copies so measurement
+traffic never trains the production bandits.
+
+The component-router checkpoint (`--router-state`) stores, per component,
+the bandit's `total_pulls`, the `current` arm index, and each registered
+arm's `id`, `pulls`, discounted `reward_ema` and `healthy` flag:
+
+```json
+{"version":1,"components":[{"total_pulls":57,"current":1,"arms":[{"id":10,"pulls":30,"reward_ema":12.500000,"healthy":true},{"id":20,"pulls":27,"reward_ema":41.250000,"healthy":true}]}, ...]}
+```
+
+All six components are always present. Load validates version, per-component
+arm count and arm ids; any mismatch leaves that component cold rather than
+trusting a foreign route's priors. The file is written after each completed
+request and on shutdown alongside the online bandit.
+
+The Neural Conductor worker (`tier2-ane` `worker.py`) persists only its
+advisory epoch to `conductor-<finger>.json` in the same state root —
+fingerprinted by machine identity plus the compiled package contents, so
+a retrained package never inherits another worker's epoch. The temporal
+context frames, window step and hysteresis streak are deliberately *not*
+persisted: they are per-request evidence (`TemporalContext` never spans
+requests, and the streak re-arms on the first disjoint window), so a
+restart cold-starts them exactly like a fresh process. It checkpoints
+every 32 processed windows and on `close()`; `--state PATH` overrides
+the location and `--no-persist-state` / `SPLICE_NO_PERSIST=1` opts out.
+A missing, truncated or foreign-shaped file cold-starts.
+
 ## 3. Hardware component profile (`splice-core profile` -> JSON)
 
 `splice-core profile` discovers executable `ls-worker-*` adapters in

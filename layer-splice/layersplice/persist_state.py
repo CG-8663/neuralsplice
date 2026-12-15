@@ -1,0 +1,89 @@
+"""Default-on per-box state persistence for Neural Reflex and Neural
+Conductor.
+
+Both controllers relearn from scratch on every restart unless their state
+is checkpointed. This module owns the shared conventions:
+
+- State root: ``$SPLICE_STATE_DIR``, else ``$XDG_STATE_HOME/neuralsplice``,
+  else ``~/.local/state/neuralsplice``.
+- Every artifact is keyed by a fingerprint of the hardware identity plus
+  the model/route identity, so one box serving several models keeps
+  independent bandit state and a copied home directory cannot leak one
+  machine's priors onto another.
+- Opt-out: ``SPLICE_NO_PERSIST=1`` (or ``--no-persist-state`` on the
+  command line). An explicit path flag always wins over the default.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+from pathlib import Path
+
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def persist_disabled(env: dict | None = None) -> bool:
+    env = os.environ if env is None else env
+    return str(env.get("SPLICE_NO_PERSIST", "")).strip().lower() in _TRUE
+
+
+def state_root(env: dict | None = None) -> Path:
+    env = os.environ if env is None else env
+    override = env.get("SPLICE_STATE_DIR")
+    if override:
+        return Path(override)
+    xdg = env.get("XDG_STATE_HOME")
+    if xdg:
+        return Path(xdg) / "neuralsplice"
+    return Path.home() / ".local" / "state" / "neuralsplice"
+
+
+def _machine_id() -> str:
+    """Stable per-box identity. /etc/machine-id where it exists; the
+    kernel hostname + arch is the portable fallback."""
+    try:
+        mid = Path("/etc/machine-id").read_text().strip()
+        if mid:
+            return mid
+    except OSError:
+        pass
+    return f"{platform.node()}:{platform.machine()}"
+
+
+def fingerprint(*parts: object) -> str:
+    """Short stable key over hardware identity plus caller-supplied
+    model/route identity parts."""
+    blob = json.dumps([_machine_id(), *parts], sort_keys=True,
+                      separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def reflex_state_path(p, route, args, env: dict | None = None) -> Path:
+    """Online-bandit checkpoint for Neural Reflex, keyed by box + model
+    + route so a draft/alt-target change starts a clean bandit."""
+    parts = [
+        getattr(p, "arch", ""), getattr(p, "fmt", ""),
+        round(getattr(p, "params_total", 0.0), 3),
+        round(getattr(p, "params_active", 0.0), 3),
+        bool(getattr(p, "is_moe", False)),
+        getattr(p, "size_bytes", 0), getattr(p, "tokenizer_fp", ""),
+        getattr(route, "engine", ""), getattr(route, "mode", ""),
+        getattr(route, "spec_k", 0),
+        getattr(args, "draft", "") or "",
+        getattr(args, "alt_target", "") or "",
+        getattr(args, "hot_experts", 0) or 0,
+    ]
+    return state_root(env) / f"reflex-{fingerprint(*parts)}.json"
+
+
+def hardware_profile_path(p, args, env: dict | None = None) -> Path:
+    """Cached `splice-core profile` output for this box + model."""
+    parts = [
+        getattr(p, "arch", ""), getattr(p, "fmt", ""),
+        round(getattr(p, "params_total", 0.0), 3),
+        getattr(p, "size_bytes", 0), getattr(p, "tokenizer_fp", ""),
+    ]
+    return state_root(env) / f"hwprofile-{fingerprint(*parts)}.json"
