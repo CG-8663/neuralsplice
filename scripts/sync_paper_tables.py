@@ -409,9 +409,13 @@ def figure_block(path, caption, label):
 
 
 def proof2_table(receipt=None):
-    """Proof 2 (multi-domain \\qwen{}): receipt contract is the C14 shape —
-    {"rows": [{"leg","arm","domain","wall_s","ids"}...]} with the arm set
-    interleaved forward and reverse (ABBA) inside each of >=2 domains.
+    """PROOF2 contract: a multi-domain panel summary like
+    receipts/.../panel3-summary.json —
+    {"plain_optout_tok_s", "splice_default_tok_s", "plain_default_tok_s",
+     "plain_default_vs_optout", "speedup", "pairs": [{...,"speedup"}],
+     "domains": {name: {"plain_tok_s","splice_tok_s","speedup"}},
+     "token_parity": str, "ring_refused": 0, "panel": str, "target": str}.
+    Every ratio is recomputed and refused on drift.
     """
     caption = (
         "Proof 2 (multi-domain \\qwen{}): per-domain rates and "
@@ -420,34 +424,55 @@ def proof2_table(receipt=None):
     )
     if receipt is None:
         return pending_slot(caption, "tab:proof2")
-    rows = receipt["rows"]
-    domains = tuple(dict.fromkeys(r["domain"] for r in rows))
+    plain = receipt["plain_optout_tok_s"]
+    splice = receipt["splice_default_tok_s"]
+    ctrl = receipt["plain_default_tok_s"]
+    for got, want in (
+        (splice / plain, receipt["speedup"]),
+        (ctrl / plain, receipt["plain_default_vs_optout"]),
+    ):
+        if abs(got - want) > 1e-4:
+            raise ValueError("PROOF2: pooled ratio does not recompute")
+    if receipt.get("ring_refused") != 0:
+        raise ValueError("PROOF2: ring refusals present, not a clean panel")
+    domains = receipt["domains"]
     if len(domains) < 2:
         raise ValueError("PROOF2: multi-domain receipt needs >=2 domains")
-    arms = tuple(dict.fromkeys(r["arm"] for r in rows))
-    per_domain = {
-        d: abba([r for r in rows if r["domain"] == d], arms) for d in domains
-    }
-    samples = [s for group in per_domain.values() for s in group]
     cells = []
-    for arm in arms:
-        runs = of_arm(samples, arm)
+    for name, v in sorted(domains.items()):
+        if abs(v["splice_tok_s"] / v["plain_tok_s"] - v["speedup"]) > 1e-4:
+            raise ValueError(f"PROOF2: {name} speedup does not recompute")
         cells.append(
-            " & ".join(
-                [arm, tok_s(runs), parity(runs)]
-                + [tok_s(of_arm(per_domain[d], arm)) for d in domains]
-            )
+            f"{name} & {v['plain_tok_s']:.2f} & {v['splice_tok_s']:.2f} & "
+            f"{v['speedup']:.3f}$\\times$"
         )
-    head = " & ".join(
-        ["Arm", "All tok/s", "Exact"] + [f"{d} tok/s" for d in domains]
+    cells.append(
+        rf"\midrule pooled & {plain:.2f} & {splice:.2f} & "
+        rf"{receipt['speedup']:.3f}$\times$"
+    )
+    cells.append(
+        f"plain + ring control & -- & {ctrl:.2f} & "
+        f"{receipt['plain_default_vs_optout']:.3f}$\\times$"
+    )
+    pairs = receipt["pairs"]
+    prange = (
+        f"{min(p['speedup'] for p in pairs):.3f}--"
+        f"{max(p['speedup'] for p in pairs):.3f}"
+    )
+    card = receipt["target"].split(",")[0].replace("_", "\\_")
+    caption = (
+        f"Proof 2 (multi-domain \\qwen{{}}): {receipt['panel']} on one "
+        f"{card}, {len(pairs)} interleaved pairs spanning "
+        f"{prange}$\\times$. {receipt['token_parity']}. The lookup "
+        "match length was tuned on this panel (held-out panel pending); "
+        "plain decode with the ring pays the control row."
     )
     return table(
-        "lrr" + "r" * len(domains),
-        head,
+        "lrrr",
+        "Domain & plain tok/s & splice tok/s & speedup",
         cells,
         caption,
         "tab:proof2",
-        wide=True,
     )
 
 

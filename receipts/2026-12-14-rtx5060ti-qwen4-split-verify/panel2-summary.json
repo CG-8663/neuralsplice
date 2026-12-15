@@ -1,0 +1,87 @@
+{
+ "target": "NVIDIA RTX 5060 Ti CUDA sm_120, full offload 42/42",
+ "model_sha256": "baab1b276429c3c7146dc6b130ea4312f5439fdac6ac34b5ecedbc35a9d45cd0",
+ "neuralsplice_pr": "#31 a5d08af worker (opt-in, B/C opted in) + gate 0f61e88 + skip-copy libllama 186ef4f3",
+ "panel": "8 prompts x 128 tokens, chat template, greedy",
+ "plain_optout_tok_s": 100.65118564934266,
+ "splice_default_tok_s": 107.06817231283982,
+ "plain_default_tok_s": 100.17609078458227,
+ "speedup": 1.063754705144291,
+ "plain_default_vs_optout": 0.9952797886910586,
+ "pairs": [
+  {
+   "pair": 1,
+   "plain_tok_s": 101.82975338106604,
+   "splice_tok_s": 106.52241755955477,
+   "speedup": 1.0460834286903151
+  },
+  {
+   "pair": 2,
+   "plain_tok_s": 101.72859129743692,
+   "splice_tok_s": 107.38255033557047,
+   "speedup": 1.0555788590604027
+  },
+  {
+   "pair": 3,
+   "plain_tok_s": 101.6074617979758,
+   "splice_tok_s": 106.63334374674581,
+   "speedup": 1.0494637092575236
+  },
+  {
+   "pair": 4,
+   "plain_tok_s": 97.57027155788471,
+   "splice_tok_s": 107.74410774410775,
+   "speedup": 1.1042718855218856
+  }
+ ],
+ "domains": {
+  "coding": {
+   "plain_tok_s": 102.90423073057984,
+   "splice_tok_s": 97.84997611084567,
+   "speedup": 0.9508838987099857,
+   "accepted": 44,
+   "offered": 96,
+   "ngram_steps": 32,
+   "mono_steps": 940
+  },
+  "editing": {
+   "plain_tok_s": 98.59426150587329,
+   "splice_tok_s": 119.33341102435614,
+   "speedup": 1.2103484442372683,
+   "accepted": 488,
+   "offered": 592,
+   "ngram_steps": 200,
+   "mono_steps": 328
+  },
+  "reasoning": {
+   "plain_tok_s": 102.7699718988358,
+   "splice_tok_s": 96.54002074102009,
+   "speedup": 0.9393796549448479,
+   "accepted": 80,
+   "offered": 180,
+   "ngram_steps": 60,
+   "mono_steps": 876
+  },
+  "summarization": {
+   "plain_tok_s": 98.51837598614586,
+   "splice_tok_s": 119.02824596071139,
+   "speedup": 1.208183191909799,
+   "accepted": 344,
+   "offered": 368,
+   "ngram_steps": 124,
+   "mono_steps": 548
+  }
+ },
+ "token_parity": "72/72 prompt-legs identical to stock llama-server up to its stop, and all legs of each prompt identical over 128 tokens",
+ "stock_lengths": {
+  "code-1": 128,
+  "code-2": 128,
+  "reason-1": 128,
+  "reason-2": 128,
+  "edit-1": 128,
+  "edit-2": 128,
+  "sum-1": 128,
+  "sum-2": 1
+ },
+ "ring_refused": 0
+}

@@ -146,30 +146,31 @@ def fig_frozen3(receipt):
 
 
 def fig_proof2(receipt):
-    """Proof 2 (multi-domain Qwen4): grouped bars, tok/s per domain per arm.
+    """Proof 2 (multi-domain Qwen4): grouped bars, plain vs splice per domain.
 
-    Receipt contract: {"rows": [{"leg","arm","domain","wall_s","ids"}]}.
+    Receipt contract: panel-summary shape with a "domains" mapping of
+    {name: {"plain_tok_s", "splice_tok_s", "speedup"}}.
     """
-    rows = receipt["rows"]
-    domains = list(dict.fromkeys(r["domain"] for r in rows))
-    arms = list(dict.fromkeys(r["arm"] for r in rows))
-    stats = {(a, d): [0.0, 0] for a in arms for d in domains}
-    for r in rows:
-        s = stats[(r["arm"], r["domain"])]
-        s[0] += r["wall_s"]
-        s[1] += len(r["ids"])
+    domains = sorted(receipt["domains"])
+    plain = [receipt["domains"][d]["plain_tok_s"] for d in domains]
+    splice = [receipt["domains"][d]["splice_tok_s"] for d in domains]
     fig, ax = plt.subplots(figsize=(3.2, 1.9))
     x = list(range(len(domains)))
-    w = 0.8 / len(arms)
-    colors = [BLUE, GREY, RED, DARK]
-    for i, arm in enumerate(arms):
-        rates = [stats[(arm, d)][1] / stats[(arm, d)][0] for d in domains]
-        ax.bar([j + i * w for j in x], rates, w * 0.9, label=arm,
-               color=colors[i % len(colors)], edgecolor=DARK, linewidth=0.4)
-    ax.set_xticks([j + w * (len(arms) - 1) / 2 for j in x])
-    ax.set_xticklabels(domains)
+    w = 0.38
+    ax.bar([i - w / 2 for i in x], plain, w, label="plain decode",
+           color=GREY, edgecolor=DARK, linewidth=0.4)
+    ax.bar([i + w / 2 for i in x], splice, w, label="splice (default)",
+           color=BLUE, edgecolor=DARK, linewidth=0.4)
+    for i, d in enumerate(domains):
+        ax.annotate(f"{receipt['domains'][d]['speedup']:.2f}x",
+                    (i + w / 2, splice[i]), textcoords="offset points",
+                    xytext=(0, 3), ha="center", fontsize=6.5, color=BLUE,
+                    fontweight="bold")
+    ax.set_xticks(x)
+    ax.set_xticklabels([d[:4] + "." for d in domains])
     ax.set_ylabel("tok/s")
-    ax.legend(frameon=False)
+    ax.set_ylim(0, max(splice) * 1.2)
+    ax.legend(frameon=False, loc="lower right")
     ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout(pad=0.3)
     fig.savefig(FIGS / "fig_proof2.pdf")

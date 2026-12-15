@@ -18,6 +18,9 @@ HELDOUT = Path("layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json
 MARGINVETO = Path("layer-splice/receipts/margin-veto-eval.json")
 SPLITVERIFY = Path("layer-splice/receipts/2026-12-14-qwen4-split-verify/results.json")
 SPLIT5060 = Path("receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json")
+PROOF2 = Path(
+    "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/panel3-summary.json"
+)
 PAPER = "Before\n% BEGIN RECEIPT TABLES\nstale\n% END RECEIPT TABLES\nAfter\n"
 
 
@@ -32,7 +35,7 @@ class PaperSyncTest(unittest.TestCase):
         if source.exists():
             shutil.copyfile(source, self.script)
         for receipt in (CUDA, X32, X14, FROZEN3, SAMEHOST, HELDOUT, MARGINVETO,
-                        SPLITVERIFY, SPLIT5060):
+                        SPLITVERIFY, SPLIT5060, PROOF2):
             dest = self.root / receipt
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / receipt, dest)
@@ -207,29 +210,47 @@ class PaperSyncTest(unittest.TestCase):
         generated = self.paper.read_text()
         self.assertIn(r"\label{tab:proof2}", generated)
         self.assertIn(r"\label{tab:proof3}", generated)
-        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 11)
+        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 10)
+        self.assertIn("coding & 101.92 & 113.74 & 1.116$\\times$", generated)
+        self.assertIn("pooled & 101.77 & 117.51 & 1.155$\\times$", generated)
+        self.assertIn("plain + ring control & -- & 99.76", generated)
+        self.register_pin(
+            {
+                "panel": "test panel",
+                "target": "test card, sm_120",
+                "plain_optout_tok_s": 100.0,
+                "splice_default_tok_s": 120.0,
+                "plain_default_tok_s": 98.0,
+                "plain_default_vs_optout": 0.98,
+                "speedup": 1.2,
+                "ring_refused": 0,
+                "token_parity": "8/8 legs stock-identical",
+                "pairs": [{"pair": 1, "speedup": 1.2}],
+                "domains": {
+                    "code": {"plain_tok_s": 100.0, "splice_tok_s": 120.0,
+                             "speedup": 1.2},
+                    "prose": {"plain_tok_s": 50.0, "splice_tok_s": 60.0,
+                              "speedup": 1.2},
+                },
+            },
+            "PROOF2",
+            name="proof2.json",
+        )
         ids = [3, 5, 7, 11]
         rows = [
-            {"leg": n, "arm": arm, "domain": d, "wall_s": w, "ids": ids}
-            for d in ("code", "prose")
+            {"leg": n, "arm": arm, "wall_s": w, "ids": ids}
             for n, arm, w in (
                 (1, "mono", 2.0), (2, "conductor", 1.0),
                 (3, "conductor", 1.0), (4, "mono", 2.0),
             )
         ]
-        self.register_pin({"model": "Qwen4-35B-A3B", "rows": rows}, "PROOF2",
-                          name="proof2.json")
-        self.register_pin(
-            {"rows": [{k: v for k, v in r.items() if k != "domain"}
-                      for r in rows[:4]]},
-            "PROOF3",
-            name="proof3.json",
-        )
+        self.register_pin({"rows": rows}, "PROOF3", name="proof3.json")
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
         generated = self.paper.read_text()
-        self.assertIn("conductor & 4.00 & 4/4 & 4.00 & 4.00", generated)
-        self.assertIn("mono & 2.00 & 4/4 & 2.00 & 2.00", generated)
+        self.assertIn("code & 100.00 & 120.00 & 1.200$\\times$", generated)
+        self.assertIn("pooled & 100.00 & 120.00 & 1.200$\\times$", generated)
+        self.assertIn("plain + ring control & -- & 98.00", generated)
         self.assertIn("conductor & 4.00 & 2/2", generated)
         self.assertIn("mono & 2.00 & 2/2", generated)
         self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 9)

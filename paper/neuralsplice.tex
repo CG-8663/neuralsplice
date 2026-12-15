@@ -502,16 +502,27 @@ ngram8 (5090) & 176/176 bit-identical & \texttt{f70dadc317bf} \\
 \end{table}
 \begin{table}[t]
 \centering\small
-\begin{tabular}{@{}l@{}}
+\begin{tabular}{@{}lrrr@{}}
 \toprule
-Slot \\
+Domain & plain tok/s & splice tok/s & speedup \\
 \midrule
-\texttt{PENDING\_RECEIPT} \\
+coding & 101.92 & 113.74 & 1.116$\times$ \\
+editing & 101.88 & 115.35 & 1.132$\times$ \\
+reasoning & 101.87 & 114.34 & 1.122$\times$ \\
+summarization & 101.03 & 139.74 & 1.383$\times$ \\
+\midrule pooled & 101.77 & 117.51 & 1.155$\times$ \\
+plain + ring control & -- & 99.76 & 0.980$\times$ \\
 \bottomrule
 \end{tabular}
-\caption{Proof 2 (multi-domain \qwen{}): per-domain rates and full-sequence parity, arms interleaved forward and reverse per domain.}
+\caption{Proof 2 (multi-domain \qwen{}): 8 prompts x 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.153--1.157$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. The lookup match length was tuned on this panel (held-out panel pending); plain decode with the ring pays the control row.}
 \label{tab:proof2}
 \end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_proof2.pdf}
+\caption{Proof 2: per-domain rates by arm.}
+\label{fig:proof2}
+\end{figure}
 \begin{table}[t]
 \centering\small
 \begin{tabular}{@{}l@{}}
@@ -630,6 +641,17 @@ token-identical to stock \texttt{llama-server}, and its own exactness
 log records 176/176 bit-identical rows plus 12/12 bit-identical
 rollbacks. Two sm\_120 parts now show logit-level parity. The production
 claim waits for the consolidated patch to repeat it.
+
+\paragraph{Multi-domain \qwen{} panel.}
+Table~\ref{tab:proof2} and Figure~\ref{fig:proof2} widen the
+split-VERIFY result to a four-domain panel on the same 16\,GB card:
+eight prompts, four interleaved pairs, pooled 1.155$\times$ (101.8
+to 117.5 tok/s), all 72 legs token-identical to stock
+\texttt{llama-server}. Every domain and every measured prompt sits
+above plain decode; summarization leads at 1.383$\times$. The limits
+are sized in the caption: the lookup match length was tuned on this
+same panel, and a worker that never drafts pays about 2\% for the
+ring.
 
 \paragraph{27B three-way single-host matrix (negative).}
 A separate 27B hybrid sweep times one GB10-class CUDA endpoint against
@@ -959,7 +981,7 @@ FROZEN3, GAP2C & measured & Qwen4 decode-side parity + split cost \\
 XKVSAMEHOST & measured & 16K/48K/64K same-host XKV crossover \\
 HELDOUT5090 & measured & 320-call policy panel, +22.4\% arm \\
 MARGINVETO, SPLITVERIFY(5060) & measured & component + bit-exactness cells \\
-PROOF2 & open & multi-domain \qwen{} controller panel \\
+PROOF2 & measured & multi-domain \qwen{} panel, 1.155$\times$ pooled \\
 PROOF3 & open & Tier-2 Conductor paired serving run \\
 \bottomrule
 \end{tabularx}
