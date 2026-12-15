@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 08b0d07e9..fb1c661a4 100644
+index 08b0d07..fb1c661 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -1365,6 +1365,8 @@ struct ggml_cuda_device_info {
@@ -12,7 +12,7 @@ index 08b0d07e9..fb1c661a4 100644
  void ggml_cuda_set_device(int device);
  int ggml_cuda_get_device();
 diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
-index f19ed6203..a98941bca 100644
+index f19ed62..5b14290 100644
 --- a/ggml/src/ggml-cuda/fattn.cu
 +++ b/ggml/src/ggml-cuda/fattn.cu
 @@ -595,6 +595,16 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
@@ -22,7 +22,7 @@ index f19ed6203..a98941bca 100644
 +static bool splice_verify_rows(const ggml_tensor * dst) {
 +    const ggml_tensor * q = dst->src[0];
 +    const ggml_tensor * mask = dst->src[3];
-+    return q->ne[1] > 1 && q->ne[1] <= 4 && q->ne[3] == 1 &&
++    return q->ne[1] > 1 && q->ne[1] <= 8 && q->ne[3] == 1 &&
 +           (q->ne[0] == 128 || (q->ne[0] == 256 && ggml_cuda_splice_q4())) &&
 +           dst->src[1]->type == GGML_TYPE_F16 && dst->src[2]->type == GGML_TYPE_F16 &&
 +           mask && mask->ne[1] >= q->ne[1] && mask->ne[2] == 1 && !dst->src[5] &&
@@ -56,7 +56,7 @@ index f19ed6203..a98941bca 100644
          case BEST_FATTN_KERNEL_NONE:
              GGML_ABORT("fatal error");
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index fbac41fdb..a1b5ea18b 100644
+index fbac41f..c8996b9 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -160,6 +160,22 @@ static bool ggml_cuda_env_set(const char * name) {
@@ -88,7 +88,7 @@ index fbac41fdb..a1b5ea18b 100644
  
 +    // Keep greedy reductions for BF16 projections and four-row F32 routers.
 +    if (ggml_cuda_splice_q4() && src1->type == GGML_TYPE_F32 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
-+        ((src0->type == GGML_TYPE_BF16 && ne11 > 1 && ne11 <= 4) || (src0->type == GGML_TYPE_F32 && ne11 == 4)) &&
++        ((src0->type == GGML_TYPE_BF16 && ne11 > 1 && ne11 <= 8) || (src0->type == GGML_TYPE_F32 && ne11 >= 4 && ne11 <= 8)) &&
 +        ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, 1, false)) {
 +        ggml_tensor x = *src1, out = *dst;
 +        x.ne[1] = out.ne[1] = 1;
@@ -103,7 +103,26 @@ index fbac41fdb..a1b5ea18b 100644
      if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11, /*mul_mat_id =*/ false)) {
          // The custom vector kernel can be used over batched cuBLAS GEMM.
          // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
-@@ -4856,6 +4886,12 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -2306,7 +2336,8 @@ static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int c
+ 
+     if (dst->ne[2] <= MMVQ_MAX_BATCH_SIZE) {
+         if (ggml_is_quantized(src0->type)) {
+-            if (dst->ne[2] <= get_mmvq_mmid_max_batch(src0->type, cc)) {
++            const int mmvq_mmid_max = ggml_cuda_splice_verify() ? MMVQ_MAX_BATCH_SIZE : get_mmvq_mmid_max_batch(src0->type, cc);
++            if (dst->ne[2] <= mmvq_mmid_max) {
+                 return false;
+             }
+         } else if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, dst->ne[2], /*mul_mat_id =*/ true)) {
+@@ -2361,7 +2392,7 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+         static_assert(MMVQ_MAX_BATCH_SIZE == MMVF_MAX_BATCH_SIZE);
+         if (!use_mmq_few && ne2 <= MMVQ_MAX_BATCH_SIZE) {
+             if (ggml_is_quantized(src0->type)) {
+-                const int mmvq_mmid_max = get_mmvq_mmid_max_batch(src0->type, cc);
++                const int mmvq_mmid_max = ggml_cuda_splice_verify() ? MMVQ_MAX_BATCH_SIZE : get_mmvq_mmid_max_batch(src0->type, cc);
+                 if (ne2 <= mmvq_mmid_max) {
+                     const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
+                     ggml_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst, fold ? &fusion : nullptr);
+@@ -4856,6 +4887,12 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
  
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
      GGML_UNUSED(reg);
@@ -117,7 +136,7 @@ index fbac41fdb..a1b5ea18b 100644
          return (void *)ggml_backend_cuda_comm_init;
      }
 diff --git a/ggml/src/ggml-cuda/mmq-few.cu b/ggml/src/ggml-cuda/mmq-few.cu
-index 632ce4b71..799c80bae 100644
+index 632ce4b..dea99e7 100644
 --- a/ggml/src/ggml-cuda/mmq-few.cu
 +++ b/ggml/src/ggml-cuda/mmq-few.cu
 @@ -1543,6 +1543,10 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const
@@ -125,17 +144,30 @@ index 632ce4b71..799c80bae 100644
  bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, const int cc) {
      const int64_t   ncols          = ids ? ids->ne[1] : src1->ne[1];
 +    // Verify rows reduce like single-row MMVQ: MMQ-few takes Q3_K/Q5_K (Qwen4 LM head) from 3 columns.
-+    if (ncols <= 4 && ggml_cuda_splice_verify()) {
++    if (ncols <= 8 && ggml_cuda_splice_verify()) {
 +        return false;
 +    }
      const ggml_prec prec_requested = ggml_prec_get_src(dst, 1);
      // NVFP4: src1 precisions that MMQ does not take (e.g. F16 without GGML_CUDA_MMQ_PREC) stay with MMVQ and MMQ, like without few-row
      if (src0->type == GGML_TYPE_NVFP4 && !ggml_cuda_mmq_prec_src1_supported(prec_requested)) {
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 5a4a6108b..bae6047ec 100644
+index 5a4a610..ec19928 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -748,6 +748,13 @@ static __global__ void mul_mat_vec_q(
+@@ -334,6 +334,12 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
+     if (!ggml_is_quantized(type)) {
+         return false;
+     }
++    // Verify widths must stay on MMVQ: the per-column split makes it bit-exact,
++    // while the perf-tuned arch limits would fall through to MMQ/cuBLAS whose
++    // batched reduction order differs from single-row decode.
++    if (ggml_cuda_splice_verify() && ne11 <= MMVQ_MAX_BATCH_SIZE) {
++        return true;
++    }
+     // k-quants cost more to decode and mvq redoes that per column, so MMQ wins sooner.
+     // Only list quant-types MMQ supports, others would fall back to cuBLAS.
+     if (GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_ADA_LOVELACE) {
+@@ -748,6 +754,13 @@ static __global__ void mul_mat_vec_q(
          stride_col_dst = fusion.shared_stride_col_dst;
      }
  
@@ -149,14 +181,14 @@ index 5a4a6108b..bae6047ec 100644
      uint32_t channel_x;
      uint32_t channel_y;
      uint32_t sample_dst;
-@@ -1672,11 +1679,27 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -1672,11 +1685,27 @@ void ggml_cuda_mul_mat_vec_q(
  
      const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
  
 +    // The batched expert kernel reduces in a different order from greedy MMVQ.
-+    const bool verify_rows = ids && ncols_dst > 1 && ncols_dst <= 4 && ne03 == 1 && ne3 == 1 &&
++    const bool verify_rows = ids && ncols_dst > 1 && ncols_dst <= 8 && ne03 == 1 && ne3 == 1 &&
 +                             ggml_cuda_splice_q4();
-+    if (!ids && ncols_dst > 1 && ncols_dst <= 4 && ne03 == 1 && ne3 == 1 &&
++    if (!ids && ncols_dst > 1 && ncols_dst <= 8 && ne03 == 1 && ne3 == 1 &&
 +        ggml_cuda_splice_q4() && fusion == nullptr) {
 +        for (int64_t col = 0; col < ncols_dst; ++col) {
 +            mul_mat_vec_q_switch_type(
@@ -180,7 +212,7 @@ index 5a4a6108b..bae6047ec 100644
  
  void ggml_cuda_op_mul_mat_vec_q(
 diff --git a/ggml/src/ggml-cuda/rope.cu b/ggml/src/ggml-cuda/rope.cu
-index 09891d01c..4e0b3cdfa 100644
+index 09891d0..6b2a58d 100644
 --- a/ggml/src/ggml-cuda/rope.cu
 +++ b/ggml/src/ggml-cuda/rope.cu
 @@ -910,15 +910,17 @@ static void rms_norm_mul_rope_cuda(
@@ -191,7 +223,7 @@ index 09891d01c..4e0b3cdfa 100644
 -    if (is_neox && !is_mrope && nchannels == 1 && nsamples == 1 && ncols <= 8 * WARP_SIZE) {
 +    // Keep the scalar RMS reduction tree for small NEOX verify batches.
 +    if (is_neox && !is_mrope && nsamples == 1 && ncols <= 8 * WARP_SIZE &&
-+        (nchannels == 1 || (nchannels <= 4 && ncols == 128 && ggml_cuda_splice_verify()))) {
++        (nchannels == 1 || (nchannels <= 8 && ncols == 128 && ggml_cuda_splice_verify()))) {
          launch_block(std::integral_constant<int, 256>{}, std::false_type{});
      } else if (ncols <= 2 * WARP_SIZE) {
          launch_block(std::integral_constant<int, WARP_SIZE>{}, std::true_type{});
@@ -200,12 +232,12 @@ index 09891d01c..4e0b3cdfa 100644
      } else if (ncols <= 8 * WARP_SIZE) {
 -        if (nchannels == 1 && nsamples == 1) {
 +        if (nsamples == 1 &&
-+                (nchannels == 1 || (is_imrope && ncols == 256 && nchannels <= 4 && ggml_cuda_splice_q4()))) {
++                (nchannels == 1 || (is_imrope && ncols == 256 && nchannels <= 8 && ggml_cuda_splice_q4()))) {
              launch_block(std::integral_constant<int, 256>{}, std::true_type{});
          } else {
              launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});
 diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
-index b13a81a97..f50f330ab 100644
+index b13a81a..f50f330 100644
 --- a/src/llama-batch.cpp
 +++ b/src/llama-batch.cpp
 @@ -722,6 +722,11 @@ llama_ubatch llama_batch_allocr::split_simple(uint32_t n_ubatch) {
@@ -221,7 +253,7 @@ index b13a81a97..f50f330ab 100644
          LLAMA_LOG_ERROR("%s: sequential split is not supported when there are coupled sequences in the input batch (you may need to use the -kvu flag)\n", __func__);
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 54b30f8e2..1fab729b3 100644
+index 54b30f8..75f9673 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1826,7 +1826,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
@@ -257,7 +289,7 @@ index 54b30f8e2..1fab729b3 100644
 +                    [&](const auto & row) { return row.seq_ids == rows.front().seq_ids; });
 +            scope.prev = scope.set(verify ? 1 : -1);
 +            // Keep every proposed token and logit; only split physical execution.
-+            if (verify) physical_batch = std::min(4u, physical_batch);
++            if (verify) physical_batch = std::min(8u, physical_batch);
 +        }
 +    }
 +
@@ -294,7 +326,7 @@ index 54b30f8e2..1fab729b3 100644
              const auto gparams = graph_params(res, ubatch, mctx.get(), ctx_type_to_graph_type(cparams.ctx_type));
  
 diff --git a/src/llama-context.h b/src/llama-context.h
-index e7ababe51..9dca7c07b 100644
+index e7ababe..9dca7c0 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -290,7 +290,7 @@ public:
@@ -319,7 +351,7 @@ index e7ababe51..9dca7c07b 100644
  
      llm_graph_result * gf_res_prev_active = nullptr;
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index e14fd2a86..e43932df7 100644
+index e14fd2a..e43932d 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -586,20 +586,25 @@ void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mc
@@ -403,7 +435,7 @@ index e14fd2a86..e43932df7 100644
          // the widest conv window of the model: the delta-net conv, or the PLE n-gram conv (qwen4exp)
          const int64_t n_conv_r = hparams.ssm_d_conv - 1;
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 4406399cc..7318e82ae 100644
+index 4406399..7318e82 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
 @@ -338,6 +338,7 @@ public:
@@ -415,7 +447,7 @@ index 4406399cc..7318e82ae 100644
      int64_t       n_pend   = 0;       // pending slots per seq
      ggml_tensor * rep_n    = nullptr; // I32 [n_seqs], kept pending tokens
 diff --git a/src/llama-memory-hybrid.cpp b/src/llama-memory-hybrid.cpp
-index a93e256b0..b1f079cce 100644
+index a93e256..b1f079c 100644
 --- a/src/llama-memory-hybrid.cpp
 +++ b/src/llama-memory-hybrid.cpp
 @@ -281,6 +281,10 @@ const llama_kv_cache_context * llama_memory_hybrid_context::get_attn() const {
@@ -430,7 +462,7 @@ index a93e256b0..b1f079cce 100644
      return static_cast<const llama_memory_recurrent_context *>(ctx_recr.get());
  }
 diff --git a/src/llama-memory-hybrid.h b/src/llama-memory-hybrid.h
-index b4df21f15..afff5ae0d 100644
+index b4df21f..afff5ae 100644
 --- a/src/llama-memory-hybrid.h
 +++ b/src/llama-memory-hybrid.h
 @@ -128,6 +128,8 @@ public:
@@ -443,7 +475,7 @@ index b4df21f15..afff5ae0d 100644
      // the index of the next ubatch to process
      size_t i_next = 0;
 diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
-index 0af05571c..190ebd23d 100644
+index 0af0557..190ebd2 100644
 --- a/src/llama-memory-recurrent.cpp
 +++ b/src/llama-memory-recurrent.cpp
 @@ -1514,6 +1514,19 @@ bool llama_memory_recurrent_context::get_rs_snapshots() const {
@@ -467,7 +499,7 @@ index 0af05571c..190ebd23d 100644
      return is_full ? 0 : mem->cells[i + mem->head].rs_rep;
  }
 diff --git a/src/llama-memory-recurrent.h b/src/llama-memory-recurrent.h
-index f444b9b8e..c6f6650a1 100644
+index f444b9b..c6f6650 100644
 --- a/src/llama-memory-recurrent.h
 +++ b/src/llama-memory-recurrent.h
 @@ -206,6 +206,7 @@ public:
@@ -479,7 +511,7 @@ index f444b9b8e..c6f6650a1 100644
  private:
      const llama_memory_status status;
 diff --git a/src/llama-memory.h b/src/llama-memory.h
-index 37d01ed11..b8bf3dbf3 100644
+index 37d01ed..b8bf3db 100644
 --- a/src/llama-memory.h
 +++ b/src/llama-memory.h
 @@ -95,6 +95,9 @@ struct llama_memory_context_i {
@@ -493,7 +525,7 @@ index 37d01ed11..b8bf3dbf3 100644
  
  using llama_memory_context_ptr = std::unique_ptr<llama_memory_context_i>;
 diff --git a/src/models/delta-net-base.cpp b/src/models/delta-net-base.cpp
-index 4ea6fb757..ff0fa7bcb 100644
+index 4ea6fb7..ff0fa7b 100644
 --- a/src/models/delta-net-base.cpp
 +++ b/src/models/delta-net-base.cpp
 @@ -223,6 +223,17 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
