@@ -136,6 +136,26 @@ def test_profile_reports_every_signal_the_brief_names(tmp_path):
     assert "gpu" in profile.accelerator_kinds
 
 
+def test_nax_is_reported_as_undetectable_rather_than_omitted():
+    # The brief names NAX (the M6 neural accelerator). Nothing in this repo has
+    # ever detected, probed or routed to one, so this build cannot report it as
+    # present. Saying so is the honest answer; a name match with nothing behind
+    # it would be a fabricated capability.
+    run = fake_run(
+        {
+            ("sysctl", "-n", "machdep.cpu.brand_string"): "Apple M6 Max\n",
+            ("sysctl", "-n", "hw.memsize"): "34359738368\n",
+            ("sysctl", "-n", "hw.optional.arm64"): "1\n",
+        }
+    )
+    profile = profile_host(system="darwin", run=run, root=Path("/nonexistent"))
+    assert profile.chip_family == "M6"
+    assert profile.nax == "undetectable"
+    assert any("nax" in note.lower() for note in profile.notes)
+    # And it is not mistaken for the ANE, which is a different accelerator.
+    assert "nax" not in profile.accelerator_kinds
+
+
 def test_unmeasured_bandwidth_is_zero_and_flagged_not_estimated(tmp_path):
     def unavailable():
         raise TimeoutError("the probe could not run on this host")

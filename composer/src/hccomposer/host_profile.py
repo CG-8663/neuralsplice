@@ -90,6 +90,11 @@ class HostProfile:
     ssd_random_read_Bps: float = 0
     inventory: HostInventory | None = None
     notes: tuple[str, ...] = ()
+    # NAX (the M6 neural accelerator) is named in the launch requirement, but
+    # nothing in this repo has ever detected, probed or routed to one. "present"
+    # from a name match with nothing behind it would be a fabricated capability,
+    # so the field says what is true of this build.
+    nax: Literal["undetectable"] = "undetectable"
 
     @property
     def accelerator_kinds(self) -> frozenset[str]:
@@ -344,7 +349,7 @@ def profile_host(
         ssd_seq_read_Bps=seq,
         ssd_random_read_Bps=rnd,
         inventory=inv,
-        notes=tuple(notes),
+        notes=(*notes, "nax: undetectable in this build; no probe or consumer for it exists"),
     )
 
 
@@ -379,6 +384,7 @@ def to_json(profile: HostProfile) -> dict:
         "ram_read_Bps": profile.ram_read_Bps,
         "ssd_seq_read_Bps": profile.ssd_seq_read_Bps,
         "ssd_random_read_Bps": profile.ssd_random_read_Bps,
+        "nax": profile.nax,
         "accelerators": sorted({f"{a.kind}:{a.vendor}" for a in profile.inventory.accelerators})
         if profile.inventory
         else [],
@@ -420,6 +426,7 @@ def load(path: Path) -> HostProfile:
         chip_tier=data["chip"]["tier"],
         power=power,
         power_source=data.get("power_source", "file"),
+        nax=data.get("nax", "undetectable"),
         ram_read_Bps=data["ram_read_Bps"],
         ssd_seq_read_Bps=data["ssd_seq_read_Bps"],
         ssd_random_read_Bps=data["ssd_random_read_Bps"],
