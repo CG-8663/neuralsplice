@@ -1,0 +1,341 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 85eb49e13..86e564afa 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -35,6 +35,7 @@
+ #include <random>
+ #include <utility>
+ #include <fstream>
++#include <sstream>
+ 
+ // fix problem with std::min and std::max
+ #if defined(_WIN32)
+@@ -314,6 +315,24 @@ struct server_slot {
+     bool spec_is_replay = false;
+     std::mt19937 spec_synth_rng;
+ 
++    // tier-2 margin veto state for spec rounds (env LS_SPEC_VETO_FILE);
++    // per-round records use the same schema as layer-splice's --veto-log
++    struct spec_gate {
++        static constexpr int NFEATS = 8;
++        int64_t mark_us = -1;     // ggml_time_us at the start of the pending/last round
++        bool    awaiting = false; // a gated decision is waiting for its outcome
++        bool    probe    = false; // pending round is a forced mono probe
++        double  feats[NFEATS] = {};
++        int     seen = 0;
++        double  ema_match = 0.0;
++        double  last_match_frac = 0.0;
++        int     streak_rej = 0;
++        int     streak_acc = 0;
++        int     veto_run = 0;
++        int     ckpt_offered = -1; // a checkpoint-restored round's real verify counts, consumed by its replay record
++        int     ckpt_matched = -1;
++    } spec_gate;
++
+     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
+     //       see https://github.com/ggml-org/llama.cpp/pull/18283#issuecomment-3710175837
+     std::unique_ptr<const server_task> task;
+@@ -1126,6 +1145,18 @@ private:
+ 
+     common_speculative_ptr spec;
+ 
++    // tier-2 margin veto + round logging for speculative decode, env-gated:
++    //   LS_SPEC_VETO_FILE   margin-veto-logreg JSON {type,feats,w,b,thr}
++    //   LS_SPEC_ROUND_LOG   append per-round JSONL records (--veto-log schema)
++    //   LS_SPEC_VETO_PROBE  force a mono probe round every N spec rounds
++    bool spec_gate_init = false;
++    bool spec_gate_veto = false;
++    double spec_gate_w[server_slot::spec_gate::NFEATS] = {};
++    double spec_gate_b = 0.0;
++    double spec_gate_thr = 0.0;
++    int spec_gate_probe_every = 0;
++    FILE * spec_gate_log = nullptr;
++
+     bool add_bos_token = true;
+ 
+     int32_t n_ctx; // total context for all clients / slots
+@@ -3534,6 +3565,150 @@ private:
+         return false;
+     }
+ 
++    // tier-2 margin veto helpers; env-gated, no-op unless one of the
++    // LS_SPEC_VETO_* / LS_SPEC_ROUND_LOG variables is set
++    void spec_gate_load() {
++        if (spec_gate_init) {
++            return;
++        }
++        spec_gate_init = true;
++
++        const char * probe_env = getenv("LS_SPEC_VETO_PROBE");
++        spec_gate_probe_every = probe_env ? atoi(probe_env) : 0;
++
++        const char * log_path = getenv("LS_SPEC_ROUND_LOG");
++        if (log_path && log_path[0]) {
++            spec_gate_log = fopen(log_path, "a");
++            if (!spec_gate_log) {
++                SRV_ERR("LS_SPEC_ROUND_LOG: cannot open %s\n", log_path);
++            }
++        }
++
++        const char * veto_path = getenv("LS_SPEC_VETO_FILE");
++        if (!veto_path || !veto_path[0]) {
++            return;
++        }
++        try {
++            std::ifstream in(veto_path);
++            std::stringstream ss;
++            ss << in.rdbuf();
++            common_json j = common_json::parse(ss.str());
++            if (j.at("type").get<std::string>() != "margin-veto-logreg") {
++                throw std::runtime_error("unexpected veto type");
++            }
++            static const char * names[server_slot::spec_gate::NFEATS] = {
++                "has_hist", "ema_match", "streak_rej", "streak_acc",
++                "last_match_frac", "last_gap_mean", "last_gap_min", "veto_run"};
++            const common_json & feats = j.at("feats");
++            if (feats.size() != server_slot::spec_gate::NFEATS) {
++                throw std::runtime_error("feats size mismatch");
++            }
++            for (int i = 0; i < server_slot::spec_gate::NFEATS; ++i) {
++                if (feats.at(i).get<std::string>() != names[i]) {
++                    throw std::runtime_error("feats order mismatch");
++                }
++            }
++            const common_json & w = j.at("w");
++            for (int i = 0; i < server_slot::spec_gate::NFEATS; ++i) {
++                spec_gate_w[i] = w.at(i).get<double>();
++            }
++            spec_gate_b   = j.at("b").get<double>();
++            spec_gate_thr = j.at("thr").get<double>();
++            spec_gate_veto = true;
++            SRV_INF("spec veto loaded: %s (thr=%.6g)\n", veto_path, spec_gate_thr);
++        } catch (const std::exception & e) {
++            SRV_ERR("LS_SPEC_VETO_FILE %s: %s\n", veto_path, e.what());
++        }
++    }
++
++    bool spec_gate_active() const {
++        return spec_gate_log || spec_gate_veto || spec_gate_probe_every > 0;
++    }
++
++    // pre-round feature vector, same order as MarginVeto.FEATS; the two
++    // gap features stay 0 on this path (target logit margins are not
++    // exposed through llama-server verify), so a veto trained with them
++    // learns ~zero weight for those positions
++    void spec_gate_feats(const server_slot & slot, double f[server_slot::spec_gate::NFEATS]) const {
++        const auto & g = slot.spec_gate;
++        f[0] = g.seen ? 1.0 : 0.0;
++        f[1] = g.ema_match;
++        f[2] = std::min(g.streak_rej, 4) / 4.0;
++        f[3] = std::min(g.streak_acc, 4) / 4.0;
++        f[4] = g.last_match_frac;
++        f[5] = 0.0;
++        f[6] = 0.0;
++        f[7] = std::min(g.veto_run, 8) / 8.0;
++    }
++
++    // returns true when this round must run as a plain monolith decode
++    bool spec_gate_decide(server_slot & slot) {
++        spec_gate_load();
++        if (!spec_gate_active()) {
++            return false;
++        }
++        auto & g = slot.spec_gate;
++        spec_gate_feats(slot, g.feats);
++        g.mark_us = ggml_time_us();
++        g.probe = spec_gate_probe_every > 0 && g.seen > 0 &&
++                g.seen % spec_gate_probe_every == spec_gate_probe_every - 1;
++        if (g.probe) {
++            return true;
++        }
++        if (!spec_gate_veto) {
++            return false;
++        }
++        double z = spec_gate_b;
++        for (int i = 0; i < server_slot::spec_gate::NFEATS; ++i) {
++            z += spec_gate_w[i] * g.feats[i];
++        }
++        return z >= spec_gate_thr;
++    }
++
++    void spec_gate_write(const server_slot & slot, bool mono, bool probe,
++                         int emitted, int offered, int matched,
++                         double t_round_ms) {
++        if (!spec_gate_log) {
++            return;
++        }
++        const auto & g = slot.spec_gate;
++        fprintf(spec_gate_log,
++            "{\"feats\":[%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g],"
++            "\"mono\":%s,\"tie_guard\":false,\"probe\":%s,"
++            "\"emitted\":%d,\"offered\":%d,\"matched\":%d,"
++            "\"t_draft_ms\":0,\"gap_mean\":null,\"gap_min\":null,"
++            "\"t_round_ms\":%.3f}\n",
++            g.feats[0], g.feats[1], g.feats[2], g.feats[3],
++            g.feats[4], g.feats[5], g.feats[6], g.feats[7],
++            mono ? "true" : "false", probe ? "true" : "false",
++            emitted, offered, matched, t_round_ms);
++        fflush(spec_gate_log);
++    }
++
++    // post-round state update, mirrors ls_bench MarginVeto bookkeeping:
++    // a mono step counts as a full match for the EMA but resets the
++    // accept streaks and grows veto_run
++    void spec_gate_commit(server_slot & slot, int matched, int offered, bool mono) {
++        auto & g = slot.spec_gate;
++        g.seen += 1;
++        if (mono) {
++            g.veto_run += 1;
++            g.streak_rej = g.streak_acc = 0;
++            g.ema_match = 0.7 * g.ema_match + 0.3;
++            g.last_match_frac = 1.0;
++        } else {
++            g.veto_run = 0;
++            const double frac = (double) matched / std::max(1, offered);
++            g.ema_match = 0.7 * g.ema_match + 0.3 * frac;
++            g.last_match_frac = frac;
++            g.streak_rej = matched == 0 ? g.streak_rej + 1 : 0;
++            g.streak_acc = matched == offered ? g.streak_acc + 1 : 0;
++        }
++        g.awaiting = false;
++        g.probe = false;
++        g.mark_us = ggml_time_us();
++    }
++
+     void update_slots() {
+ #ifdef DEBUG_TIMINGS
+         static int64_t t_prev = 0;
+@@ -3874,32 +4049,40 @@ private:
+                     } else {
+                         GGML_ASSERT(slot.spec_i_batch.empty());
+ 
+-                        slot.spec_ckpt.update_pos(
+-                                slot.prompt.n_tokens(),
+-                                llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id),
+-                                llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id));
++                        const bool gate_mono = spec_gate_decide(slot);
+ 
+-                        if (use_ckpt_dft) {
+-                            slot.spec_ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+-                        }
++                        if (gate_mono) {
++                            // gated round: skip the draft, take one plain
++                            // monolith decode step (still target argmaxes)
++                            slot.spec_gate.awaiting = true;
++                        } else {
++                            slot.spec_ckpt.update_pos(
++                                    slot.prompt.n_tokens(),
++                                    llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id),
++                                    llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id));
++
++                            if (use_ckpt_dft) {
++                                slot.spec_ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                            }
+ 
+-                        slot.spec_prompt = slot.prompt.tokens.get_text_tokens();
++                            slot.spec_prompt = slot.prompt.tokens.get_text_tokens();
+ 
+-                        const bool spec_reject = slot.use_spec_rejection();
++                            const bool spec_reject = slot.use_spec_rejection();
+ 
+-                        common_speculative_get_draft_params(spec.get(), slot.id) = {
+-                            /* .drafting = */ true,
+-                            /* .n_max    = */ n_draft_max,
+-                            /* .pos0     = */ slot.prompt.tokens.pos_next(),
+-                            /* .id_last  = */ slot.sampled,
+-                            /* .prompt   = */ &slot.spec_prompt,
+-                            /* .result   = */ &slot.spec_draft,
+-                            /* .result_q = */ spec_reject ? &slot.spec_draft_q : nullptr,
+-                            /* .temp     = */ slot.task->params.sampling.temp,
+-                            /* .seed     = */ slot.task->params.sampling.seed,
+-                        };
++                            common_speculative_get_draft_params(spec.get(), slot.id) = {
++                                /* .drafting = */ true,
++                                /* .n_max    = */ n_draft_max,
++                                /* .pos0     = */ slot.prompt.tokens.pos_next(),
++                                /* .id_last  = */ slot.sampled,
++                                /* .prompt   = */ &slot.spec_prompt,
++                                /* .result   = */ &slot.spec_draft,
++                                /* .result_q = */ spec_reject ? &slot.spec_draft_q : nullptr,
++                                /* .temp     = */ slot.task->params.sampling.temp,
++                                /* .seed     = */ slot.task->params.sampling.seed,
++                            };
+ 
+-                        drafting.push_back(&slot);
++                            drafting.push_back(&slot);
++                        }
+                     }
+                 }
+             }
+@@ -4771,6 +4954,8 @@ private:
+     }
+ 
+     void post_decode(int32_t n_batch_tokens, int32_t off) {
++        spec_gate_load();
++
+         // for checking if a given batch index is inside the current sub-batch
+         auto is_inside_view = [&](int32_t idx) {
+             return idx >= off && idx < off + n_batch_tokens;
+@@ -4834,6 +5019,7 @@ private:
+ 
+                 if (slot.can_speculate()) {
+                     common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
++                    slot.spec_gate = {};
+                 }
+             } else if (slot.state != SLOT_STATE_GENERATING) {
+                 return;
+@@ -4856,6 +5042,15 @@ private:
+ 
+             common_sampler_accept(slot.smpl.get(), id, true);
+ 
++            // a gated round lands here as a plain monolith decode; close
++            // out its round record
++            if (slot.spec_gate.awaiting && spec_gate_active()) {
++                const double t_ms = slot.spec_gate.mark_us >= 0 ?
++                    (ggml_time_us() - slot.spec_gate.mark_us) / 1000.0 : 0.0;
++                spec_gate_write(slot, true, slot.spec_gate.probe, 1, 0, 0, t_ms);
++                spec_gate_commit(slot, 0, 0, true);
++            }
++
+             // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
+             const int64_t t_now = ggml_time_us();
+ 
+@@ -4965,6 +5160,11 @@ private:
+                         slot.prompt.tokens.keep_first(ckpt.n_tokens);
+                         common_sampler_copy(smpl_save.get(), slot.smpl.get());
+ 
++                        // the rejecting verify leaves no record here; its real
++                        // counts ride the replay round's record below
++                        slot.spec_gate.ckpt_offered = (int) n_draft;
++                        slot.spec_gate.ckpt_matched = (int) accepted.size() - 1;
++
+                         return;
+                     }
+                 }
+@@ -4975,6 +5175,26 @@ private:
+ 
+                 common_speculative_accept(spec.get(), slot.id, accepted.size() - 1);
+ 
++                if (spec_gate_active()) {
++                    auto & g = slot.spec_gate;
++                    int offered = (int) n_draft;
++                    int matched = (int) accepted.size() - 1;
++                    if (slot.spec_is_replay && g.ckpt_offered >= 0) {
++                        // checkpoint restore: this verify replayed a partially
++                        // rejected draft — report the first verify's counts
++                        offered = g.ckpt_offered;
++                        matched = g.ckpt_matched;
++                        g.ckpt_offered = g.ckpt_matched = -1;
++                        GGML_ASSERT(matched < offered);
++                    }
++                    const double t_ms = g.mark_us >= 0 ?
++                        (ggml_time_us() - g.mark_us) / 1000.0 : 0.0;
++                    spec_gate_feats(slot, g.feats);
++                    spec_gate_write(slot, false, false, (int) accepted.size(),
++                                    offered, matched, t_ms);
++                    spec_gate_commit(slot, matched, offered, false);
++                }
++
+                 slot.spec_draft = std::move(accepted);
+             }
+ 
