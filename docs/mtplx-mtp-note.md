@@ -1,6 +1,6 @@
 # Engineering note: MTPLX native-MTP drafting for our non-trimmable hybrid problem
 
-Source: `youssofal/MTPLX` @ `e7d3259` (Apache-2.0, mirror `~/src/pliny-archive/MTPLX.git`).
+Source: `youssofal/MTPLX` @ `e7d3259` (Apache-2.0, github.com/youssofal/MTPLX).
 Context: our Qwen3.5/3.8 hybrid target (ArraysCache / GDN linear-attn) cannot run
 external-draft spec decode — the second model's KV can't trim, and mlx-lm
 0.32.1.dev's `speculative_generate_step` mis-shapes inputs for non-MTP drafts.
