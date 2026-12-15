@@ -1,0 +1,129 @@
+{
+ "target": "NVIDIA RTX 5060 Ti CUDA sm_120, full offload 42/42",
+ "model_sha256": "baab1b276429c3c7146dc6b130ea4312f5439fdac6ac34b5ecedbc35a9d45cd0",
+ "neuralsplice_pr": "#31 da5193e (worker opt-in, B/C opted in) + splice-core bd078f8 + llama-cuda-verify.patch v6",
+ "panel": "8 prompts x 128 tokens, chat template, greedy",
+ "plain_optout_tok_s": 101.76614231358965,
+ "splice_default_tok_s": 117.50819672131148,
+ "plain_default_tok_s": 99.75506568692943,
+ "speedup": 1.154688524590164,
+ "plain_default_vs_optout": 0.9802382542863505,
+ "pairs": [
+  {
+   "pair": 1,
+   "plain_tok_s": 101.6333938294011,
+   "splice_tok_s": 117.32355637030248,
+   "speedup": 1.1543799921435118
+  },
+  {
+   "pair": 2,
+   "plain_tok_s": 101.7372544566822,
+   "splice_tok_s": 117.75528978840846,
+   "speedup": 1.1574451307661977
+  },
+  {
+   "pair": 3,
+   "plain_tok_s": 101.79504658032266,
+   "splice_tok_s": 117.47738298151305,
+   "speedup": 1.1540579520125869
+  },
+  {
+   "pair": 4,
+   "plain_tok_s": 101.89923803025134,
+   "splice_tok_s": 117.47738298151305,
+   "speedup": 1.1528779336567456
+  }
+ ],
+ "domains": {
+  "coding": {
+   "plain_tok_s": 101.92097143425897,
+   "splice_tok_s": 113.73986448961458,
+   "speedup": 1.1159613462179274,
+   "accepted": 284,
+   "offered": 312,
+   "ngram_steps": 104,
+   "mono_steps": 628
+  },
+  "editing": {
+   "plain_tok_s": 101.88040990946175,
+   "splice_tok_s": 115.35428635800385,
+   "speedup": 1.1322518868987272,
+   "accepted": 372,
+   "offered": 460,
+   "ngram_steps": 156,
+   "mono_steps": 488
+  },
+  "reasoning": {
+   "plain_tok_s": 101.87027457222443,
+   "splice_tok_s": 114.33675748101832,
+   "speedup": 1.1223760607414024,
+   "accepted": 328,
+   "offered": 392,
+   "ngram_steps": 132,
+   "mono_steps": 556
+  },
+  "summarization": {
+   "plain_tok_s": 101.026045777427,
+   "splice_tok_s": 139.73799126637553,
+   "speedup": 1.383187772925764,
+   "accepted": 316,
+   "offered": 336,
+   "ngram_steps": 112,
+   "mono_steps": 80
+  }
+ },
+ "token_parity": "72/72 prompt-legs identical to stock llama-server, stopping where it stops",
+ "per_prompt": {
+  "code-1": {
+   "plain_s": 5.024,
+   "splice_s": 4.902,
+   "tokens": 128
+  },
+  "code-2": {
+   "plain_s": 5.023,
+   "splice_s": 4.101,
+   "tokens": 128
+  },
+  "reason-1": {
+   "plain_s": 5.023,
+   "splice_s": 4.356,
+   "tokens": 128
+  },
+  "reason-2": {
+   "plain_s": 5.029,
+   "splice_s": 4.6,
+   "tokens": 128
+  },
+  "edit-1": {
+   "plain_s": 5.023,
+   "splice_s": 4.654999999999999,
+   "tokens": 128
+  },
+  "edit-2": {
+   "plain_s": 5.028,
+   "splice_s": 4.2219999999999995,
+   "tokens": 128
+  },
+  "sum-1": {
+   "plain_s": 5.068,
+   "splice_s": 3.664,
+   "tokens": 128
+  },
+  "sum-2": {
+   "plain_s": 0.0,
+   "splice_s": 0.0,
+   "tokens": 0
+  }
+ },
+ "stock_lengths": {
+  "code-1": 128,
+  "code-2": 128,
+  "reason-1": 128,
+  "reason-2": 128,
+  "edit-1": 128,
+  "edit-2": 128,
+  "sum-1": 128,
+  "sum-2": 1
+ },
+ "ring_refused": 0
+}

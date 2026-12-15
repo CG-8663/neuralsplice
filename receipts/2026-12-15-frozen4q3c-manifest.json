@@ -1,0 +1,118 @@
+{
+ "legs": [
+  "natorig",
+  "spec",
+  "t1",
+  "t2",
+  "t2",
+  "t1",
+  "spec",
+  "natorig"
+ ],
+ "model_sha": null,
+ "arms": {
+  "natorig": {
+   "cmd": [
+    "/tmp/nsbench/build/bin/llama-server",
+    "-lv",
+    "4",
+    "--ctx-size",
+    "2048",
+    "--parallel",
+    "1",
+    "--temp",
+    "0",
+    "--model",
+    "/tmp/nsbench/models/qwen3-14b.Q4_K_M.gguf",
+    "--host",
+    "127.0.0.1"
+   ],
+   "env_extra": {
+    "LS_CUDA_VERIFY": "0"
+   }
+  },
+  "spec": {
+   "cmd": [
+    "/tmp/nsbench/build/bin/llama-server",
+    "-lv",
+    "4",
+    "--ctx-size",
+    "2048",
+    "--parallel",
+    "1",
+    "--temp",
+    "0",
+    "--model",
+    "/tmp/nsbench/models/qwen3-14b.Q4_K_M.gguf",
+    "--host",
+    "127.0.0.1",
+    "--spec-type",
+    "draft-simple",
+    "--model-draft",
+    "/tmp/nsbench/models/qwen3-4b-draft.gguf"
+   ],
+   "env_extra": {
+    "LS_CUDA_VERIFY": "1",
+    "LS_Q4_FA256": "1",
+    "LS_Q4_SPLIT_VERIFY": "1"
+   }
+  },
+  "t1": {
+   "cmd": [
+    "/tmp/nsbench/final5/public/bin/python",
+    "-m",
+    "layersplice.splice_cli",
+    "serve",
+    "--model",
+    "/tmp/nsbench/models/qwen3-14b.Q4_K_M.gguf",
+    "--n-ctx",
+    "2048",
+    "--draft",
+    "/tmp/nsbench/models/qwen3-4b-draft.gguf",
+    "--draft-op",
+    "--spec-k",
+    "4",
+    "--splice-only",
+    "--metacontroller",
+    "online",
+    "--meta-max-k",
+    "3"
+   ],
+   "env_extra": {
+    "LS_CUDA_VERIFY": "1",
+    "LS_Q4_FA256": "1",
+    "LS_Q4_SPLIT_VERIFY": "1"
+   }
+  },
+  "t2": {
+   "cmd": [
+    "/tmp/nsbench/final5/public/bin/python",
+    "-m",
+    "layersplice.splice_cli",
+    "serve",
+    "--model",
+    "/tmp/nsbench/models/qwen3-14b.Q4_K_M.gguf",
+    "--n-ctx",
+    "2048",
+    "--draft",
+    "/tmp/nsbench/models/qwen3-4b-draft.gguf",
+    "--draft-op",
+    "--spec-k",
+    "4",
+    "--splice-only",
+    "--metacontroller",
+    "online",
+    "--meta-max-k",
+    "3",
+    "--tier2-shm",
+    "/tmp/nsbench/t2-advisory.shm"
+   ],
+   "env_extra": {
+    "LS_CUDA_VERIFY": "1",
+    "LS_Q4_FA256": "1",
+    "LS_Q4_SPLIT_VERIFY": "1"
+   }
+  }
+ },
+ "rows": 192
+}

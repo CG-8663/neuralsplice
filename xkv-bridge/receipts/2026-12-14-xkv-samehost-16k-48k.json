@@ -1,0 +1,83 @@
+{
+  "bench": "XKV-Bridge same-host cross-engine qualification, 16K/48K/64K prompts",
+  "date": "2026-12-14",
+  "source_receipt": "xkv-bridge/receipts/2026-12-14-w7p-real-pair-qualification.md + xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/ (64K ABBA)",
+  "provenance": {
+    "measured_commits": [
+      "6baaaca (qualification)",
+      "5e20a91 (wAX logit-level tie-flip resolution)",
+      "1383584 (w7Z 64K same-host ABBA)"
+    ],
+    "branch": "w7P/prefix-residency-16k-64k",
+    "raw_artifacts": [
+      "jw16:RESULT-48k.json",
+      "jw16:RESULT-64k-remote.json",
+      "xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/RESULT-64k-abba.json (in-tree)"
+    ],
+    "note": "raw logit dumps live on the measurement host scratch, not in this repository; this JSON distills the reviewed md receipt verbatim"
+  },
+  "device": "RTX 5060 Ti 16GB (single card, llama.cpp CUDA sm120 prefill -> loopback XKV -> mlx-omarchy CUDA decode)",
+  "model": "Qwen3-0.6B bf16 (matched pair, content_hash 6d04e0dd8a34af813c0c3e461f3cfce6d34e5919c40fad771356ac6227a6543c)",
+  "protocol": "prompt + 24 greedy tokens; buffered total wall seconds; parity over returned token IDs",
+  "rows": [
+    {
+      "prompt_tokens": 16384,
+      "remote_s": 10.256,
+      "remote_split_s": {
+        "pfast": 1.875,
+        "export": 4.208,
+        "wire": 1.171,
+        "import": 1.154,
+        "dfast": 1.848
+      },
+      "local_s": 45.227,
+      "local_prefill_s": 41.124,
+      "speedup": 4.4,
+      "tokens_equal": true,
+      "greedy_tokens": 24
+    },
+    {
+      "prompt_tokens": 49152,
+      "remote_s": 41.605,
+      "remote_split_s": {
+        "pfast": 11.72,
+        "export": 14.35,
+        "wire": 1.37,
+        "import": 3.09,
+        "dfast": 11.07
+      },
+      "local_s": 251.13,
+      "local_prefill_s": 241.07,
+      "speedup": 6.0,
+      "tokens_equal": false,
+      "greedy_tokens": 24,
+      "parity_detail": "single greedy tie-flip at decode index 4: remote top1 76325@12.1641 vs top2 14731@12.125 (margin 0.039); local sat on an exact 0.0 logit tie over the identical top-5 candidate set; streams resynchronized at step 5; KV transfer itself lossless (wAX instrumented rerun)"
+    },
+    {
+      "prompt_tokens": 65536,
+      "remote_s": 47.48,
+      "remote_split_s": {
+        "remote_totals_s": [
+          47.544,
+          47.416
+        ]
+      },
+      "local_s": 339.896,
+      "local_prefill_s": null,
+      "local_totals_s": [
+        338.082,
+        341.71
+      ],
+      "speedup": 7.2,
+      "tokens_equal": true,
+      "greedy_tokens": 24,
+      "parity_detail": "w7Z ABBA (R,L,L,R) with top-5 logit capture: all 4 pairs tokens_equal (n_diff=0), zero 0.0-logit ties (min margin 0.32-0.336; the 48K tie-flip does not reproduce). Earlier remote-only caveat resolved: the local MLX prefill's >4 GiB transient BO clears the Asahi USC window with chunked prefill LOCAL_STEP=512, identical numerics"
+    }
+  ],
+  "caveats": [
+    "single measurements per row on one card, one model, one prompt family; a qualification receipt, not a paired ABBA headline claim",
+    "the win regime is the remote CUDA prefill vs a ~quadratic local MLX prefill on this card (41.1 s @16K -> 241.1 s @48K); it does not generalize to the two-machine 0.6B pairing, which honestly refuses (transport exceeds local prefill)",
+    "KV payload 5.5 GB at 48K loopback; export (14.3 s) dominates wire (1.4 s) same-host",
+    "16K/48K rows are single measurements; the 64K row is a 2x2 ABBA (R,L,L,R) and is the stronger of the three cells"
+  ]
+}

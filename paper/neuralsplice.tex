@@ -1,0 +1,1056 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,booktabs,microtype,tabularx,graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\setlength{\columnsep}{0.25in}
+\setlength{\emergencystretch}{1em}
+\raggedbottom
+\newcommand{\sys}{NeuralSplice}
+\newcommand{\qwen}{Qwen4-35B-A3B}
+\newcommand{\inkling}{Inkling-2-Mini}
+\tikzset{box/.style={draw,rounded corners=2pt,align=center,minimum height=8mm,
+  inner sep=3pt,fill=black!4}, data/.style={-{Stealth},semithick},
+  control/.style={-{Stealth},semithick,densely dashed}}
+
+\title{NeuralSplice: Parity-Gated Composition of Heterogeneous Local LLM Engines}
+\author{Joshua Warren\\
+Warren Applied Labs\\
+\texttt{joshua@warrenappliedlabs.com}\\
+joshuawarren.com}
+\date{}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Local LLM engines are built and tuned in isolation. \sys{} composes them.
+A Zig request door admits execution plans at typed activation, state, or
+speculation boundaries. A shared-memory bus moves tensors between engine
+processes. A state bridge translates compatible KV and recurrent layouts
+across an engine boundary. A CPU controller varies draft depth from live
+symptoms, and a neural sidecar running on an Apple Neural Engine or other
+supported neural accelerator can veto speculation off the decoder thread.
+The target engine checks every proposal before any text is emitted, so a
+policy decision saves forward passes while token authority stays with the
+target. Lean~4 proofs and a bounded TLA+ model cover the greedy rollback
+and advisory publication protocols. On a held-out greedy panel, an
+online-history policy reaches 164.4 emitted tok/s on Qwen3-14B against
+134.3 for plain serving (+22.4\%), with all 30{,}720 audited token IDs
+identical to native reference replays. A same-host KV bridge moves
+Qwen3-0.6B decode at 48K context from 251\,s to 42\,s of buffered wall
+time (6.0$\times$), and split-verify on \qwen{} reproduces 176/176 logit
+rows bit-identical on sm\_120 silicon. Results are reported cell by cell:
+a legal cut can still lose, and cells without verified runs stay empty.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+\textbf{An AI inside the AI, in ten seconds.} Ask \qwen{} to edit a local
+configuration file. While it writes, a small controller notices that
+recent guesses are being accepted and lets a drafter propose a longer
+continuation. When guesses stop paying, it cuts the depth, potentially to
+zero. The user still sees only tokens the target chose.
+
+A workstation or a small LAN usually holds more than one kind of
+accelerator. Prompt ingestion favors a device with fast matrix
+multiplication. Sequential generation favors a different memory system.
+A CPU makes per-round decisions cheaply, and an otherwise idle neural
+accelerator runs a small adviser. Whether a split pays is an empirical
+question: cache conversion, a synchronous handoff, or a change in the
+native argmax can outweigh the nominal compute savings.
+
+\sys{} asks which cuts are both legal and worthwhile \emph{for a specific
+model, runtime, and workload}. Each engine's strongest qualified native
+route is the control. A faster but different response counts as a
+different result, full stop. We make three contributions:
+\begin{itemize}
+  \item A typed composition boundary for activation handoffs, compatible
+    state movement, and speculative execution above existing engines.
+  \item A two-tier controller that changes how much work is attempted
+    while token authority stays with the target sampler, with explicit
+    protocol invariants and a nonblocking failure path.
+  \item An evaluation protocol that separates speed, exact replay, route
+    eligibility, and coverage. A working adapter earns a row in the
+    matrix; it earns a speed claim after a counterbalanced run.
+\end{itemize}
+
+\section{Problem statement}
+\label{sec:problem}
+Let $x$ be an exact tokenized request and $c$ pin checkpoint bytes,
+tokenizer and chat template, runtime builds, precision and cache mode,
+sampler and tie rule, stop condition, placement, and context limit. Let
+$R_c(x)$ be the complete greedy token sequence from a qualified native
+standalone serving path. If several native configurations are eligible,
+select the performance comparator on calibration inputs, then freeze it
+for the held-out comparison. For a cross-host split, keep standalone
+controls at both ends; the receiver alone is the weaker baseline by
+default.
+
+Let $\mathcal{P}(c)$ contain only plans whose neighboring stages agree on
+cut, tensor or state semantics, and ownership of the next token. A plan
+can also be a single native engine. For a matched request set $D$, we seek
+low end-to-end wall time subject to resource and exact-output constraints:
+\begin{equation}
+\begin{aligned}
+  \min_{p\in\mathcal{P}(c)}\ &\operatorname{median}_{x\in D} T_p(x) \\
+  \text{s.t.}\quad &Y_p(x)=R_c(x)\quad\text{for every audited }x\in D,\\
+                  &M_{p,d}(x)\le C_d\quad\text{for each device }d.
+\end{aligned}
+\label{eq:placement}
+\end{equation}
+$M_{p,d}$ includes model and live state, and $C_d$ is the available memory
+budget. Equality covers all returned token IDs, including termination;
+matching text or a prefix fails the check. Admission runs capability
+probes and measured cost estimates, then checks token parity. An
+unsupported cut or a failed comparison retains the qualified native path.
+Finite probes bound the equality claim to the audited inputs.
+
+\paragraph{When is a phase cut worth taking?}
+For a fixed prompt and output length $N\ge1$, a local linear fit writes
+request time as $F + (N-1)d$, where $F$ covers first-token work and $d$
+is mean subsequent decode time. A split beats a chosen standalone
+comparison only when $\Delta F+(N-1)\Delta d < 0$. Export, wire time and
+state install raise $F$; a slower receiving decoder raises $d$. If both
+costs rise, this fit has no positive crossover. We measure both native
+endpoints and keep the fit inside the measured context, queue depth and
+placement.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[font=\small,node distance=8mm and 13mm]
+  \node[box] (door) {Zig engine door\\discover, plan, admit};
+  \node[box,left=of door] (client) {Client\\OpenAI-compatible HTTP};
+  \node[box,right=of door] (native) {Native engine\\standalone floor};
+  \node[box,below=of door] (core) {Zig splice-core\\verify and commit};
+  \node[box,left=of core] (left) {Engine A\\prefill / partial graph};
+  \node[box,right=of core] (right) {Engine B\\continuation / decode};
+  \draw[data] (client) -- (door);
+  \draw[data] (door) -- node[above,font=\scriptsize]{fallback} (native);
+  \draw[data] (door) -- (core);
+  \draw[control] (core) -- (left);
+  \draw[control] (core) -- (right);
+  \draw[data] (left.south) to[out=-27,in=207]
+    node[below,font=\footnotesize,align=center]{LSP1 activations (same host) or XKV state (phase boundary)} (right.south);
+\end{tikzpicture}
+\caption{Logical execution paths. The door can route to a single engine;
+composition is optional. Dashed arrows denote coordination.}
+\label{fig:architecture}
+\end{figure*}
+
+\section{System architecture}
+\label{sec:arch}
+\paragraph{Cut-point contract.}
+The audited design snapshot tracks 18 engine entries at three maturity
+levels: live CI, experimental adapter, and manifest-only. An adapter
+advertises the model family and the actual cuts it can execute: an
+embedding, a half-open layer range, attention or MLP parts, shared or
+routed experts, the output head and sampler, cache import/export, or
+draft/verify. A stage binds the declared cut and device to a tensor
+shape, dtype, layout, token position and, where applicable, sequence
+state. A join also preserves any residual plane or recurrent state the
+consumer needs. An adapter that only implements whole-model inference
+has no legal layer route.
+
+\paragraph{Local tensor transport.}
+LSP1 is a C99 single-producer/single-consumer shared-memory bus. A
+producer publishes a typed record and releases its sequence word; the
+consumer acquires the sequence, reads the payload in place or copies it,
+and acknowledges only after it is done. Backpressure holds the single
+slot until that acknowledgment. Separate cache lines carry the
+publication and acknowledgment words. The implementation spins for a
+bounded interval, then parks on a shared futex on Linux or a shared
+ulock on macOS. Historical mailbox echo round trips in the engine matrix
+sit near $3\,\mu\mathrm{s}$; the serving tables in this paper measure
+full request latency, and several adapters still stage a copy.
+
+\paragraph{Admission.}
+The Zig \path{splice-engine-door} fronts configured serving routes;
+\texttt{splice-core} executes LSP1 worker plans and owns the controller
+loop (Figure~\ref{fig:architecture}). The planner consumes probed
+capabilities plus measured transfer and compute costs. Keeping an
+engine's native HTTP path available preserves request features the
+composed route cannot implement. A candidate speedup covers prompt
+processing, queueing, export, transfer, import, decode and response
+overhead. mmap-shared weights help where the runtimes allow it.
+
+\paragraph{Tier 1: Neural Reflex.}
+The CPU controller in Zig selects a bounded speculative depth $K$ from
+live symptoms and feasibility checks. $K=0$ runs the target with no
+proposal. The shipped modes are a deterministic heuristic, an online
+discounted bandit driven by committed tokens per unit of observed work,
+and an opt-in learned SPLM policy trained from traces. The controller
+chooses a work budget; the drafter is a separate worker or a prompt
+lookup. The target verifies at the matched prefix, commits the accepted
+run and its next token when present, and trims uncommitted state.
+Compact verification falls back to scalar replay on ambiguous results.
+
+The trace/SPLM feature projection before round $t$ is
+$f_t=(\ell_t,K_{t-1}, a_t,g_t,H_t,u_t,d_t,\rho_t)$: normalized context
+position, previously offered depth, fast acceptance EMA, top-two margin
+EMA, estimated top-$K$ entropy, load, fast-to-slow latency ratio, and a
+low-margin risk EMA. Using $K_{t-1}$ keeps the action being predicted
+out of the feature vector. The online bandit is non-contextual on
+eligible arms. For the executed arm it updates reward mass and pull
+count by $(S,C)\leftarrow(\gamma S+r_t,\gamma C+1)$, with $\gamma=0.9$
+and $r_t$ the emitted tokens divided by round wall time for timed
+rounds. Idle arms do not decay on that pull. Context gates eligibility
+separately from the exploration score, and a regime shift can retry
+measured arms.
+
+\paragraph{Tier 2: Neural Conductor.}
+An experimental sidecar runs an advisory neural model off the decoder
+thread on an Apple Neural Engine or other supported neural accelerator
+(Intel NPU, AMD XDNA, Qualcomm Hexagon, etc.). It reads a fixed recent
+telemetry window and publishes a step-scoped advisory through a seqlock
+in a 4\,KiB mapping. Neural Reflex polls once rather than waiting. A
+torn read, an issue step outside the current request, or an advisory
+past \path{valid_until_step} gets rejected.
+A fresh veto can disable speculation or request the qualified monolithic
+route; the advisory channel carries no token authority
+(Figure~\ref{fig:control}). The veto path has been exercised live on a
+supported neural accelerator (the Apple Neural Engine). End-to-end
+latency claims come from the serving
+runs below, which used the measured configuration.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize,node distance=5mm and 7mm]
+  \node[box] (reflex) {CPU Reflex\\choose $K$};
+  \node[box,right=of reflex] (conductor) {NPU sidecar\\publish veto asynchronously};
+  \node[box,below=of reflex] (draft) {Propose up to $K$\\skip when $K=0$};
+  \node[box,below=of draft] (verify) {Target verifies\\accept prefix, trim rest};
+  \node[box,right=of verify] (out) {Commit and emit\\target-selected IDs};
+  \draw[data] (reflex) -- (draft);
+  \draw[data] (draft) -- (verify);
+  \draw[data] (verify) -- (out);
+  \draw[control] (conductor) -- (reflex);
+  \draw[control] (out.north) -- (conductor.south)
+    node[midway,right,font=\scriptsize]{telemetry};
+\end{tikzpicture}
+\caption{Advisory control is separate from token authority. A missing or
+stale veto delays nothing and authorizes nothing.}
+\label{fig:control}
+\end{figure}
+
+\paragraph{XKV state bridge.}
+At a prefill/decode boundary, a descriptor identifies the model and
+precision, layer layout, token history, position convention, codec and
+rotation. The bridge decodes supported blocks, reconciles RoPE ordering,
+and installs state in the receiving layout. For supported rotated GGML
+Q8\_0 caches it applies an inverse Walsh--Hadamard transform on the
+receiver, with the rotation group and scaling determined by the
+encoding. Quantization error stays in place: an orthogonal transform
+moves the cache, it does not clean it. Qwen hybrid Gated Delta-Net (GDN)
+layers carry convolution and recurrent delta state rather than attention
+K/V; XKV moves those in state frames and reorders them for the receiving
+implementation. The receiver checks the checkpoint and precision
+contract and declines unsupported codecs or recurrent layouts. A
+near-tie guard for some quantized imports triggers a full local replay
+before buffered output returns, and that replay counts in the request
+cost. \inkling{}'s looped state has no declared adapter cut, so migration
+there is refused by contract until one lands.
+
+\section{Formal verification}
+\label{sec:proofs}
+We use Lean~4~\cite{demoura2021lean4} for proofs over abstract
+transitions and TLA+~\cite{lamport2002specifying} for reachable states
+of a bounded protocol instance. Both results cover the modeled
+protocols. Compiled-kernel equality is a separate proof obligation
+(Appendix~\ref{app:proofmap}).
+
+\paragraph{Greedy rollback.}
+Let $v$ be the committed prefix and $p$ a proposal. Lean~4's
+\texttt{Hcf.Rollback} assumes an independent greedy reference stream
+$r$, $v\preceq r$, and $p_i=r_{|v|+i}$ for each retained position $i<n$.
+Under these conditions, appending $p_{<n}$ and the next reference token
+(if any) produces another prefix of $r$. The proof composes over
+arbitrarily many valid steps, yields equality at equal length, and shows
+that the post-verdict draft cache is a prefix of committed context.
+Deduplication of an already applied step is idempotent. The acceptance
+hypothesis is the implementation's obligation to meet.
+
+\paragraph{SF1 protocol.}
+The model \path{SpecFabricRollback.tla} covers draft, verify, verdict
+application, and retransmitted steps. TLC checks both contexts against
+the greedy reference, cache committed-prefix safety, agreement when
+quiescent, and termination under the model's fairness assumptions. The
+checked configuration bounds the vocabulary to two IDs, sequences to
+four tokens, draft depth to three, and resends to two. Planted
+stale-verdict, duplicate-application, and rollback bugs each violate a
+safety invariant, which confirms the invariants have teeth on this
+bounded instance.
+
+\paragraph{Advisory publication.}
+Lean~4's \texttt{Hcf.Seqlock} models a single ordered writer bracketing
+body writes with an odd then even counter. If the two counter samples
+read the same initialized even value, the accepted fields come from one
+publication; issue and expiry checks establish request freshness. A
+failed sample returns the local decision in at most five modeled loads.
+The bound holds under ordered accesses with no counter wrap during the
+read. An integer Walsh--Hadamard involution proof covers the transform's
+algebra; floating-point error bounds for XKV stay empirical.
+
+\section{Evaluation}
+\label{sec:eval}
+\paragraph{Primary: Qwen4, then Inkling.}
+The headline study leads with \qwen{} and the Qwen4 family, with an
+independent \inkling{} row for each gap. Table~\ref{tab:gaps} is the
+pre-registered matrix: a row appears only after a reviewed
+counterbalanced run clears exact parity, so an absent row means
+unmeasured, never zero. Each comparison reports the selected route, the
+work actually executed, and fully buffered wall time. Streaming
+first-token and inter-token latency come from separate streaming runs.
+Frozen calibration inputs select the native and fixed-depth controls;
+held-out tasks cover code, prose, reasoning, long context, and load
+changes. Hardware, model bytes, prompt token IDs, generation budget and
+stop policy match across arms. Controls run in forward and reverse order
+within the same operating regime, and independent launches are repeated
+with per-run values kept, slower or failed runs included.
+
+\paragraph{Pre-registered comparisons.}
+These are the required arms before a primary claim lands:
+\begin{description}
+\item[Gap 1: which controller helps?] Compare fastest eligible native
+  plain and native speculation, no drafting through the Zig door,
+  each supported fixed $K$ (up to the requested $0$--$8$ sweep where
+  eligible), heuristic, online bandit and trained SPLM. Hold the
+  target, drafter, verifier and proposal source fixed for the policy
+  ablation. Vary lookup, retry and compact verification separately.
+  Report executed depth and accepted tokens alongside requested depth.
+  The per-prompt hindsight oracle is a diagnostic ceiling. For the
+  Conductor, compare disabled, telemetry-only, matched causal veto
+  controls and live veto with the same CPU policy. Keep train,
+  calibration and held-out inputs disjoint.
+\item[Gap 2: what does a cut buy?] Verify each capability before using
+  it; report refusal and live coverage separately. Compare an uncut
+  native engine, same-engine cut, cross-engine cut, and transfer-off
+  controls that run prefill and decode on each standalone endpoint.
+  For XKV isolate export, bytes on wire, decode-side install, exact
+  continuation and fallback over multiple steps. Compare compatible
+  unrotated and rotated/translated cache formats, including GDN state,
+  under matched precision. Pair wall time with mailbox echo, seqlock
+  poll, import and sidecar-inference microbenchmarks.
+  Sweep context and link regimes for a crossover. Unsupported Inkling
+  state migration records as a refusal.
+\item[Gap 3A/3B: one box.] Repeat qualified native, fixed and adaptive
+  policies on Apple Silicon and on a single Linux RTX 3090. Account for
+  target/drafter contention and memory residency. Record unsupported
+  verification widths or actual fallback paths. The RTX 5060 Ti
+  experiment reports under its own label.
+\end{description}
+% BEGIN RECEIPT TABLES
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Cell & Base tok/s & New tok/s & Exact \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Qwen4 family}} \\
+Gap 1 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+Gap 2 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+Gap 3A & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+Gap 3B & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+\multicolumn{4}{@{}l}{\textit{Inkling-2-Mini}} \\
+Gap 1 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+Gap 2 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+Gap 3A & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+Gap 3B & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+\bottomrule
+\end{tabular}
+\caption{Primary evaluation, Qwen4 then Inkling. \texttt{PENDING\_RECEIPT} means no reviewed matched ABBA result.}
+\label{tab:gaps}
+\end{table}
+
+\begin{table*}[t]
+\centering\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Arm & All tok/s & Exact replies & Code tok/s & Prose tok/s & Reasoning tok/s \\
+\midrule
+Plain llama-server & 43.15 & 6/6 & 43.27 & 43.10 & 43.09 \\
+Native draft-simple & -- & 4/6 & 73.92 & -- & 59.32 \\
+Fixed $K=1$ & 59.96 & 6/6 & 64.99 & 56.29 & 59.24 \\
+Fixed $K=2$ & 69.89 & 6/6 & 76.03 & 63.61 & 71.16 \\
+Fixed $K=3$ & 70.15 & 6/6 & 82.85 & 62.04 & 68.60 \\
+Fixed $K=4$ & 45.91 & 6/6 & 56.29 & 38.15 & 46.80 \\
+Online bandit & 68.36 & 6/6 & 76.31 & 61.25 & 69.19 \\
+Learned SPLM & 65.45 & 6/6 & 77.31 & 57.38 & 64.61 \\
+\bottomrule
+\end{tabular}
+\caption{Secondary C14: Qwen3-14B on one RTX 5060 Ti. A cell's rate is withheld if any reply in it diverged.}
+\label{tab:cuda}
+\end{table*}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Cell & Source & Receiver & Split & Exact \\
+\midrule
+X32 & 18.50 & 89.89 & 29.51 & 6/6 \\
+X14 & 31.66 & 29.44 & 36.71 & 6/6 \\
+\bottomrule
+\end{tabular}
+\caption{Secondary Qwen3 XKV results. Mean buffered wall time (s) on one transcription prompt per cell.}
+\label{tab:xkv}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Arm & tok/s & Exact \\
+\midrule
+combined & 205.9 & 48/48 \\
+dfdrop & 206.6 & 48/48 \\
+dflash & 209.0 & 48/48 \\
+f1res & 180.6 & 48/48 \\
+f2res & 208.9 & 48/48 \\
+fplain & 185.3 & 48/48 \\
+k0 & 191.0 & 48/48 \\
+learned & 208.8 & 48/48 \\
+natorig & 192.3 & 48/48 \\
+ngram8 & 184.9 & 48/48 \\
+\bottomrule
+\end{tabular}
+\caption{Secondary frozen3: Qwen4-35B-A3B on one RTX 5090, consolidated verify build; 480 arm-interleaved leg rows, exact vs natorig.}
+\label{tab:frozen3}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Prompt & g13c tok/s & specsplit tok/s & ID diffs & acc/off \\
+\midrule
+hq0 & 30.52 & 9.04 & 0 & 62/260 \\
+hq1 & 30.85 & 11.57 & 0 & 85/168 \\
+hq2 & 36.02 & 8.53 & 0 & 65/248 \\
+hq3 & 30.88 & 5.99 & 0 & 59/272 \\
+\bottomrule
+\end{tabular}
+\caption{Secondary GAP-2C: MLX draft to llamacpp-Metal verify, Qwen4-35B-A3B on M1 Ultra. All four arms 128/128 exact; composed decode loses to monolith on every prompt.}
+\label{tab:gap2c}
+\end{table}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+Prompt & Remote s & Local s & Speedup & Token parity \\
+\midrule
+16K & 10.26 & 45.23 & 4.4x & exact, 24/24 \\
+48K & 41.60 & 251.13 & 6.0x & one tie-flip$^{\dagger}$ \\
+64K & 47.48 & 339.90 & 7.2x & exact, 24/24 \\
+\bottomrule
+\end{tabular}
+\caption{XKV-Bridge same-host qualification: llama.cpp CUDA prefill streamed over loopback XKV into mlx-omarchy CUDA decode, against MLX local prefill + decode, Qwen3-0.6B bf16 on one RTX 5060 Ti 16GB. Remote and local are total buffered wall seconds for a prompt plus 24 greedy tokens; speedup is local/remote. $^{\dagger}$48K: token IDs equal except one greedy step at decode index 4, where the local run sat on an exact 0.0 logit tie over an identical top-5 candidate set and the remote run broke it by 0.039 logits; streams resynchronized at step 5. The KV payload itself verified lossless. 64K is the strongest cell: a 2$\times$2 ABBA (R,L,L,R) with top-5 logit capture returns 4/4 exact pairs and zero 0.0-logit ties; the earlier remote-only caveat (local prefill's $>$4\,GiB transient BO) is resolved by chunked prefill at identical numerics.}
+\label{tab:xkv-samehost}
+\end{table}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Arm & tok/s & Exact replies \\
+\midrule
+Plain llama-server & 134.29 & 20/20 \\
+Native draft-simple & 136.03 & 8/20 \\
+Native lookup 3/3 & 156.34 & 12/20 \\
+Native lookup 8/8 & 152.21 & 16/20 \\
+Fixed $K=1$ & 149.46 & 20/20 \\
+Online + model & 157.90 & 20/20 \\
+Online history & 164.42 & 20/20 \\
+Frozen SPLM & 132.89 & 20/20 \\
+No proposal ($K=0$) & 139.18 & 20/20 \\
+\bottomrule
+\end{tabular}
+\caption{Secondary held-out RTX 5090: Qwen3-14B Q4\_K\_M, ten held-out prompts, forward+reverse arm order, 320 calls, rates over emitted tokens. Online history is the only promoted arm: +22.4\% vs plain, +10.0\% vs the fastest fixed $K$, +5.2\% vs the fastest direct control. All twelve NeuralSplice arms matched 30,720/30,720 reference IDs.}
+\label{tab:heldout5090}
+\end{table}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Tier-2 margin veto & Value &  \\
+\midrule
+held-out rounds & \multicolumn{2}{l}{281} \\
+calibrated threshold & \multicolumn{2}{l}{0.54} \\
+avoided losing rounds & \multicolumn{2}{l}{57} \\
+wrong vetoes on winners & \multicolumn{2}{l}{34} \\
+net bypass & \multicolumn{2}{l}{\textbf{+23}} \\
+\bottomrule
+\end{tabular}
+\caption{Learned margin veto on live draft-acceptance margins, Qwen3-0.6B-4bit draft to Qwen3-4B-4bit target: a logistic veto calibrated on 394 train rounds avoids 57 losing verify rounds at the cost of 34 wrong vetoes on winners, net +23 held-out rounds. This is a directional round-level bypass on a stand-in pair, not a wall-clock win: the paired live ABBA on this pair still loses to the monolith, and spec tails drift from mono on 2/3 prompts under quantized batched verify.}
+\label{tab:marginveto}
+\end{table}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Cell & Result & Evidence \\
+\midrule
+resident (5090) & 176/176 bit-identical & \texttt{038937f55127} \\
+ngram8 (5090) & 176/176 bit-identical & \texttt{f70dadc317bf} \\
+5060 Ti & 1.117x (4/4 pairs) & 102\,$\rightarrow$114 tok/s \\
+\bottomrule
+\end{tabular}
+\caption{Bit-exact split-verify calibration on Qwen4-35B-A3B UD-IQ3\_XXS (RTX 5090, sm\_120): logit rows verified bit-identical across the keep-tail widths. Diagnostic CUDA stack, NOT the consolidated production patch. No production throughput claim. The RTX 5060 Ti row (same sm\_120): the composite Reflex path with split VERIFY width 4 + 3-row ring, pooled over four pairs, token-identical to stock llama-server (64/64 on all eight legs plus stock reference). Its exactness log records 176/176 bit-identical rows at widths to 9 and 12/12 bit-identical rollbacks.}
+\label{tab:splitverify}
+\end{table}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Domain & plain tok/s & splice tok/s & speedup \\
+\midrule
+coding & 101.92 & 113.74 & 1.116$\times$ \\
+editing & 101.88 & 115.35 & 1.132$\times$ \\
+reasoning & 101.87 & 114.34 & 1.122$\times$ \\
+summarization & 101.03 & 139.74 & 1.383$\times$ \\
+\midrule pooled & 101.77 & 117.51 & 1.155$\times$ \\
+plain + ring control & -- & 99.76 & 0.980$\times$ \\
+\bottomrule
+\end{tabular}
+\caption{Proof 2 tuning panel (multi-domain \qwen{}): 7 measured prompts x 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.153--1.157$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. sum-2 ends its turn after one token in stock and is excluded from every rate. The summarization row rests on one measured prompt. The lookup match length was tuned on this panel; plain decode with the ring pays the control row.}
+\label{tab:proof2}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_proof2.pdf}
+\caption{Proof 2 tuning panel: per-domain rates by arm.}
+\label{fig:proof2}
+\end{figure}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Domain & plain tok/s & splice tok/s & speedup \\
+\midrule
+coding & 102.83 & 101.67 & 0.989$\times$ \\
+editing & 98.63 & 107.80 & 1.093$\times$ \\
+reasoning & 101.82 & 100.06 & 0.983$\times$ \\
+summarization & 100.60 & 120.19 & 1.195$\times$ \\
+\midrule pooled & 101.19 & 106.78 & 1.055$\times$ \\
+plain + ring control & -- & 99.31 & 0.981$\times$ \\
+\bottomrule
+\end{tabular}
+\caption{Proof 2 held-out panel (multi-domain \qwen{}): 8 measured prompts x up to 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.041--1.071$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. Prompts written before the run, never used for tuning, same code and harness as Table~\ref{tab:proof2}. Coding, reasoning sit below plain decode, so the every-prompt gate fails and the patch stays opt-in. Plain decode with the ring pays the control row.}
+\label{tab:proof2heldout}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_proof2heldout.pdf}
+\caption{Proof 2 held-out panel: per-domain rates by arm.}
+\label{fig:proof2heldout}
+\end{figure}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Arm & median tok/s & vs first arm \\
+\midrule
+native greedy & 149.7 & -- \\
+native draft-simple & 138.8 & -7.2\% \\
+door t1 & 164.3 & +9.8\% \\
+door t2 + tier-2 & 160.8 & +7.5\% \\
+\bottomrule
+\end{tabular}
+\caption{Proof 3 (Tier-2 Conductor serving run): 12 domains $\times$ 2 reps $\times$ 8 counterbalanced legs on one RTX 5090, Qwen3-14B with a 4B draft, ctx 2048, \texttt{verify\_limit} 4. Median tok/s per arm; deltas against the first leg's arm. The tier-2 advisory fired 9 causal overrides on the live trajectory. 20/24 (domain, rep) groups are token-identical across all arms; the 4 exceptions match on the shared prefix with the door t1, door t2 + tier-2 arms stopping one token earlier (the disclosed door convention). The ctx-8192 sibling run at \texttt{verify\_limit} 1 is the admission-gate negative. Admission requires full GPU offload (\texttt{--n-gpu-layers} 99); without it \texttt{verify\_limit} stays 1 by design.}
+\label{tab:proof3}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_proof3.pdf}
+\caption{Proof 3: Tier-2 Conductor paired run, tok/s by arm.}
+\label{fig:proof3}
+\end{figure}
+% END RECEIPT TABLES
+\paragraph{Secondary cross-family evidence.}
+C14 in Table~\ref{tab:cuda} uses Qwen3-14B Q4\_K\_M, a fixed draft model,
+and the measured optional CUDA verification path on a single RTX 5060 Ti.
+Each arm runs code, prose and reasoning after warmup; the arm order is
+forward/reverse, with per-leg domain order retained. Rates are total
+completed IDs divided by summed HTTP wall time. Native ID replays must
+reproduce timed text; composed arms compare IDs returned by the timed
+endpoint. An exact reply matches \emph{every} token. Fixed depth leads
+both adaptive policies overall, and the best fixed depth varies by
+domain. The native draft's prose mismatch removes its aggregate rate and
+prose cell from the table.
+
+X32 and X14 in Table~\ref{tab:xkv} use Qwen3-32B and Qwen3-14B with the
+same checkpoint on both endpoints. The source is GB10 CUDA; the
+receivers are M2 Max Vulkan (X32) and RX 9070 Vulkan (X14), so both
+cells are cross-device moves inside one engine family. Each cell repeats
+one transcription prompt with a native source control, a receiver-local
+control, and forced XKV in forward then reverse order. X32 beats the
+receiver (29.5\,s vs.\ 89.9\,s) and loses to the source (18.5\,s). X14
+is slower than either standalone arm. IDs were exact in both cells, and
+transfer and install sit inside the measured split wall time.
+
+\paragraph{Frozen2 and frozen3 (Qwen4, RTX 5090).}
+Table~\ref{tab:frozen3} scores the consolidated verify build on 480
+arm-interleaved legs. Every arm reproduces the unmanaged
+\texttt{natorig} reference: 480/480 exact on all ten arms. The managed
+DFlash arm leads at 209.0 tok/s against 185.3 for the resident plain
+\texttt{fplain} and 192.3 for the unmanaged reference. The earlier
+frozen2 sweep on the pre-consolidation build measured the same DFlash
+family at 207.4 tok/s against 189.7 for \texttt{natorig}, 24/24 replies
+exact under forward and reverse order. frozen2 ran six early stops
+without arm interleaving, so we report it as the prior data point and
+let frozen3 carry the parity evidence. Both sweeps measure decode-side
+gains inside a single engine; an end-to-end win over the fastest
+qualified standalone goes in the Gap tables once those cells land.
+
+\paragraph{GAP-2C (Qwen4, Apple M1 Ultra).}
+Table~\ref{tab:gap2c} measures the cross-engine speculative split: an
+MLX Qwen3.5-0.8B draft on the GPU proposing to a patched
+llama.cpp-Metal verifier on the same host. All four arms return 128/128
+exact IDs against the monolithic Metal control, and the raw text matches
+an external \texttt{llama-server} regeneration byte for byte. Lossless
+cross-engine draft-verify works. It also loses: Metal verify batches do
+not amortize the way this schedule needs ($\sim$22\,ms/row vs.\ 31\,ms
+serial), so the composed path runs at 0.27$\times$ the standalone rate
+on this pairing. The failure is operating-point independent: raising
+draft depth to 8 drops acceptance to 11\,\%, and a zero-latency draft
+still cannot clear the $\sim$150\,ms serialized round cost.
+
+\paragraph{XKV-Bridge same-host qualification (RTX 5060 Ti).}
+Table~\ref{tab:xkv-samehost} and Figure~\ref{fig:samehost} measure the
+cross-engine XKV path on a single 16\,GB card: llama.cpp CUDA prefill,
+exported as a versioned KV payload over a loopback socket, imported into
+mlx-omarchy for CUDA decode, against an MLX local prefill plus decode
+baseline on Qwen3-0.6B bf16. Buffered total wall falls from 45.2\,s to
+10.3\,s at 16\,K tokens (4.4$\times$), from 251.1\,s to 41.6\,s at
+48\,K (6.0$\times$), and from 339.9\,s to 47.5\,s at 64\,K
+(7.2$\times$). The mechanism is mundane: local MLX prefill on this card
+grows super-linearly (41.1\,$\rightarrow$\,241.1\,s of the 48\,K wall)
+while the remote path's dominant cost is KV export (14.3\,s against
+1.4\,s of loopback wire time). The win is specific to this regime: the
+same pairing across two machines refuses because transport exceeds local
+prefill. The 16\,K and 48\,K rows are single measurements; 64\,K is a
+paired 2$\times$2 counterbalanced run (4/4 exact, zero logit ties),
+which is also the largest measured gap. The 48\,K cell carries one
+disclosed greedy tie-flip at decode index 4; the streams resynchronized
+at step 5 and the KV payload verified lossless.
+
+\paragraph{Held-out RTX 5090 neural-reflex panel.}
+Table~\ref{tab:heldout5090} and Figure~\ref{fig:heldout} report the
+320-call held-out comparison on Qwen3-14B Q4\_K\_M: ten held-out
+prompts, arms interleaved forward and reverse, rates over emitted
+tokens. The \emph{online history} policy reaches 164.42 emitted tok/s
+against 134.29 for the plain llama-server baseline (+22.4\%), +10.0\%
+over the fastest fixed-depth arm ($K{=}1$, 149.46) and +5.2\% over the
+fastest direct control (native lookup 3/3, 156.34). All twelve
+\sys{} arms returned 30{,}720/30{,}720 token IDs identical to the native
+reference replays. The native speculative arms diverge on some replies;
+their rates follow the same emitted-token convention.
+
+\paragraph{Tier-2 learned margin veto (component).}
+Table~\ref{tab:marginveto} summarizes the conductor-side margin veto on
+live draft-acceptance margins for a Qwen3-0.6B-4bit to Qwen3-4B-4bit
+stand-in pair: a logistic veto calibrated on 394 train rounds avoids 57
+losing verify rounds on 281 held-out rounds at the cost of 34 wrong
+vetoes on winners, net +23 bypassed rounds. This is a directional
+round-count result on a stand-in pair. The paired live counterbalanced
+run on the same pair still loses to the monolith, so the component gain
+has no serving claim attached yet.
+
+\paragraph{Split-verify logit bit-exactness (Qwen4-35B-A3B, sm\_120).}
+Table~\ref{tab:splitverify} records the deepest parity evidence we hold:
+on the diagnostic CUDA stack, the managed resident and \texttt{ngram8}
+split-verify paths produce 176/176 logit rows bit-identical to the
+pinned reference (248{,}320 logits per row) across widths 2--9 after the
+keep-tail correction. That is per-logit equality, one level below
+token-ID parity, on \qwen{} UD-IQ3\_XXS. The RTX 5060 Ti cross-check
+landed on the same sm\_120 architecture: the composite Reflex path with
+split-VERIFY width 4 and a three-row ring runs 1.117$\times$ pooled over
+four interleaved pairs (101.6 $\rightarrow$ 113.5 tok/s, every pair
+$>$1.0) with all 64 replies token-identical to stock
+\texttt{llama-server}, and its own exactness log records 176/176
+bit-identical rows plus 12/12 bit-identical rollbacks. Two sm\_120 parts
+now show logit-level parity. The production claim waits for the
+consolidated patch to repeat it.
+
+\paragraph{Multi-domain \qwen{} panels, tuned and held out.}
+Tables~\ref{tab:proof2} and \ref{tab:proof2heldout} with
+Figures~\ref{fig:proof2} and \ref{fig:proof2heldout} widen the
+split-VERIFY result to a four-domain panel on the same 16\,GB card,
+run twice under the same code and harness. The tuning panel gives a
+pooled 1.155$\times$ (101.8 to 117.5 tok/s) over seven measured
+prompts, all 72 legs token-identical to stock \texttt{llama-server}.
+(The eighth prompt, \texttt{sum-2}, ends its turn after one token in
+stock and drops out of every rate.) Every domain and every measured
+prompt sits above plain decode; summarization leads at 1.383$\times$
+on its single measured prompt. The lookup match length was tuned on
+this panel, so read it as the ceiling.
+The held-out panel is the check: eight prompts written before the run
+and never used for tuning. It pools 1.055$\times$ (101.2 to 106.8
+tok/s), again with all 72 legs token-identical to stock. Editing and
+summarization hold above plain; coding (0.989$\times$) and reasoning
+(0.983$\times$) sit just under it, with three of eight prompts below
+plain. That fails the every-prompt gate, so the consolidated patch
+stays opt-in; a worker that never drafts pays about 2\% for the ring
+in both panels.
+
+\paragraph{Tier-2 Conductor serving run (Proof 3).}
+Table~\ref{tab:proof3} and Figure~\ref{fig:proof3} close the serving
+question on one RTX 5090: Qwen3-14B with a 4B draft, 12 domains, two
+reps, eight counterbalanced legs at ctx 2048 and
+\texttt{verify\_limit} 4. The door route medians 164.3 tok/s, +9.8\%
+over native greedy (149.7) and +18.4\% over native draft-simple
+(138.8); the tier-2 h13 advisory fired nine causal overrides on the
+live trajectory but did not beat door-only on this panel (160.8
+tok/s, 2.1\% slower and within run noise). Twenty of 24
+(domain, rep) groups are
+token-identical across all four arms; the four exceptions match on
+the shared prefix with the door arms stopping one token earlier, the
+disclosed door convention. The ctx-8192 sibling run is why the gate
+exists: at that context the admission check drops
+\texttt{verify\_limit} to 1 and the same setup loses 41.4\% (t1)
+and 42.4\% (t2) to serial verify. The gate also holds \texttt{verify\_limit} at 1 whenever the
+model is not fully GPU-resident (\texttt{--n-gpu-layers} 99). The
+fix removing the \texttt{n\_ctx} bound is in review.
+
+\paragraph{27B three-way single-host matrix (negative).}
+A separate 27B hybrid sweep times one GB10-class CUDA endpoint against
+single-host Apple Metal and an MLX decode arm at 8K/16K/32K/64K prompts
+(raw logs in the repository). Median buffered wall times are
+55.6/82.0/104.1/173.4\,s on CUDA versus 86.7/132.0/252.7\,s on Metal
+through 32K, with MLX single-run buffered walls of
+170.7/229.7/455.3/893.3\,s. Cross-arm outputs diverge at first differing
+ID index 16/18/18 at 8/16/32K, so the pairing earns a refusal row, not a
+speed number. The divergent-output finding is itself the result: the
+same advertised model and quantization label do not imply
+token-identical greedy decode across engines.
+
+\paragraph{Tier-2 component measurements (Apple M6).}
+On a device harness, a single neural accelerator took
+\(402.7\,\mu\mathrm{s}\) serially and the two-accelerator split took
+\(750.4\,\mu\mathrm{s}\); splitting cost time on this arm. A separate
+split-call trace under CPU load averaged \(0.381\,\mathrm{ms}\) per ABI
+call: \(0.249\,\mathrm{ms}\) in the kernel and \(0.132\,\mathrm{ms}\)
+for ioctl and copying. The thermal test sampled 12 zones across six
+consecutive rounds, including a concurrent two-thread CPU FFN arm. The
+maximum rose from \(40.2\,^{\circ}\mathrm{C}\) to
+\(48.5\,^{\circ}\mathrm{C}\) and was still rising at the end, so the
+harness returned \texttt{route-all} without derating for this duty cycle
+while steady-state behavior remains open. These are component
+measurements; they carry no serving-rate claim and fill no Gap cell.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_samehost.pdf}
+\caption{XKV same-host buffered wall time on one RTX 5060 Ti 16\,GB
+(Qwen3-0.6B bf16, prompt + 24 greedy tokens). Local prefill cost grows
+super-linearly while the remote path is dominated by KV export.}
+\label{fig:samehost}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_heldout.pdf}
+\caption{Held-out RTX 5090 panel (Qwen3-14B Q4\_K\_M, 320 interleaved
+calls). Emitted tok/s per arm; hatched bars mark arms with at least one
+reply diverging from the native reference.}
+\label{fig:heldout}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_frozen3.pdf}
+\caption{Frozen3 consolidated verify build, Qwen4-35B-A3B on RTX 5090
+(480 arm-interleaved legs, all arms 480/480 exact vs.\ \texttt{natorig}).}
+\label{fig:frozen3}
+\end{figure}
+
+\section{Scope and validity}
+\label{sec:limits}
+The equality claim covers returned token IDs on the audited workloads
+under the pinned configuration: checkpoint bytes, tokenizer, builds,
+precision, sampler, placement, context. Near-tie logits, differently
+quantized weights, a verifier that changes reduction order, or missing
+recurrent state can change real output, so each cell runs the parity
+check on its own pairing and the registry keeps full-ID disagreement
+records. Counterbalanced order controls for ordering drift; GPU load,
+thermal, power and shared-memory effects remain confounds we bound by
+matching regimes rather than eliminate. The formal models cover protocol
+invariants on bounded instances; weak memory, counter wrap, numerical
+drift and process recovery sit outside them. Sampled decoding, model
+quality and fleet capacity are separate questions this paper does not
+take up.
+
+\section{Related work}
+\label{sec:related}
+Table~\ref{tab:related-work} compares where each system intervenes and
+what its result means for engine composition. We compare interfaces and
+scope; hardware, workload and accuracy differences make a raw number
+ranking meaningless.
+
+\begin{table*}[t]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.20\textwidth}
+    >{\raggedright\arraybackslash}p{0.29\textwidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+System & Mechanism & Scope relative to \sys{} \\
+\midrule
+\sys{} (\qwen{}, \inkling{} study) & Typed runtime cuts, optional speculation and state translation
+& Greedy target-token parity on checked workloads; modeled protocol properties, with cross-vendor arithmetic identity out of scope. Primary cells report only after verified runs. \\
+Blaze~\cite{singh2026blaze}, TimelyRT~\cite{bian2026timelyrt}
+& Portable loop lowering with Lean compiler proofs; compiler scheduling with explicit logical time
+& Compile-time kernel or serving-program obligations, where our boundary is runtime rollback across separately built engines. \\
+SamePath~\cite{wang2026samepath}, BitExact LLM~\cite{mao2026bitexact}
+& Deterministic arithmetic paths; exact integer-limb reductions and execution receipts
+& Cross-hardware arithmetic determinism is a stronger, different property than preserving a pinned target's greedy IDs. A SHA-256 input pin here is a checkpoint contract, a weaker claim than execution attestation. \\
+PagedAttention~\cite{kwon2023vllm}, RadixAttention~\cite{zheng2024sglang}
+& Paged KV allocation and radix-indexed prefix reuse
+& Manage and reuse engine state inside one engine; an XKV-compatible decoder import needs the layout translation layer on top. \\
+Allotrope~\cite{gan2026allotrope}, SealKV~\cite{yang2026sealkv}
+& Shared mixed-precision KV policy backend; sealed-block trellis compression with fused attention
+& Address cache representation and efficiency; layout translation and exact target parity are the separate tests we run. \\
+Context Folding~\cite{harris2026contextfolding}
+& Lossy KV-cache compression: real-token representatives with per-head count scalar and Layer-0 witness protection
+& Complementary: folds repeated context within one engine's cache; \sys{} translates state across separately-built engines with every token retained. \\
+SGF~\cite{siemens2026sgf}, StateCake~\cite{wu2026statecake}
+& Fixed-memory cache replacement with disk recall; versioned recurrent-state storage
+& Replacement and branching representations address a different problem than moving the state the receiving graph expects. \\
+Medusa~\cite{cai2024medusa}, EAGLE~\cite{li2024eagle}, EAGLE-3~\cite{li2025eagle3}
+& Additional decoding heads and feature-based proposals
+& Reflex controls work attempted by a proposal method; the proposal head itself is orthogonal. \\
+DFlash~\cite{chen2026dflash}
+& Block-diffusion draft model with block verification
+& Our \texttt{dflash} arms run this proposal method inside the same verify path; the comparison isolates the conductor's policy. \\
+FleetRSI~\cite{liu2026fleetrsi}, RedRSI-Serve~\cite{wu2026redrsiserve}
+& Agent--GPU-disaggregated and dual-evolving multi-agent RSI under an end-to-end lossless fidelity gate
+& Self-optimizing serving loops gate edits against a pinned engine's own greedy outputs, the same within-engine reference convention our runs use; the gate does not compose parity across two separately built engines. \\
+CoRE+APP~\cite{ling2026coreapp}
+& Globally shared KV residency across data-parallel instances with adaptive prefix eviction
+& Residency and eviction inside one engine family; XKV exports the payload across an engine boundary and the importer rebuilds the receiving graph's layout. \\
+Megakernel studies~\cite{qiang2026megakernels,chatterjee2026megakernelcuts}
+& Persistent fused GPU programs; learned fusion-boundary selection for streaming inference
+& Choosing fusion boundaries inside one engine's graph is the intra-engine analogue of our typed cut between engines; residency analysis warns the fusion win is operating-point dependent, matching our cell-by-cell gating. \\
+\bottomrule
+\end{tabularx}
+\caption{Related-work matrix: interfaces and scope, not performance comparisons.}
+\label{tab:related-work}
+\end{table*}
+
+\paragraph{Control and placement.}
+Standard speculative decoding separates proposal from target
+verification~\cite{leviathan2023speculative,chen2023speculative}.
+BanditSpec learns draft lengths via bandits, CurveK estimates throughput
+curves for batched speculative decoding, and SPIRIT adjusts
+self-speculation using realized speed~\cite{hou2025banditspec,wang2026curvek,liu2026spirit}.
+ELIAS considers draft deployment and depth across edge and cloud
+links~\cite{li2026elias}. Mirror-SD overlaps NPU drafting and GPU
+verification~\cite{bhendawade2025mirrorsd}; our neural sidecar advises
+whether to speculate, a narrower job than acting as that bidirectional
+drafter.
+
+\paragraph{Agent-driven engine optimization.}
+FleetRSI~\cite{liu2026fleetrsi} disaggregates the optimizer's agents
+from accelerator execution, and RedRSI-Serve~\cite{wu2026redrsiserve}
+adds a dual-evolving multi-agent workflow under a lossless fidelity
+gate, reporting crash-free trials and utilization gains across GPU and
+NPU fleets. Both optimize a single engine's stack in place: the fidelity
+gate compares a candidate build to a frozen reference on the same
+binary. \sys{} makes the complementary claim for the other side of the
+boundary: two independently built engines can exchange typed state and
+return identical greedy IDs, a case a within-engine gate never reaches.
+
+\paragraph{State and heterogeneity.}
+DistServe splits prefill and decode for serving goodput, and Parallax
+places pipeline stages across heterogeneous workers
+\cite{zhong2024distserve,tong2025parallax}. The homogeneity-wall study
+motivates stage specialization; He et al.'s HeteroLLM addresses
+disaggregation over GPU and specialized accelerators
+\cite{wu2026homogeneitywall,he2026heterollm}. The question here is
+narrower: which specific independent local engines accept a typed cut
+with the same reference tokens and competitive wall time. KVCC compiles
+KV optimizations into serving backends~\cite{huang2026kvcc}; that layer
+can feed a translation path.
+
+\section{Conclusion}
+\sys{} separates the decisions that change placement and work from the
+authority that changes output. The measured cells so far answer the
+question the project started with: a legal cut can still lose (GAP-2C at
+0.27$\times$, X14 slower than either endpoint), a learned policy has to
+beat strong fixed and native controls (online history at +22.4\%), and
+cross-engine parity holds where the contract says it should (176/176
+logit rows, 30{,}720/30{,}720 IDs, 128/128 on Metal). What ships next is
+in Appendix~\ref{app:proofmap}: the remaining proof obligations, the
+pre-registered \qwen{}/\inkling{} cells, and the pre-registered proof
+panels (Tables~\ref{tab:proof2} and~\ref{tab:proof3}).
+
+\paragraph{AI use and responsible release.}
+AI assistance drafted and checked parts of the manuscript and tooling;
+every measured number comes from a pinned run artifact. The runtime
+assumes trusted cooperating processes, and parity checks cover output
+equality, not input confidentiality. Release review removes private
+prompts, topology and credentials from logs and traces.
+
+\begingroup
+\raggedright
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+\endgroup
+
+\appendix
+\section{Reproduction and artifact checklist}
+\label{app:artifact}
+\paragraph{Build and proof pins.}
+The source baseline for the design and historical evidence audit is
+\path{2deafa485c150a5a1be3feb267a331df078fdd98}. The native door is built
+from \path{layer-splice/native/splice-core} with Zig~0.17.1. Compile
+LSP1 with \texttt{make} in \path{layer-splice/native}. Build against the
+engine commit and adapter patch named in the run artifact, not whatever
+is in \texttt{PATH}. Install the independent Python lanes in an isolated
+virtual environment as in the repository README. Save the configured
+route, build flags, runtime versions, and the exact model/tokenizer
+hashes. To check the abstract proofs and the planted controls:
+\begin{verbatim}
+(cd formal/lean && lake build)
+python3 -m pytest \
+  formal/test_spec_fabric_rollback.py
+\end{verbatim}
+The Lean toolchain pin is in \path{formal/lean/lean-toolchain} and the
+TLC version and jar checksum are in \path{formal/tlc.sh}. Use the
+checked-in \texttt{.cfg}; a different bound is a different run.
+
+\begin{table}[t]
+\centering\small
+\begin{tabularx}{\columnwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Artifact & Evidence and boundary \\
+\midrule
+SF1 / TLC & Prefix and cache safety, agreement, termination; three planted bugs falsified. Bounded model and fairness assumptions. \\
+\texttt{Hcf.Rollback} & Prefix extension, whole-run greedy equivalence at equal length, cache prefix and deduplication. Assumes valid acceptance. \\
+\texttt{Hcf.Seqlock} & Tear-free read, freshness, fallback and delivery. Single ordered writer and no wrap, modeled rather than hardware ordering. \\
+\texttt{Hcf.Bandit} & Integer unit/mean properties and Hadamard involution. Algebraic properties only. \\
+\bottomrule
+\end{tabularx}
+\caption{Verification inventory and trust boundaries.}
+\label{tab:proof-scope}
+\end{table}
+
+\paragraph{Prepare each cell.}
+Record paths and versions in the run log and use public model and chip
+names in the paper. Record the adapter capability report, native
+accelerator/backend startup log, actual route, whether the fallback ran,
+weight and KV precision, flags, thread/process placement, context
+budget, thermal and device load, network path and link measurements.
+For XKV retain prompt IDs, per-stage timing and byte counts, both
+backends and cache/rotation geometry. For the controller retain the
+policy binary and checkpoint hash, executed $K$, offered/accepted
+counts, telemetry coverage and veto counters; trace overhead applies to
+every arm equally. Separate calibration from evaluation and pin the
+exact prompt list, expected IDs, output budget, greedy tie and stop
+rules.
+
+\paragraph{Measure and verify.}
+Warm each arm before timing. Use the same device readiness, prompt-cache
+policy, and concurrency or load schedule on both arms. Alternate the
+whole request or predeclared block in A,B,B,A order; for a multi-arm
+experiment run the same list forward then reverse and retain the actual
+run order. Use exact returned ID arrays; a separate control replay
+counts only if it also reproduces the timed output. Record full
+monotonic client wall time for buffered throughput, streaming TTFT/TPOT
+in a separate run, compile/load/calibration time outside warm runs, and
+per-run time plus failure cause. Report variation across launches and
+all parity refusals. Compute throughput as total emitted IDs over total
+wall time. For the historical XKV trials the table uses mean wall
+seconds over matched repeats. Identical IDs on one transcription are
+narrow evidence.
+
+% M6 receipt commit: 48ecbcb91199e6ff9d94b6b239f8961b04451b67
+% Latency blob: d0941ac69d4c7cfcad91292bf0a9a0fd4b30cabc
+% Thermal route blob: 68b7b31b5cf8df9d1ef79201c69eecb28446092a
+\paragraph{M6 component receipts.}
+Repo commit \texttt{48ecbcb91199} pins the latency JSON (Git blob
+\texttt{d0941ac69d4c}) and thermal route JSON (\texttt{68b7b31b5cf8}).
+The final-round arm summaries, per-call timing and sampled thermal-zone
+maxima stay separate measurements.
+
+\paragraph{Run registry and paper build.}
+The checked JSON paths and exact hashes for C14, X32, X14, FROZEN3,
+GAP2C, XKVSAMEHOST, HELDOUT5090, MARGINVETO and SPLITVERIFY live in the
+run registry, \path{paper/verified_receipts.json}. The synchronizer
+checks the pin, counterbalanced sequence, elapsed times and full IDs.
+For Qwen4 register a reviewed pin under \texttt{GAP1}, \texttt{GAP2},
+\texttt{GAP3A} or \texttt{GAP3B}; append \texttt{\_INKLING} for an
+independent \inkling{} result. The normalized artifact identifies its
+model and keeps a baseline/candidate/candidate/baseline quartet with
+full IDs and measured \texttt{wall\_s}. Figures regenerate from the same
+registry with \texttt{python3 scripts/make\_paper\_figs.py}. Rebuild
+offline:
+\begin{verbatim}
+python3 scripts/sync_paper_tables.py
+python3 scripts/sync_paper_tables.py --check
+latexmk -cd -pdf -halt-on-error \
+  paper/neuralsplice.tex
+\end{verbatim}
+Run these commands from the repository root. The build uses
+\path{paper/references.bib}, standard TeX Live packages, and no shell
+escape.
+
+\section{Proof coverage map}
+\label{app:proofmap}
+Table~\ref{tab:proofmap} is the forward contract for the formal work.
+Each row names the claim, the artifact that carries it, and its status.
+The two bottom rows are the obligations left open by
+Section~\ref{sec:proofs}: batched-kernel equality, and end-to-end XKV
+roundtrip faithfulness under quantization. The pre-registered
+measurement panels for the remaining evaluation cells are
+Tables~\ref{tab:proof2} and~\ref{tab:proof3}.
+
+\begin{table}[t]
+\centering\small
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{0.34\columnwidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Claim & Artifact and status \\
+\midrule
+Greedy rollback composes & \texttt{Hcf.Rollback}, Lean~4. Proven. \\
+SF1 protocol safety + termination & \path{SpecFabricRollback.tla}, TLC on the bounded instance. Proven, three planted bugs falsified. \\
+Advisory publication is tear-free and fresh & \texttt{Hcf.Seqlock}, Lean~4. Proven on the modeled memory order. \\
+Formal 2: split-verify kernel equivalence & Planned. Batched CUDA verify vs.\ serial replay must emit bit-identical logit rows under the keep-tail convention; 176/176 measured rows motivate the lemma. \\
+Formal 3: XKV translation roundtrip & Planned. Encode/rotate/decode on supported GGML Q8\_0 layouts is an involution modulo pinned scaling; integer Walsh--Hadamard involution already proven, the floating-point error bound stays open. \\
+\bottomrule
+\end{tabularx}
+\caption{Proof map: shipped results and the two open obligations.}
+\label{tab:proofmap}
+\end{table}
+
+\section{Evaluation cell registry}
+\label{app:cells}
+Every number in Section~\ref{sec:eval} resolves to an entry in the run
+registry with a pinned file path and SHA-256. Table~\ref{tab:cells}
+summarizes the coverage by cell; the registry file is authoritative.
+
+\begin{table}[t]
+\centering\small
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{0.40\columnwidth}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Cell & Status & What it covers \\
+\midrule
+GAP 1 (Qwen4 / Inkling) & open & controller ablation, both models \\
+GAP 2 (Qwen4 / Inkling) & open & cut-point value, XKV detail \\
+GAP 3A/3B (Qwen4 / Inkling) & open & single-box Apple + RTX 3090 \\
+C14, X32, X14 & measured & secondary cross-family arms \\
+FROZEN3, GAP2C & measured & Qwen4 decode-side parity + split cost \\
+XKVSAMEHOST & measured & 16K/48K/64K same-host XKV crossover \\
+HELDOUT5090 & measured & 320-call policy panel, +22.4\% arm \\
+MARGINVETO, SPLITVERIFY(5060) & measured & component + bit-exactness cells \\
+PROOF2 & measured & multi-domain \qwen{} tuning panel, 1.155$\times$ pooled \\
+PROOF2HELDOUT & measured & held-out \qwen{} panel, 1.055$\times$, gate fails \\
+PROOF3 & measured & Tier-2 Conductor serving run, door +9.8\% vs native \\
+\bottomrule
+\end{tabularx}
+\caption{Cell registry snapshot. Open cells wait on counterbalanced
+verified runs; measured cells pin files and hashes in
+\texttt{paper/verified\_receipts.json}.}
+\label{tab:cells}
+\end{table}
+
+\end{document}

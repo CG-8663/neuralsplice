@@ -1,0 +1,58 @@
+[
+ {
+  "pair": 0,
+  "prompt": "Explain how speculative decoding works in large language model inference, including draft models and verification steps.",
+  "prompt_sha": "c254cb305487f13b",
+  "g13c_text": "Here is a step-by-step explanation of speculative decoding in large language model inference, illustrated with the images we've generated.\n\n### 1. The Draft Model\n\nThe process begins with a smaller, faster \"draft model.\" This model's job is to quickly generate a sequence of potential future tokens. Because it's smaller, it can do this much faster than the main, larger model. The image below shows a draft model generating a sequence of tokens like \"The\", \"cat\", \"sat\", \"on\", \"the\". The question mark indicates that the model is not certain about the next token. This is a low-confidence, speculative",
+  "g13c_sha": "d6fb1c9eb7a2e64e",
+  "g13c_tok_s": 30.52,
+  "spec_text": "Here is a step-by-step explanation of speculative decoding in large language model inference, illustrated with the images we've generated.\n\n### 1. The Draft Model\n\nThe process begins with a smaller, faster \"draft model.\" This model's job is to quickly generate a sequence of potential future tokens. Because it's smaller, it can do this much faster than the main, larger model. The image below shows a draft model generating a sequence of tokens like \"The\", \"cat\", \"sat\", \"on\", \"the\". The question mark indicates that the model is not certain about the next token. This is a low-confidence, speculative",
+  "spec_sha": "d6fb1c9eb7a2e64e",
+  "spec_tok_s": 9.04,
+  "token_id_parity": true,
+  "spec_offered": 260,
+  "spec_accepted": 62
+ },
+ {
+  "pair": 1,
+  "prompt": "Write a Python function that merges two sorted linked lists and returns the head of the merged list.",
+  "prompt_sha": "e05269df32fcd1f1",
+  "g13c_text": " The function should handle edge cases such as empty input lists and lists of different lengths.\n\nTo merge two sorted linked lists efficiently, we use an iterative approach with a dummy node to simplify pointer management. Below is the complete implementation followed by a detailed logical analysis.\n\n**Python Implementation:**\n\n```python\nclass ListNode:\n    def __init__(self, val=0, next=None):\n        self.val = val\n        self.next = next\n\ndef mergeTwoLists(list1, list2):\n    # Create a dummy node to serve as the head of the merged list\n    # This avoids special handling for the first",
+  "g13c_sha": "ef6a0d3bb4c40a6a",
+  "g13c_tok_s": 30.85,
+  "spec_text": " The function should handle edge cases such as empty input lists and lists of different lengths.\n\nTo merge two sorted linked lists efficiently, we use an iterative approach with a dummy node to simplify pointer management. Below is the complete implementation followed by a detailed logical analysis.\n\n**Python Implementation:**\n\n```python\nclass ListNode:\n    def __init__(self, val=0, next=None):\n        self.val = val\n        self.next = next\n\ndef mergeTwoLists(list1, list2):\n    # Create a dummy node to serve as the head of the merged list\n    # This avoids special handling for the first",
+  "spec_sha": "ef6a0d3bb4c40a6a",
+  "spec_tok_s": 11.57,
+  "token_id_parity": true,
+  "spec_offered": 168,
+  "spec_accepted": 85
+ },
+ {
+  "pair": 2,
+  "prompt": "Summarize the key differences between memory bandwidth-bound and compute-bound workloads on Apple Silicon.",
+  "prompt_sha": "3a1a775e911f1180",
+  "g13c_text": "Here is a summary of the key differences between memory bandwidth-bound and compute-bound workloads on Apple Silicon, illustrated with a series of images.\n\n### 1. Memory Bandwidth-Bound Workloads\n\nA memory bandwidth-bound workload is one where the processor's speed is limited by how fast it can read and write data to the system's memory (RAM). The compute units are often idle, waiting for data to arrive. This is common in tasks that involve large datasets but relatively simple calculations, such as large-scale data processing or certain types of scientific simulations.\n\nThe image below illustrates this concept. The processor is shown waiting for a large",
+  "g13c_sha": "d0e051e55a5137c5",
+  "g13c_tok_s": 36.02,
+  "spec_text": "Here is a summary of the key differences between memory bandwidth-bound and compute-bound workloads on Apple Silicon, illustrated with a series of images.\n\n### 1. Memory Bandwidth-Bound Workloads\n\nA memory bandwidth-bound workload is one where the processor's speed is limited by how fast it can read and write data to the system's memory (RAM). The compute units are often idle, waiting for data to arrive. This is common in tasks that involve large datasets but relatively simple calculations, such as large-scale data processing or certain types of scientific simulations.\n\nThe image below illustrates this concept. The processor is shown waiting for a large",
+  "spec_sha": "d0e051e55a5137c5",
+  "spec_tok_s": 8.53,
+  "token_id_parity": true,
+  "spec_offered": 248,
+  "spec_accepted": 65
+ },
+ {
+  "pair": 3,
+  "prompt": "Describe the architecture of a mixture-of-experts transformer and why expert routing reduces inference cost.",
+  "prompt_sha": "f41cf43d1eca1d94",
+  "g13c_text": "Here is a step-by-step explanation of the Mixture-of-Experts (MoE) transformer architecture and how it reduces inference costs, using a series of images.\n\n### 1. The Standard Transformer Block\n\nIn a standard transformer model, every input token passes through the same set of layers, including a large \"Feed-Forward Network\" (FFN). This means the computational cost is the same for every token, regardless of its complexity. The image below shows a single, standard transformer block. The token enters, goes through an attention mechanism, and then through a single, large FFN. This is a dense architecture where all",
+  "g13c_sha": "7dd2c996e4c51522",
+  "g13c_tok_s": 30.88,
+  "spec_text": "Here is a step-by-step explanation of the Mixture-of-Experts (MoE) transformer architecture and how it reduces inference costs, using a series of images.\n\n### 1. The Standard Transformer Block\n\nIn a standard transformer model, every input token passes through the same set of layers, including a large \"Feed-Forward Network\" (FFN). This means the computational cost is the same for every token, regardless of its complexity. The image below shows a single, standard transformer block. The token enters, goes through an attention mechanism, and then through a single, large FFN. This is a dense architecture where all",
+  "spec_sha": "7dd2c996e4c51522",
+  "spec_tok_s": 5.99,
+  "token_id_parity": true,
+  "spec_offered": 272,
+  "spec_accepted": 59
+ }
+]

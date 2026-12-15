@@ -1,0 +1,59 @@
+{
+  "C14": {
+    "path": "layer-splice/receipts/2026-12-13-public-cuda-14b.json",
+    "sha256": "1bb53e73c0f862f540442e95874e95ce65adba7f830d0449f031d0404b83d2b9"
+  },
+  "FROZEN3": {
+    "path": "receipts/2026-12-14-gap1b-frozen3-5090/frozen3.json",
+    "sha256": "93724f070fcf9afd042fd8023b2afadaaecebb85ce96fddb543f3a562a694303"
+  },
+  "GAP2C": {
+    "path": "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/hq0.json",
+    "sha256": "373bc18483edc59089d7e932ee4a1c53c4e29c3cc60fc559f2111a06832c9e4d"
+  },
+  "HELDOUT5090": {
+    "note": "Neural-reflex held-out RTX 5090 320-call A/B/A vs native and simple-control arms",
+    "path": "layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json",
+    "sha256": "f8ef93689fdb9684355f73b06c03826119fb9de9072d73f7544aaddcb3403650"
+  },
+  "MARGINVETO": {
+    "note": "Tier-2 learned margin veto calibration + held-out evaluation, NET +23 rounds",
+    "path": "layer-splice/receipts/margin-veto-eval.json",
+    "sha256": "d9b27a45a5856eed6197cb35883ce1e28160c3abcc2a5f32c7f979aebb772c28"
+  },
+  "SPLITVERIFY": {
+    "note": "Qwen4-35B-A3B split-verify calibration + frozen2 sweep on RTX 5090 sm_120; diagnostic stack, promoted=false",
+    "path": "layer-splice/receipts/2026-12-14-qwen4-split-verify/results.json",
+    "sha256": "91157b19f47e449b78e1d51f0702f5a245d4ba59fe608b777c7f56111d0d6197"
+  },
+  "SPLITVERIFY5060": {
+    "note": "wFP PR #31: Qwen4-35B-A3B split VERIFY width 4 + ring, RTX 5060 Ti sm_120, 1.117x pooled, 64/64 parity, default-on",
+    "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json",
+    "sha256": "a591c6f81c13fcbc5aa88f074561220416a59142f766fc55da655d29e398b58d"
+  },
+  "X14": {
+    "path": "xkv-bridge/receipts/2026-12-13-public-14b-radv.json",
+    "sha256": "1376bb0c7879aaa5f977a513b9d2519bb8b07a00e92ae6b38dd248d6065027e1"
+  },
+  "X32": {
+    "path": "xkv-bridge/receipts/2026-12-13-public-32b-vulkan.json",
+    "sha256": "8fb7fc23a6a631cde5cf9ee9a58950281584dee933c3aee6af207ebb533d880d"
+  },
+  "XKVSAMEHOST": {
+    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from w7Z ABBA (7.16x, exact, zero ties)",
+    "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
+    "sha256": "c4e5491aa425145fef9fbd75b660d6e497e29970bfa1ad885681e693de373502"
+  },
+  "PROOF2": {
+    "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/panel3-summary.json",
+    "sha256": "e5a887238630a723367f8ddf7ff5a6f7676e06c49cd5f19b222ec5dcf1dc9195"
+  },
+  "PROOF2HELDOUT": {
+    "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/heldout-summary.json",
+    "sha256": "e09d43d553113133a2ff45e7de3411f4ddff4303c0502fde235e809c908d3520"
+  },
+  "PROOF3": {
+    "path": "receipts/2026-12-15-frozen4q3c-rows.jsonl",
+    "sha256": "e730a144849ac62115352807c54cf36e6678bc4a7674b221d167432d920fec09"
+  }
+}
