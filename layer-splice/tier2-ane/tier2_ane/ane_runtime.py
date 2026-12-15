@@ -368,6 +368,7 @@ class Tier2NeuralEngine:
         misses: int = 0,
         recurrence: int = 0,
         cycle_progress: float = 0.0,
+        margin_min: float | None = None,
     ) -> InferenceResult:
         start = time.perf_counter_ns()
         x = featurize_batch(
@@ -395,8 +396,6 @@ class Tier2NeuralEngine:
         # actions when it fires: it targets a losing proposal path, not a hazard.
         # Live margin lever: the draft's per-proposal confidence floor, when the
         # engine supplies it (margin_last), gates a losing speculative round.
-        margin_min = (min(snap.margin_last) if getattr(snap, "margin_proposals_n", 0)
-                      and snap.margin_last else None)
         if (veto_act := decide_cost_veto(veto_prob, draft_k_cur,
                                        margin_min)) != TIER2_ACTION_NONE:
             preempt = veto_act
@@ -452,6 +451,8 @@ class Tier2NeuralEngine:
             moe_k_train=snap.moe_k_train if snap.moe_k_train > 0 else 8,
             step=snap.latest_step, valid=snap.valid_steps,
             misses=snap.misses, recurrence=snap.recurrence, cycle_progress=snap.cycle_progress,
+            margin_min=(min(snap.margin_last) if snap.margin_proposals_n
+                        and snap.margin_last else None),
         )
         return Tier2Advisory(
             issued_step=snap.latest_step,
