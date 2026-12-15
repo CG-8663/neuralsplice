@@ -96,7 +96,7 @@ hardware and models. Set `LS_CUDA_VERIFY=0` to turn it off.
 ## What runs where
 
 **Serve modes — what is actually accelerating.** A splice deployment runs in
-exactly one of these modes; every splice door states its mode on `/health`
+exactly one of these modes; each splice door states its mode on `/health`
 and `/v1/splice/stats` (`"mode"` + `"spec_decode_active"`), and the startup
 log prints it:
 
@@ -107,9 +107,14 @@ log prints it:
 - **`managed-decode`** — the single-model splice door drives the decode loop
   itself with draft/verify active; `spec` counters and `decode_tok_s` are
   real ([formats](docs/metacontroller-formats.md#native-serving-floor-splice-door-serve)).
+  This label appears on both `/health` and `/v1/splice/stats`.
 - **`xkv-bridge`** — a split route whose decode side serves through
-  [xkv-bridge](xkv-bridge/README.md); stats carry per-engine counters and
-  the bridge's conversion volumes.
+  [xkv-bridge](xkv-bridge/README.md). The bridge is its own service surface
+  (`python -m xkv.service`), not a splice door, so there is no third door
+  label today: the composer's split-route selection names the bridge, and a
+  bridged deployment's doors still carry one of the two labels above per
+  hop. If a bridge-side door label ships later, this section is where it is
+  defined.
 
 - **One endpoint.** `splice-engine-door` routes by model ID (mode
   `http-proxy`). For acceleration,

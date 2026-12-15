@@ -1069,7 +1069,9 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
             try b.writer.print("{{\"ready\":true,\"model\":{f}}}", .{std.json.fmt(cfg.model_name, .{})});
             return writeJson(req, .ok, b.written());
         }
-        try b.writer.print("{{\"status\":\"ok\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+        // Joshua #12960: this door drives decode with draft/verify active,
+        // so it labels itself managed-decode on health as well as stats.
+        try b.writer.print("{{\"status\":\"ok\",\"mode\":\"managed-decode\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
         return writeJson(req, .ok, b.written());
     }
     if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/models")) {
