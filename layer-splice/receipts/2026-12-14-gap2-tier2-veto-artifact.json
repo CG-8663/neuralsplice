@@ -1,0 +1,43 @@
+{
+  "type": "margin-veto-logreg",
+  "feats": [
+    "has_hist",
+    "ema_match",
+    "streak_rej",
+    "streak_acc",
+    "last_match_frac",
+    "last_gap_mean",
+    "last_gap_min",
+    "veto_run"
+  ],
+  "w": [
+    6.331102715533179e-21,
+    1.8762805284846744e-21,
+    2.8376553513977155e-23,
+    2.254601292635437e-22,
+    -4.5988785083629373e-23,
+    -1.1769256506092733e-22,
+    -6.528349458584709e-23,
+    1.3054397246905098e-22
+  ],
+  "b": 20.723267836939673,
+  "thr": 20.723267836939673,
+  "calib": {
+    "n_rounds": 119,
+    "lose_rate": 1.0,
+    "label": "structural",
+    "alpha_verify_cost_mono_units": [
+      3.04,
+      3.178
+    ],
+    "mono_ms": [
+      103.5905,
+      175.19650000000001
+    ],
+    "pred_veto_rate": 1.0,
+    "pred_saved_ms_per_prompt": 223017.3,
+    "acc": 1.0,
+    "prec": 1.0,
+    "rec": 1.0
+  }
+}
