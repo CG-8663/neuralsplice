@@ -58,6 +58,7 @@ from . import adapters, auto_router
 
 HERE = Path(__file__).resolve().parent
 XKV = HERE.parents[1] / "xkv-bridge"
+TIER2 = HERE.parent / "tier2-ane"
 LLAMA_TARGETS = ("llamacpp", "llamacpp-cpu")
 REPO_SPLICE_CORE = HERE.parent / "native" / "splice-core" / "zig-out" / "bin" / "splice-core"
 
@@ -129,6 +130,31 @@ def port_free(port: int) -> bool:
         except (OSError, OverflowError):
             return False
         return True
+
+
+def tier2_argv(args) -> list:
+    """The Neural Conductor advisory worker command: polls the door's SHM
+    page, runs the compiled model, publishes advisories the metacontroller reads."""
+    return [sys.executable, "-m", "tier2_ane.worker",
+            "--shm", args.tier2_shm, "--pkg", args.tier2_pkg,
+            "--backend", args.tier2_backend]
+
+
+def tier2_env() -> dict:
+    return {"PYTHONPATH": os.pathsep.join(
+        [str(TIER2)] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else []))}
+
+
+def check_tier2_args(args) -> str:
+    """A failure string when --tier2-pkg/--tier2-backend cannot form a valid worker."""
+    if not args.tier2_pkg:
+        return "--tier2-backend needs --tier2-pkg" if args.tier2_backend != "auto" else ""
+    if not args.tier2_shm:
+        return "--tier2-pkg requires --tier2-shm"
+    pkg = Path(args.tier2_pkg)
+    if not (pkg / "tier2_package.json").is_file() and not (pkg / "weights.npz").is_file():
+        return "--tier2-pkg needs tier2_package.json or weights.npz"
+    return ""
 
 
 def tokenizer_port(door: int) -> int:
@@ -487,6 +513,9 @@ def banner(args, p: auto_router.ModelProfile, r: auto_router.Route,
     if args.metacontroller != "off":
         mw = resolve_meta_weights(args, p.params_total)
         w(f"  splm:       {mw or 'none (deterministic policy)'}\n")
+    if getattr(args, "tier2_pkg", ""):
+        w(f"  tier2:      {Path(args.tier2_pkg).name} on {args.tier2_shm}"
+          f" (backend {args.tier2_backend})\n")
     w("\n")
 
 
@@ -731,6 +760,7 @@ def serve(args) -> int:
         out = {"session": session, "plan": plan,
                "native_candidates": commands,
                "door": door_cmd, "door_env": door_env,
+               "tier2": tier2_argv(args) if getattr(args, "tier2_pkg", "") else None,
                "tokenizer": (tokenizer_argv(tok_kind, tok_bin, args.model,
                                             tok_port)
                                if tok_port else None)}
@@ -791,6 +821,12 @@ def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, 
                   file=sys.stderr)
             return 1
 
+        # The door created the advisory page; the worker attaches to it and
+        # publishes. Supervised like any stage; a crash respawns at the 5s cap.
+        if getattr(args, "tier2_pkg", ""):
+            kids.spawn("tier2", tier2_argv(args), tier2_env(), supervise=True,
+                       log=f"/tmp/splice-{session}-tier2.log")
+
         for i, st in enumerate(plan["stages"]):
             engine, model = st["engine"], st["model"]
             share = sys.platform == "linux" and engine.startswith("llamacpp") and model.endswith(".gguf")
@@ -845,6 +881,10 @@ def main(argv=None) -> int:
                     help="CPU MoE GGUF only: prefetch this many hot experts per layer (0 disables)")
     sv.add_argument("--mc-state", default="", help="load/checkpoint online bandit state")
     sv.add_argument("--tier2-shm", default="", help="Neural Conductor advisory page (fresh path; forces door)")
+    sv.add_argument("--tier2-pkg", default="",
+                    help="compiled Neural Conductor package dir; supervises the advisory worker beside the door")
+    sv.add_argument("--tier2-backend", default="auto", choices=["auto", "ane", "cpu"],
+                    help="advisory worker backend: ANE library when it resolves, else the CPU reference")
     sv.add_argument("--alt-target", default="", choices=LLAMA_TARGETS,
                     help="spawn another full target for the same GGUF (not a draft)")
     sv.add_argument("--meta-weights", default="",
@@ -874,6 +914,8 @@ def main(argv=None) -> int:
             if any(Path(args.tier2_shm).resolve() == Path(p).resolve()
                    for p in (args.mc_state, args.meta_trace) if p):
                 ap.error("--tier2-shm must be distinct from state and trace paths")
+        if bad := check_tier2_args(args):
+            ap.error(bad)
         if (args.mc_state or args.component_profile) and args.metacontroller != "online":
             ap.error("--mc-state and --component-profile require --metacontroller online")
         if args.alt_target and args.metacontroller == "off":
