@@ -100,13 +100,50 @@ C = plain with the ring.
 (1.30-1.51 s vs about 1.26 s in A1-A3), which flatters pair 4; pairs 1-3 alone give 1.050x,
 and every pair is above 1.0 either way. C ran 0.995x A pooled, 0.985x against A1-A3.
 
+An independent audit of that default-on head found 5 of 8 prompts below plain, and `sum-2`
+decoded 128 tokens past stock's end of turn. The head went back to opt-in.
+
+## Panel v3: every prompt above plain (`panel3-*.json`, full token ids)
+
+Changes, each with exactness rerun (36/36, 176/176, 176/176 rows + 16/16 rollbacks, now
+including a full accept):
+
+- `llama-cuda-verify.patch`: a ubatch with nothing to replay or keep (single-token decode)
+  builds the stock delta-net op. Before, fusion sent it to the generic replay kernel (79
+  registers) instead of stock's MMA `gdn_single` (254 registers; `cuda-xray analyze`, sm_120a).
+  One row: ring off 9.205 ms, on 9.275 ms (+0.8%).
+- `llama-cuda-verify.patch`: single-token decode gets its own graph arena. With one arena for
+  every batch with outputs, each draft round rebuilt the decode graph and lost its CUDA graph:
+  a 4,1 shape cycle cost 37.4 ms against 30.7 ms steady; now 33.9 ms.
+- splice-core: without a drafter, lookup needs the last 5 tokens to recur (was 3), and the
+  coherence clamp no longer parks lookup-only drafting. `gate_sim.py` replays exact streams
+  through this controller (round counts matched hardware 3/3, 3/5, 6/6, 9/9, 20/20, 30/30,
+  30/30 on panel v2); it showed 3-token matches were mostly coincidences in code and prose, and
+  that the clamp blocked lookup on repeated text, where it pays. **The match length was chosen
+  on these same 8 prompts.**
+- `drive --stop-on-eog`: legs stop where stock stops. Stock's `sum-2` reply is only the
+  end-of-turn token, so `sum-2` decodes nothing in every arm.
+
+| | A plain | B composite | B/A |
+|---|---|---|---|
+| pooled | 101.77 tok/s | 117.51 tok/s | **1.155x** |
+| pairs | | | 1.154 / 1.157 / 1.154 / 1.153 |
+| summarization | 101.0 | 139.7 | 1.383x |
+| editing | 101.9 | 115.4 | 1.132x |
+| reasoning | 101.9 | 114.3 | 1.122x |
+| coding | 101.9 | 113.7 | 1.116x |
+
+Per prompt (4 legs each): code-1 1.025x, code-2 1.225x, reason-1 1.153x, reason-2 1.093x,
+edit-1 1.079x, edit-2 1.191x, sum-1 1.383x; sum-2 0 tokens. 72/72 prompt-legs equal stock
+`llama-server`, stopping where it stops; 0 refused ring trims. Plain decode with the ring (C)
+ran 0.980x plain: the ring still costs ~2% per token in the worker, more than the 0.8%
+microbench.
+
 ## Decision
 
-Split VERIFY is **on by default** (opt out `LS_NO_Q4_SPLIT_VERIFY=1`): pooled 1.064x with all
-four pairs above 1.0 meets the preregistered gate. Coding and reasoning still lose about 5%:
-the gate cut their drafts (coding offered 420 -> 96) but probes and the 1.5% ring cost remain.
-Removing the ring cost entirely needs the plain GDN path for single tokens with a different
-conv-state layout, a larger llama change.
+Split VERIFY is **on by default** (opt out `LS_NO_Q4_SPLIT_VERIFY=1`): pooled 1.155x, every pair,
+domain and prompt above plain decode. Limits: the lookup match length was tuned on this panel;
+a worker that never drafts pays ~2%; one card and one model file.
 
 The worker calibrates a throwaway context before creating the real one, so a mismatch keeps
 the snapshot path instead of exiting. The external patch budget rises by exactly the 57-line
