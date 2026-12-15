@@ -14,6 +14,10 @@ on:
       - "docs/**"
       - "formal/lean/**"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -23,6 +27,7 @@ env:
 jobs:
   publish:
     runs-on: [self-hosted]
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
