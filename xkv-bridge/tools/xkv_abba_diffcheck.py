@@ -25,8 +25,8 @@ keeps every transient ~<=1 GiB. Chunked prefill is numerically identical
 (same KV, same logits), so the parity gate is unaffected.
 
 Env:
-  MODEL      HF snapshot dir         (default: jw16 Qwen3-0.6B snapshot)
-  XKV_PKG    path to the xkv package (default: /home/joshuawarren/src/xkv-w7p)
+  MODEL      HF snapshot dir         (default: $HF cache Qwen3-0.6B snapshot)
+  XKV_PKG    path to the xkv package (default: $HOME/src/xkv-w7p)
   ADDR       host:port               (default: 127.0.0.1:47621)
   PROMPT     u32 token file          (default: /tmp/w7p-prompt64k.u32)
   N_GEN      greedy tokens           (default: 24)
@@ -42,10 +42,11 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
-_pkg = os.environ.get("XKV_PKG", "/home/joshuawarren/src/xkv-w7p")
+_pkg = os.environ.get("XKV_PKG", str(Path.home() / "src" / "xkv-w7p"))
 if os.path.isdir(_pkg):
     sys.path.insert(0, _pkg)
 
@@ -61,8 +62,11 @@ except ImportError:
 
 HF = os.environ.get(
     "MODEL",
-    "/home/joshuawarren/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B"
-    "/snapshots/c1899de289a04d12100db370d81485cdf75e47ca",
+    str(
+        Path.home()
+        / ".cache/huggingface/hub/models--Qwen--Qwen3-0.6B"
+        / "snapshots/c1899de289a04d12100db370d81485cdf75e47ca"
+    ),
 )
 ADDR = tuple(os.environ.get("ADDR", "127.0.0.1:47621").rsplit(":", 1))
 ADDR = (ADDR[0], int(ADDR[1]))

@@ -65,13 +65,13 @@ a time.
   records, totals.
 - `run.log` / `run.err` — raw harness stdout/stderr.
 - Harness: `tools/xkv_abba_diffcheck.py` (env `LEGS=RLLR LOCAL_STEP=512
-  N_GEN=24 PROMPT=/tmp/w7p-prompt64k.u32`), ran under
-  `~/venvs/w70-bey05/bin/python` on jw16; scratch copy at
-  `jw16:~/scratch/wAX-xkv/w7z-64k-diffcheck.py`.
-- Prefill server: `jw16:~/scratch/wAX-xkv/run-serve64k.sh`
-  (wAX-serve.py + `LD_LIBRARY_PATH=/home/joshuawarren/src/llama.cpp/
-  build-cuda-wfp/bin`; the earlier `llama-cpp-ergo/build-sm120` path no
-  longer exists — the same pinned build at `fb8774a`).
+  N_GEN=24 PROMPT=/tmp/w7p-prompt64k.u32`), ran under the w70-bey05
+  venv's python on jw16; scratch copy in jw16's wAX-xkv workdir as
+  `w7z-64k-diffcheck.py`.
+- Prefill server: `run-serve64k.sh` in jw16's wAX-xkv workdir
+  (wAX-serve.py + `LD_LIBRARY_PATH=<llama.cpp checkout>/build-cuda-wfp/
+  bin`; the earlier `llama-cpp-ergo/build-sm120` path no longer exists —
+  the same pinned build at `fb8774a`).
 
 ## Read
 
