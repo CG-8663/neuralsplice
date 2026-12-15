@@ -372,6 +372,84 @@ def test_stream_sends_deltas_during_the_backend_call(lab):
     assert sent[-1] == "data: [DONE]\n\n"
 
 
+def test_stream_options_null_is_schema_legal(lab):
+    """Regression: stream_options: null is legal per the OpenAI schema
+    (the field is nullable) — validate must not 400 a present-but-null
+    value on either the complete or stream path."""
+    _route_file(lab)
+    spec = FakeSpec("null-opts text")
+    splice, url = _splice_url(lab, spec=spec)
+    body = {"model": SPEC, "prompt": PROMPT, "max_tokens": 4, "stream_options": None}
+    status, reply = call_splice(url, body)
+    assert status == 200
+    assert reply["choices"][0]["text"] == "null-opts text"
+    sent: list[str] = []
+    splice.stream({**body, "stream": True}, sent.append)
+    assert sent[-1] == "data: [DONE]\n\n"
+    # null opts carry no include_usage, so no usage frame is emitted
+    assert not any('"choices":[]' in s for s in sent)
+
+
+def test_parity_on_an_xkv_split_reports_mode_and_checks(lab):
+    """Regression: an xkv reply's `model` is the decode engine's model
+    name, not a mode label — indexing modes with it KeyError'd every
+    parity+xkv request into a 500. The mode field must name the mode,
+    and parity must resolve it through the decided label."""
+    _route_file(lab)
+    lab.activate(XKV)
+    _, url = _splice_url(lab)
+    status, reply = call_splice(url, {
+        "model": XKV, "prompt": PROMPT, "max_tokens": 8, "parity": True})
+    assert status == 200
+    assert reply["splice"]["mode"] == XKV
+    assert "parity" in reply["splice"]
+    assert "checked" in reply["splice"]["parity"]
+
+
+def test_stream_sends_a_text_tail_the_executor_never_emitted(lab):
+    """An executor may return text beyond what it pushed through
+    on_text (a withheld stop-prefix flush, a final piece). The stream
+    must send that tail rather than drop it."""
+    _route_file(lab)
+
+    class StingySpec:
+        def run(self, legs, prompt, max_tokens, on_text=None, logprobs=False):
+            if on_text is not None:
+                on_text("streamed ")
+            return SpecOutcome([1, 2], "streamed plus-tail")
+
+    splice, _ = _splice_url(lab, spec=StingySpec())
+    sent: list[str] = []
+    splice.stream({"model": SPEC, "prompt": PROMPT, "stream": True,
+                   "max_tokens": 4}, sent.append)
+    deltas = [json.loads(line[5:])["choices"][0].get("text", "")
+              for line in sent if line.startswith("data: {")]
+    self_text = "".join(deltas)
+    assert self_text == "streamed plus-tail"
+    assert sent[-1] == "data: [DONE]\n\n"
+
+
+def test_stream_does_not_double_send_when_executor_emits_all(lab):
+    """The tail check must not resend text the executor already
+    streamed — deltas stay exactly the emitted text."""
+    _route_file(lab)
+    splice, _ = _splice_url(lab, spec=FakeSpec("all of it"))
+    sent: list[str] = []
+    splice.stream({"model": SPEC, "prompt": PROMPT, "stream": True,
+                   "max_tokens": 4}, sent.append)
+    texts = [json.loads(line[5:])["choices"][0].get("text")
+             for line in sent if line.startswith("data: {")]
+    assert [t for t in texts if t] == ["all of it"]
+
+
+def test_stream_options_must_be_an_object(lab):
+    _route_file(lab)
+    splice, _ = _splice_url(lab)
+    with pytest.raises(RouteError):
+        splice.complete({"model": "single:apple", "prompt": PROMPT,
+                         "max_tokens": 4, "stream_options": "yes"})
+
+
 def test_load_splice_ungates_only_with_a_spec(lab):
     _route_file(lab)
     no_spec = load_splice(lab.root / "route.json")
