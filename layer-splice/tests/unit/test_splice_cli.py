@@ -33,6 +33,7 @@ def _args(**kw):
              spec_k=0, metacontroller="on", meta_weights="", hot_experts=0,
              meta_trace="", component_profile="", mc_state="", alt_target="", timeout=300,
              respawn_wait=30, ready_wait=120, tokenizer_url="",
+             tier2_shm="", tier2_pkg="", tier2_backend="auto",
              no_tokenizer=False, dry_run=True)
     d.update(kw)
     return argparse.Namespace(**d)
@@ -263,6 +264,45 @@ class DoorCmd(unittest.TestCase):
             plan = json.loads(stdout.getvalue())
         self.assertIsNone(plan["tokenizer"])
         self.assertIn(args.tokenizer_url + "/tokenize", plan["door"])
+
+    def test_tier2_worker_argv_and_env(self):
+        args = _args(tier2_shm="/private/t2.shm", tier2_pkg="/pkg/h13",
+                     tier2_backend="cpu")
+        cmd = splice_cli.tier2_argv(args)
+        self.assertEqual(cmd[1:3], ["-m", "tier2_ane.worker"])
+        s = " ".join(cmd)
+        for flag in ("--shm /private/t2.shm", "--pkg /pkg/h13", "--backend cpu"):
+            self.assertIn(flag, s)
+        self.assertIn("tier2-ane", splice_cli.tier2_env()["PYTHONPATH"])
+
+    def test_tier2_worker_requires_shm_and_package(self):
+        self.assertIn("requires --tier2-shm",
+                      splice_cli.check_tier2_args(_args(tier2_pkg="/nonexistent")))
+        self.assertIn("needs --tier2-pkg",
+                      splice_cli.check_tier2_args(_args(tier2_backend="cpu")))
+        with tempfile.TemporaryDirectory() as td:
+            args = _args(tier2_shm="/private/t2.shm", tier2_pkg=td)
+            self.assertIn("tier2_package.json", splice_cli.check_tier2_args(args))
+            (Path(td) / "weights.npz").write_bytes(b"")
+            self.assertEqual(splice_cli.check_tier2_args(args), "")
+            (Path(td) / "tier2_package.json").write_text("{}")
+            self.assertEqual(splice_cli.check_tier2_args(args), "")
+
+    def test_tier2_pkg_plans_worker(self):
+        args = _args(tier2_shm="/private/t2.shm", tier2_backend="cpu")
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "tier2_package.json").write_text("{}")
+            args.tier2_pkg = td
+            with mock.patch.object(splice_cli, "find_splice_core", return_value="/bin/core"), \
+                 mock.patch.object(splice_cli, "auto_router") as router, \
+                 mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                router.profile_model.return_value = argparse.Namespace(
+                    arch="qwen3", is_moe=False, params_total=1., params_active=1.)
+                router.decide.return_value = _route()
+                router.emit_plan.return_value = _plan()
+                self.assertEqual(splice_cli.serve(args), 0)
+                plan = json.loads(stdout.getvalue())
+            self.assertEqual(plan["tier2"], splice_cli.tier2_argv(args))
 
 
 class Children(unittest.TestCase):

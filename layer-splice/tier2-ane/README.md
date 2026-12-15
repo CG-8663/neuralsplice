@@ -103,7 +103,10 @@ equal to the cohort's window count. Compare `real_results` and
 
 ## Usage
 
-Start the door first with a **new** path in a private directory, then start
+`splice serve --tier2-shm PATH --tier2-pkg artifacts/h13` launches the
+advisory worker as a supervised child of the door (add `--tier2-backend ane`
+to require hardware, `cpu` to pin the reference). Manually: start the door
+first with a **new** path in a private directory, then start
 `python3 -m tier2_ane.worker --shm PATH --pkg artifacts/h13 --backend ane`
 from this directory. Remove the page after both processes exit. A missing
 worker, failed page creation, torn read, expired or previous-request advice
