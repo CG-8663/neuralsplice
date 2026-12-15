@@ -1339,8 +1339,27 @@ pub const MetaController = struct {
             // without testing the model drafter. Only compete on repeated context.
             if (act == 13 and self.cfg.has_drafter and f.ngram_repeat_score < 0.30) continue;
             // Cold-start exploration is explicit; no infinite UCB bonus.
+            // Arm 0 explores last: its first sample carries no draft cost, so
+            // it flatters against warmup-priced spec rounds (#12718).
             if (self.bandit.cnt[act] == 0) {
-                best_act = act;
+                if (act != 0) {
+                    best_act = act;
+                    break;
+                }
+                const base_k = self.cfg.base_k;
+                var cold_arm: usize = 0;
+                if (base_k > 0 and base_k <= self.cfg.max_k and self.bandit.cnt[base_k] == 0) {
+                    cold_arm = base_k;
+                } else {
+                    var k: usize = self.cfg.max_k;
+                    while (k >= 1) : (k -= 1) {
+                        if (self.bandit.cnt[k] == 0) {
+                            cold_arm = k;
+                            break;
+                        }
+                    }
+                }
+                best_act = cold_arm;
                 break;
             }
             const sc = self.bandit.scoreWithRadius(act, exploration);
@@ -2310,6 +2329,26 @@ test "online without a draft model spends no rows without a real history match" 
     try std.testing.expectEqual(3, mc.decideWithCopy(true).draft_k);
     mc.tap.features.vram_pressure = 1;
     try std.testing.expectEqual(0, mc.decideWithCopy(true).draft_k);
+}
+
+test "online measures spec widths before the flattering monolith sample (#12718)" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .online,
+        .shared_gpu = true,
+        .has_drafter = true,
+        .base_k = 2,
+        .max_k = 4,
+    });
+    defer mc.deinit();
+    const d0 = mc.decide(); // cold start drafts the configured width
+    try std.testing.expectEqual(@as(u8, 2), d0.draft_k);
+    mc.recordOutcome(&.{ 10, 11 }, 2, 0, .spec_model_draft, false, false, 30, true);
+    // One rejected sample is not evidence against every width: the drafter
+    // may need consecutive rounds to warm (GB10 Proof 3). Monolith's first
+    // sample carries no draft cost, so it must not jump the exploration
+    // queue ahead of untried speculative widths.
+    const d1 = mc.decide();
+    try std.testing.expect(d1.draft_k > 0);
 }
 
 test "coherence alerts still park a model drafter" {
