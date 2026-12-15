@@ -237,6 +237,20 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         ("qwen4", "inkling", "gemma", "nemotron-h"),
         note="C++ Metal+CUDA engine; TurboQuant + FITQ 1.0 quant formats",
     ),
+    "plasm": EngineInfo(
+        "plasm", "Plasm", "MIT", "powderluv/plasm",
+        InstallSpec(
+            kind="manual",
+            manual_steps=(
+                "clone github.com/powderluv/plasm and build the bare-metal gfx1201/gfx1151 kernels (NASM toolchain, Linux /dev/kfd)",
+                "serve: python3 -I shim/serve/plasm_openai.py --engine $E (OpenAI API on 127.0.0.1:18563)",
+            ),
+            verify_port=18563,
+        ),
+        ("qwen3", "qwen4"),
+        note="self-evolving bare-metal + /dev/kfd engine for RDNA4 gfx1201 and Strix Halo gfx1151; "
+             "PLL hot-swaps profiled kernels in <1 ms; upstream reports 462 tok/s EXL3-INT8 on R9700",
+    ),
 }
 
 # ---------------------------------------------------------------- matrix ----
@@ -311,6 +325,22 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
         ),
     },
     "amd-vulkan": {
+        "rdna4": (
+            RankedEngine(
+                "plasm",
+                "bare-metal gfx1201 kernels over /dev/kfd; upstream reports 462 tok/s EXL3-INT8 on R9700",
+                "upstream",
+            ),
+            RankedEngine("llamacpp", "Vulkan fallback", "tier1"),
+        ),
+        "rdna3.5": (
+            RankedEngine(
+                "plasm",
+                "Strix Halo gfx1151 kernels: QSA long-context, chunked prefill, WMMA GEMM over /dev/kfd",
+                "upstream",
+            ),
+            RankedEngine("llamacpp", "Vulkan fallback", "tier1"),
+        ),
         "*": (
             RankedEngine("llamacpp", "only verified engine on RDNA today (Vulkan backend)", "receipt"),
         ),
@@ -343,6 +373,7 @@ _AMD_CLASSES: tuple[tuple[re.Pattern, str], ...] = tuple(
     (re.compile(pat, re.IGNORECASE), cls)
     for pat, cls in (
         (r"(RX\s*9\d{3}|gfx120|RDNA\s*4)", "rdna4"),
+        (r"(Strix\s*Halo|gfx115|RDNA\s*3\.5)", "rdna3.5"),
         (r"(RX\s*7\d{3}|gfx110|RDNA\s*3)", "rdna3"),
     )
 )
@@ -394,7 +425,7 @@ def classify_host(inv: HostInventory) -> HwClass:
     amds = [a for a in accels if a.vendor == "amd" and a.kind == "gpu"]
     if amds:
         gen = next((cls for pat, cls in _AMD_CLASSES if pat.search(amds[0].name)), "amd")
-        return HwClass("amd-vulkan", f"AMD {amds[0].name} ({gen})")
+        return HwClass("amd-vulkan", f"AMD {amds[0].name} ({gen})", gen=gen)
     intels = [a for a in accels if a.vendor == "intel" and a.kind == "gpu"]
     if intels:
         gen = next((cls for pat, cls in _INTEL_CLASSES if pat.search(intels[0].name)), "intel")

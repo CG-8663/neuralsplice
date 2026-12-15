@@ -63,6 +63,7 @@ ENGINE_PORTS: dict[str, tuple[int, ...]] = {
     "merlin": (8300,),
     "tensorfold": (8400,),
     "tqllm": (8500,),
+    "plasm": (18563,),
 }
 
 
