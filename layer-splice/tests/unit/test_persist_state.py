@@ -73,10 +73,11 @@ class StateRoot(unittest.TestCase):
         env = {"XDG_STATE_HOME": "/xdg"}
         self.assertEqual(persist_state.state_root(env), Path("/xdg/neuralsplice"))
         env = {}
-        home = Path(tempfile.mkdtemp(prefix="ns-home-"))   # fake home; no literal home-dir path
-        with mock.patch.object(Path, "home", return_value=home):
-            self.assertEqual(persist_state.state_root(env),
-                             home / ".local/state/neuralsplice")
+        with tempfile.TemporaryDirectory(prefix="ns-home-") as home_d:
+            home = Path(home_d)   # fake home; no literal home-dir path
+            with mock.patch.object(Path, "home", return_value=home):
+                self.assertEqual(persist_state.state_root(env),
+                                 home / ".local/state/neuralsplice")
 
     def test_persist_disabled_values(self):
         for v in ("1", "true", "YES", "on"):
