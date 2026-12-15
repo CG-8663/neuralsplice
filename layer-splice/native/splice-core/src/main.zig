@@ -529,8 +529,9 @@ pub fn main(init: std.process.Init) !void {
         // or unreadable profile warns and continues, where a bad component
         // profile above aborts: that one seeds the learned router.
         if (host_profile) |hp| {
-            // The path is recorded whether or not it loads now: the door re-reads
-            // it on USR1, so a profile that appears later is picked up live.
+            // The controller keeps the path whether or not it loads now, so a
+            // profile that appears later is picked up on the door's USR1 reload.
+            // The door keeps its own copy from the flag, with or without a controller.
             mc.?.cfg.host_profile_path = hp;
             if (metacontroller.loadHostProfile(gpa, io, hp)) |parsed| {
                 _ = mc.?.setHostProfile(parsed);
@@ -558,6 +559,10 @@ pub fn main(init: std.process.Init) !void {
         };
         var cfg = door.Config{ .tokenize_url = tok_url, .detokenize_url = detok_url, .template_url = tmpl_url, .spec_k = spec_k, .want_logits = want_logits, .timeout_s = timeout_s, .watchdog = watchdog, .intervene = intervene, .model_name = model_name, .session_name = session, .chans = chans, .worker_cmd = worker_cmd, .respawn_wait_s = respawn_wait, .respawn_max = respawn_max };
         cfg.native_us_per_token = native_us;
+        // The door re-reads the host profile on USR1. This is the door's own
+        // setting, so it is set whenever --host-profile is given, including
+        // with --metacontroller off (where there is no controller to hold it).
+        cfg.host_profile_path = host_profile;
         if (std.mem.indexOfScalar(u8, listen, ':')) |ci| {
             cfg.listen = listen[0..ci];
             cfg.port = try std.fmt.parseInt(u16, listen[ci + 1 ..], 0);

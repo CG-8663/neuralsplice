@@ -55,6 +55,11 @@ pub const Config = struct {
     /// Respawn+retry attempts per request before failing it.
     respawn_max: usize = 2,
     native_us_per_token: u64 = 0,
+    /// The --host-profile path, for re-reading on USR1 when the power mode
+    /// changes. It is the door's own setting and is set whenever the flag is
+    /// given, independently of the metacontroller: a door with
+    /// `--metacontroller off` still handles USR1 rather than being killed by it.
+    host_profile_path: ?[]const u8 = null,
 };
 
 const ChatReq = struct {
@@ -382,6 +387,15 @@ fn reloadHostProfile(door: *Door, io: std.Io, session: *Session, path: []const u
     }
 }
 
+/// Whether the door handles USR1 (re-read the host profile). Decided from the
+/// door's own config and never from the metacontroller: `--host-profile` is
+/// handed to the door directly, so a door with `--metacontroller off` must
+/// still handle the signal. If it did not, USR1 would keep its default action
+/// and the supervisor's first power-mode change would terminate the serve.
+fn armsHostReload(cfg: *const Config) bool {
+    return cfg.host_profile_path != null;
+}
+
 /// Serve forever: one thread per accepted connection. The mailbox is
 /// SPSC so pipeline work serializes on Door.mu; liveness endpoints stay
 /// concurrent and never block behind an in-flight or wedged request.
@@ -400,8 +414,9 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
     }
     // A host profile is re-read on USR1, so a change of power mode adapts the
     // spill threshold without a restart: no teardown, no dropped request.
-    const host_profile_path = if (session.mc) |m| m.cfg.host_profile_path else null;
-    if (host_profile_path != null) {
+    // Taken from the door's own config, so it holds with --metacontroller off.
+    const host_profile_path = cfg.host_profile_path;
+    if (armsHostReload(cfg)) {
         std.posix.sigaction(.USR1, &.{
             .handler = .{ .handler = requestHostReload },
             .mask = std.posix.sigemptyset(),
@@ -1280,6 +1295,31 @@ test "completed HTTP requests drain the trace before an immediate supervisor exi
     }
 }
 
+test "the door arms USR1 whenever it was given a host profile, with or without a metacontroller" {
+    const path = "/tmp/door-hostprofile-armed.json";
+    // A door handed --host-profile must handle USR1 even when --metacontroller is
+    // off: otherwise the signal keeps its default action and the first power-mode
+    // change (a laptop unplugged) terminates the serve.
+    // The door's own config decides, never the metacontroller: the profile is
+    // handed to the door by --host-profile whether or not a controller exists.
+    try std.testing.expect(armsHostReload(&.{ .host_profile_path = path }));
+    // No profile: nothing to re-read, so USR1 is left alone.
+    try std.testing.expect(!armsHostReload(&.{}));
+}
+
+test "a USR1 with no metacontroller is harmless: the flag clears and nothing else moves" {
+    var ch: Channel = undefined;
+    var session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = null };
+    var door = Door{ .io = std.testing.io, .cfg = &.{}, .session = &session };
+    const path = "/tmp/door-hostprofile-nomc.json";
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = "{\"version\":1,\"power\":\"low_power\",\"ram_read_Bps\":50000000000.0}" });
+    reloading_host.store(true, .release);
+    reloadHostProfile(&door, std.testing.io, &session, path);
+    try std.testing.expect(!reloading_host.load(.acquire));
+    try std.testing.expect(session.mc == null);
+}
+
 test "a pending USR1 re-reads the host profile in place and a broken one keeps the last" {
     const alloc = std.testing.allocator;
     const path = try std.fmt.allocPrint(alloc, "/tmp/door-hostprofile-{d}.json", .{std.c.getpid()});
@@ -1294,8 +1334,7 @@ test "a pending USR1 re-reads the host profile in place and a broken one keeps t
     var door = Door{ .io = std.testing.io, .cfg = &.{}, .session = &session };
 
     // No signal pending: a changed file on disk changes nothing by itself.
-    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path,
-        .data = "{\"version\":1,\"ram_read_Bps\":50000000000.0,\"ssd_seq_read_Bps\":14000000000.0}" });
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = "{\"version\":1,\"ram_read_Bps\":50000000000.0,\"ssd_seq_read_Bps\":14000000000.0}" });
     reloading_host.store(false, .release);
     reloadHostProfile(&door, std.testing.io, &session, path);
     try std.testing.expect(mc.host_profile == null);
@@ -1309,8 +1348,7 @@ test "a pending USR1 re-reads the host profile in place and a broken one keeps t
 
     // The power mode changes on disk (a laptop unplugged): the next signal
     // raises the threshold, so the same demand is now held in RAM.
-    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path,
-        .data = "{\"version\":1,\"power\":\"low_power\",\"ram_read_Bps\":50000000000.0,\"ssd_seq_read_Bps\":14000000000.0}" });
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = "{\"version\":1,\"power\":\"low_power\",\"ram_read_Bps\":50000000000.0,\"ssd_seq_read_Bps\":14000000000.0}" });
     reloading_host.store(true, .release);
     reloadHostProfile(&door, std.testing.io, &session, path);
     try std.testing.expect(mc.spillSpikeThreshold() > 1.25);

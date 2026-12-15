@@ -169,10 +169,11 @@ def _write_profile_atomic(data: dict, path: str) -> None:
 def _refresh_host_power(path: str) -> bool:
     """Bring a host profile's power mode up to date. True when it changed.
 
-    The door reads the profile once at launch, so when the power mode changes
-    the profile has to be rewritten and the door restarted; the caller does the
-    restart through its existing respawn path. Never leaves a profile corrupt:
-    a failed write leaves the previous file untouched and reports no change.
+    The door reads the profile at launch and again on SIGUSR1, so a power-mode
+    change only rewrites the profile: the caller sends SIGUSR1 and the door
+    re-reads it in place. No restart, no teardown, no dropped request. Never
+    leaves a profile corrupt: a failed write leaves the previous file untouched
+    and reports no change.
     """
     mode = _read_power_mode()
     if mode is None:
@@ -189,6 +190,18 @@ def _refresh_host_power(path: str) -> bool:
     except OSError:
         return False
     return True
+
+
+def _signal_power_change(profile: str) -> bool:
+    """True when the power mode changed and the door must re-read its profile.
+
+    This mirrors a contract with the door: the supervisor sends USR1 only when
+    it handed the door a host profile, and the door handles USR1 exactly when
+    it was handed one (``--host-profile``), with or without a metacontroller.
+    An unprofiled host never reaches here, so nothing is signalled that would
+    terminate an unprepared door.
+    """
+    return bool(profile) and _refresh_host_power(profile)
 
 
 class _PowerRefresh:
@@ -1051,7 +1064,7 @@ def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, 
         power_profile = getattr(args, "host_profile", "") or ""
         while door.poll() is None:
             kids.respawn_dead()
-            if power_profile and power_due() and _refresh_host_power(power_profile):
+            if power_profile and power_due() and _signal_power_change(power_profile):
                 print(f"[splice] power mode changed; door re-reading {power_profile}", file=sys.stderr)
                 with suppress(ProcessLookupError, OSError):
                     door.send_signal(signal.SIGUSR1)

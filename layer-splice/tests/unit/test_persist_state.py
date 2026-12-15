@@ -226,8 +226,8 @@ class HostProfileBoot(unittest.TestCase):
             self.assertFalse(persist_state.host_profile_path().exists())
 
     def test_power_refresh_rewrites_the_profile_only_on_a_change(self):
-        # Live adaptation: the door reads the profile once at launch, so a change
-        # of power mode has to rewrite it and the door has to be restarted.
+        # Live adaptation: the door re-reads the profile on USR1, so a change of
+        # power mode only has to rewrite it; nothing is restarted.
         profile = persist_state.host_profile_path()
         profile.write_text(json.dumps({"version": 1, "power": "performance", "ram_read_Bps": 1e10,
                                        "ssd_seq_read_Bps": 1e9, "notes": []}))
@@ -237,7 +237,7 @@ class HostProfileBoot(unittest.TestCase):
             return next(modes, "low_power")
 
         with mock.patch.object(splice_cli, "_read_power_mode", side_effect=read_power) as probe:
-            # Unchanged: nothing is written and nothing needs a restart.
+            # Unchanged: nothing is written and nothing needs a re-read.
             self.assertFalse(splice_cli._refresh_host_power(str(profile)))
             # Changed: the profile is rewritten whole, with its measurements kept.
             self.assertTrue(splice_cli._refresh_host_power(str(profile)))
@@ -248,7 +248,7 @@ class HostProfileBoot(unittest.TestCase):
         self.assertEqual(data["ssd_seq_read_Bps"], 1e9)
 
     def test_power_refresh_never_corrupts_a_profile(self):
-        # A half-written profile would leave the door unprofiled on its restart,
+        # A half-written profile would leave the door unprofiled on its re-read,
         # so the rewrite is atomic and a failed read leaves the file untouched.
         profile = persist_state.host_profile_path()
         original = json.dumps({"version": 1, "power": "performance", "ram_read_Bps": 1e10})
@@ -272,6 +272,23 @@ class HostProfileBoot(unittest.TestCase):
         self.assertFalse(due())  # t=129
         self.assertTrue(due())   # t=131: 31 s since the last check
         self.assertFalse(due())  # t=132: the interval restarted at 131
+
+    def test_the_reload_signal_is_sent_only_when_the_door_was_given_a_profile(self):
+        # Contract with the door: USR1 is sent only when a host profile was
+        # handed over, because that is exactly when the door arms its handler.
+        # An unprofiled door has no handler, so the default action of USR1 would
+        # terminate it: the signal must never be requested in that case.
+        profile = persist_state.host_profile_path()
+        profile.write_text(json.dumps({"version": 1, "power": "performance", "ram_read_Bps": 1e10}))
+        # No profile in use: the power mode changes, and nothing is signalled.
+        with mock.patch.object(splice_cli, "_read_power_mode", return_value="low_power") as probe:
+            self.assertFalse(splice_cli._signal_power_change(""))
+        self.assertEqual(probe.call_count, 0)
+        self.assertEqual(json.loads(profile.read_text())["power"], "performance")
+        # A profile in use: the change rewrites it and asks for the re-read.
+        with mock.patch.object(splice_cli, "_read_power_mode", return_value="low_power"):
+            self.assertTrue(splice_cli._signal_power_change(str(profile)))
+        self.assertEqual(json.loads(profile.read_text())["power"], "low_power")
 
     def test_the_probe_is_a_subprocess_not_an_import(self):
         # The lanes are kept apart: this package may not import the composer
