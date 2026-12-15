@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -69,20 +70,48 @@ def _atomic_write_json(path: Path, doc: dict) -> None:
     os.replace(tmp, path)
 
 
+def _load_model_engine(model_module: str | Path, backend: str):
+    path = Path(model_module)
+    spec = importlib.util.spec_from_file_location("tier2_model_plugin", path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"--model-module: cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    create = getattr(mod, "create_engine", None)
+    if not callable(create):
+        raise ValueError(
+            f"--model-module: {path} must define create_engine(backend=...)")
+    engine = create(backend=backend)
+    missing = [a for a in ("infer_snapshot", "backend_kind",
+                         "jobs_per_inference", "close")
+               if not hasattr(engine, a)]
+    if missing:
+        raise ValueError(
+            f"--model-module: engine from {path} lacks {', '.join(missing)}")
+    return engine
+
+
 class Tier2Worker:
     def __init__(
         self,
         shm_path: str | Path,
-        package_dir: str | Path,
+        package_dir: str | Path | None = None,
         *,
+        model_module: str | Path | None = None,
         backend: str = "auto",
         cadence_ms: float = 1.0,
         ttl_steps: int | None = None,
         state_path: str | Path | None = None,
         persist: bool = True,
     ) -> None:
+        if (package_dir is None) == (model_module is None):
+            raise ValueError("exactly one of package_dir or model_module")
         self.shm = Tier2ShmClient.open(shm_path, timeout_s=5.0)
-        self.engine = Tier2NeuralEngine(package_dir, backend=backend)
+        if model_module is not None:
+            self.engine = _load_model_engine(model_module, backend)
+        else:
+            self.engine = Tier2NeuralEngine(package_dir, backend=backend)
         self.cadence_s = max(0.0001, cadence_ms / 1000.0)
         self.ttl_steps = ttl_steps or self.shm.default_ttl_steps
         self.last_telem_seq = 0
@@ -207,7 +236,11 @@ class Tier2Worker:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Neural Conductor ANE worker")
     ap.add_argument("--shm", required=True, help="Path to Tier2 SHM file")
-    ap.add_argument("--pkg", required=True, help="Path to compiled Tier2 ANEC package dir")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--pkg", help="Path to compiled Tier2 ANEC package dir")
+    src.add_argument("--model-module",
+                     help="Python file defining create_engine(backend=...) "
+                          "(Seam-4 custom advisory model)")
     ap.add_argument("--backend", default="auto", choices=["auto", "ane", "cpu"])
     ap.add_argument("--cadence-ms", type=float, default=1.0)
     ap.add_argument("--max-inferences", type=int, default=None)
@@ -218,7 +251,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Disable runtime state persistence (also SPLICE_NO_PERSIST=1)")
     args = ap.parse_args(argv)
 
-    w = Tier2Worker(args.shm, args.pkg, backend=args.backend, cadence_ms=args.cadence_ms,
+    w = Tier2Worker(args.shm, args.pkg, model_module=args.model_module,
+                    backend=args.backend, cadence_ms=args.cadence_ms,
                     state_path=args.state, persist=not args.no_persist_state)
     try:
         n = w.run_loop(max_steps=args.max_inferences)
