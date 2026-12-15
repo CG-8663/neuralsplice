@@ -228,6 +228,33 @@ pub const MetaDecision = struct {
     }
 };
 
+/// True when the served model self-drafts in-engine (SoloSpec LoRA+LiteTree
+/// today; the flag itself is engine-agnostic and an MTPLX native-MTP lane
+/// can arm it the same way): the door must stand down its own draft arms.
+/// Matches the composer discovery rule (`"solospec" in model id`,
+/// case-insensitive) so both layers agree on which engines self-draft.
+pub fn servesSelfDraft(model_name: []const u8, model_id: ?[]const u8) bool {
+    return containsFold(model_name, "solospec") or
+        (if (model_id) |id| containsFold(id, "solospec") else false);
+}
+
+fn containsFold(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        var ok = true;
+        for (needle, 0..) |nc, j| {
+            if (std.ascii.toLower(haystack[i + j]) != nc) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
 pub const Config = struct {
     mode: Mode = .off,
     base_k: u8 = 4,
@@ -1745,10 +1772,12 @@ test "paired lookup depths never silently switch to model drafting" {
 }
 
 test "self-drafting engine stands down door-side speculation" {
-    // Covers SoloSpec/MTPLX-style in-engine drafters: door goes monolith,
-    // engine-internal speculation carries the speedup, no n-gram fallback.
+    // Covers in-engine drafters: door goes monolith, engine-internal
+    // speculation carries the speedup, no n-gram fallback. The SoloSpec
+    // arm derives the flag through servesSelfDraft exactly the way
+    // main.zig arms Config, proving the wired path end to end.
     const alloc = std.testing.allocator;
-    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_self_draft = true });
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_self_draft = servesSelfDraft("nvidia/Qwen3.8-27B-SoloSpec", null) });
     defer mc.deinit();
     try std.testing.expectEqual(RouteMode.monolith_direct, mc.cur_route);
     mc.resetSession(128);
@@ -1762,6 +1791,14 @@ test "self-drafting engine stands down door-side speculation" {
     var mcn = MetaController.init(alloc, .{ .mode = .on, .base_k = 4 });
     defer mcn.deinit();
     try std.testing.expectEqual(RouteMode.spec_ngram_draft, mcn.cur_route);
+}
+
+test "self-draft match mirrors the composer discovery rule" {
+    try std.testing.expect(servesSelfDraft("nvidia/Qwen3.8-27B-SoloSpec", null));
+    try std.testing.expect(servesSelfDraft("sglang", "org/SOLOSPEC-7b"));
+    try std.testing.expect(!servesSelfDraft("splice", null));
+    try std.testing.expect(!servesSelfDraft("llama", "meta/Llama-3-8B"));
+    try std.testing.expect(!servesSelfDraft("engine", "vllm/qwen"));
 }
 
 test "Shadow mode preserves static baseline action while logging policy decision" {

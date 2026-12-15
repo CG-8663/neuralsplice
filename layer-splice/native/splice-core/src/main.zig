@@ -493,6 +493,7 @@ pub fn main(init: std.process.Init) !void {
             .base_k = base_k_u8,
             .max_k = meta_max_k,
             .has_drafter = drafter != null,
+            .has_self_draft = metacontroller.servesSelfDraft(model_name, model_id),
             .shared_gpu = shared_gpu,
             .has_alt_route = alt_target != null,
             .max_context_len = n_ctx,

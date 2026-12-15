@@ -43,8 +43,11 @@ the engine's internal overlap do the work (see Routing below).
   `has_self_draft` capability. When the served engine self-drafts, the
   door runs monolith_direct (no n-gram fallback, no draft-worker
   pairing, no KV export) and the engine's internal speculation carries
-  the speedup. Door-side verification stays the authority for
-  acceptance; the engine's internal accept is its own business.
+  the speedup. The door arms the flag from the served model identity
+  (`servesSelfDraft`: `solospec` substring on `--model`/`--model-id`,
+  mirroring the discovery rule). Door-side verification stays the
+  authority for acceptance; the engine's internal accept is its own
+  business.
 
 ## Honest scoping (what this PR does NOT do)
 
