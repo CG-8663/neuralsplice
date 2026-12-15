@@ -463,6 +463,7 @@ def adapters(root: str) -> list:
         (17, "emmy",          "layersplice/ls_worker_gpu.py + emmy_backend",
          lambda: gpu_probe("emmy")),
         (18, "sushi",         "native/sushi-ls.patch", sushi_probe),
+        (19, "mtplx",         "layersplice/adapters.py(mtplx)", none_probe),
         ("—", "lsp1-conformance-stub", "native/ls_engine_stub.c", stub_probe),
     ]
 
