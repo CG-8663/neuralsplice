@@ -195,7 +195,11 @@ class Children:
     def spawn(self, name: str, argv: list, env: dict | None = None,
               supervise: bool = True, ready_file: str = "",
               log: str = "", weights: str = "") -> subprocess.Popen:
-        with open(log or os.devnull, "ab") as f:
+        fd = (os.open(log,
+                      os.O_WRONLY | os.O_CREAT | os.O_APPEND
+                      | os.O_NOFOLLOW, 0o644)
+              if log else os.open(os.devnull, os.O_WRONLY))
+        with os.fdopen(fd, "ab") as f:
             p = subprocess.Popen(argv, env=os.environ | env if env else None, stdin=subprocess.DEVNULL,
                                  stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
         self.procs[name] = p
@@ -716,6 +720,10 @@ def serve(args) -> int:
         return 1
 
     session = args.session or f"splice{os.getpid()}"
+    if "/" in session or ".." in session:
+        print("--session must not contain '/' or '..'",
+              file=sys.stderr)
+        return 2
     door_env = {}
     if args.alt_target:
         try:
@@ -828,6 +836,8 @@ def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, 
         print(f"[splice] tokenizer port {tok_port} already serving", file=sys.stderr)
         return 1
 
+    if os.path.islink(shm_dir):
+        os.unlink(shm_dir)  # a channel dir is never a symlink
     shutil.rmtree(shm_dir, ignore_errors=True)
     for st in plan["stages"]:
         if st.get("ready_file"):

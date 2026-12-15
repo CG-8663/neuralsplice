@@ -41,6 +41,17 @@ class TestCompositeArms(unittest.TestCase):
         self.assertEqual(row["arm"], "ewma_switch")
         self.assertTrue(row["reset_ok"])
 
+    def test_arm_rows_are_json_serializable(self):
+        """Every arm's row must survive the report json.dumps — a property
+        turning into a method (like trigger_threshold in c8bb512) makes the
+        whole run TypeError, not just a wrong value (w71 #20)."""
+        import json
+        for arm in ac.ARMS:
+            json.dumps(arm())   # must not raise
+        row = ac.arm_ewma_switch()
+        self.assertIsInstance(row["trigger"], float,
+                              "trigger must be a number, not a bound method")
+
     def test_preffload_offload_gates(self):
         row = ac.arm_preffload_offload()
         self.assertEqual(row["arm"], "preffload_offload")
