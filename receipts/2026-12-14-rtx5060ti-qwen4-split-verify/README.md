@@ -146,5 +146,5 @@ domain and prompt above plain decode. Limits: the lookup match length was tuned 
 a worker that never drafts pays ~2%; one card and one model file.
 
 The worker calibrates a throwaway context before creating the real one, so a mismatch keeps
-the snapshot path instead of exiting. The external patch budget rises by exactly the 57-line
-skip-copy hunk (9575 -> 9632). The tested llama tree reverse-applies this patch cleanly.
+the snapshot path instead of exiting. The external patch budget rises by exactly the two llama
+hunks (72 + 54 lines, 9575 -> 9701). The tested llama tree reverse-applies this patch cleanly.
