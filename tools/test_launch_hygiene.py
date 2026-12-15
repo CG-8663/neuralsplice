@@ -55,7 +55,7 @@ def test_personal_paths_and_patch_headers():
 def test_external_patch_budget():
     # Upstream the next adapter or retire equivalent patch surface first.
     patches = sorted(ROOT / p for p in subprocess.check_output(["git", "ls-files", "*.patch"], cwd=ROOT, text=True).splitlines())
-    assert len(patches) <= 13
+    assert len(patches) <= 14
     # Budget raised 9700 -> 9932: #31's llama-cuda-verify.patch adds +72 plain
     # delta-net op for ubatches with nothing to replay, +54 a graph arena for
     # single-token decode, and +106 one replay-pending flag that every
@@ -77,6 +77,10 @@ def test_external_patch_budget():
     # Budget 10231 -> 10358: the split becomes one fused launch that keeps the
     # ncols_dst==1 warp/rows-per-block/K-stride config per column (verify_cols),
     # plus its dispatcher and the small-K lambda fix. Measured total 10358.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10358
+    # Count raised 13 -> 14 and budget 10358 -> 10676: llama-spec-veto.patch
+    # (+318) adds the env-gated tier-2 margin veto and per-round JSONL
+    # logging to llama-server's spec decode loop for the specveto (#71)
+    # coordination. Measured total at this commit is 10676.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10676
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
