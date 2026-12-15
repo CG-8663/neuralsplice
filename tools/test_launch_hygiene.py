@@ -80,7 +80,11 @@ def test_external_patch_budget():
     # Count raised 13 -> 14 and budget 10358 -> 10676: llama-spec-veto.patch
     # (+318) adds the env-gated tier-2 margin veto and per-round JSONL
     # logging to llama-server's spec decode loop for the specveto (#71)
-    # coordination. Measured total at this commit is 10676.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10676
+    # coordination.
+    # Budget 10676 -> 10699: the checkpoint-restore path now stashes the
+    # rejecting verify's real offered/matched on the slot and the replay
+    # round's record reports them (wFP CHANGES on 2a366a53).
+    # Measured total at this commit is 10699.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10699
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

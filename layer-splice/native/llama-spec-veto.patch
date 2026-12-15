@@ -1,5 +1,5 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 85eb49e13..b706235ff 100644
+index 85eb49e13..86e564afa 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -35,6 +35,7 @@
@@ -10,7 +10,7 @@ index 85eb49e13..b706235ff 100644
  
  // fix problem with std::min and std::max
  #if defined(_WIN32)
-@@ -314,6 +315,22 @@ struct server_slot {
+@@ -314,6 +315,24 @@ struct server_slot {
      bool spec_is_replay = false;
      std::mt19937 spec_synth_rng;
  
@@ -28,12 +28,14 @@ index 85eb49e13..b706235ff 100644
 +        int     streak_rej = 0;
 +        int     streak_acc = 0;
 +        int     veto_run = 0;
++        int     ckpt_offered = -1; // a checkpoint-restored round's real verify counts, consumed by its replay record
++        int     ckpt_matched = -1;
 +    } spec_gate;
 +
      // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
      //       see https://github.com/ggml-org/llama.cpp/pull/18283#issuecomment-3710175837
      std::unique_ptr<const server_task> task;
-@@ -1126,6 +1143,18 @@ private:
+@@ -1126,6 +1145,18 @@ private:
  
      common_speculative_ptr spec;
  
@@ -52,7 +54,7 @@ index 85eb49e13..b706235ff 100644
      bool add_bos_token = true;
  
      int32_t n_ctx; // total context for all clients / slots
-@@ -3534,6 +3563,150 @@ private:
+@@ -3534,6 +3565,150 @@ private:
          return false;
      }
  
@@ -203,7 +205,7 @@ index 85eb49e13..b706235ff 100644
      void update_slots() {
  #ifdef DEBUG_TIMINGS
          static int64_t t_prev = 0;
-@@ -3874,32 +4047,40 @@ private:
+@@ -3874,32 +4049,40 @@ private:
                      } else {
                          GGML_ASSERT(slot.spec_i_batch.empty());
  
@@ -265,7 +267,7 @@ index 85eb49e13..b706235ff 100644
                      }
                  }
              }
-@@ -4771,6 +4952,8 @@ private:
+@@ -4771,6 +4954,8 @@ private:
      }
  
      void post_decode(int32_t n_batch_tokens, int32_t off) {
@@ -274,7 +276,7 @@ index 85eb49e13..b706235ff 100644
          // for checking if a given batch index is inside the current sub-batch
          auto is_inside_view = [&](int32_t idx) {
              return idx >= off && idx < off + n_batch_tokens;
-@@ -4834,6 +5017,7 @@ private:
+@@ -4834,6 +5019,7 @@ private:
  
                  if (slot.can_speculate()) {
                      common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
@@ -282,12 +284,12 @@ index 85eb49e13..b706235ff 100644
                  }
              } else if (slot.state != SLOT_STATE_GENERATING) {
                  return;
-@@ -4856,6 +5040,15 @@ private:
+@@ -4856,6 +5042,15 @@ private:
  
              common_sampler_accept(slot.smpl.get(), id, true);
  
 +            // a gated round lands here as a plain monolith decode; close
-+            // out its round record (also covers drafts that came back empty)
++            // out its round record
 +            if (slot.spec_gate.awaiting && spec_gate_active()) {
 +                const double t_ms = slot.spec_gate.mark_us >= 0 ?
 +                    (ggml_time_us() - slot.spec_gate.mark_us) / 1000.0 : 0.0;
@@ -298,19 +300,40 @@ index 85eb49e13..b706235ff 100644
              // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
              const int64_t t_now = ggml_time_us();
  
-@@ -4975,6 +5168,17 @@ private:
+@@ -4965,6 +5160,11 @@ private:
+                         slot.prompt.tokens.keep_first(ckpt.n_tokens);
+                         common_sampler_copy(smpl_save.get(), slot.smpl.get());
+ 
++                        // the rejecting verify leaves no record here; its real
++                        // counts ride the replay round's record below
++                        slot.spec_gate.ckpt_offered = (int) n_draft;
++                        slot.spec_gate.ckpt_matched = (int) accepted.size() - 1;
++
+                         return;
+                     }
+                 }
+@@ -4975,6 +5175,26 @@ private:
  
                  common_speculative_accept(spec.get(), slot.id, accepted.size() - 1);
  
 +                if (spec_gate_active()) {
 +                    auto & g = slot.spec_gate;
-+                    const int matched = (int) accepted.size() - 1;
++                    int offered = (int) n_draft;
++                    int matched = (int) accepted.size() - 1;
++                    if (slot.spec_is_replay && g.ckpt_offered >= 0) {
++                        // checkpoint restore: this verify replayed a partially
++                        // rejected draft — report the first verify's counts
++                        offered = g.ckpt_offered;
++                        matched = g.ckpt_matched;
++                        g.ckpt_offered = g.ckpt_matched = -1;
++                        GGML_ASSERT(matched < offered);
++                    }
 +                    const double t_ms = g.mark_us >= 0 ?
 +                        (ggml_time_us() - g.mark_us) / 1000.0 : 0.0;
 +                    spec_gate_feats(slot, g.feats);
 +                    spec_gate_write(slot, false, false, (int) accepted.size(),
-+                                    (int) n_draft, matched, t_ms);
-+                    spec_gate_commit(slot, matched, (int) n_draft, false);
++                                    offered, matched, t_ms);
++                    spec_gate_commit(slot, matched, offered, false);
 +                }
 +
                  slot.spec_draft = std::move(accepted);
