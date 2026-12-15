@@ -306,3 +306,57 @@
      // the pending inputs of the cells: k [S_k, H_k, n_pend], v [S_v, H_v, n_pend], gb [g0, H_v, 2*n_pend] (the gates,
      // then the betas). The views of the ubatch cells keep the strides of these 4D views, so that -sm tensor can split
      // them by heads
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -301,7 +301,7 @@
+     bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
+ 
+ private:
+-    llm_graph_result * get_gf_res_prev();
++    llm_graph_result * get_gf_res_prev(uint32_t n_tokens);
+ 
+     llm_graph_params graph_params(
+                         llm_graph_result * res,
+@@ -468,8 +468,9 @@
+     std::vector<ggml_backend_buffer_type_t> backend_buft;
+     std::vector<size_t>                     backend_buf_exp_size; // expected buffer sizes
+ 
+-    // Separate arenas give batches with and without outputs distinct CUDA graph cache keys.
+-    std::array<llm_graph_result_ptr, 2> gf_res_prev;
++    // Separate arenas give batches with and without outputs distinct CUDA graph cache keys, and a single-token
++    // decode one apart from multi-row batches, so speculative verify does not evict the decode graph.
++    std::array<llm_graph_result_ptr, 3> gf_res_prev;
+     llm_graph_result_ptr gf_res_reserve;
+ 
+     llm_graph_result * gf_res_prev_active = nullptr;
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1827,7 +1827,7 @@
+         return nullptr;
+     }
+ 
+-    auto * res = get_gf_res_prev();
++    auto * res = get_gf_res_prev(ubatch.n_tokens);
+     auto * gf  = res->get_gf();
+ 
+     // the new graph parameters
+@@ -2970,8 +2970,8 @@
+     return static_cast<llm_graph_result *>(gf_res_reserve.get());
+ }
+ 
+-llm_graph_result * llama_context::get_gf_res_prev() {
+-    return gf_res_prev[n_outputs > 0].get();
++llm_graph_result * llama_context::get_gf_res_prev(uint32_t n_tokens) {
++    return gf_res_prev[n_outputs == 0 ? 0 : n_tokens == 1 ? 1 : 2].get();
+ }
+ 
+ // pack sampler outputs into as few sequences as possible before using sequences without samplers
+@@ -4359,7 +4359,7 @@
+                 break;
+             }
+ 
+-            auto * res = get_gf_res_prev();
++            auto * res = get_gf_res_prev(ubatch.n_tokens);
+ 
+             const auto gparams = graph_params(res, ubatch, mctx.get(), ctx_type_to_graph_type(cparams.ctx_type));
+ 
