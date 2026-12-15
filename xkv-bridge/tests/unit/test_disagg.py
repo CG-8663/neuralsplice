@@ -87,8 +87,10 @@ def test_prefill_argument_names_one_or_several_nodes():
 
 
 def test_first_difference():
-    assert disagg["_first_difference"]([1, 2, 3], [1, 2, 3]) is None
-    assert disagg["_first_difference"]([1, 2, 3], [1, 5, 3]) == 1
+    from xkv import node
+
+    assert node.first_difference([1, 2, 3], [1, 2, 3]) is None
+    assert node.first_difference([1, 2, 3], [1, 5, 3]) == 1
 
 
 def test_projection_swaps_only_the_kv_stream_and_respects_the_software_rate(tmp_path):

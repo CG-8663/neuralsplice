@@ -22,7 +22,9 @@ order of these runs, REPEAT times:
 PREFILL is HOST:PORT for one remote path, or NAME=HOST:PORT,NAME=HOST:PORT for
 several prefill nodes, each a remote path under its name (an A/B of two KV types).
 Each remote run records first_difference, the first token where it differs from
-the local run. Timings are xkv.node.run_remote / run_local: wall clock on the decode
+the local run, plus the parity_audit fields (tie_flip, min_margin, resync_at):
+a first difference at a verified near-tie is a greedy tie flip, not a transport
+error. Timings are xkv.node.run_remote / run_local: wall clock on the decode
 node from the request, every hand-off on the path included; service-sweep adds
 client_s, the HTTP round trip. Stop prefill nodes locally after the sweep. Prints one JSON receipt.
 """
@@ -42,10 +44,6 @@ from xkv import costmodel, node, wire
 from xkv.engines.llama_serve import LlamaServe
 
 
-def _first_difference(a: list[int], b: list[int]) -> int | None:
-    return next((i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x != y), None)
-
-
 def sweep(run, prompts: str, repeat: int, n_gen: int, remotes: tuple[str, ...] = ("remote",)) -> dict:
     """run(kind, tokens, n_gen), kind one of remotes or "local", returns one run's result."""
     if n_gen < 2:
@@ -63,7 +61,11 @@ def sweep(run, prompts: str, repeat: int, n_gen: int, remotes: tuple[str, ...] =
             s = rep % len(kinds)
             out = {kind: run(kind, tokens, n_gen) for kind in kinds[s:] + kinds[:s]}
             for kind in remotes:
-                out[kind]["first_difference"] = _first_difference(out[kind]["tokens"], out["local"]["tokens"])
+                audit = node.parity_audit(out[kind], out["local"])
+                out[kind].update(
+                    first_difference=audit["first_difference"], tie_flip=audit["tie_flip"],
+                    min_margin=audit["min_margin"], resync_at=audit["resync_at"],
+                )  # fmt: skip
             runs.append({"n_tokens": n, "rep": rep, **out})
     summary = _summary(runs, lengths, remotes)
     return {"repeat": repeat, "n_gen": n_gen, "lengths": lengths, "runs": runs, "summary": summary}
@@ -123,6 +125,7 @@ def _summary(runs: list[dict], lengths: list[int], remotes: tuple[str, ...]) -> 
             row[f"{kind}_kv_s"] = _median(at, kind, lambda t: t["kv_s"])
             row[f"{kind}_stream_s"] = _median(at, kind, lambda t: t["kv_s"] - t["ttft_s"])
             row[f"{kind}_token_exact_runs"] = sum(r[kind]["first_difference"] is None for r in at)
+            row[f"{kind}_tie_flip_runs"] = sum(r[kind].get("tie_flip") is True for r in at)
         rows.append(row)
     return {
         "rows": rows,
