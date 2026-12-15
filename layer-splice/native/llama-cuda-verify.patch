@@ -246,7 +246,29 @@
      ggml_tensor * rep_n    = nullptr; // I32 [n_seqs], kept pending tokens
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -619,6 +619,9 @@
+@@ -586,17 +586,18 @@
+ 
+     const int64_t n_seqs = ubatch->n_seqs;
+ 
+-    int32_t * reps = (int32_t *) rep_n->data;
++    // a ubatch that replays nothing builds the plain delta-net op, which does not read rep_n
++    int32_t * reps = rep_n->buffer ? (int32_t *) rep_n->data : nullptr;
+     int32_t * cols = (int32_t *) rep_cols->data;
+ 
+-    GGML_ASSERT(ggml_backend_buffer_is_host(rep_n->buffer));
++    GGML_ASSERT(!reps || ggml_backend_buffer_is_host(rep_n->buffer));
+     GGML_ASSERT(ggml_backend_buffer_is_host(rep_cols->buffer));
+ 
+     for (int64_t s = 0; s < n_seqs; ++s) {
+         const int64_t n_rep = mctx->get_rs_rep(s);
+         GGML_ASSERT(n_rep <= n_pend);
+ 
+-        reps[s] = n_rep;
++        if (reps) reps[s] = n_rep;
+ 
+         // the conv history is [window | pending]: the window after the kept tokens
+         for (int64_t c = 0; c < n_conv; ++c) {
+@@ -619,6 +620,9 @@
      res &= head == mctx->get_head();
      res &= rs_z == mctx->get_rs_z();
      res &= rs_in_place == mctx->get_rs_in_place();
@@ -256,7 +278,7 @@
  
      return res;
  }
-@@ -4288,6 +4291,7 @@
+@@ -4288,6 +4292,7 @@
      inp->s_copy_rows = ggml_view_1d(ctx0, inp->s_copy, inp->rs_in_place ? 0 : n_rs, 0);
  
      inp->has_rep = mctx_cur->get_rs_replay();
@@ -266,28 +288,21 @@
          const int64_t n_conv_r = hparams.ssm_d_conv - 1;
 --- a/src/models/delta-net-base.cpp
 +++ b/src/models/delta-net-base.cpp
-@@ -234,17 +234,20 @@
-     ggml_tensor * cv  = ggml_reshape_4d(ctx0, spv,  S_v, H_v,   n_pend, spv->ne[1]);
-     ggml_tensor * cgb = ggml_reshape_4d(ctx0, spgb, g0,  H_v, 2*n_pend, spgb->ne[1]);
+@@ -223,6 +223,17 @@
  
-+    const bool keep = rs_replay_keep(cparams, n_seq_tokens);
+     const size_t row_size = ggml_row_size(ssm_states_all->type, hparams.n_embd_s());
+ 
++    // Nothing to replay and nothing to keep pending (a single-token decode leaves rs_max = 0): build the
++    // plain op, as without rs_replay. The pending rows are never read, and the fused plain op keeps the
++    // MMA kernel instead of the generic replay kernel.
++    if (!inp->any_rep && !rs_replay_keep(cparams, n_seq_tokens)) {
++        auto attn_out = build_delta_net(q, k, v, g, b, s);
++        cb(attn_out.first, "attn_output", il);
++        ggml_build_forward_expand(gf, ggml_cpy(ctx0, attn_out.second,
++                ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1], kv_head*row_size)));
++        return attn_out.first;
++    }
 +
-     const auto gather = [&](ggml_tensor * rows, ggml_tensor * c) {
--        // the gdn op can store the new inputs into these rows while it replays them, so it reads a copy
--        return ggml_reshape_4d(ctx0, build_rs(inp, rows, rows->ne[0], n_seqs, nullptr, true), c->ne[0], c->ne[1], c->ne[2], n_seqs);
-+        // the gdn op can store the new inputs into these rows while it replays them, so it reads a copy;
-+        // a ubatch that replays nothing and keeps nothing reads no pending row, so it skips the copy
-+        ggml_tensor * src = inp->any_rep || keep ? build_rs(inp, rows, rows->ne[0], n_seqs, nullptr, true)
-+            : ggml_view_2d(ctx0, rows, rows->ne[0], n_seqs, rows->nb[1], kv_head*rows->nb[1]);
-+        return ggml_reshape_4d(ctx0, src, c->ne[0], c->ne[1], c->ne[2], n_seqs);
-     };
- 
-     ggml_tensor * pk  = gather(spk,  ck);
-     ggml_tensor * pv  = gather(spv,  cv);
-     ggml_tensor * pgb = gather(spgb, cgb);
- 
--    const bool keep = rs_replay_keep(cparams, n_seq_tokens);
--
-     ggml_tensor * state_dst = ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1], kv_head*row_size);
- 
-     // store the inputs of the new tokens as pending; only used when keep, a longer ubatch stores its first n_pend tokens
+     // the pending inputs of the cells: k [S_k, H_k, n_pend], v [S_v, H_v, n_pend], gb [g0, H_v, 2*n_pend] (the gates,
+     // then the betas). The views of the ubatch cells keep the strides of these 4D views, so that -sm tensor can split
+     // them by heads

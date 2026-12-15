@@ -56,7 +56,7 @@ def test_external_patch_budget():
     # Upstream the next adapter or retire equivalent patch surface first.
     patches = sorted(ROOT / p for p in subprocess.check_output(["git", "ls-files", "*.patch"], cwd=ROOT, text=True).splitlines())
     assert len(patches) <= 12
-    # +57: llama-cuda-verify.patch skips the GDN pending-row copies on non-replaying ubatches (#31).
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9632
+    # +72: llama-cuda-verify.patch builds the plain delta-net op for ubatches with nothing to replay (#31).
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9647
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

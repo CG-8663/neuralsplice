@@ -55,7 +55,8 @@ static int cuda_verify_failures(llama_context * ctx, llama_batch_ext * batch, in
 }
 
 // A ring rollback (n_rs_seq) of t rows after a full-width VERIFY must leave the state a serial
-// run would have: the next row's logits must match bitwise. Caller owns an empty context.
+// run would have: the next row's logits must match bitwise. t = 0 is a full accept, where the next
+// row must replay every pending row. Caller owns an empty context.
 static int cuda_rollback_failures(llama_context * ctx, llama_batch_ext * batch, int vocab,
                                   std::initializer_list<int> prefixes) {
     auto submit = [&](int pos, int n, bool all) {
@@ -73,7 +74,7 @@ static int cuda_rollback_failures(llama_context * ctx, llama_batch_ext * batch, 
     std::vector<float> ref(vocab);
     int failures = 0;
     for (int prefix : prefixes) {
-        for (int t = 1; t < CUDA_VERIFY_ROWS; ++t) {
+        for (int t = 0; t < CUDA_VERIFY_ROWS; ++t) {
             const int keep = CUDA_VERIFY_ROWS - t;
             llama_memory_clear(mem, true);
             if (!submit(0, prefix, false)) return -1;

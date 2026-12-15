@@ -24,7 +24,7 @@ int main(int argc, char ** argv) {
     const int failures = cuda_verify_failures(ctx, batch, vocab, prefixes, max_rows);
     // The ring must also roll a full-width VERIFY back to exactly the serial state.
     const int rollback = resident ? cuda_rollback_failures(ctx, batch, vocab, prefixes) : 0;
-    const int rolled = int(prefixes.size()) * (CUDA_VERIFY_ROWS - 1);
+    const int rolled = int(prefixes.size()) * CUDA_VERIFY_ROWS;
     if (resident && rollback >= 0) std::printf("%d/%d rollbacks bit-identical\n", rolled - rollback, rolled);
     llama_batch_ext_free(batch);
     llama_free(ctx);
