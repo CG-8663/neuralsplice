@@ -386,6 +386,18 @@ Worker binaries and engine interpreters are discovered, not hardcoded:
 host. `splice-core` itself resolves via `SPLICE_CORE_BIN`, then `PATH`,
 then the in-repo `zig-out` build.
 
+## DFlash2 draft on Qwen4-35B-A3B
+
+[DFlash2 first numbers on DGX Spark GB10](../receipts/2026-12-15-dflash2-qwen4-spark.md):
+llama.cpp's native `--spec-type draft-dflash2` with the foobarbif Q8_0
+drafter measured a median 83.47 tok/s on Swift Qwen4-35B-A3B Q4_K_M vs the
+64.50 tok/s frozen5q4 natorig reference, not a paired arm (1.29x), and the
+31.39 tok/s door specsplit path (~2.7x). A second paired run on the wFP
+8-prompt panel (gufo Q4_K_M drafter) measured ~1.68x mean but is NOT
+token-identical on stock GB10 (content identical 5/8, reasoning diverges);
+the gated splice_q4 path is the exactness route. Harness:
+`tools/dflash2_bench.py`.
+
 ## Verify
 
 **Exact CUDA VERIFY** is automatic on a patched backend (single Blackwell or GB10 GPU, dense
