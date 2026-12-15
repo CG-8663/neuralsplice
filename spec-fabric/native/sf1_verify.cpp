@@ -428,6 +428,13 @@ int main(int argc, char **argv) {
             // the session context — the SAME engine the composed arm
             // verifies against, so parity is same-build
             if (generate_req > 0) {
+                if (committed.empty()) {
+                    // no B_PROMPT: the uncached-feed loop runs zero times,
+                    // last_idx stays -1 and llama_get_logits_ith(ctx, -1) is UB
+                    std::fprintf(stderr, "sf1_verify: B_GENERATE before B_PROMPT\n");
+                    session_ok = false;
+                    break;
+                }
                 std::vector<int> generated;
                 int next_tok = -1;
                 while ((int)generated.size() < (int)generate_req) {

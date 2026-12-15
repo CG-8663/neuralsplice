@@ -113,6 +113,15 @@ perform I/O. No build registration is required. Add a `test "depth rule ..."`
 exercising the change. `--seam steering` requires a passing matching test and
 runs `zig build test` including integrated policy tests.
 
+`nextDepth` is the `on`-mode heuristic (with or without SPLM weights). The
+other `--metacontroller` modes treat it differently: `shadow` still runs the
+full policy and traces its decision but returns the static baseline, so a
+rules change shows up in shadow traces without steering; `online` replaces
+the heuristic with the learned bandit (`--mc-state` persists its tables);
+`off` disables the metacontroller. A `nextDepth` change therefore steers `on`
+deployments and shadows `shadow` ones; the bandit is out of scope for this
+seam.
+
 ## Seam 4 — a new Neural Conductor advisory model over `tier2_shm.h`
 
 Neural Conductor NPU/ANE workers publish advisories through the 4 KiB seqlock region
