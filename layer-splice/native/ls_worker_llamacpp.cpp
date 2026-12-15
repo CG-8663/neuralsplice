@@ -101,11 +101,13 @@ static int cuda_verify_limit(ggml_backend_dev_t gpu, const llama_model * model,
         if (strcmp(dim, "128")) return 1;
     }
     // Probe both sides of the attention tile boundary before admitting the first request.
-    // A third probe sits at n_ctx/2 (capped at 16K positions): batched VERIFY
-    // rows decode against the full KV prefix, so admission at large contexts
-    // must show the same row-wise logits identity deep into the cache, not
-    // only at the shallow prefixes the patch was first validated on.
-    const int deep_prefix = std::min<int>({n_ctx / 2, 16384, n_ctx - 8});
+    // A third probe sits just under a 256-token KV pad boundary deep in the cache
+    // (deep = min(n_ctx/2, 16K, n_ctx-8), then rounded down to boundary-1): batched
+    // VERIFY rows decode against the full KV prefix, so admission at large contexts
+    // must show the same row-wise logits identity with the pad boundary inside the
+    // probed rows, not only at the shallow prefixes the patch was first validated on.
+    const int deep = std::min<int>({n_ctx / 2, 16384, n_ctx - 8});
+    const int deep_prefix = (deep / 256) * 256 - 1;
     const int failures = deep_prefix > 255
         ? cuda_verify_failures(ctx, batch, vocab, {48, 255, deep_prefix})
         : cuda_verify_failures(ctx, batch, vocab, {48, 255});
