@@ -25,10 +25,17 @@ Date: 2026-12-14. Lane: w7y. Author-Model: devin/swe-2.
 | specsplit-ng | near_tie x4 | near_tie x4 |
 
 specveto emitted bit-identical token streams to monolith decode on all
-8 runs (`specveto_exact_all: true`). Both static spec arms flipped a
-near-tie argmax on every prompt (first-diff gap <= 0.5, ref_gap <= 0.3)
-and cascaded 47-61 downstream diffs — the known batch-vs-serial hazard
-the `parity_detail` taxonomy already names `near_tie`.
+8 runs (`specveto_exact_all: true`). That result is vacuous as spec-path
+evidence: the veto fired on 63/63 rounds of every prompt (`offered` 0),
+so the arm ran pure monolith decode and the 0-diff outcome proves only
+that the vetoed fallback is lossless — it never exercised a spec round.
+Both static spec arms flipped a near-tie argmax on every prompt
+(first-diff gap <= 0.5, ref_gap <= 0.3) and cascaded 47-61 downstream
+diffs. The `near_tie` attribution is suspect: those arms ran with the
+near-tie guard on (`tie_guarded` 2-12 per prompt), and the guard's
+COMMIT trim was off by one row — every guarded round left a duplicate
+KV row for `tokens[-1]`, which the serial re-feed then doubled. See
+"Post-fix verification" below.
 
 ## Wall clock (paired ratio vs g13c in the same rep window)
 
@@ -74,6 +81,47 @@ spec decode, and monolith-parity speed while the spec machinery stays
 live. On GPU targets where batched verify amortizes (the
 `cuda_verify_limit=4` path), the same gate keeps the rounds that do
 pay; that is where net >1x is expected.
+
+## Post-fix verification (2026-12-15, w7Y)
+
+Two KV-bookkeeping bugs in `run_spec_pipeline` were found in review
+(PR #71, lane wFP) and fixed:
+
+1. **Near-tie guard COMMIT trim off-by-one.** `emit = amax[:m_eff]`
+   keeps the KV row for `tokens[-1]`, but the serial re-feed that a
+   guarded round falls into feeds the same token again. The trim now
+   counts the guard: `s - 1 - m_eff + (tie_j is not None)`.
+2. **Drafter missed the anchor ingest on veto/probe rounds.** When a
+   round vetoed (or probed) with `pending is None`, the drafter never
+   ingested `tokens[-1]` — the row the target's mono decode consumes —
+   so the next `draft()` ran on stale context. The veto arm now feeds
+   `drafter._ingest([tokens[-1]])` before the optional final commit.
+
+Unit gate: `tests/unit/test_spec_pipeline.py` — a fake target with
+llamacpp COMMIT semantics and KV-dependent argmax plus a fake drafter.
+Serial parity, guard-fire parity, and drafter-context tests: 4/4.
+
+Real-weights rerun (this host; the original Qwen3-30B pair is not on
+disk, so the rerun uses `Inkling-2-Mini-AD-IQ1_M.gguf` — the same
+inkling2_loop pair used for the loop/lookup receipts — as both target
+and draft):
+
+| run | arm | rounds | accepts | tie_guarded | verdict |
+|-----|-----|--------|---------|-------------|---------|
+| eval-a | specsplit-ng | 21 | 45/49 | 0 | exact |
+| eval-b | specsplit-ng | 43 | 20/58 | 11 | exact |
+| eval-c | specsplit-ng | 20 | 45/49 | 1 | exact |
+| eval-d | specsplit-ng | 20 | 45/49 | 1 | exact |
+| eval-a | specsplit (model draft) | 13 | 52/52 | 0 | exact |
+| eval-a | specveto (probe every 4) | 63 | 0 | 0 | exact |
+
+Post-fix, 13 guard firings across the n-gram arm produced zero token
+diffs; the model-draft and veto/probe paths are also bit-exact. This
+makes the pre-fix 47-61-diff cascades on the Qwen pair consistent with
+bug 1 rather than an inherent batch-vs-serial hazard — the original
+weights are unavailable on this host, so that attribution cannot be
+re-run directly. Wall-clock numbers in this receipt were measured
+pre-fix; the fix adds at most one ingest call per veto round.
 
 ## Files
 
