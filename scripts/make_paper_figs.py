@@ -154,6 +154,14 @@ def fig_proof2(receipt):
     domains = sorted(receipt["domains"])
     plain = [receipt["domains"][d]["plain_tok_s"] for d in domains]
     splice = [receipt["domains"][d]["splice_tok_s"] for d in domains]
+    per_prompt = receipt.get("per_prompt", {})
+    counts = {
+        d: sum(
+            1 for k, v in per_prompt.items()
+            if v.get("tokens", 0) > 0 and d.startswith(k.split("-")[0])
+        )
+        for d in domains
+    }
     fig, ax = plt.subplots(figsize=(3.2, 1.9))
     x = list(range(len(domains)))
     w = 0.38
@@ -167,7 +175,10 @@ def fig_proof2(receipt):
                     xytext=(0, 3), ha="center", fontsize=6.5, color=BLUE,
                     fontweight="bold")
     ax.set_xticks(x)
-    ax.set_xticklabels([d[:4] + "." for d in domains])
+    ax.set_xticklabels([
+        f"{d[:4]}.\n({counts[d]})" if counts[d] == 1 else f"{d[:4]}."
+        for d in domains
+    ])
     ax.set_ylabel("tok/s")
     ax.set_ylim(0, max(splice) * 1.2)
     ax.legend(frameon=False, loc="lower right")

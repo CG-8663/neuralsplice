@@ -438,6 +438,17 @@ def proof2_table(receipt=None):
     domains = receipt["domains"]
     if len(domains) < 2:
         raise ValueError("PROOF2: multi-domain receipt needs >=2 domains")
+    per_prompt = receipt.get("per_prompt", {})
+    measured = sorted(k for k, v in per_prompt.items() if v.get("tokens", 0) > 0)
+    excluded = sorted(k for k, v in per_prompt.items() if v.get("tokens", 0) <= 0)
+
+    def prompt_count(domain):
+        # A prompt stem belongs to the domain it prefixes
+        # ("sum-2" -> "summarization", "code-1" -> "coding").
+        return sum(
+            1 for k in measured if domain.startswith(k.split("-")[0])
+        )
+
     cells = []
     for name, v in sorted(domains.items()):
         if abs(v["splice_tok_s"] / v["plain_tok_s"] - v["speedup"]) > 1e-4:
@@ -460,12 +471,30 @@ def proof2_table(receipt=None):
         f"{max(p['speedup'] for p in pairs):.3f}"
     )
     card = receipt["target"].split(",")[0].replace("_", "\\_")
+    n_measured = len(measured) or len(domains)
+    panel = re.sub(
+        r"^\d+ prompts?",
+        f"{n_measured} measured prompts",
+        receipt["panel"],
+    )
+    exclusion = (
+        f" {', '.join(excluded)} produced no stock output and is "
+        "excluded from every rate."
+        if excluded else ""
+    )
+    singletons = [d for d in domains if prompt_count(d) == 1]
+    n1_note = (
+        f" The {', '.join(sorted(singletons))} row rests on one "
+        "measured prompt."
+        if singletons else ""
+    )
     caption = (
-        f"Proof 2 (multi-domain \\qwen{{}}): {receipt['panel']} on one "
+        f"Proof 2 (multi-domain \\qwen{{}}): {panel} on one "
         f"{card}, {len(pairs)} interleaved pairs spanning "
-        f"{prange}$\\times$. {receipt['token_parity']}. The lookup "
-        "match length was tuned on this panel (held-out panel pending); "
-        "plain decode with the ring pays the control row."
+        f"{prange}$\\times$. {receipt['token_parity']}.{exclusion}"
+        f"{n1_note} The "
+        "lookup match length was tuned on this panel (held-out panel "
+        "pending); plain decode with the ring pays the control row."
     )
     return table(
         "lrrr",

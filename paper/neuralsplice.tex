@@ -514,7 +514,7 @@ summarization & 101.03 & 139.74 & 1.383$\times$ \\
 plain + ring control & -- & 99.76 & 0.980$\times$ \\
 \bottomrule
 \end{tabular}
-\caption{Proof 2 (multi-domain \qwen{}): 8 prompts x 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.153--1.157$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. The lookup match length was tuned on this panel (held-out panel pending); plain decode with the ring pays the control row.}
+\caption{Proof 2 (multi-domain \qwen{}): 7 measured prompts x 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.153--1.157$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. sum-2 produced no stock output and is excluded from every rate. The summarization row rests on one measured prompt. The lookup match length was tuned on this panel (held-out panel pending); plain decode with the ring pays the control row.}
 \label{tab:proof2}
 \end{table}
 \begin{figure}[t]
@@ -645,13 +645,15 @@ claim waits for the consolidated patch to repeat it.
 \paragraph{Multi-domain \qwen{} panel.}
 Table~\ref{tab:proof2} and Figure~\ref{fig:proof2} widen the
 split-VERIFY result to a four-domain panel on the same 16\,GB card:
-eight prompts, four interleaved pairs, pooled 1.155$\times$ (101.8
-to 117.5 tok/s), all 72 legs token-identical to stock
-\texttt{llama-server}. Every domain and every measured prompt sits
-above plain decode; summarization leads at 1.383$\times$. The limits
-are sized in the caption: the lookup match length was tuned on this
-same panel, and a worker that never drafts pays about 2\% for the
-ring.
+seven measured prompts, four interleaved pairs, pooled 1.155$\times$
+(101.8 to 117.5 tok/s), all 72 legs token-identical to stock
+\texttt{llama-server}. (The eighth prompt, \texttt{sum-2}, ends its
+turn after one token in stock and drops out of every rate.) Every
+domain and every measured prompt sits above plain decode;
+summarization leads at 1.383$\times$ on its single measured prompt.
+The limits are sized in the caption: the lookup match length was
+tuned on this same panel, and a worker that never drafts pays about
+2\% for the ring.
 
 \paragraph{27B three-way single-host matrix (negative).}
 A separate 27B hybrid sweep times one GB10-class CUDA endpoint against
