@@ -20,7 +20,7 @@ host runs them — the existing `test_strata_cuda_live.py` gate is the vehicle.
 - **What needs the intent patch** (`strata-ls-porting.txt`, -DHAVE_STRATA_LS):
   attn/mlp/shared_expert/routed_experts/norm_tail component parts, hop,
   kv_export/kv_import (QSA layers only; GDN layers legitimately return <=0).
-- Parity state: `receipts/strata-parity.json` — 16/16 token-identical 2-stage
+- Parity state: `../layer-splice/receipts/strata-parity.json` — 16/16 token-identical 2-stage
   split (0:20→20:40) vs full 0:40 on GB10, teacher-forced sequential replay.
   Wire D = `handoff_floats(g)` = hc*n_embd+n_embd+hc = 10244 (gated residual
   [R|bo|inj], NOT n_embd).
