@@ -21,9 +21,15 @@ class ModelShape:
     n_kv_heads: int
     head_dim: int
     kv_bytes_per_elem: float
+    # Shared-latent models (deepseek_v41) keep KV in a few source layers,
+    # not one cache per layer: when set, this exact per-token figure wins
+    # over the dense n_layers formula below.
+    kv_per_token_override: float | None = None
 
     @property
     def kv_bytes_per_token(self) -> float:
+        if self.kv_per_token_override is not None:
+            return self.kv_per_token_override
         return 2 * self.n_layers * self.n_kv_heads * self.head_dim * self.kv_bytes_per_elem
 
     @property
@@ -32,14 +38,37 @@ class ModelShape:
 
     @classmethod
     def from_hf_config(cls, config: Mapping[str, Any], kv_bytes_per_elem: float) -> ModelShape:
-        if "kv_lora_rank" in config:
+        t = config.get("text_config") if isinstance(config.get("text_config"), dict) else config
+        if "kv_lora_rank" in t:
             raise ValueError("latent (MLA) attention has no per-head KV shape; give measured costs instead")
-        heads = config["num_attention_heads"]
+        if t.get("kv_source_layer_ids") or t.get("compress_ratios"):
+            # Shared-latent MLA (deepseek_v41): kv sources pool one
+            # latent per `ratio` tokens, and index-source layers add one
+            # index key per pooled group. Price the growth, not 40 dense
+            # layers (which overshoots ~25x here).
+            heads = t["num_attention_heads"]
+            lat = t.get("head_dim") or t["hidden_size"] // heads
+            idx_dim = t.get("index_head_dim") or 0
+            ratios = t.get("compress_ratios") or []
+            idx_src = set(t.get("index_source_layer_ids") or [])
+            per_elem = 0.0
+            for s in t.get("kv_source_layer_ids") or []:
+                r = ratios[s] if 0 <= s < len(ratios) and ratios[s] else 1
+                per_elem += lat / r + (idx_dim / r if s in idx_src else 0)
+            return cls(
+                n_layers=t["num_hidden_layers"],
+                n_heads=heads,
+                n_kv_heads=t.get("num_key_value_heads") or heads,
+                head_dim=lat,
+                kv_bytes_per_elem=kv_bytes_per_elem,
+                kv_per_token_override=per_elem * kv_bytes_per_elem,
+            )
+        heads = t["num_attention_heads"]
         return cls(
-            n_layers=config["num_hidden_layers"],
+            n_layers=t["num_hidden_layers"],
             n_heads=heads,
-            n_kv_heads=config.get("num_key_value_heads") or heads,
-            head_dim=config.get("head_dim") or config["hidden_size"] // heads,
+            n_kv_heads=t.get("num_key_value_heads") or heads,
+            head_dim=t.get("head_dim") or t["hidden_size"] // heads,
             kv_bytes_per_elem=kv_bytes_per_elem,
         )
 

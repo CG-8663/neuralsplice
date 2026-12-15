@@ -21,6 +21,18 @@ def test_config_prefers_the_declared_head_dim(tmp_path, extra, want):
     assert node.model_config(str(path))["head_dim"] == want
 
 
+def test_shared_kv_model_config_is_fail_closed(tmp_path):
+    cfg = {"num_hidden_layers": 40, "num_key_value_heads": 1, "rope_theta": 10000.0,
+           "hidden_size": 5120, "num_attention_heads": 64,
+           "text_config": {"model_type": "deepseek_v41", "num_hidden_layers": 40,
+                           "kv_source_layer_ids": [2, 8, 14, 20],
+                           "compress_ratios": [0, 0] + [2] * 18 + [1] * 20}}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="shared-KV"):
+        node.model_config(str(path))
+
+
 def test_client_split_keeps_the_sum_on_the_client_span():
     split = node.client_split(0.0, 0.010, {"prefill_ms": 1.0, "export_ms": 2.0, "parse_ms": 0.5})
     assert split["clocks_consistent"] is True

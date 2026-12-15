@@ -90,6 +90,15 @@ def model_config(path: str) -> dict:
     mrope: llama.cpp writes M-RoPE cell positions into the state."""
     cfg = json.loads(Path(path).read_text())
     t = cfg.get("text_config", cfg)
+    if (t.get("model_type") == "deepseek_v41"
+            or t.get("kv_source_layer_ids") or t.get("compress_ratios")):
+        # Shared-latent MLA keeps KV in a few source layers plus a sparse
+        # index, not one cache per layer: a dense split-half descriptor
+        # would silently missplit it. Serve 1214-class packs via mlx-serve
+        # or oMLX (Engram SSD offload on); xkv split transfer is GGUF/dense only.
+        raise ValueError(
+            "deepseek_v41 shared-KV + sparse-indexer caches cannot be described "
+            "by the dense split-half path")
     rope_cfg = t.get("rope_parameters") or t.get("rope_scaling") or {}
     types = t.get("layer_types") or []
     linear = tuple(i for i, x in enumerate(types) if x == "linear_attention")

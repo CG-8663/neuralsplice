@@ -149,8 +149,10 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             ),
             verify_port=8080,
         ),
-        ("qwen3", "qwen35", "qwen3-next", "qwen4exp"),
-        note="Tier-1 native Metal; family plugin table serves the Qwen lines",
+        ("qwen3", "qwen35", "qwen3-next", "qwen4exp", "deepseek_v41"),
+        note="Tier-1 native Metal; family plugin table serves the Qwen lines + "
+             "DeepSeek-V4.1 (ddalcu lossless pack: FP4 experts, FP8 trunk, "
+             "288 GB resident + 189 GB Engram streamed from internal SSD; 512 GB Mac)",
     ),
     "vllm": EngineInfo(
         "vllm", "vLLM", "Apache-2.0", "vllm-project/vllm",
@@ -261,6 +263,17 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
 
 _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
     "apple-silicon": {
+        "deepseek_v41": (
+            RankedEngine(
+                "mlx-serve", "Tier-1 native Metal engine; runs the ddalcu lossless pack in stock mlx-serve",
+                "upstream",
+            ),
+            RankedEngine(
+                "omlx", "continuous batching; oMLX path needs Engram SSD offload on for the 189 GB tables",
+                "upstream",
+            ),
+            RankedEngine("llamacpp", "portable baseline", "tier1"),
+        ),
         "*": (
             RankedEngine(
                 "omlx",
@@ -389,6 +402,7 @@ _INTEL_CLASSES: tuple[tuple[re.Pattern, str], ...] = tuple(
 _MODEL_FAMILIES: tuple[tuple[re.Pattern, str], ...] = tuple(
     (re.compile(pat, re.IGNORECASE), cls)
     for pat, cls in (
+        (r"deepseek[-_]?v?4\.1|deepseek[-_]?v?41", "deepseek_v41"),
         (r"nemotron[-_]?h", "nemotron-h"),
         (r"inkling", "inkling"),
         (r"gemma", "gemma"),

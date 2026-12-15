@@ -62,6 +62,26 @@ def test_shape_rejects_latent_attention():
         )
 
 
+def test_shape_prices_shared_kv_sources():
+    v41 = {
+        "model_type": "deepseek_v41",
+        "text_config": {
+            "num_hidden_layers": 40, "num_attention_heads": 64,
+            "num_key_value_heads": 1, "hidden_size": 5120, "head_dim": 512,
+            "index_head_dim": 128,
+            "kv_source_layer_ids": [2, 8, 14, 20],
+            "index_source_layer_ids": [2, 8, 14, 20, 24, 28, 32, 36],
+            "compress_ratios": [0, 0] + [2] * 18 + [1] * 20 + [0] * 3,
+        },
+    }
+    shape = ModelShape.from_hf_config(v41, 2)
+    # sources 2/8/14 pool a (512-dim latent + 128-dim index key) bf16 per
+    # 2 tokens; source 20 pools one per token (ratio 1)
+    assert shape.kv_bytes_per_token == 3200
+    # the dense formula would price 40 full layers instead (~25x over)
+    assert shape.kv_bytes_per_token < 2 * 40 * 1 * 512 * 2 // 25
+
+
 def test_fit_recovers_exact_cost_curves():
     p, d = (0.05, 1e-3, 1e-8), (0.02, 3e-7)
     cost = fit_engine_cost(

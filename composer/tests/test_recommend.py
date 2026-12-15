@@ -109,9 +109,17 @@ def test_cpu_only_fallback():
     ("Inkling2-1B", "inkling"),
     ("gemma-3-4b", "gemma"),
     ("llama-3.1-8b", "*"),
+    ("DeepSeek-V4.1-Flash-1214-MLX-Serve-Lossless", "deepseek_v41"),
 ])
 def test_classify_model(model, family):
     assert recommend.classify_model(model) == family
+
+
+def test_deepseek_v41_recommends_native_metal_packs():
+    ranked = [r.engine for r in recommend.recommendations(mac(), ["llamacpp"], "deepseek_v41")]
+    assert "mlx-serve" in ranked
+    assert "omlx" in ranked
+    assert "llamacpp" not in ranked
 
 
 # ------------------------------------------------------------ recommend -----

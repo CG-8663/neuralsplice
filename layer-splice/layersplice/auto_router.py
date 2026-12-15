@@ -112,7 +112,17 @@ def estimate_params(cfg: dict) -> dict:
     dense_pre = int(_first(cfg, DENSE_PREFIX_KEYS))
 
     is_moe = n_exp > 0
-    if cfg.get("kv_lora_rank"):
+    if cfg.get("kv_source_layer_ids") or cfg.get("compress_ratios"):
+        # Shared-latent MLA (deepseek_v41): low-rank q, one kv_proj to
+        # the shared latent, block-diagonal o. Not per-head KV: the
+        # dense fallback below prices ~2.7x too much attention here.
+        qlr = int(cfg.get("q_lora_rank") or 0)
+        olr = int(cfg.get("o_lora_rank") or 0)
+        ngroups = int(cfg.get("o_groups") or 1)
+        attn = H * qlr + qlr * heads * hd  # q_a + q_b
+        attn += H * hd  # kv_proj to the shared latent
+        attn += heads * hd * olr + ngroups * olr * H  # block-diag o_a + o_b
+    elif cfg.get("kv_lora_rank"):
         # MLA (deepseek_v2/v3): low-rank q/kv projections, not per-head KV
         qlr = int(cfg.get("q_lora_rank") or 0)
         klr = int(cfg["kv_lora_rank"])
@@ -174,7 +184,8 @@ def profile_hf(path: str) -> ModelProfile:
                      model_type=cfg.get("model_type", ""),
                      size_bytes=sum(os.path.getsize(g)
                                     for g in glob.glob(
-                                        os.path.join(path, "*.safetensors"))),
+                                        os.path.join(path, "**", "*.safetensors"),
+                                        recursive=True)),
                      tokenizer_fp=_tok_fp(path))
     for k, v in estimate_params(cfg).items():
         setattr(p, k, v)
