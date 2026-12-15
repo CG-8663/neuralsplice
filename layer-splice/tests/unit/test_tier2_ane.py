@@ -707,3 +707,77 @@ def test_trained_veto_head_emits_disable_spec():
     h = np.ones((64, 1024), np.float32)
     assert blk.veto_logit(h) is not None
     assert blk.veto_logit(h) > 0.0
+
+
+def _veto_pkg(tmp_path: Path, *, veto_bias: float | None) -> Path:
+    """Minimal CPU-runnable Tier2 package; veto_bias None = pre-temporal package
+    (the margin lever does not need a temporal block)."""
+    from tier2_ane.model import TemporalBlock, TemporalNeuralController
+    import numpy as np
+
+    temporal = None if veto_bias is None else TemporalBlock(
+        mu=np.zeros(8, np.float32), sd=np.ones(8, np.float32),
+        projection=np.zeros((1024, 1024), np.float32),
+        readout=np.zeros((7, 4096), np.float32), bias=np.zeros(7, np.float32),
+        veto_weight=np.zeros((1, 4096), np.float32),
+        veto_bias=np.array([veto_bias], np.float32),
+    )
+    model = TemporalNeuralController(
+        W1=np.zeros((256, 256), np.float32), W2=np.zeros((256, 256), np.float32),
+        W3=np.zeros((256, 256), np.float32),
+        feat_mean=np.zeros(8, np.float32), feat_std=np.ones(8, np.float32),
+        temporal=temporal,
+    )
+    model.save(tmp_path / "weights.npz")
+    return tmp_path
+
+
+def _snapshot_with_margins(path: Path, margins: tuple, draft_k_cur: int = 4):
+    from tier2_ane.shm_bridge import Tier2ShmClient
+    import numpy as np
+
+    client = Tier2ShmClient.create(path)
+    try:
+        client.push_telemetry_window(
+            np.zeros((16, 8), np.float32), 1,
+            draft_k_cur=draft_k_cur, margin_last=margins)
+        return client.read_telemetry_window()
+    finally:
+        client.close()
+
+
+def test_margin_floor_drives_disable_spec_through_infer_snapshot(tmp_path):
+    """The shipped margin lever: a snapshot whose min per-proposal margin is
+    under VETO_MARGIN_MIN_FLOOR turns the advisory's preemptive_action into
+    DISABLE_SPEC through infer_snapshot — no veto head required (w71/wFW)."""
+    from tier2_ane.ane_runtime import Tier2NeuralEngine
+    from tier2_ane.shm_bridge import TIER2_ACTION_DISABLE_SPEC
+
+    engine = Tier2NeuralEngine(_veto_pkg(tmp_path / "pkg", veto_bias=None), backend="cpu")
+    snap = _snapshot_with_margins(tmp_path / "lo.shm", (0.05, 0.9, 0.8))
+    adv = engine.infer_snapshot(snap, ttl_steps=4, epoch=1)
+    assert adv.preemptive_action == TIER2_ACTION_DISABLE_SPEC
+
+    # Above the floor the lever is inert: no DISABLE_SPEC from margins.
+    snap2 = _snapshot_with_margins(tmp_path / "hi.shm", (0.9, 0.8, 0.7))
+    adv2 = engine.infer_snapshot(snap2, ttl_steps=4, epoch=1)
+    assert adv2.preemptive_action != TIER2_ACTION_DISABLE_SPEC
+    engine.close()
+
+
+def test_trained_veto_head_drives_disable_spec_through_infer_snapshot(tmp_path):
+    """A trained veto head (veto_bias +20 -> veto_prob ~1) fires DISABLE_SPEC
+    through infer_snapshot with margins absent (w71/wFW)."""
+    from tier2_ane.ane_runtime import Tier2NeuralEngine
+    from tier2_ane.shm_bridge import TIER2_ACTION_DISABLE_SPEC
+
+    engine = Tier2NeuralEngine(_veto_pkg(tmp_path / "pkg", veto_bias=20.0), backend="cpu")
+    snap = _snapshot_with_margins(tmp_path / "spec.shm", ())
+    adv = engine.infer_snapshot(snap, ttl_steps=4, epoch=1)
+    assert adv.preemptive_action == TIER2_ACTION_DISABLE_SPEC
+
+    # Monolith step (draft_k_cur=0): the veto can never fire.
+    snap2 = _snapshot_with_margins(tmp_path / "mono.shm", (), draft_k_cur=0)
+    adv2 = engine.infer_snapshot(snap2, ttl_steps=4, epoch=1)
+    assert adv2.preemptive_action != TIER2_ACTION_DISABLE_SPEC
+    engine.close()

@@ -1684,6 +1684,42 @@ test "Dynamic K ramps up on high accept streak and shrinks/drops to monolith on 
     try std.testing.expect(saw_probe);
 }
 
+test "Lag-1 outcome telemetry: spec misses count, recovery resets, monolith clears, run caps at 8" {
+    // Owner C lever: recordOutcome exposes the realized last round so the next
+    // decision's telemetry carries causal evidence (w71 review probe).
+    const alloc = std.testing.allocator;
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true });
+    defer mc.deinit();
+    mc.resetSession(128);
+    const emit = [_]u32{7};
+
+    // Two spec rounds with zero accepted -> zero_match_run 1, then 2.
+    mc.recordOutcome(&emit, 4, 0, .spec_model_draft, false, false, 20.0, true);
+    try std.testing.expectEqual(@as(u32, 4), mc.last_offered);
+    try std.testing.expectEqual(@as(u32, 0), mc.last_matched);
+    try std.testing.expectEqual(@as(u32, 1), mc.zero_match_run);
+    mc.recordOutcome(&emit, 4, 0, .spec_model_draft, false, false, 20.0, true);
+    try std.testing.expectEqual(@as(u32, 2), mc.zero_match_run);
+
+    // A spec round with 3 accepted resets the run and reports the match.
+    mc.recordOutcome(&emit, 4, 3, .spec_model_draft, false, false, 20.0, true);
+    try std.testing.expectEqual(@as(u32, 0), mc.zero_match_run);
+    try std.testing.expectEqual(@as(u32, 3), mc.last_matched);
+    try std.testing.expectEqual(@as(u32, 4), mc.last_offered);
+
+    // A monolith round carries no spec evidence: all three fields clear.
+    mc.recordOutcome(&emit, 0, 0, .monolith_direct, false, false, 16.0, true);
+    try std.testing.expectEqual(@as(u32, 0), mc.last_offered);
+    try std.testing.expectEqual(@as(u32, 0), mc.last_matched);
+    try std.testing.expectEqual(@as(u32, 0), mc.zero_match_run);
+
+    // Saturating run: 12 consecutive misses cap at 8.
+    for (0..12) |_| {
+        mc.recordOutcome(&emit, 4, 0, .spec_model_draft, false, false, 20.0, true);
+    }
+    try std.testing.expectEqual(@as(u32, 8), mc.zero_match_run);
+}
+
 test "Automatic specsplit vs monolith and ngram fallback when draft overhead exceeds benefit" {
     const alloc = std.testing.allocator;
 

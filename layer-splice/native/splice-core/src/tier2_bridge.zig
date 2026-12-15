@@ -482,6 +482,46 @@ test "tier2_bridge: shm publish, poll, TTL expiry, and odd-seqlock fail-open" {
     try testing.expectEqual(@as(u64, 1), prod.local_torn);
 }
 
+test "tier2_bridge: lag-1 outcome and margin telemetry round-trips through shm" {
+    // Owner C lever: offered_last/matched_last/zero_match_run/margin_last must
+    // cross the seqlock intact; entries past margin_proposals_n read as zero,
+    // never stale (w71 review probe).
+    const alloc = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/tier2-lag1.shm", .{tmp.sub_path});
+    defer alloc.free(path);
+
+    var prod = try Tier2Bridge.create(path, 16);
+    defer prod.close();
+
+    const f: [FEATURE_DIM]f32 = @splat(0.0);
+    var meta = TelemetryMeta{
+        .step = 3,
+        .draft_k_cur = 4,
+        .offered_last = 8,
+        .matched_last = 3,
+        .zero_match_run = 2,
+        .margin_proposals_n = 3,
+    };
+    meta.margin_last[0] = 0.9;
+    meta.margin_last[1] = 0.4;
+    meta.margin_last[2] = 0.7;
+    prod.pushAndPublish(f, meta);
+
+    var cons = try Tier2Bridge.open(path);
+    defer cons.close();
+    const t = cons.regionConst().telemetry;
+    try testing.expectEqual(@as(u32, 8), t.offered_last);
+    try testing.expectEqual(@as(u32, 3), t.matched_last);
+    try testing.expectEqual(@as(u32, 2), t.zero_match_run);
+    try testing.expectEqual(@as(u32, 3), t.margin_proposals_n);
+    try testing.expectApproxEqAbs(@as(f32, 0.9), t.margin_last[0], 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.4), t.margin_last[1], 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.7), t.margin_last[2], 1e-6);
+    for (t.margin_last[3..]) |m| try testing.expectEqual(@as(f32, 0.0), m);
+}
+
 test "tier2_bridge: lock-free pollAdvisory microbenchmark (< 50 ns under SPLICE_STRICT_SHM_BENCH=1)" {
     const alloc = testing.allocator;
     var tmp = testing.tmpDir(.{});
