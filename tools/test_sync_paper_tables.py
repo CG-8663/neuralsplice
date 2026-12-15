@@ -216,7 +216,7 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn("plain + ring control & -- & 99.76", generated)
         self.register_pin(
             {
-                "panel": "test panel",
+                "panel": "4 prompts x 128 tokens",
                 "target": "test card, sm_120",
                 "plain_optout_tok_s": 100.0,
                 "splice_default_tok_s": 120.0,
@@ -227,10 +227,20 @@ class PaperSyncTest(unittest.TestCase):
                 "token_parity": "8/8 legs stock-identical",
                 "pairs": [{"pair": 1, "speedup": 1.2}],
                 "domains": {
-                    "code": {"plain_tok_s": 100.0, "splice_tok_s": 120.0,
-                             "speedup": 1.2},
+                    "coding": {"plain_tok_s": 100.0, "splice_tok_s": 120.0,
+                               "speedup": 1.2},
                     "prose": {"plain_tok_s": 50.0, "splice_tok_s": 60.0,
                               "speedup": 1.2},
+                },
+                "per_prompt": {
+                    "code-1": {"plain_s": 1.0, "splice_s": 1.0,
+                               "tokens": 128},
+                    "prose-1": {"plain_s": 1.0, "splice_s": 1.0,
+                                "tokens": 128},
+                    "prose-2": {"plain_s": 1.0, "splice_s": 1.0,
+                                "tokens": 128},
+                    "prose-3": {"plain_s": 0.0, "splice_s": 0.0,
+                                "tokens": 0},
                 },
             },
             "PROOF2",
@@ -248,9 +258,18 @@ class PaperSyncTest(unittest.TestCase):
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
         generated = self.paper.read_text()
-        self.assertIn("code & 100.00 & 120.00 & 1.200$\\times$", generated)
-        self.assertIn("pooled & 100.00 & 120.00 & 1.200$\\times$", generated)
+        self.assertIn("coding & 100.00 & 120.00 & 1.200$\\times$",
+                      generated)
+        self.assertIn("pooled & 100.00 & 120.00 & 1.200$\\times$",
+                      generated)
         self.assertIn("plain + ring control & -- & 98.00", generated)
+        # "code" stems do not prefix "coding" -- prompt ownership must
+        # use the longest common prefix, not str.startswith (wFW).
+        self.assertIn("3 measured prompts x 128 tokens", generated)
+        self.assertIn("prose-3 produced no stock output and is "
+                      "excluded from every rate", generated)
+        self.assertIn("The coding row rests on one measured prompt",
+                      generated)
         self.assertIn("conductor & 4.00 & 2/2", generated)
         self.assertIn("mono & 2.00 & 2/2", generated)
         self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 9)

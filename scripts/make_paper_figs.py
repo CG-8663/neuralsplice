@@ -12,6 +12,9 @@ import json
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sync_paper_tables import prompt_domain_counts
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -154,14 +157,7 @@ def fig_proof2(receipt):
     domains = sorted(receipt["domains"])
     plain = [receipt["domains"][d]["plain_tok_s"] for d in domains]
     splice = [receipt["domains"][d]["splice_tok_s"] for d in domains]
-    per_prompt = receipt.get("per_prompt", {})
-    counts = {
-        d: sum(
-            1 for k, v in per_prompt.items()
-            if v.get("tokens", 0) > 0 and d.startswith(k.split("-")[0])
-        )
-        for d in domains
-    }
+    counts = prompt_domain_counts(receipt.get("per_prompt", {}), domains)
     fig, ax = plt.subplots(figsize=(3.2, 1.9))
     x = list(range(len(domains)))
     w = 0.38

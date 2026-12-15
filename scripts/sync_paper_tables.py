@@ -408,6 +408,34 @@ def figure_block(path, caption, label):
     )
 
 
+def common_prefix_len(a, b):
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def prompt_domain_counts(per_prompt, domains):
+    """Count measured prompts per domain.
+
+    Prompt stems abbreviate domain names ("sum-2" -> "summarization",
+    "code-1" -> "coding"), so ownership is the domain sharing the
+    longest common prefix with the stem. Prompts with no measured
+    tokens do not count. Shared with make_paper_figs.py so the table
+    and the figure agree.
+    """
+    counts = {d: 0 for d in domains}
+    for k, v in per_prompt.items():
+        if v.get("tokens", 0) <= 0:
+            continue
+        stem = k.split("-")[0]
+        best = max(domains, key=lambda d: common_prefix_len(stem, d))
+        counts[best] += 1
+    return counts
+
+
 def proof2_table(receipt=None):
     """PROOF2 contract: a multi-domain panel summary like
     receipts/.../panel3-summary.json —
@@ -441,13 +469,7 @@ def proof2_table(receipt=None):
     per_prompt = receipt.get("per_prompt", {})
     measured = sorted(k for k, v in per_prompt.items() if v.get("tokens", 0) > 0)
     excluded = sorted(k for k, v in per_prompt.items() if v.get("tokens", 0) <= 0)
-
-    def prompt_count(domain):
-        # A prompt stem belongs to the domain it prefixes
-        # ("sum-2" -> "summarization", "code-1" -> "coding").
-        return sum(
-            1 for k in measured if domain.startswith(k.split("-")[0])
-        )
+    counts = prompt_domain_counts(per_prompt, domains)
 
     cells = []
     for name, v in sorted(domains.items()):
@@ -482,12 +504,16 @@ def proof2_table(receipt=None):
         "excluded from every rate."
         if excluded else ""
     )
-    singletons = [d for d in domains if prompt_count(d) == 1]
-    n1_note = (
-        f" The {', '.join(sorted(singletons))} row rests on one "
-        "measured prompt."
-        if singletons else ""
-    )
+    singletons = sorted(d for d in domains if counts.get(d) == 1)
+    if len(singletons) == 1:
+        n1_note = f" The {singletons[0]} row rests on one measured prompt."
+    elif singletons:
+        n1_note = (
+            f" The {', '.join(singletons)} rows each rest on one "
+            "measured prompt."
+        )
+    else:
+        n1_note = ""
     caption = (
         f"Proof 2 (multi-domain \\qwen{{}}): {panel} on one "
         f"{card}, {len(pairs)} interleaved pairs spanning "
