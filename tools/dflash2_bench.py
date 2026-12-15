@@ -30,10 +30,8 @@ from pathlib import Path
 ROOT = Path(os.environ.get('DF2_ROOT', '/tmp/nsbench'))
 OUT = ROOT / os.environ.get('DF2OUT', 'dflash2')
 OUT.mkdir(parents=True, exist_ok=True)
-MODEL = os.environ.get(
-    'DF2_MODEL',
-    '/home/joshuawarren/models/gguf/Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf')
-DRAFT = os.environ.get('DF2_DRAFT', '/tmp/dflash2/dflash2-Q8_0.gguf')
+MODEL = os.environ.get('DF2_MODEL')
+DRAFT = os.environ.get('DF2_DRAFT')
 SRV = os.environ.get(
     'DF2_SERVER', str(ROOT / '../llama-q4/build-ls/bin/llama-server'))
 PROMPTS = json.loads(Path(os.environ.get(
@@ -41,6 +39,8 @@ PROMPTS = json.loads(Path(os.environ.get(
 N_MAX = os.environ.get('DF2_NMAX', '4')
 MAX_TOKENS = int(os.environ.get('DF2_MAXTOK', '256'))
 PORT_BASE = int(os.environ.get('DF2_PORT', '18310'))
+if not MODEL or not DRAFT:
+    sys.exit('set DF2_MODEL and DF2_DRAFT to GGUF paths')
 
 PIN = dict(LS_CUDA_VERIFY='1', LS_Q4_SPLIT_VERIFY='1', LS_Q4_FA256='1')
 
