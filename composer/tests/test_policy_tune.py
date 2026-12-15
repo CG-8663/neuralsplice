@@ -1,0 +1,264 @@
+"""`hccomposer.policy_tune`: propose, measure and verify policy configs for a
+specific model on a specific machine, and save the best one that is lossless.
+
+Built on the repo's own pieces rather than beside them: `engine.bench` measures
+tok/s and TTFT, `parity.run_parity_gate` gates losslessness and `parity.ParityLedger`
+records what is active. The tuner only composes them.
+
+Two rules the tests pin:
+
+- A config that fails parity is never saved, however fast it is.
+- When the machine cannot give a stable measurement, there is no winner. An
+  unstable reference (a shared GPU changing batch composition) is reported as
+  such and produces no profile, rather than a profile built on noise.
+"""
+
+import argparse
+import json
+
+import pytest
+
+from hccomposer import policy_tune
+from hccomposer.parity import ParityReceipt, PromptResult
+
+
+def bench_point(ttft_s, decode_s_per_token):
+    from hccomposer.engine import BenchPoint
+
+    return (
+        BenchPoint(
+            prompt_tokens=512,
+            prefill_s=ttft_s,
+            decode_context=512.0,
+            decode_s_per_token=decode_s_per_token,
+            decode_clock="server",
+        ),
+    )
+
+
+def receipt(passed, stable=True):
+    return ParityReceipt(
+        mode="xkv:fast->slow",
+        fingerprint="abc123",
+        passed=passed,
+        reasons=() if passed else ("prompt 0: candidate diverges at token 4",),
+        prompts=(
+            PromptResult(
+                prompt_sha256="00",
+                basis="tokens",
+                compared=64,
+                first_divergence=None,
+                max_logprob_delta=0.0,
+                reference_stable=stable,
+                candidate_stable=stable,
+            ),
+        ),
+        max_new_tokens=64,
+        repeats=2,
+        max_logprob_delta_limit=None,
+        created_at="2026-12-15T00:00:00+00:00",
+        tool_version="test",
+    )
+
+
+def test_the_fastest_lossless_config_wins_and_is_saved():
+    speeds = {"k4": (0.030, 0.012), "k8": (0.031, 0.010), "monolith": (0.029, 0.020)}
+    result = policy_tune.tune(
+        candidates=("k4", "k8", "monolith"),
+        bench=lambda cfg: bench_point(*speeds[cfg]),
+        parity=lambda cfg: receipt(True),
+        objective="total",
+    )
+    # k8 decodes fastest, and its TTFT is within noise of the others.
+    assert result.chosen == "k8"
+    assert result.profile["objective"] == "total"
+    assert {c["config"] for c in result.profile["candidates"]} == {"k4", "k8", "monolith"}
+
+
+def test_a_config_that_fails_parity_is_never_chosen_however_fast(tmp_path):
+    def parity(cfg):
+        return receipt(cfg != "turbo")
+
+    result = policy_tune.tune(
+        candidates=("safe", "turbo"),
+        bench=lambda cfg: bench_point(0.010, 0.001) if cfg == "turbo" else bench_point(0.030, 0.015),
+        parity=parity,
+        objective="total",
+    )
+    # turbo is 15x faster and lossy: it is recorded as rejected, not chosen.
+    assert result.chosen == "safe"
+    assert result.rejected == {"turbo": ("prompt 0: candidate diverges at token 4",)}
+
+
+def test_an_unstable_reference_means_no_winner_rather_than_a_wrong_one():
+    # A shared GPU changing batch composition makes the reference itself change
+    # between runs. Nothing can be verified against a moving reference.
+    result = policy_tune.tune(
+        candidates=("k4",),
+        bench=lambda cfg: bench_point(0.030, 0.012),
+        parity=lambda cfg: receipt(True, stable=False),
+        objective="total",
+    )
+    assert result.chosen is None
+    assert any("stable" in reason for reason in result.unverified["k4"])
+
+
+def test_ttft_objective_picks_by_time_to_first_token():
+    speeds = {"deep-prefill": (0.060, 0.010), "shallow": (0.020, 0.018)}
+    result = policy_tune.tune(
+        candidates=tuple(speeds),
+        bench=lambda cfg: bench_point(*speeds[cfg]),
+        parity=lambda cfg: receipt(True),
+        objective="ttft",
+    )
+    assert result.chosen == "shallow"
+    result = policy_tune.tune(
+        candidates=tuple(speeds),
+        bench=lambda cfg: bench_point(*speeds[cfg]),
+        parity=lambda cfg: receipt(True),
+        objective="total",
+    )
+    # For total time, decode dominates over 256 tokens and deep-prefill wins.
+    assert result.chosen == "deep-prefill"
+
+
+def test_a_bench_that_fails_does_not_lose_the_other_candidates():
+    def bench(cfg):
+        if cfg == "broken":
+            raise ValueError("the engine stopped after 1 token(s)")
+        return bench_point(0.030, 0.012)
+
+    result = policy_tune.tune(
+        candidates=("broken", "fine"),
+        bench=bench,
+        parity=lambda cfg: receipt(True),
+        objective="total",
+    )
+    assert result.chosen == "fine"
+    assert "unmeasurable" in result.unverified["broken"][0]
+
+
+def test_profile_round_trips_and_names_the_reference(tmp_path):
+    result = policy_tune.tune(
+        candidates=("k4",),
+        bench=lambda cfg: bench_point(0.030, 0.012),
+        parity=lambda cfg: receipt(True),
+        objective="total",
+        model="selfforge-35b",
+        host="studio",
+    )
+    path = tmp_path / "policy.json"
+    policy_tune.save(result, path)
+    data = json.loads(path.read_text())
+    assert data["version"] == policy_tune.VERSION
+    assert data["model"] == "selfforge-35b" and data["host"] == "studio"
+    assert data["chosen"] == "k4"
+    # Every measured number is in the file, so a reader can audit the choice.
+    assert data["candidates"][0]["decode_tok_per_s"] == pytest.approx(1 / 0.012)
+    loaded = policy_tune.load(path)
+    assert loaded.profile == result.profile
+
+
+def test_a_saved_profile_carries_the_parity_fingerprint_that_admits_it(tmp_path):
+    result = policy_tune.tune(
+        candidates=("k4",),
+        bench=lambda cfg: bench_point(0.030, 0.012),
+        parity=lambda cfg: receipt(True),
+        objective="total",
+    )
+    assert result.profile["candidates"][0]["parity_fingerprint"] == "abc123"
+
+
+def test_served_adapters_bench_and_gate_each_alias_against_the_reference():
+    """The real adapters, with only the HTTP layer faked.
+
+    A candidate is a model alias on one server: the same engine, one policy
+    config per alias. Bench measures each; parity gates it against the
+    reference alias, which is the engine's own default.
+    """
+    calls = {"bench": [], "parity": []}
+
+    class FakeEngine:
+        def __init__(self, root, model, *, timeout_s=600.0, post=None):
+            self.model = model
+
+        def complete(self, prompt, max_tokens, **options):
+            calls["bench"].append(self.model)
+            # Two distinct decode rates: the candidate is faster. A real server
+            # reports them in `timings`; without that block the bench falls back
+            # to wall-clock differences, which say nothing on a fake.
+            per_token = 0.010 if self.model == "selfforge-k8" else 0.020
+            n = max(max_tokens - 1, 1)
+            return {
+                "usage": {"prompt_tokens": 512, "completion_tokens": max_tokens},
+                "choices": [{"text": "x" * max_tokens, "logprobs": {"tokens": [7] * n, "token_logprobs": [-0.1] * n}}],
+                "timings": {"predicted_n": max_tokens, "predicted_ms": per_token * 1000 * (max_tokens - 1)},
+            }
+
+    def fake_gate(
+        reference, candidate, *, mode, fingerprint, created_at, max_new_tokens, repeats, max_logprob_delta, tie_margin
+    ):
+        calls["parity"].append(candidate.model)
+        passed = candidate.model != "selfforge-lossy"
+        return receipt(passed)
+
+    result = policy_tune.tune_served(
+        url="http://127.0.0.1:8090",
+        reference="selfforge-35b",
+        candidates=("selfforge-k8", "selfforge-lossy"),
+        objective="total",
+        _engine=FakeEngine,
+        _gate=fake_gate,
+        _lengths=(512,),
+        _decode_tokens=8,
+    )
+    assert result.chosen == "selfforge-k8"
+    # Every alias was measured (bench warms and calibrates, so several calls
+    # each), and every alias was gated exactly once, including the loser.
+    assert set(calls["bench"]) == {"selfforge-k8", "selfforge-lossy"}
+    assert sorted(calls["parity"]) == ["selfforge-k8", "selfforge-lossy"]
+    assert "selfforge-lossy" in result.rejected
+    # The reference is never a candidate: it is what the candidates are judged against.
+    assert "selfforge-35b" not in calls["bench"]
+
+
+def test_the_tune_cli_handler_reaches_the_adapter(monkeypatch, tmp_path):
+    """The `splice engines tune` handler itself, not just the library.
+
+    A name the handler uses but never imports fails here instead of at an
+    operator's terminal. The adapter is replaced by a recording stand-in, so
+    the argparse namespace, the handler and the save path are real and no
+    socket is opened.
+    """
+    from hccomposer import cli
+
+    seen = {}
+
+    def fake_tune_served(**kwargs):
+        seen.update(kwargs)
+        return policy_tune.tune(
+            candidates=tuple(kwargs["candidates"]),
+            bench=lambda cfg: bench_point(0.030, 0.012),
+            parity=lambda cfg: receipt(True),
+            objective=kwargs["objective"],
+        )
+
+    monkeypatch.setattr(cli, "tune_served", fake_tune_served)
+    path = tmp_path / "policy.json"
+    rc = cli._engines_tune(
+        argparse.Namespace(
+            url="http://127.0.0.1:8090",
+            reference="selfforge-35b",
+            candidate=["selfforge-k4", "selfforge-k8"],
+            out=str(path),
+            objective="total",
+            host=None,
+            tie_margin=0.0,
+            repeats=1,
+        )
+    )
+    assert rc == 0
+    assert seen["url"] == "http://127.0.0.1:8090" and seen["reference"] == "selfforge-35b"
+    assert seen["candidates"] == ("selfforge-k4", "selfforge-k8")
+    data = json.loads(path.read_text())
+    assert data["chosen"] in ("selfforge-k4", "selfforge-k8")
