@@ -109,8 +109,31 @@ def stage_unit(seam, repo, pytest_args):
     p = subprocess.run(cmd, cwd=repo, capture_output=True, text=True,
                        env=dict(os.environ, PYTHONPATH=str(lane)), check=False, timeout=1800)
     tail = (p.stdout + p.stderr)[-400:]
-    return {"ok": p.returncode == 0, "cmd": " ".join(cmd), "tail": tail,
-            "error": "" if p.returncode == 0 else "unit tests failed"}
+    if p.returncode:
+        return {"ok": False, "cmd": " ".join(cmd), "tail": tail,
+                "error": "unit tests failed"}
+    if not os.environ.get("SVPR_CHILD"):
+        # the gate validates itself: the harness is --ignore'd above (its
+        # children re-enter verify-pr), so run it exactly once here; children
+        # carry SVPR_CHILD and skip this block, ending the recursion. The
+        # existence check stays inside too: child verifiers (and the
+        # harness's own minimal-copy fixtures) need no harness file.
+        harness = Path(repo) / "layer-splice/tests/unit/test_splice_verify_pr.py"
+        if not harness.is_file():
+            return {"ok": False, "cmd": " ".join(cmd), "tail": tail,
+                    "error": "verifier harness missing: the gate must be "
+                             "able to validate itself"}
+        hp = subprocess.run(
+            [sys.executable, "-m", "pytest", str(harness), "-q",
+             "-p", "no:cacheprovider"],
+            cwd=repo, capture_output=True, text=True,
+            env=dict(os.environ, PYTHONPATH=str(lane)), check=False,
+            timeout=2400)
+        tail += "\n--harness--\n" + (hp.stdout + hp.stderr)[-400:]
+        if hp.returncode:
+            return {"ok": False, "cmd": f"{' '.join(cmd)} + harness",
+                    "tail": tail, "error": "verifier self-test failed"}
+    return {"ok": True, "cmd": " ".join(cmd), "tail": tail, "error": ""}
 
 
 def engine_entry(args, paths, repo):
