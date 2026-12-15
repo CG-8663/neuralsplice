@@ -500,6 +500,30 @@ ngram8 (5090) & 176/176 bit-identical & \texttt{f70dadc317bf} \\
 \caption{Bit-exact split-verify calibration on Qwen4-35B-A3B UD-IQ3\_XXS (RTX 5090, sm\_120): logit rows verified bit-identical across the keep-tail widths. Diagnostic CUDA stack, NOT the consolidated production patch. No production throughput claim. The RTX 5060 Ti row (same sm\_120): the composite Reflex path with split VERIFY width 4 + 3-row ring, default-on, pooled over four pairs, token-identical to stock llama-server (64/64 on all eight legs plus stock reference). Its exactness log records 176/176 bit-identical rows at widths to 9 and 12/12 bit-identical rollbacks.}
 \label{tab:splitverify}
 \end{table}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}l@{}}
+\toprule
+Slot \\
+\midrule
+\texttt{PENDING\_RECEIPT} \\
+\bottomrule
+\end{tabular}
+\caption{Proof 2 (multi-domain \qwen{}): per-domain rates and full-sequence parity, arms interleaved forward and reverse per domain.}
+\label{tab:proof2}
+\end{table}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}l@{}}
+\toprule
+Slot \\
+\midrule
+\texttt{PENDING\_RECEIPT} \\
+\bottomrule
+\end{tabular}
+\caption{Proof 3 (pre-registered): Tier-2 Conductor paired serving run against the qualified monolith, exact-parity gated.}
+\label{tab:proof3}
+\end{table}
 % END RECEIPT TABLES
 \paragraph{Secondary cross-family evidence.}
 C14 in Table~\ref{tab:cuda} uses Qwen3-14B Q4\_K\_M, a fixed draft model,
@@ -773,8 +797,9 @@ question the project started with: a legal cut can still lose (GAP-2C at
 beat strong fixed and native controls (online history at +22.4\%), and
 cross-engine parity holds where the contract says it should (176/176
 logit rows, 30{,}720/30{,}720 IDs, 128/128 on Metal). What ships next is
-in Appendix~\ref{app:proofmap}: the remaining proof obligations and the
-pre-registered \qwen{}/\inkling{} cells.
+in Appendix~\ref{app:proofmap}: the remaining proof obligations, the
+pre-registered \qwen{}/\inkling{} cells, and the pre-registered proof
+panels (Tables~\ref{tab:proof2} and~\ref{tab:proof3}).
 
 \paragraph{AI use and responsible release.}
 AI assistance drafted and checked parts of the manuscript and tooling;
@@ -891,9 +916,11 @@ escape.
 \label{app:proofmap}
 Table~\ref{tab:proofmap} is the forward contract for the formal work.
 Each row names the claim, the artifact that carries it, and its status.
-Proofs 2 and 3 are the two obligations left open by
+The two bottom rows are the obligations left open by
 Section~\ref{sec:proofs}: batched-kernel equality, and end-to-end XKV
-roundtrip faithfulness under quantization.
+roundtrip faithfulness under quantization. The pre-registered
+measurement panels for the remaining evaluation cells are
+Tables~\ref{tab:proof2} and~\ref{tab:proof3}.
 
 \begin{table}[t]
 \centering\small
@@ -904,8 +931,8 @@ Claim & Artifact and status \\
 Greedy rollback composes & \texttt{Hcf.Rollback}, Lean~4. Proven. \\
 SF1 protocol safety + termination & \path{SpecFabricRollback.tla}, TLC on the bounded instance. Proven, three planted bugs falsified. \\
 Advisory publication is tear-free and fresh & \texttt{Hcf.Seqlock}, Lean~4. Proven on the modeled memory order. \\
-Proof 2: split-verify kernel equivalence & Planned. Batched CUDA verify vs.\ serial replay must emit bit-identical logit rows under the keep-tail convention; 176/176 measured rows motivate the lemma. \\
-Proof 3: XKV translation roundtrip & Planned. Encode/rotate/decode on supported GGML Q8\_0 layouts is an involution modulo pinned scaling; integer Walsh--Hadamard involution already proven, the floating-point error bound stays open. \\
+Formal 2: split-verify kernel equivalence & Planned. Batched CUDA verify vs.\ serial replay must emit bit-identical logit rows under the keep-tail convention; 176/176 measured rows motivate the lemma. \\
+Formal 3: XKV translation roundtrip & Planned. Encode/rotate/decode on supported GGML Q8\_0 layouts is an involution modulo pinned scaling; integer Walsh--Hadamard involution already proven, the floating-point error bound stays open. \\
 \bottomrule
 \end{tabularx}
 \caption{Proof map: shipped results and the two open obligations.}
@@ -932,6 +959,8 @@ FROZEN3, GAP2C & measured & Qwen4 decode-side parity + split cost \\
 XKVSAMEHOST & measured & 16K/48K/64K same-host XKV crossover \\
 HELDOUT5090 & measured & 320-call policy panel, +22.4\% arm \\
 MARGINVETO, SPLITVERIFY(5060) & measured & component + bit-exactness cells \\
+PROOF2 & open & multi-domain \qwen{} controller panel \\
+PROOF3 & open & Tier-2 Conductor paired serving run \\
 \bottomrule
 \end{tabularx}
 \caption{Cell registry snapshot. Open cells wait on counterbalanced

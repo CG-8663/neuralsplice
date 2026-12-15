@@ -87,6 +87,8 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn("176/176 bit-identical", generated)
         self.assertIn("5060 Ti & 1.117x (4/4 pairs)", generated)
         self.assertIn("64K & 47.48 & 339.90 & 7.2x", generated)
+        self.assertIn(r"\label{tab:proof2}", generated)
+        self.assertIn(r"\label{tab:proof3}", generated)
         self.assertEqual(self.cli("--check").returncode, 0)
         self.assertEqual(self.cli().returncode, 0)
         self.assertEqual(self.paper.read_text(), generated)
@@ -186,6 +188,51 @@ class PaperSyncTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Qwen4-family", result.stderr)
         self.assertEqual(self.paper.read_text(), PAPER)
+
+    def register_pin(self, payload, key, name="verified-proof.json"):
+        path = self.root / "receipts" / name
+        path.parent.mkdir(exist_ok=True)
+        data = json.dumps(payload).encode()
+        path.write_bytes(data)
+        pins = json.loads(self.pins.read_text())
+        pins[key] = {
+            "path": f"receipts/{name}",
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+        self.pins.write_text(json.dumps(pins))
+
+    def test_proof_slots_pending_then_fill_from_pins(self):
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = self.paper.read_text()
+        self.assertIn(r"\label{tab:proof2}", generated)
+        self.assertIn(r"\label{tab:proof3}", generated)
+        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 11)
+        ids = [3, 5, 7, 11]
+        rows = [
+            {"leg": n, "arm": arm, "domain": d, "wall_s": w, "ids": ids}
+            for d in ("code", "prose")
+            for n, arm, w in (
+                (1, "mono", 2.0), (2, "conductor", 1.0),
+                (3, "conductor", 1.0), (4, "mono", 2.0),
+            )
+        ]
+        self.register_pin({"model": "Qwen4-35B-A3B", "rows": rows}, "PROOF2",
+                          name="proof2.json")
+        self.register_pin(
+            {"rows": [{k: v for k, v in r.items() if k != "domain"}
+                      for r in rows[:4]]},
+            "PROOF3",
+            name="proof3.json",
+        )
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = self.paper.read_text()
+        self.assertIn("conductor & 4.00 & 4/4 & 4.00 & 4.00", generated)
+        self.assertIn("mono & 2.00 & 4/4 & 2.00 & 2.00", generated)
+        self.assertIn("conductor & 4.00 & 2/2", generated)
+        self.assertIn("mono & 2.00 & 2/2", generated)
+        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 9)
 
     def test_ambiguous_table_anchor_refuses_to_write(self):
         invalid = PAPER + "% BEGIN RECEIPT TABLES\n"

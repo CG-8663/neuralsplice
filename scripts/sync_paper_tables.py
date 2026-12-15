@@ -385,11 +385,114 @@ def splitverify_table(receipt, s5060=None):
     )
 
 
+def pending_slot(caption, label):
+    return table(
+        "l",
+        "Slot",
+        [r"\texttt{PENDING\_RECEIPT}"],
+        caption,
+        label,
+    )
+
+
+def figure_block(path, caption, label):
+    return "\n".join(
+        (
+            r"\begin{figure}[t]",
+            r"\centering",
+            rf"\includegraphics[width=\columnwidth]{{{path}}}",
+            rf"\caption{{{caption}}}",
+            rf"\label{{{label}}}",
+            r"\end{figure}",
+        )
+    )
+
+
+def proof2_table(receipt=None):
+    """Proof 2 (multi-domain \\qwen{}): receipt contract is the C14 shape —
+    {"rows": [{"leg","arm","domain","wall_s","ids"}...]} with the arm set
+    interleaved forward and reverse (ABBA) inside each of >=2 domains.
+    """
+    caption = (
+        "Proof 2 (multi-domain \\qwen{}): per-domain rates and "
+        "full-sequence parity, arms interleaved forward and reverse per "
+        "domain."
+    )
+    if receipt is None:
+        return pending_slot(caption, "tab:proof2")
+    rows = receipt["rows"]
+    domains = tuple(dict.fromkeys(r["domain"] for r in rows))
+    if len(domains) < 2:
+        raise ValueError("PROOF2: multi-domain receipt needs >=2 domains")
+    arms = tuple(dict.fromkeys(r["arm"] for r in rows))
+    per_domain = {
+        d: abba([r for r in rows if r["domain"] == d], arms) for d in domains
+    }
+    samples = [s for group in per_domain.values() for s in group]
+    cells = []
+    for arm in arms:
+        runs = of_arm(samples, arm)
+        cells.append(
+            " & ".join(
+                [arm, tok_s(runs), parity(runs)]
+                + [tok_s(of_arm(per_domain[d], arm)) for d in domains]
+            )
+        )
+    head = " & ".join(
+        ["Arm", "All tok/s", "Exact"] + [f"{d} tok/s" for d in domains]
+    )
+    return table(
+        "lrr" + "r" * len(domains),
+        head,
+        cells,
+        caption,
+        "tab:proof2",
+        wide=True,
+    )
+
+
+def proof3_table(receipt=None):
+    """Proof 3 (Tier-2 Conductor serving run): receipt contract is
+    {"rows": [{"leg","arm","wall_s","ids"}...]} forming a single ABBA block
+    (arms forward then reverse), exact-parity gated against the first leg.
+    """
+    caption = (
+        "Proof 3 (pre-registered): Tier-2 Conductor paired serving run "
+        "against the qualified monolith, exact-parity gated."
+    )
+    if receipt is None:
+        return pending_slot(caption, "tab:proof3")
+    rows = receipt["rows"]
+    arms = tuple(dict.fromkeys(r["arm"] for r in rows))
+    samples = abba(rows, arms)
+    cells = [
+        " & ".join([arm, tok_s(of_arm(samples, arm)),
+                    parity(of_arm(samples, arm))])
+        for arm in arms
+    ]
+    return table(
+        "lrr",
+        "Arm & tok/s & Exact",
+        cells,
+        caption,
+        "tab:proof3",
+    )
+
+
+PROOF_FIGS = {
+    "PROOF2": ("figs/fig_proof2.pdf",
+               "Proof 2: per-domain rates by arm.", "fig:proof2"),
+    "PROOF3": ("figs/fig_proof3.pdf",
+               "Proof 3: Tier-2 Conductor paired run, tok/s by arm.",
+               "fig:proof3"),
+}
+
+
 def render(root, pins):
     required = {"C14", "X32", "X14", "FROZEN3", "GAP2C"}
     allowed = required | {
         "XKVSAMEHOST", "HELDOUT5090", "MARGINVETO", "SPLITVERIFY",
-        "SPLITVERIFY5060"
+        "SPLITVERIFY5060", "PROOF2", "PROOF3",
     } | {
         f"GAP{gap}{suffix}" for _, _, suffix in FAMILIES for gap in GAPS
     }
@@ -443,6 +546,14 @@ def render(root, pins):
                 else None,
             )
         )
+    for key, make in (("PROOF2", proof2_table), ("PROOF3", proof3_table)):
+        if key in pins:
+            extra.append(make(verified(root, pins[key])))
+            fig_path, fig_caption, fig_label = PROOF_FIGS[key]
+            if (root / "paper" / fig_path).exists():
+                extra.append(figure_block(fig_path, fig_caption, fig_label))
+        else:
+            extra.append(make())
     return f"{gaps}\n\n{cuda}\n\n{xkv}\n\n{frozen3}\n\n{gap2c}\n" + (
         "\n".join(extra) + "\n" if extra else ""
     )

@@ -145,12 +145,77 @@ def fig_frozen3(receipt):
     plt.close(fig)
 
 
+def fig_proof2(receipt):
+    """Proof 2 (multi-domain Qwen4): grouped bars, tok/s per domain per arm.
+
+    Receipt contract: {"rows": [{"leg","arm","domain","wall_s","ids"}]}.
+    """
+    rows = receipt["rows"]
+    domains = list(dict.fromkeys(r["domain"] for r in rows))
+    arms = list(dict.fromkeys(r["arm"] for r in rows))
+    stats = {(a, d): [0.0, 0] for a in arms for d in domains}
+    for r in rows:
+        s = stats[(r["arm"], r["domain"])]
+        s[0] += r["wall_s"]
+        s[1] += len(r["ids"])
+    fig, ax = plt.subplots(figsize=(3.2, 1.9))
+    x = list(range(len(domains)))
+    w = 0.8 / len(arms)
+    colors = [BLUE, GREY, RED, DARK]
+    for i, arm in enumerate(arms):
+        rates = [stats[(arm, d)][1] / stats[(arm, d)][0] for d in domains]
+        ax.bar([j + i * w for j in x], rates, w * 0.9, label=arm,
+               color=colors[i % len(colors)], edgecolor=DARK, linewidth=0.4)
+    ax.set_xticks([j + w * (len(arms) - 1) / 2 for j in x])
+    ax.set_xticklabels(domains)
+    ax.set_ylabel("tok/s")
+    ax.legend(frameon=False)
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout(pad=0.3)
+    fig.savefig(FIGS / "fig_proof2.pdf")
+    plt.close(fig)
+
+
+def fig_proof3(receipt):
+    """Proof 3 (Tier-2 Conductor): tok/s per arm from a paired ABBA run.
+
+    Receipt contract: {"rows": [{"leg","arm","wall_s","ids"}]}.
+    """
+    rows = receipt["rows"]
+    stats = {}
+    for r in rows:
+        s = stats.setdefault(r["arm"], {"wall": 0.0, "toks": 0})
+        s["wall"] += r["wall_s"]
+        s["toks"] += len(r["ids"])
+    arms = sorted(stats)
+    rates = [stats[a]["toks"] / stats[a]["wall"] for a in arms]
+    fig, ax = plt.subplots(figsize=(3.2, 1.9))
+    colors = [GREY if a == arms[0] else BLUE for a in arms]
+    ax.bar(arms, rates, color=colors, edgecolor=DARK, linewidth=0.4)
+    for i, r in enumerate(rates):
+        ax.annotate(f"{r:.1f}", (i, r), textcoords="offset points",
+                    xytext=(0, 2), ha="center", fontsize=5.8)
+    ax.set_ylabel("tok/s")
+    ax.set_ylim(0, max(rates) * 1.18)
+    ax.tick_params(axis="x", rotation=30)
+    for lbl in ax.get_xticklabels():
+        lbl.set_ha("right")
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout(pad=0.3)
+    fig.savefig(FIGS / "fig_proof3.pdf")
+    plt.close(fig)
+
+
 def main():
     pins = json.loads((ROOT / "paper" / "verified_receipts.json").read_text())
     FIGS.mkdir(exist_ok=True)
     fig_samehost(verified(ROOT, "XKVSAMEHOST"))
     fig_heldout(verified(ROOT, "HELDOUT5090"))
     fig_frozen3(verified(ROOT, "FROZEN3"))
+    if "PROOF2" in pins:
+        fig_proof2(verified(ROOT, "PROOF2"))
+    if "PROOF3" in pins:
+        fig_proof3(verified(ROOT, "PROOF3"))
     print("wrote", sorted(p.name for p in FIGS.glob("*.pdf")))
 
 
