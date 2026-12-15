@@ -133,6 +133,14 @@ SPECS = {
         "model_types": {"qwen4_exp", "qwen4_moe", "deepseek_v41",
                         "glm5_next", "hy_v4_flash"},
     },
+    "mtplx": {
+        # MTPLX (youssofal/MTPLX, Apache-2.0) — macOS Apple Silicon
+        # OpenAI+Anthropic-compat server on :8000. Discovery/catalog only:
+        # it is an HTTP endpoint, not a spawnable LSP1 worker, so there is
+        # no bin. Spec decode stays in-engine via the model's own MTP
+        # heads (no external draft seam to hang an adapter on).
+        "manifest_only": True,
+    },
 }
 
 
