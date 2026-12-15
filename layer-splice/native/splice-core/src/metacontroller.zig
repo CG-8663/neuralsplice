@@ -408,6 +408,7 @@ pub const MetaController = struct {
     probe_interval: u32 = 8,
     prefetch_probes: u32 = 0,
     monolith_lat_ema_ms: f32 = 0.0,
+    ngram_lat_ema_ms: f32 = 0.0, // wall ms of a history-lookup draft+verify round (no drafter)
     spec_rounds_since_enter: u32 = 0,
     last_decision: ?MetaDecision = null,
     decision_features: [trace.N_FEATURES]f32 = @splat(0),
@@ -517,6 +518,7 @@ pub const MetaController = struct {
         self.probe_interval = 8;
         self.prefetch_probes = 0;
         self.monolith_lat_ema_ms = 0.0;
+        self.ngram_lat_ema_ms = 0.0;
         self.spec_rounds_since_enter = 0;
         self.last_decision = null;
         self.decision_features = @splat(0);
@@ -741,6 +743,17 @@ pub const MetaController = struct {
             }
             self.fallback_steps +|= 1;
         } else {
+            if (route_used == .spec_ngram_draft) {
+                self.ngram_lat_ema_ms = if (self.ngram_lat_ema_ms <= 1e-4)
+                    round_wall_ms
+                else
+                    0.25 * round_wall_ms + 0.75 * self.ngram_lat_ema_ms;
+                // A probe that lost to single-token decode doubles the wait before the next one.
+                if (self.last_decision) |ld| if (ld.is_probe and !self.cfg.has_drafter and self.monolith_lat_ema_ms > 0) {
+                    const budget = self.monolith_lat_ema_ms * @as(f32, @floatFromInt(emitted.len));
+                    self.probe_interval = if (round_wall_ms <= budget) 8 else @min(64, self.probe_interval * 2);
+                };
+            }
             self.spec_rounds_since_enter +|= 1;
             const was_parked = self.fallback_steps > 0;
             if (self.cfg.mode == .online) self.fallback_steps = 0;
@@ -850,6 +863,13 @@ pub const MetaController = struct {
         } else {
             self.stats.prefetch_off_steps += 1;
         }
+    }
+
+    /// A lookup round emits 1 + accepted tokens; it pays when that beats the same time spent on
+    /// single-token decode. Unmeasured costs or acceptance mean try it.
+    fn ngramRoundPays(self: *const MetaController, f: *const MetaFeatures) bool {
+        if (self.monolith_lat_ema_ms <= 1e-4 or self.ngram_lat_ema_ms <= 1e-4 or !self.tap.accept_seen) return true;
+        return (1.0 + f.mean_accepted_len) * self.monolith_lat_ema_ms >= self.ngram_lat_ema_ms;
     }
 
     fn estimatedMonolithMs(self: *const MetaController) f32 {
@@ -1193,17 +1213,24 @@ pub const MetaController = struct {
         const kv_pressure_alert = f.vram_pressure >= 0.85 or f.kv_occupancy_ratio >= 0.90;
 
         // Numerical-anomaly clamp: sustained non-finite/z-scored margins mean
-        // the box is drifting; park on monolith until the signal clears.
-        if (self.tap.symptoms.anomaly_score > 0.6 or coherence_alert or kv_pressure_alert) {
+        // the box is drifting; park on monolith until the signal clears. History lookup without a
+        // drafter verifies every row, and repeated text is where it pays, so repetition does not park it.
+        const lookup_only = !self.cfg.has_drafter and !self.cfg.has_alt_route;
+        if (self.tap.symptoms.anomaly_score > 0.6 or (coherence_alert and !lookup_only) or kv_pressure_alert) {
             var d = self.decodeAction(0, f, 0.4, coherence_alert, kv_pressure_alert);
             d.source = .online_bandit;
             return d;
         }
         if (!self.cfg.has_drafter and !self.cfg.has_alt_route) {
-            // Without a model drafter, a missing suffix means there is nothing to verify.
+            // Without a model drafter, a missing suffix means there is nothing to verify. A found suffix
+            // drafts only while its rounds pay against single-token decode; otherwise probe every
+            // probe_interval single-token steps so acceptance is re-measured.
             const found = prompt_match and self.cfg.max_k > 0 and self.cfg.base_k > 0;
-            var d = self.decodeAction(if (found) 13 else 0, f, 1, false, false);
+            const pays = self.ngramRoundPays(f);
+            const probe = found and !pays and self.fallback_steps >= self.probe_interval;
+            var d = self.decodeAction(if (found and (pays or probe)) 13 else 0, f, 1, false, false);
             d.source = .online_bandit;
+            d.is_probe = probe;
             return d;
         }
         if (self.cfg.shared_gpu and self.cfg.has_drafter and self.cfg.base_k > 0) {
@@ -2163,8 +2190,61 @@ test "online without a draft model spends no rows without a real history match" 
     defer mc.deinit();
     try std.testing.expectEqual(0, mc.decideWithCopy(false).draft_k);
     try std.testing.expectEqual(3, mc.decideWithCopy(true).draft_k);
+    // Repeated output still drafts: every row is verified, and repetition is where lookup pays.
+    mc.tap.features.ngram_repeat_score = 1;
+    mc.tap.features.token_loop_count = 4;
+    try std.testing.expectEqual(3, mc.decideWithCopy(true).draft_k);
     mc.tap.features.vram_pressure = 1;
     try std.testing.expectEqual(0, mc.decideWithCopy(true).draft_k);
+}
+
+test "coherence alerts still park a model drafter" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3 });
+    defer mc.deinit();
+    mc.tap.features.ngram_repeat_score = 1;
+    try std.testing.expectEqual(0, mc.decideWithCopy(false).draft_k);
+}
+
+test "online without a draft model drafts only while lookup rounds pay, and probes while parked" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .online, .has_drafter = false, .base_k = 3, .max_k = 3 });
+    defer mc.deinit();
+    // Distinct ids: repeated text would trip the coherence clamp instead of the price.
+    var next: u32 = 100;
+    var buf: [4]u32 = undefined;
+    const emit = struct {
+        fn f(b: *[4]u32, n: *u32, len: usize) []const u32 {
+            for (b[0..len]) |*t| {
+                t.* = n.*;
+                n.* += 1;
+            }
+            return b[0..len];
+        }
+    }.f;
+    // Costs from the RTX 5060 Ti: one row 9.2 ms, a 4-row verify 21.6 ms.
+    mc.recordOutcome(emit(&buf, &next, 1), 0, 0, .monolith_direct, false, false, 9.2, true);
+    // Unmeasured lookup cost: try it. A full accept pays (4 tokens for 21.6 ms vs 36.8 ms).
+    try std.testing.expectEqual(3, mc.decideWithCopy(true).draft_k);
+    mc.recordOutcome(emit(&buf, &next, 4), 3, 3, .spec_ngram_draft, false, false, 21.6, true);
+    try std.testing.expectEqual(3, mc.decideWithCopy(true).draft_k);
+    // Rejections drive the accepted-length EMA below break-even (1.35): back off.
+    for (0..4) |_| {
+        mc.recordOutcome(emit(&buf, &next, 1), 3, 0, .spec_ngram_draft, false, false, 21.6, true);
+        if (!mc.ngramRoundPays(&mc.tap.features)) break;
+        try std.testing.expectEqual(3, mc.decideWithCopy(true).draft_k);
+    }
+    try std.testing.expect(!mc.ngramRoundPays(&mc.tap.features));
+    for (0..8) |_| {
+        const d = mc.decideWithCopy(true);
+        try std.testing.expectEqual(0, d.draft_k);
+        mc.recordOutcome(emit(&buf, &next, 1), 0, 0, .monolith_direct, false, false, 9.2, true);
+    }
+    // Parked for probe_interval steps: one probe. It loses, so the next wait doubles.
+    const probe = mc.decideWithCopy(true);
+    try std.testing.expect(probe.is_probe and probe.draft_k == 3);
+    mc.recordOutcome(emit(&buf, &next, 1), 3, 0, .spec_ngram_draft, false, false, 21.6, true);
+    try std.testing.expectEqual(16, mc.probe_interval);
+    // No match still never drafts.
+    try std.testing.expectEqual(0, mc.decideWithCopy(false).draft_k);
 }
 
 test "online backs off a failed paid retry but never forgets to sample recovery" {

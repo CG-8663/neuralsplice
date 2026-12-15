@@ -22,12 +22,16 @@ int main(int argc, char ** argv) {
     const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
     const auto prefixes = {48, 90, 128, 255};
     const int failures = cuda_verify_failures(ctx, batch, vocab, prefixes, max_rows);
+    // The ring must also roll a full-width VERIFY back to exactly the serial state.
+    const int rollback = resident ? cuda_rollback_failures(ctx, batch, vocab, prefixes) : 0;
+    const int rolled = int(prefixes.size()) * CUDA_VERIFY_ROWS;
+    if (resident && rollback >= 0) std::printf("%d/%d rollbacks bit-identical\n", rolled - rollback, rolled);
     llama_batch_ext_free(batch);
     llama_free(ctx);
     llama_model_free(model);
     llama_backend_free();
-    if (failures < 0) return 2;
+    if (failures < 0 || rollback < 0) return 2;
     const int compared = int(prefixes.size()) * (max_rows * (max_rows + 1) / 2 - 1);
     std::printf("%d/%d rows bit-identical (%d logits/row)\n", compared - failures, compared, vocab);
-    return failures != 0;
+    return failures != 0 || rollback != 0;
 }

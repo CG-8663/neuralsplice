@@ -150,13 +150,14 @@ def main():
         for name, kw, bill in variants:
             out, tot_a, tot_b = [], 0.0, 0.0
             for p, s in streams.items():
-                if p == "sum-2":
-                    continue   # stock ends at token 1; with stop-on-eog it decodes nothing
+                s = s[:len(ref[p]["reference_ids"])] if ref[p]["reference_ids"][-1:] != s[len(ref[p]["reference_ids"]) - 1:len(ref[p]["reference_ids"])] else s
+                if not s:
+                    continue   # stock ended at once; with stop-on-eog nothing is decoded
                 tb, rounds, acc = simulate(ref[p]["prompt_ids"], s, Gate(**kw), sw, bill)
                 tb *= 1.008
                 ta = MONO * len(s)
                 tot_a += ta; tot_b += tb
-                out.append(f"{p}:{ta / tb:.3f}({rounds}r{'/' + str(measured[p]) if name.startswith('v2 gate (') else ''})")
+                out.append(f"{p}:{ta / tb:.3f}({rounds}r{'/' + str(measured[p]) if name.startswith('v2 gate (') and p in measured else ''})")
             worst = min(float(x.split(':')[1][:5]) for x in out)
             print(f"  {name:24s} pooled {tot_a / tot_b:.3f} worst {worst:.3f} | " + " ".join(out))
 

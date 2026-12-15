@@ -159,6 +159,38 @@ Per prompt: hcode-1 0.951x, hcode-2 1.030x, hreason-1 1.022x, hreason-2 0.947x, 
 ring trims; C 0.981x. `gate_sim.py` on these streams flags the same losing prompts, about 2%
 optimistic; no lookup match length makes every held-out prompt win.
 
+## Ring tax on plain decode (`ring-tax-microbench.log`, `v7-*.json`)
+
+With the ring on, a worker leg that never drafts ran ~2% slower than the opt-out (C/A 0.981 on the
+held-out panel). Its two parts:
+
+- **Per draft round, about 1.3-1.5 ms:** the decode after a VERIFY replays the kept rows. This is
+  inherent to a one-state ring. Same-session microbench: 4,1 cycle 33.9 ms at ring 0 vs 35.2 ms at
+  ring 3.
+- **Per plain token after a round, about 0.1 ms:** the single-token graph built for that replay is
+  reused for the following plain tokens. Replaying zero rows is exact, but it uses the generic replay
+  kernel instead of the stock MMA one.
+
+Head `91756a6` (v7) gave plain and replay decode separate graphs (a 4th arena) and read the conv
+window in place when nothing replays. Plain tokens got cheaper: C/A 0.993, width-1 ring cost
+9.19 -> 9.23 ms instead of 9.29. Two costs came with it:
+- **Graph rebuilds:** llama.cpp keeps one live graph per scheduler, so every switch rebuilds.
+- **Conv view on VERIFY:** the in-place window slows multi-row VERIFY by about 1.5 ms.
+
+Net per round: +2.9 to +5.6 ms. The dev panel fell from 1.155x to 1.134x (pairs 1.133-1.135,
+every prompt >= 1.033x, C/A 0.993, 72/72 stock). The held-out panel stayed where it was. Clean
+pairs were 1.052-1.057, and pair 4 (1.330) is an opt-out leg stall. By median over legs:
+hcode-1 0.951x, hreason-2 0.966x, hedit-1 0.979x, others 1.024-1.320x; 72/72 stock.
+
+This patch (v9) keeps one single-token graph again (v6 speed: same-session A/B within 0.3 ms on
+every cycle). It adds an explicit rule: every recurrent `can_reuse` reads one replay-pending flag
+(`get_rs_any_rep`). A replay graph may run a ubatch with nothing pending; a plain graph never runs
+a replaying one. v6 got this right only by invariant (single tokens never leave pending rows), and
+the v7 conv-view experiment broke that (`--resident` FAIL until the hybrid checks existed). Exactness
+on v9: 36/36, 176/176, 176/176 rows + 16/16 rollbacks. The remaining ~1% plain-token cost is cheaper
+than a 1.6 ms rebuild per round at these panels' 5-10 plain tokens per round. The losing held-out
+prompts lose on rejected rounds, not on this cost.
+
 ## Decision
 
 Split VERIFY is **opt-in** (`LS_Q4_SPLIT_VERIFY=1`). The held-out panel fails the preregistered
@@ -166,8 +198,11 @@ gate (coding and reasoning below plain, three prompts below plain), so panel v3'
 result was partly fit to its prompts. What generalizes: summarization and editing gain
 1.09-1.38x, pooled stays above plain on both panels (1.155x tuned, 1.055x held-out), and every
 leg is token-identical to stock. Default-on needs the losers fixed, likely by pricing rejected
-4-row rounds per prompt earlier, and by removing the ~2% ring cost on non-drafting decode.
+4-row rounds per prompt earlier. Removing the remaining ring cost on non-drafting decode does not
+pay at these round rates (see Ring tax).
 
 The worker calibrates a throwaway context before creating the real one, so a mismatch keeps
-the snapshot path instead of exiting. The external patch budget rises by exactly the two llama
-hunks (72 + 54 lines, 9575 -> 9701). The tested llama tree reverse-applies this patch cleanly.
+the snapshot path instead of exiting. The external patch budget rises by exactly the llama hunks
+(72 + 54 lines, 9575 -> 9701, then +106 for the replay-pending flag, 9807). The patch is the exact
+diff from the base tree to the tested tree. It reverse-applies on the tested tree and applies to the
+base.

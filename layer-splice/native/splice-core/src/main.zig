@@ -129,6 +129,7 @@ pub fn main(init: std.process.Init) !void {
     var profile_n_gpu_layers: ?i32 = null;
     var profile_n_layers: ?u32 = null;
     var meta_mode: metacontroller.Mode = .off;
+    var stop_on_eog = false; // drive: end at a verified end-of-generation token, as a server does
     var meta_weights: ?[]const u8 = null;
     var meta_trace: ?[]const u8 = null;
     var mc_state: ?[]const u8 = null;
@@ -214,6 +215,8 @@ pub fn main(init: std.process.Init) !void {
             watchdog = true;
         } else if (std.mem.eql(u8, a, "--intervene")) {
             intervene = true;
+        } else if (std.mem.eql(u8, a, "--stop-on-eog")) {
+            stop_on_eog = true;
         } else if (std.mem.eql(u8, a, "--timeout")) {
             timeout_s = try std.fmt.parseFloat(f64, val.get(&i, args));
         } else if (std.mem.eql(u8, a, "--model")) {
@@ -549,7 +552,7 @@ pub fn main(init: std.process.Init) !void {
         if (ids.len == 0) die("--prompt-ids required", .{});
         const chunks = [_][]const u32{ids};
         var wd: ?coherence.Watchdog = if (watchdog) try coherence.Watchdog.init(gpa, .{}) else null;
-        const hooks = driver.Hooks{ .watch = if (wd) |*w| w else null, .intervene = intervene, .deadline_us = if (timeout_s > 0) @divTrunc(nowNs(), 1000) + @as(i128, @intFromFloat(timeout_s * 1e6)) else null };
+        const hooks = driver.Hooks{ .watch = if (wd) |*w| w else null, .intervene = intervene, .stop_on_eog = stop_on_eog, .deadline_us = if (timeout_s > 0) @divTrunc(nowNs(), 1000) + @as(i128, @intFromFloat(timeout_s * 1e6)) else null };
         // LS_DRIVE_NO_END keeps the worker resident across drive legs:
         // the last produce carries no END_OF_SESSION, and the caller must
         // re-base KV itself (RESET|COMMIT 0xFFFFFFFF) before the next leg.

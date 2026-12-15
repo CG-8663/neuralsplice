@@ -1,20 +1,20 @@
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1365,6 +1365,8 @@ struct ggml_cuda_device_info {
+@@ -1365,6 +1365,8 @@
  };
-
+ 
  const ggml_cuda_device_info & ggml_cuda_info();
 +bool ggml_cuda_splice_verify();
 +bool ggml_cuda_splice_q4();
-
+ 
  void ggml_cuda_set_device(int device);
  int ggml_cuda_get_device();
 --- a/ggml/src/ggml-cuda/fattn.cu
 +++ b/ggml/src/ggml-cuda/fattn.cu
-@@ -595,6 +595,16 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+@@ -595,6 +595,16 @@
      return nullptr;
  }
-
+ 
 +static bool splice_verify_rows(const ggml_tensor * dst) {
 +    const ggml_tensor * q = dst->src[0];
 +    const ggml_tensor * mask = dst->src[3];
@@ -28,8 +28,8 @@
  static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      const ggml_tensor * Q = dst->src[0];
      const ggml_tensor * K = dst->src[1];
-@@ -921,6 +931,22 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
-
+@@ -921,6 +931,22 @@
+ 
  void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      ggml_cuda_set_device(ctx.device);
 +    // Partition verify batches per query; each row then runs the exact kernel a
@@ -53,10 +53,10 @@
              GGML_ABORT("fatal error");
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -160,6 +160,22 @@ static bool ggml_cuda_env_set(const char * name) {
+@@ -160,6 +160,22 @@
      return getenv(name) != nullptr;
  }
-
+ 
 +// 0: ordinary dispatch, -1: native checkpoint tail, 1: Qwen4 verification.
 +static thread_local int splice_mode;
 +static int splice_set_mode(int mode) {
@@ -76,10 +76,10 @@
  static bool ggml_cuda_unified_memory_enabled() {
      static const bool enabled = ggml_cuda_env_flag("GGML_CUDA_ENABLE_UNIFIED_MEMORY");
      return enabled;
-@@ -2243,6 +2259,20 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -2243,6 +2259,20 @@
      const int cc        = ggml_cuda_info().devices[ctx.device].cc;
      const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
-
+ 
 +    // Keep greedy reductions for BF16 projections and four-row F32 routers.
 +    if (ggml_cuda_splice_q4() && src1->type == GGML_TYPE_F32 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
 +        ((src0->type == GGML_TYPE_BF16 && ne11 > 1 && ne11 <= 4) || (src0->type == GGML_TYPE_F32 && ne11 == 4)) &&
@@ -97,8 +97,8 @@
      if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11, /*mul_mat_id =*/ false)) {
          // The custom vector kernel can be used over batched cuBLAS GEMM.
          // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
-@@ -4856,6 +4886,11 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
-
+@@ -4856,6 +4886,11 @@
+ 
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
      GGML_UNUSED(reg);
 +    if (strcmp(name, "ggml_cuda_splice_q4_v1") == 0 && ggml_cuda_splice_verify() &&
@@ -111,12 +111,12 @@
      }
 --- a/ggml/src/ggml-cuda/mmq-few.cu
 +++ b/ggml/src/ggml-cuda/mmq-few.cu
-@@ -1543,6 +1543,10 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const
-
+@@ -1543,6 +1543,10 @@
+ 
  bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, const int cc) {
      const int64_t   ncols          = ids ? ids->ne[1] : src1->ne[1];
-+    // At four columns MMQ-few changes the reduction relative to greedy MMVQ.
-+    if (!ids && ncols == 4 && (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q6_K) && ggml_cuda_splice_verify()) {
++    // Verify rows reduce like single-row MMVQ: MMQ-few takes Q3_K/Q5_K (Qwen4 LM head) from 3 columns.
++    if (!ids && ncols <= 4 && ggml_cuda_splice_verify()) {
 +        return false;
 +    }
      const ggml_prec prec_requested = ggml_prec_get_src(dst, 1);
@@ -124,10 +124,10 @@
      if (src0->type == GGML_TYPE_NVFP4 && !ggml_cuda_mmq_prec_src1_supported(prec_requested)) {
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -748,6 +748,13 @@ static __global__ void mul_mat_vec_q(
+@@ -748,6 +748,13 @@
          stride_col_dst = fusion.shared_stride_col_dst;
      }
-
+ 
 +    // Each z-plane is a greedy token. Keep biases and weights shared across the planes.
 +    if (ids && stride_sample_dst == 0) {
 +        ids += blockIdx.z * ids_stride;
@@ -138,10 +138,10 @@
      uint32_t channel_x;
      uint32_t channel_y;
      uint32_t sample_dst;
-@@ -1672,11 +1679,14 @@ void ggml_cuda_mul_mat_vec_q(
-
+@@ -1672,11 +1679,14 @@
+ 
      const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
-
+ 
 +    // The batched expert kernel reduces in a different order from greedy MMVQ.
 +    const bool verify_rows = ids && ncols_dst > 1 && ncols_dst <= 4 && ne03 == 1 && ne3 == 1 &&
 +                             ggml_cuda_splice_q4();
@@ -153,14 +153,14 @@
 -        ne03,              ne3,           s03, s13,              s3,               ids_stride, stream);
 +        ne03, verify_rows ? ncols_dst : ne3, s03, verify_rows ? 0 : s13, verify_rows ? 0 : s3, ids_stride, stream);
  }
-
+ 
  void ggml_cuda_op_mul_mat_vec_q(
 --- a/ggml/src/ggml-cuda/rope.cu
 +++ b/ggml/src/ggml-cuda/rope.cu
-@@ -910,15 +910,17 @@ static void rms_norm_mul_rope_cuda(
+@@ -910,15 +910,17 @@
          }
      };
-
+ 
 -    // Keep the wider launch and compile out multi-axis indexing for single-token NEOX.
 -    if (is_neox && !is_mrope && nchannels == 1 && nsamples == 1 && ncols <= 8 * WARP_SIZE) {
 +    // Keep the scalar RMS reduction tree for small NEOX verify batches.
@@ -182,7 +182,7 @@
 +++ b/src/llama-batch.cpp
 @@ -727,6 +727,11 @@
  }
-
+ 
  llama_ubatch llama_batch_allocr::split_equal(uint32_t n_ubatch, bool sequential, uint32_t n_keep_tail) {
 +    // A single sequence can fill the rollback window exactly. Emit only its prefix first.
 +    if (n_keep_tail && n_ubatch == n_keep_tail && seq_id_unq.size() == 1) {
@@ -191,13 +191,22 @@
 +    }
      if (sequential && has_cpl) {
          LLAMA_LOG_ERROR("%s: sequential split is not supported when there are coupled sequences in the input batch (you may need to use the -kvu flag)\n", __func__);
-
+ 
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -2227,6 +2227,30 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -1827,7 +1827,7 @@
+         return nullptr;
+     }
+ 
+-    auto * res = get_gf_res_prev();
++    auto * res = get_gf_res_prev(ubatch.n_tokens);
+     auto * gf  = res->get_gf();
+ 
+     // the new graph parameters
+@@ -2228,6 +2228,30 @@
      const uint32_t n_tokens_all  = balloc->get_n_tokens();
      const uint32_t n_outputs_all = balloc->get_n_outputs();
-
+ 
 +    // A checkpoint tail has four rows but only the last logit. Never change its prefill arithmetic.
 +    struct q4_scope {
 +        using setter = int (*)(int);
@@ -225,12 +234,235 @@
      if (output_all) {
          // require that all tokens are output
          if (n_outputs_all != n_tokens_all) {
-@@ -2286,7 +2310,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2287,7 +2311,7 @@
      llama_memory_context_ptr mctx;
-
+ 
      while (true) {
 -        mctx = memory->init_batch(*balloc, cparams.n_ubatch, embd_all);
 +        mctx = memory->init_batch(*balloc, physical_batch, embd_all);
          if (!mctx) {
              return -2;
          }
+@@ -2970,8 +2994,8 @@
+     return static_cast<llm_graph_result *>(gf_res_reserve.get());
+ }
+ 
+-llm_graph_result * llama_context::get_gf_res_prev() {
+-    return gf_res_prev[n_outputs > 0].get();
++llm_graph_result * llama_context::get_gf_res_prev(uint32_t n_tokens) {
++    return gf_res_prev[n_outputs == 0 ? 0 : n_tokens == 1 ? 1 : 2].get();
+ }
+ 
+ // pack sampler outputs into as few sequences as possible before using sequences without samplers
+@@ -4359,7 +4383,7 @@
+                 break;
+             }
+ 
+-            auto * res = get_gf_res_prev();
++            auto * res = get_gf_res_prev(ubatch.n_tokens);
+ 
+             const auto gparams = graph_params(res, ubatch, mctx.get(), ctx_type_to_graph_type(cparams.ctx_type));
+ 
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -301,7 +301,7 @@
+     bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
+ 
+ private:
+-    llm_graph_result * get_gf_res_prev();
++    llm_graph_result * get_gf_res_prev(uint32_t n_tokens);
+ 
+     llm_graph_params graph_params(
+                         llm_graph_result * res,
+@@ -468,8 +468,9 @@
+     std::vector<ggml_backend_buffer_type_t> backend_buft;
+     std::vector<size_t>                     backend_buf_exp_size; // expected buffer sizes
+ 
+-    // Separate arenas give batches with and without outputs distinct CUDA graph cache keys.
+-    std::array<llm_graph_result_ptr, 2> gf_res_prev;
++    // Separate arenas give batches with and without outputs distinct CUDA graph cache keys, and a single-token
++    // decode one apart from multi-row batches, so speculative verify does not evict the decode graph.
++    std::array<llm_graph_result_ptr, 3> gf_res_prev;
+     llm_graph_result_ptr gf_res_reserve;
+ 
+     llm_graph_result * gf_res_prev_active = nullptr;
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -586,20 +586,25 @@
+ 
+     const int64_t n_seqs = ubatch->n_seqs;
+ 
+-    int32_t * reps = (int32_t *) rep_n->data;
+-    int32_t * cols = (int32_t *) rep_cols->data;
++    // a ubatch that replays nothing builds the plain delta-net op and reads its conv window in place, so it
++    // uses neither input: they stay unallocated and nothing is copied to the device per token
++    int32_t * reps = rep_n->buffer ? (int32_t *) rep_n->data : nullptr;
++    int32_t * cols = rep_cols->buffer ? (int32_t *) rep_cols->data : nullptr;
++    if (!reps && !cols) {
++        return;
++    }
+ 
+-    GGML_ASSERT(ggml_backend_buffer_is_host(rep_n->buffer));
+-    GGML_ASSERT(ggml_backend_buffer_is_host(rep_cols->buffer));
++    GGML_ASSERT(!reps || ggml_backend_buffer_is_host(rep_n->buffer));
++    GGML_ASSERT(!cols || ggml_backend_buffer_is_host(rep_cols->buffer));
+ 
+     for (int64_t s = 0; s < n_seqs; ++s) {
+         const int64_t n_rep = mctx->get_rs_rep(s);
+         GGML_ASSERT(n_rep <= n_pend);
+ 
+-        reps[s] = n_rep;
++        if (reps) reps[s] = n_rep;
+ 
+         // the conv history is [window | pending]: the window after the kept tokens
+-        for (int64_t c = 0; c < n_conv; ++c) {
++        for (int64_t c = 0; cols && c < n_conv; ++c) {
+             cols[s*n_conv + c] = n_rep + c;
+         }
+     }
+@@ -619,6 +624,7 @@
+     res &= head == mctx->get_head();
+     res &= rs_z == mctx->get_rs_z();
+     res &= rs_in_place == mctx->get_rs_in_place();
++    res &= any_rep || !mctx->get_rs_any_rep(); // a replay graph also runs a ubatch with nothing pending
+ 
+     return res;
+ }
+@@ -1348,6 +1354,7 @@
+     res &= inp_rs->head == mctx->get_recr()->get_head();
+     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+     res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
++    res &= inp_rs->any_rep || !mctx->get_rs_any_rep(); // a plain graph cannot replay pending tokens
+ 
+     return res;
+ }
+@@ -1396,6 +1403,7 @@
+     res &= inp_rs->head == mctx->get_recr()->get_head();
+     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+     res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
++    res &= inp_rs->any_rep || !mctx->get_rs_any_rep(); // a plain graph cannot replay pending tokens
+ 
+     return res;
+ }
+@@ -1470,6 +1478,7 @@
+     res &= inp_rs->head == mctx->get_recr()->get_head();
+     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+     res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
++    res &= inp_rs->any_rep || !mctx->get_rs_any_rep(); // a plain graph cannot replay pending tokens
+ 
+     return res;
+ }
+@@ -1558,6 +1567,7 @@
+     res &= inp_rs->head == mctx->get_recr()->get_head();
+     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
+     res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
++    res &= inp_rs->any_rep || !mctx->get_rs_any_rep(); // a plain graph cannot replay pending tokens
+ 
+     return res;
+ }
+@@ -4288,6 +4298,7 @@
+     inp->s_copy_rows = ggml_view_1d(ctx0, inp->s_copy, inp->rs_in_place ? 0 : n_rs, 0);
+ 
+     inp->has_rep = mctx_cur->get_rs_replay();
++    inp->any_rep = mctx_cur->get_rs_any_rep();
+     if (inp->has_rep) {
+         // the widest conv window of the model: the delta-net conv, or the PLE n-gram conv (qwen4exp)
+         const int64_t n_conv_r = hparams.ssm_d_conv - 1;
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -338,6 +338,7 @@
+ 
+     // rs_replay: the ubatch first replays the kept pending tokens of the last ubatch (none is a no-op)
+     bool          has_rep  = false;
++    bool          any_rep  = false;   // a seq of the ubatch replays pending tokens
+     int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
+     int64_t       n_pend   = 0;       // pending slots per seq
+     ggml_tensor * rep_n    = nullptr; // I32 [n_seqs], kept pending tokens
+--- a/src/llama-memory-hybrid.cpp
++++ b/src/llama-memory-hybrid.cpp
+@@ -281,6 +281,10 @@
+     return static_cast<const llama_kv_cache_context *>(ctx_attn.get());
+ }
+ 
++bool llama_memory_hybrid_context::get_rs_any_rep() const {
++    return get_recr()->get_rs_any_rep();
++}
++
+ const llama_memory_recurrent_context * llama_memory_hybrid_context::get_recr() const {
+     return static_cast<const llama_memory_recurrent_context *>(ctx_recr.get());
+ }
+--- a/src/llama-memory-hybrid.h
++++ b/src/llama-memory-hybrid.h
+@@ -128,6 +128,8 @@
+     const llama_kv_cache_context * get_attn() const;
+     const llama_memory_recurrent_context * get_recr() const;
+ 
++    bool get_rs_any_rep() const override;
++
+ private:
+     // the index of the next ubatch to process
+     size_t i_next = 0;
+--- a/src/llama-memory-recurrent.cpp
++++ b/src/llama-memory-recurrent.cpp
+@@ -1514,6 +1514,19 @@
+     return mem->n_rs_seq != 0 && !mem->rs_replay;
+ }
+ 
++bool llama_memory_recurrent_context::get_rs_any_rep() const {
++    // a full-cache context (graph reserve) has no ubatch and replays nothing
++    if (is_full || !get_rs_replay()) {
++        return false;
++    }
++    for (uint32_t s = 0; s < get_ubatch().n_seqs; ++s) {
++        if (get_rs_rep(s) > 0) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ uint32_t llama_memory_recurrent_context::get_rs_rep(int i) const {
+     return is_full ? 0 : mem->cells[i + mem->head].rs_rep;
+ }
+--- a/src/llama-memory-recurrent.h
++++ b/src/llama-memory-recurrent.h
+@@ -206,6 +206,7 @@
+     bool     get_rs_replay() const;
+     bool     get_rs_snapshots() const; // rollback keeps per-seq snapshots: the states are never in place
+     uint32_t get_rs_rep(int i) const; // pending tokens replayed by ubatch seq i
++    bool     get_rs_any_rep() const override;
+ 
+ private:
+     const llama_memory_status status;
+--- a/src/llama-memory.h
++++ b/src/llama-memory.h
+@@ -95,6 +95,9 @@
+ 
+     // get the status of the memory context - used for error handling and checking if any updates would be applied
+     virtual llama_memory_status get_status() const = 0;
++
++    // rs_replay: the current ubatch replays pending recurrent tokens (graphs differ, see build_recurrent_attn_replay)
++    virtual bool get_rs_any_rep() const { return false; }
+ };
+ 
+ using llama_memory_context_ptr = std::unique_ptr<llama_memory_context_i>;
+--- a/src/models/delta-net-base.cpp
++++ b/src/models/delta-net-base.cpp
+@@ -223,6 +223,17 @@
+ 
+     const size_t row_size = ggml_row_size(ssm_states_all->type, hparams.n_embd_s());
+ 
++    // Nothing to replay and nothing to keep pending (a single-token decode leaves rs_max = 0): build the
++    // plain op, as without rs_replay. The pending rows are never read, and the fused plain op keeps the
++    // MMA kernel instead of the generic replay kernel.
++    if (!inp->any_rep && !rs_replay_keep(cparams, n_seq_tokens)) {
++        auto attn_out = build_delta_net(q, k, v, g, b, s);
++        cb(attn_out.first, "attn_output", il);
++        ggml_build_forward_expand(gf, ggml_cpy(ctx0, attn_out.second,
++                ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1], kv_head*row_size)));
++        return attn_out.first;
++    }
++
+     // the pending inputs of the cells: k [S_k, H_k, n_pend], v [S_v, H_v, n_pend], gb [g0, H_v, 2*n_pend] (the gates,
+     // then the betas). The views of the ubatch cells keep the strides of these 4D views, so that -sm tensor can split
+     // them by heads
