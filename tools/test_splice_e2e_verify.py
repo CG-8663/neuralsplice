@@ -1,8 +1,10 @@
 import json
+import os
 import sys
+import time
 
 import pytest
-from splice_e2e_verify import parse_sse_frames, p1_evaluate, p4_evaluate, select_pillars
+from splice_e2e_verify import CHILDREN, cleanup, parse_sse_frames, p1_evaluate, p4_evaluate, select_pillars, spawn
 
 
 def run(n, remote=None, local=None, rep=0):
@@ -21,6 +23,38 @@ def remote(fd=None, margins=None, ready=1.0):
 
 def local(margins=None, ready=2.0):
     return {"margins": margins or [], "timings": {"ready_s": ready}}
+
+
+# -- local spawn (the recorded pid must be the service's own pgid) --------
+
+
+def test_local_spawn_records_the_setsid_leader(tmp_path):
+    pid = spawn(None, "sleep 120", str(tmp_path / "spawn.log"))
+    try:
+        # the echoed pid arrives before the child's setsid exec lands;
+        # poll until it leads its own group so cleanup's `kill -- -pid`
+        # is proven to reach the service, not a wrapper
+        for _ in range(40):
+            if os.getpgid(pid) == pid:
+                break
+            time.sleep(0.05)
+        assert os.getpgid(pid) == pid
+    finally:
+        cleanup()
+    # the reparented corpse is reaped by init; give it a moment
+    for _ in range(40):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail(f"service pid {pid} survived cleanup")
+
+
+def test_cleanup_survives_a_dead_child():
+    CHILDREN.append((None, 2**22))  # pid that cannot exist
+    cleanup()  # must not raise
 
 
 # -- --pillars selection (invalid selection must not pass) --------

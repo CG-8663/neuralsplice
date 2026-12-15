@@ -65,10 +65,10 @@ def spawn(host, cmd, logpath):
     # not just the sh wrapper of a compound command
     remote = f"nohup setsid sh -c {shlex.quote(cmd)} > {shlex.quote(logpath)} 2>&1 < /dev/null & echo $!"
     full = remote if host is None else f"ssh -o ConnectTimeout=10 -o BatchMode=yes {shlex.quote(host)} {shlex.quote(remote)}"
-    if host is None:
-        p = subprocess.Popen(remote, shell=True)
-        CHILDREN.append((None, p.pid))
-        return p.pid
+    # The remote command backgrounds itself and echoes the setsid leader's pid;
+    # run() returns as soon as the wrapper exits, and the echoed pid is the one
+    # cleanup must kill — recording the wrapper's own pid leaves the real
+    # service running (a stale server can then answer the next run's probes).
     r = subprocess.run(full, shell=True, capture_output=True, text=True)
     pid = int(r.stdout.strip().splitlines()[-1])
     CHILDREN.append((host, pid))
