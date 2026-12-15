@@ -97,7 +97,7 @@
             "vetoed": 0,
             "rounds": 25,
             "tie_guarded": 2,
-            "draft_model": "/home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf",
+            "draft_model": "Qwen3-0.6B-Q8_0.gguf",
             "draft_ingest_ms_avg": 117.26,
             "draft_ingest_ms_total": 4338.6
           },
@@ -144,7 +144,7 @@
             "vetoed": 63,
             "rounds": 63,
             "tie_guarded": 0,
-            "draft_model": "/home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf"
+            "draft_model": "Qwen3-0.6B-Q8_0.gguf"
           },
           "parity_detail": [
             {
@@ -253,7 +253,7 @@
             "vetoed": 0,
             "rounds": 26,
             "tie_guarded": 6,
-            "draft_model": "/home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf",
+            "draft_model": "Qwen3-0.6B-Q8_0.gguf",
             "draft_ingest_ms_avg": 268.71,
             "draft_ingest_ms_total": 11017.0
           },
@@ -300,7 +300,7 @@
             "vetoed": 63,
             "rounds": 63,
             "tie_guarded": 0,
-            "draft_model": "/home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf"
+            "draft_model": "Qwen3-0.6B-Q8_0.gguf"
           },
           "parity_detail": [
             {
@@ -409,7 +409,7 @@
             "vetoed": 0,
             "rounds": 43,
             "tie_guarded": 12,
-            "draft_model": "/home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf",
+            "draft_model": "Qwen3-0.6B-Q8_0.gguf",
             "draft_ingest_ms_avg": 92.4,
             "draft_ingest_ms_total": 5266.6
           },
@@ -456,7 +456,7 @@
             "vetoed": 63,
             "rounds": 63,
             "tie_guarded": 0,
-            "draft_model": "/home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf"
+            "draft_model": "Qwen3-0.6B-Q8_0.gguf"
           },
           "parity_detail": [
             {
@@ -565,7 +565,7 @@
             "vetoed": 0,
             "rounds": 37,
             "tie_guarded": 8,
-            "draft_model": "/home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf",
+            "draft_model": "Qwen3-0.6B-Q8_0.gguf",
             "draft_ingest_ms_avg": 83.99,
             "draft_ingest_ms_total": 4031.6
           },
@@ -612,7 +612,7 @@
             "vetoed": 63,
             "rounds": 63,
             "tie_guarded": 0,
-            "draft_model": "/home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf"
+            "draft_model": "Qwen3-0.6B-Q8_0.gguf"
           },
           "parity_detail": [
             {

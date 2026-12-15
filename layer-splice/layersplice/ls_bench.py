@@ -1006,7 +1006,7 @@ def main():
             report["arms"][arm]["cut"] = args.cut
         if spec:
             if args.draft_model:
-                spec["draft_model"] = args.draft_model
+                spec["draft_model"] = os.path.basename(args.draft_model)
             if drafter and drafter.n_ingest:
                 spec["draft_ingest_ms_avg"] = round(
                     drafter.ingest_ms / drafter.n_ingest, 2)
