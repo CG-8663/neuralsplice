@@ -233,6 +233,12 @@ pub const Config = struct {
     base_k: u8 = 4,
     max_k: u8 = MAX_K,
     has_drafter: bool = false,
+    /// The served engine drafts internally (self-speculation: SoloSpec
+    /// LoRA+LiteTree, MTPLX native-MTP). The door runs monolith_direct
+    /// and lets the engine carry speculation: no external draft worker
+    /// to pair, no n-gram fallback (stacking door-side speculation on
+    /// engine-side speculation would double-speculate), no KV export.
+    has_self_draft: bool = false,
     // A speculative second chain competes with VERIFY for the same memory bandwidth.
     shared_gpu: bool = false,
     has_alt_route: bool = false,
@@ -399,6 +405,8 @@ pub const MetaController = struct {
             .monolith_direct
         else if (cfg.has_drafter)
             .spec_model_draft
+        else if (cfg.has_self_draft)
+            .monolith_direct
         else
             .spec_ngram_draft;
 
@@ -472,6 +480,8 @@ pub const MetaController = struct {
             .monolith_direct
         else if (self.cfg.has_drafter)
             .spec_model_draft
+        else if (self.cfg.has_self_draft)
+            .monolith_direct
         else
             .spec_ngram_draft;
         self.cur_worker_route = .primary;
@@ -1732,6 +1742,26 @@ test "paired lookup depths never silently switch to model drafting" {
     try std.testing.expectEqual(4, pick.action_id);
     try std.testing.expectEqual(RouteMode.spec_ngram_draft, pick.route_mode);
     try std.testing.expect(!pick.prefetch_enabled);
+}
+
+test "self-drafting engine stands down door-side speculation" {
+    // Covers SoloSpec/MTPLX-style in-engine drafters: door goes monolith,
+    // engine-internal speculation carries the speedup, no n-gram fallback.
+    const alloc = std.testing.allocator;
+    var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_self_draft = true });
+    defer mc.deinit();
+    try std.testing.expectEqual(RouteMode.monolith_direct, mc.cur_route);
+    mc.resetSession(128);
+    try std.testing.expectEqual(RouteMode.monolith_direct, mc.cur_route);
+    // An attached external drafter still wins: explicit pairing beats the
+    // in-engine default.
+    var mcd = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true, .has_self_draft = true });
+    defer mcd.deinit();
+    try std.testing.expectEqual(RouteMode.spec_model_draft, mcd.cur_route);
+    // Neither flag: the classic n-gram fallback is unchanged.
+    var mcn = MetaController.init(alloc, .{ .mode = .on, .base_k = 4 });
+    defer mcn.deinit();
+    try std.testing.expectEqual(RouteMode.spec_ngram_draft, mcn.cur_route);
 }
 
 test "Shadow mode preserves static baseline action while logging policy decision" {

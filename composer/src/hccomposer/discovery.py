@@ -68,6 +68,12 @@ ENGINE_PORTS: dict[str, tuple[int, ...]] = {
     # Silicon, `mtplx serve` default 127.0.0.1:8000 — shared with vllm; the
     # per-URL owned_by probe decides which family is actually live.
     "mtplx": (8000,),
+    # SoloSpec (NVlabs/SoloSpec, MIT): in-engine self-speculative decoding
+    # (LoRA draft adapter + LiteTree verification, zero separate draft
+    # model, zero extra KV cache) served behind an OpenAI-compatible
+    # SGLang patch (sglang_qwen38, default port 30000). Per-URL identity
+    # via the served_by/model stamp, never the port alone.
+    "solospec": (30000,),
 }
 
 
@@ -133,6 +139,9 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
         for m in data
     ):
         return "mtplx"
+    for m in _model_ids(models_reply):
+        if "solospec" in m.lower():
+            return "solospec"
     return "openai"
 
 
