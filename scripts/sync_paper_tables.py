@@ -362,9 +362,8 @@ def splitverify_table(receipt, s5060=None):
         )
         note = (
             " The RTX 5060 Ti row (same sm\\_120): the composite Reflex "
-            "path with split VERIFY width 4 + 3-row ring, default-on, "
-            "pooled over four pairs, token-identical to stock "
-            "llama-server ("
+            "path with split VERIFY width 4 + 3-row ring, pooled over "
+            "four pairs, token-identical to stock llama-server ("
             + s5060["token_parity"]
             + "). Its exactness log records 176/176 bit-identical rows "
             "at widths to 9 and 12/12 bit-identical rollbacks."
@@ -431,27 +430,19 @@ def prompt_domain_counts(per_prompt, domains):
         if v.get("tokens", 0) <= 0:
             continue
         stem = k.split("-")[0]
-        best = max(domains, key=lambda d: common_prefix_len(stem, d))
+        # Held-out prompts carry an h- prefix ("hcode" -> "coding").
+        variants = (stem, stem[1:] if stem.startswith("h") else stem)
+        best = max(
+            domains,
+            key=lambda d: max(common_prefix_len(s, d) for s in variants),
+        )
         counts[best] += 1
     return counts
 
 
-def proof2_table(receipt=None):
-    """PROOF2 contract: a multi-domain panel summary like
-    receipts/.../panel3-summary.json —
-    {"plain_optout_tok_s", "splice_default_tok_s", "plain_default_tok_s",
-     "plain_default_vs_optout", "speedup", "pairs": [{...,"speedup"}],
-     "domains": {name: {"plain_tok_s","splice_tok_s","speedup"}},
-     "token_parity": str, "ring_refused": 0, "panel": str, "target": str}.
-    Every ratio is recomputed and refused on drift.
-    """
-    caption = (
-        "Proof 2 (multi-domain \\qwen{}): per-domain rates and "
-        "full-sequence parity, arms interleaved forward and reverse per "
-        "domain."
-    )
-    if receipt is None:
-        return pending_slot(caption, "tab:proof2")
+def _proof2_panel(receipt, label, title, note):
+    """Body shared by the tuned and held-out multi-domain panels.
+    Every ratio is recomputed and refused on drift."""
     plain = receipt["plain_optout_tok_s"]
     splice = receipt["splice_default_tok_s"]
     ctrl = receipt["plain_default_tok_s"]
@@ -460,12 +451,12 @@ def proof2_table(receipt=None):
         (ctrl / plain, receipt["plain_default_vs_optout"]),
     ):
         if abs(got - want) > 1e-4:
-            raise ValueError("PROOF2: pooled ratio does not recompute")
+            raise ValueError(f"{label}: pooled ratio does not recompute")
     if receipt.get("ring_refused") != 0:
-        raise ValueError("PROOF2: ring refusals present, not a clean panel")
+        raise ValueError(f"{label}: ring refusals present, not a clean panel")
     domains = receipt["domains"]
     if len(domains) < 2:
-        raise ValueError("PROOF2: multi-domain receipt needs >=2 domains")
+        raise ValueError(f"{label}: multi-domain receipt needs >=2 domains")
     per_prompt = receipt.get("per_prompt", {})
     measured = sorted(k for k, v in per_prompt.items() if v.get("tokens", 0) > 0)
     excluded = sorted(k for k, v in per_prompt.items() if v.get("tokens", 0) <= 0)
@@ -474,7 +465,7 @@ def proof2_table(receipt=None):
     cells = []
     for name, v in sorted(domains.items()):
         if abs(v["splice_tok_s"] / v["plain_tok_s"] - v["speedup"]) > 1e-4:
-            raise ValueError(f"PROOF2: {name} speedup does not recompute")
+            raise ValueError(f"{label}: {name} speedup does not recompute")
         cells.append(
             f"{name} & {v['plain_tok_s']:.2f} & {v['splice_tok_s']:.2f} & "
             f"{v['speedup']:.3f}$\\times$"
@@ -499,10 +490,19 @@ def proof2_table(receipt=None):
         f"{n_measured} measured prompts",
         receipt["panel"],
     )
+    stock_lens = receipt.get("stock_lengths", {})
+    parts = []
+    for k in excluded:
+        n = stock_lens.get(k, 0)
+        parts.append(
+            f"{k} ends its turn after "
+            f"{'one' if n == 1 else n} token{'s' if n != 1 else ''} "
+            "in stock" if n else f"{k} produced no stock output"
+        )
     exclusion = (
-        f" {', '.join(excluded)} produced no stock output and is "
-        "excluded from every rate."
-        if excluded else ""
+        f" {' and '.join(parts)} and "
+        f"{'is' if len(parts) == 1 else 'are'} excluded from every rate."
+        if parts else ""
     )
     singletons = sorted(d for d in domains if counts.get(d) == 1)
     if len(singletons) == 1:
@@ -515,19 +515,72 @@ def proof2_table(receipt=None):
     else:
         n1_note = ""
     caption = (
-        f"Proof 2 (multi-domain \\qwen{{}}): {panel} on one "
+        f"{title} (multi-domain \\qwen{{}}): {panel} on one "
         f"{card}, {len(pairs)} interleaved pairs spanning "
         f"{prange}$\\times$. {receipt['token_parity']}.{exclusion}"
-        f"{n1_note} The "
-        "lookup match length was tuned on this panel (held-out panel "
-        "pending); plain decode with the ring pays the control row."
+        f"{n1_note} {note}"
     )
     return table(
         "lrrr",
         "Domain & plain tok/s & splice tok/s & speedup",
         cells,
         caption,
+        label,
+    )
+
+
+def proof2_table(receipt=None):
+    """PROOF2 contract: a multi-domain panel summary like
+    receipts/.../panel3-summary.json —
+    {"plain_optout_tok_s", "splice_default_tok_s", "plain_default_tok_s",
+     "plain_default_vs_optout", "speedup", "pairs": [{...,"speedup"}],
+     "domains": {name: {"plain_tok_s","splice_tok_s","speedup"}},
+     "token_parity": str, "ring_refused": 0, "panel": str, "target": str}.
+    """
+    if receipt is None:
+        return pending_slot(
+            "Proof 2 (multi-domain \\qwen{}): per-domain rates and "
+            "full-sequence parity, arms interleaved forward and reverse "
+            "per domain.",
+            "tab:proof2",
+        )
+    return _proof2_panel(
+        receipt,
         "tab:proof2",
+        "Proof 2 tuning panel",
+        "The lookup match length was tuned on this panel; plain decode "
+        "with the ring pays the control row.",
+    )
+
+
+def proof2heldout_table(receipt=None):
+    """PROOF2HELDOUT contract: same multi-domain panel summary shape as
+    PROOF2, run on prompts written before the run and never used for
+    tuning. Below-plain domains are disclosed by name.
+    """
+    if receipt is None:
+        return pending_slot(
+            "Proof 2 held-out panel (multi-domain \\qwen{}): per-domain "
+            "rates on prompts unseen during tuning.",
+            "tab:proof2heldout",
+        )
+    below = sorted(
+        d for d, v in receipt["domains"].items() if v["speedup"] < 1.0
+    )
+    below_names = ", ".join(below)
+    below_note = (
+        f" {below_names[:1].upper()}{below_names[1:]} "
+        f"{'sits' if len(below) == 1 else 'sit'} below plain decode, "
+        "so the every-prompt gate fails and the patch stays opt-in."
+        if below else ""
+    )
+    return _proof2_panel(
+        receipt,
+        "tab:proof2heldout",
+        "Proof 2 held-out panel",
+        f"Prompts written before the run, never used for tuning, same "
+        f"code and harness as Table~\\ref{{tab:proof2}}.{below_note} "
+        "Plain decode with the ring pays the control row.",
     )
 
 
@@ -561,7 +614,11 @@ def proof3_table(receipt=None):
 
 PROOF_FIGS = {
     "PROOF2": ("figs/fig_proof2.pdf",
-               "Proof 2: per-domain rates by arm.", "fig:proof2"),
+               "Proof 2 tuning panel: per-domain rates by arm.",
+               "fig:proof2"),
+    "PROOF2HELDOUT": ("figs/fig_proof2heldout.pdf",
+                      "Proof 2 held-out panel: per-domain rates by arm.",
+                      "fig:proof2heldout"),
     "PROOF3": ("figs/fig_proof3.pdf",
                "Proof 3: Tier-2 Conductor paired run, tok/s by arm.",
                "fig:proof3"),
@@ -572,7 +629,7 @@ def render(root, pins):
     required = {"C14", "X32", "X14", "FROZEN3", "GAP2C"}
     allowed = required | {
         "XKVSAMEHOST", "HELDOUT5090", "MARGINVETO", "SPLITVERIFY",
-        "SPLITVERIFY5060", "PROOF2", "PROOF3",
+        "SPLITVERIFY5060", "PROOF2", "PROOF2HELDOUT", "PROOF3",
     } | {
         f"GAP{gap}{suffix}" for _, _, suffix in FAMILIES for gap in GAPS
     }
@@ -626,7 +683,11 @@ def render(root, pins):
                 else None,
             )
         )
-    for key, make in (("PROOF2", proof2_table), ("PROOF3", proof3_table)):
+    for key, make in (
+        ("PROOF2", proof2_table),
+        ("PROOF2HELDOUT", proof2heldout_table),
+        ("PROOF3", proof3_table),
+    ):
         if key in pins:
             extra.append(make(verified(root, pins[key])))
             fig_path, fig_caption, fig_label = PROOF_FIGS[key]

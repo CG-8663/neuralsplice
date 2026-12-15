@@ -47,5 +47,9 @@
   "PROOF2": {
     "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/panel3-summary.json",
     "sha256": "e5a887238630a723367f8ddf7ff5a6f7676e06c49cd5f19b222ec5dcf1dc9195"
+  },
+  "PROOF2HELDOUT": {
+    "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/heldout-summary.json",
+    "sha256": "e09d43d553113133a2ff45e7de3411f4ddff4303c0502fde235e809c908d3520"
   }
 }

@@ -497,7 +497,7 @@ ngram8 (5090) & 176/176 bit-identical & \texttt{f70dadc317bf} \\
 5060 Ti & 1.117x (4/4 pairs) & 102\,$\rightarrow$114 tok/s \\
 \bottomrule
 \end{tabular}
-\caption{Bit-exact split-verify calibration on Qwen4-35B-A3B UD-IQ3\_XXS (RTX 5090, sm\_120): logit rows verified bit-identical across the keep-tail widths. Diagnostic CUDA stack, NOT the consolidated production patch. No production throughput claim. The RTX 5060 Ti row (same sm\_120): the composite Reflex path with split VERIFY width 4 + 3-row ring, default-on, pooled over four pairs, token-identical to stock llama-server (64/64 on all eight legs plus stock reference). Its exactness log records 176/176 bit-identical rows at widths to 9 and 12/12 bit-identical rollbacks.}
+\caption{Bit-exact split-verify calibration on Qwen4-35B-A3B UD-IQ3\_XXS (RTX 5090, sm\_120): logit rows verified bit-identical across the keep-tail widths. Diagnostic CUDA stack, NOT the consolidated production patch. No production throughput claim. The RTX 5060 Ti row (same sm\_120): the composite Reflex path with split VERIFY width 4 + 3-row ring, pooled over four pairs, token-identical to stock llama-server (64/64 on all eight legs plus stock reference). Its exactness log records 176/176 bit-identical rows at widths to 9 and 12/12 bit-identical rollbacks.}
 \label{tab:splitverify}
 \end{table}
 \begin{table}[t]
@@ -514,14 +514,37 @@ summarization & 101.03 & 139.74 & 1.383$\times$ \\
 plain + ring control & -- & 99.76 & 0.980$\times$ \\
 \bottomrule
 \end{tabular}
-\caption{Proof 2 (multi-domain \qwen{}): 7 measured prompts x 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.153--1.157$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. sum-2 produced no stock output and is excluded from every rate. The summarization row rests on one measured prompt. The lookup match length was tuned on this panel (held-out panel pending); plain decode with the ring pays the control row.}
+\caption{Proof 2 tuning panel (multi-domain \qwen{}): 7 measured prompts x 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.153--1.157$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. sum-2 ends its turn after one token in stock and is excluded from every rate. The summarization row rests on one measured prompt. The lookup match length was tuned on this panel; plain decode with the ring pays the control row.}
 \label{tab:proof2}
 \end{table}
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figs/fig_proof2.pdf}
-\caption{Proof 2: per-domain rates by arm.}
+\caption{Proof 2 tuning panel: per-domain rates by arm.}
 \label{fig:proof2}
+\end{figure}
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Domain & plain tok/s & splice tok/s & speedup \\
+\midrule
+coding & 102.83 & 101.67 & 0.989$\times$ \\
+editing & 98.63 & 107.80 & 1.093$\times$ \\
+reasoning & 101.82 & 100.06 & 0.983$\times$ \\
+summarization & 100.60 & 120.19 & 1.195$\times$ \\
+\midrule pooled & 101.19 & 106.78 & 1.055$\times$ \\
+plain + ring control & -- & 99.31 & 0.981$\times$ \\
+\bottomrule
+\end{tabular}
+\caption{Proof 2 held-out panel (multi-domain \qwen{}): 8 measured prompts x 128 tokens, chat template, greedy on one NVIDIA RTX 5060 Ti CUDA sm\_120, 4 interleaved pairs spanning 1.041--1.071$\times$. 72/72 prompt-legs identical to stock llama-server, stopping where it stops. Prompts written before the run, never used for tuning, same code and harness as Table~\ref{tab:proof2}. Coding, reasoning sit below plain decode, so the every-prompt gate fails and the patch stays opt-in. Plain decode with the ring pays the control row.}
+\label{tab:proof2heldout}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_proof2heldout.pdf}
+\caption{Proof 2 held-out panel: per-domain rates by arm.}
+\label{fig:proof2heldout}
 \end{figure}
 \begin{table}[t]
 \centering\small
@@ -634,26 +657,34 @@ pinned reference (248{,}320 logits per row) across widths 2--9 after the
 keep-tail correction. That is per-logit equality, one level below
 token-ID parity, on \qwen{} UD-IQ3\_XXS. The RTX 5060 Ti cross-check
 landed on the same sm\_120 architecture: the composite Reflex path with
-split-VERIFY width 4 and a three-row ring, now default-on in the patched
-worker, runs 1.117$\times$ pooled over four interleaved pairs
-(101.6 $\rightarrow$ 113.5 tok/s, every pair $>$1.0) with all 64 replies
-token-identical to stock \texttt{llama-server}, and its own exactness
-log records 176/176 bit-identical rows plus 12/12 bit-identical
-rollbacks. Two sm\_120 parts now show logit-level parity. The production
-claim waits for the consolidated patch to repeat it.
+split-VERIFY width 4 and a three-row ring runs 1.117$\times$ pooled over
+four interleaved pairs (101.6 $\rightarrow$ 113.5 tok/s, every pair
+$>$1.0) with all 64 replies token-identical to stock
+\texttt{llama-server}, and its own exactness log records 176/176
+bit-identical rows plus 12/12 bit-identical rollbacks. Two sm\_120 parts
+now show logit-level parity. The production claim waits for the
+consolidated patch to repeat it.
 
-\paragraph{Multi-domain \qwen{} panel.}
-Table~\ref{tab:proof2} and Figure~\ref{fig:proof2} widen the
-split-VERIFY result to a four-domain panel on the same 16\,GB card:
-seven measured prompts, four interleaved pairs, pooled 1.155$\times$
-(101.8 to 117.5 tok/s), all 72 legs token-identical to stock
-\texttt{llama-server}. (The eighth prompt, \texttt{sum-2}, ends its
-turn after one token in stock and drops out of every rate.) Every
-domain and every measured prompt sits above plain decode;
-summarization leads at 1.383$\times$ on its single measured prompt.
-The limits are sized in the caption: the lookup match length was
-tuned on this same panel, and a worker that never drafts pays about
-2\% for the ring.
+\paragraph{Multi-domain \qwen{} panels, tuned and held out.}
+Tables~\ref{tab:proof2} and \ref{tab:proof2heldout} with
+Figures~\ref{fig:proof2} and \ref{fig:proof2heldout} widen the
+split-VERIFY result to a four-domain panel on the same 16\,GB card,
+run twice under the same code and harness. The tuning panel gives a
+pooled 1.155$\times$ (101.8 to 117.5 tok/s) over seven measured
+prompts, all 72 legs token-identical to stock \texttt{llama-server}.
+(The eighth prompt, \texttt{sum-2}, ends its turn after one token in
+stock and drops out of every rate.) Every domain and every measured
+prompt sits above plain decode; summarization leads at 1.383$\times$
+on its single measured prompt. The lookup match length was tuned on
+this panel, so read it as the ceiling.
+The held-out panel is the check: eight prompts written before the run
+and never used for tuning. It pools 1.055$\times$ (101.2 to 106.8
+tok/s), again with all 72 legs token-identical to stock. Editing and
+summarization hold above plain; coding (0.989$\times$) and reasoning
+(0.983$\times$) sit just under it, with three of eight prompts below
+plain. That fails the every-prompt gate, so the consolidated patch
+stays opt-in; a worker that never drafts pays about 2\% for the ring
+in both panels.
 
 \paragraph{27B three-way single-host matrix (negative).}
 A separate 27B hybrid sweep times one GB10-class CUDA endpoint against
@@ -983,7 +1014,8 @@ FROZEN3, GAP2C & measured & Qwen4 decode-side parity + split cost \\
 XKVSAMEHOST & measured & 16K/48K/64K same-host XKV crossover \\
 HELDOUT5090 & measured & 320-call policy panel, +22.4\% arm \\
 MARGINVETO, SPLITVERIFY(5060) & measured & component + bit-exactness cells \\
-PROOF2 & measured & multi-domain \qwen{} panel, 1.155$\times$ pooled \\
+PROOF2 & measured & multi-domain \qwen{} tuning panel, 1.155$\times$ pooled \\
+PROOF2HELDOUT & measured & held-out \qwen{} panel, 1.055$\times$, gate fails \\
 PROOF3 & open & Tier-2 Conductor paired serving run \\
 \bottomrule
 \end{tabularx}

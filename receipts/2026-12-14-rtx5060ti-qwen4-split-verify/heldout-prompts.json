@@ -1,0 +1,42 @@
+[
+ {
+  "id": "hcode-1",
+  "domain": "coding",
+  "text": "Write a Go function `func Reverse(s string) string` that reverses a string by Unicode code points (runes), not bytes. Then show a small table-driven test for it with three cases, including one with a multi-byte character."
+ },
+ {
+  "id": "hcode-2",
+  "domain": "coding",
+  "text": "This SQL query is slow on a table of 50 million orders:\n\nSELECT customer_id, COUNT(*) FROM orders WHERE status = 'shipped' AND created_at >= '2026-01-01' GROUP BY customer_id;\n\nSuggest an index for it, explain in two sentences why it helps, and write the CREATE INDEX statement."
+ },
+ {
+  "id": "hreason-1",
+  "domain": "reasoning",
+  "text": "A store sells pens in packs of 6 for $4 and packs of 10 for $6. What is the cheapest way to buy exactly 46 pens, and how much does it cost? Show how you checked the alternatives."
+ },
+ {
+  "id": "hreason-2",
+  "domain": "reasoning",
+  "text": "Alice is older than Bob. Carol is younger than Dana but older than Alice. Eve is younger than Bob. List the five people from oldest to youngest and explain how each statement places them."
+ },
+ {
+  "id": "hedit-1",
+  "domain": "editing",
+  "text": "Shorten this email to at most three sentences without losing any request or date:\n\nHi Sam, I hope you are doing well. I wanted to follow up on the budget review we talked about last week. Could you please send me the updated spreadsheet by Thursday so I have time to look it over before the Friday meeting? Also, if you have any notes on the marketing line items, it would be great to see those too. Thanks so much, and let me know if anything comes up."
+ },
+ {
+  "id": "hedit-2",
+  "domain": "editing",
+  "text": "Convert this paragraph into a numbered list of steps, keeping the wording close to the original:\n\nTo reset the router, first unplug it from power and wait thirty seconds. Then hold down the reset button on the back while plugging the power cable back in. Keep holding the button for ten seconds until the front light blinks orange. Release the button and wait two minutes for the router to restart. Finally, connect to the default network name printed on the label and set a new password."
+ },
+ {
+  "id": "hsum-1",
+  "domain": "summarization",
+  "text": "Summarize the following in two sentences:\n\nA regional hospital piloted a text-message reminder system for outpatient appointments over six months. Patients received a message three days before and again on the morning of their appointment, with a link to confirm or reschedule. The no-show rate fell from 18 percent to 11 percent during the pilot, and rescheduled slots were filled from a waiting list about 60 percent of the time. Staff reported that phone calls to the front desk dropped by roughly a quarter. The hospital plans to extend the system to all clinics next year, with an option for patients to choose email instead of text."
+ },
+ {
+  "id": "hsum-2",
+  "domain": "summarization",
+  "text": "Write a one-paragraph summary of this product changelog for customers:\n\nVersion 4.2 adds dark mode on all platforms and lets users export reports as CSV in addition to PDF. Search is now about twice as fast on large workspaces because results are indexed in the background. We fixed a bug where shared links sometimes expired a day early, and another where notifications were sent twice on Android. Support for the 3.x API ends on March 31; integrations should move to the 4.x API before then."
+ }
+]

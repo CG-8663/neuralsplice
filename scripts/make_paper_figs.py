@@ -148,12 +148,9 @@ def fig_frozen3(receipt):
     plt.close(fig)
 
 
-def fig_proof2(receipt):
-    """Proof 2 (multi-domain Qwen4): grouped bars, plain vs splice per domain.
-
-    Receipt contract: panel-summary shape with a "domains" mapping of
-    {name: {"plain_tok_s", "splice_tok_s", "speedup"}}.
-    """
+def _proof2_panel_fig(receipt, out):
+    """Shared body for the tuned and held-out multi-domain panels:
+    grouped bars, plain vs splice per domain, speedup annotated."""
     domains = sorted(receipt["domains"])
     plain = [receipt["domains"][d]["plain_tok_s"] for d in domains]
     splice = [receipt["domains"][d]["splice_tok_s"] for d in domains]
@@ -163,25 +160,37 @@ def fig_proof2(receipt):
     w = 0.38
     ax.bar([i - w / 2 for i in x], plain, w, label="plain decode",
            color=GREY, edgecolor=DARK, linewidth=0.4)
-    ax.bar([i + w / 2 for i in x], splice, w, label="splice (default)",
+    ax.bar([i + w / 2 for i in x], splice, w, label="splice",
            color=BLUE, edgecolor=DARK, linewidth=0.4)
     for i, d in enumerate(domains):
-        ax.annotate(f"{receipt['domains'][d]['speedup']:.2f}x",
+        sp = receipt['domains'][d]['speedup']
+        ax.annotate(f"{sp:.2f}x",
                     (i + w / 2, splice[i]), textcoords="offset points",
-                    xytext=(0, 3), ha="center", fontsize=6.5, color=BLUE,
-                    fontweight="bold")
+                    xytext=(0, 3), ha="center", fontsize=6.5,
+                    color=BLUE if sp >= 1.0 else RED, fontweight="bold")
     ax.set_xticks(x)
     ax.set_xticklabels([
         f"{d[:4]}.\n({counts[d]})" if counts[d] == 1 else f"{d[:4]}."
         for d in domains
     ])
+    ax.axhline(0, color=DARK, linewidth=0.4)
     ax.set_ylabel("tok/s")
     ax.set_ylim(0, max(splice) * 1.2)
     ax.legend(frameon=False, loc="lower right")
     ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout(pad=0.3)
-    fig.savefig(FIGS / "fig_proof2.pdf")
+    fig.savefig(FIGS / out)
     plt.close(fig)
+
+
+def fig_proof2(receipt):
+    """Proof 2 tuning panel (multi-domain Qwen4)."""
+    _proof2_panel_fig(receipt, "fig_proof2.pdf")
+
+
+def fig_proof2heldout(receipt):
+    """Proof 2 held-out panel (multi-domain Qwen4)."""
+    _proof2_panel_fig(receipt, "fig_proof2heldout.pdf")
 
 
 def fig_proof3(receipt):
@@ -222,6 +231,8 @@ def main():
     fig_frozen3(verified(ROOT, "FROZEN3"))
     if "PROOF2" in pins:
         fig_proof2(verified(ROOT, "PROOF2"))
+    if "PROOF2HELDOUT" in pins:
+        fig_proof2heldout(verified(ROOT, "PROOF2HELDOUT"))
     if "PROOF3" in pins:
         fig_proof3(verified(ROOT, "PROOF3"))
     print("wrote", sorted(p.name for p in FIGS.glob("*.pdf")))

@@ -21,6 +21,9 @@ SPLIT5060 = Path("receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json"
 PROOF2 = Path(
     "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/panel3-summary.json"
 )
+PROOF2HELDOUT = Path(
+    "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/heldout-summary.json"
+)
 PAPER = "Before\n% BEGIN RECEIPT TABLES\nstale\n% END RECEIPT TABLES\nAfter\n"
 
 
@@ -35,7 +38,7 @@ class PaperSyncTest(unittest.TestCase):
         if source.exists():
             shutil.copyfile(source, self.script)
         for receipt in (CUDA, X32, X14, FROZEN3, SAMEHOST, HELDOUT, MARGINVETO,
-                        SPLITVERIFY, SPLIT5060, PROOF2):
+                        SPLITVERIFY, SPLIT5060, PROOF2, PROOF2HELDOUT):
             dest = self.root / receipt
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / receipt, dest)
@@ -209,11 +212,23 @@ class PaperSyncTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         generated = self.paper.read_text()
         self.assertIn(r"\label{tab:proof2}", generated)
+        self.assertIn(r"\label{tab:proof2heldout}", generated)
         self.assertIn(r"\label{tab:proof3}", generated)
         self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 10)
         self.assertIn("coding & 101.92 & 113.74 & 1.116$\\times$", generated)
         self.assertIn("pooled & 101.77 & 117.51 & 1.155$\\times$", generated)
         self.assertIn("plain + ring control & -- & 99.76", generated)
+        self.assertIn("7 measured prompts x 128 tokens", generated)
+        self.assertIn("sum-2 ends its turn after one token in stock",
+                      generated)
+        self.assertIn("The summarization row rests on one measured prompt",
+                      generated)
+        self.assertIn("coding & 102.83 & 101.67 & 0.989$\\times$", generated)
+        self.assertIn("pooled & 101.19 & 106.78 & 1.055$\\times$", generated)
+        self.assertIn("plain + ring control & -- & 99.31", generated)
+        self.assertIn("8 measured prompts x 128 tokens", generated)
+        self.assertIn("Coding, reasoning sit below plain decode, so the "
+                      "every-prompt gate fails", generated)
         self.register_pin(
             {
                 "panel": "4 prompts x 128 tokens",
