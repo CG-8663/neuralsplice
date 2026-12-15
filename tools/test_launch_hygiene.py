@@ -74,6 +74,9 @@ def test_external_patch_budget():
     # Budget 10207 -> 10231: the per-column MMVQ split moves inside
     # switch_ncols_dst and gates on the actual launch-config divergence
     # (GB10 warp promotion, warp-count mismatch).
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10231
+    # Budget 10231 -> 10358: the split becomes one fused launch that keeps the
+    # ncols_dst==1 warp/rows-per-block/K-stride config per column (verify_cols),
+    # plus its dispatcher and the small-K lambda fix. Measured total 10358.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10358
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
