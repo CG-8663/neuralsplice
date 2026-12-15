@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import select
 import shlex
 import shutil
@@ -176,6 +177,15 @@ def http_ok(url: str, timeout_s: float = 60.0, child=None) -> bool:
         except Exception:
             time.sleep(0.4)
     return False
+
+
+_SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+
+
+def _valid_session(session: str) -> bool:
+    # joins into shm/log paths and names an rmtree target: no separators,
+    # no traversal, no leading dot-dash soup.
+    return bool(_SESSION_RE.fullmatch(session)) and ".." not in session
 
 
 class Children:
@@ -720,8 +730,8 @@ def serve(args) -> int:
         return 1
 
     session = args.session or f"splice{os.getpid()}"
-    if "/" in session or ".." in session:
-        print("--session must not contain '/' or '..'",
+    if not _valid_session(session):
+        print(f"[splice] --session {session!r} may only contain [A-Za-z0-9._-] (no separators, no traversal)",
               file=sys.stderr)
         return 2
     door_env = {}
@@ -829,6 +839,10 @@ def serve(args) -> int:
 
 def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, probe=0):
     session = plan["session"]
+    if not _valid_session(session):
+        print(f"[splice] session {session!r} may only contain [A-Za-z0-9._-] (no separators, no traversal)",
+              file=sys.stderr)
+        return 2
     base = os.environ.get("LSP1_SHM_DIR", "/tmp") if sys.platform == "darwin" else "/dev/shm"
     shm_dir = os.path.join(base, f"layersplice-{session}")
     kids = Children(args.ready_wait)

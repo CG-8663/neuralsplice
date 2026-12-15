@@ -104,6 +104,15 @@ class TestHybridDrafter(unittest.TestCase):
         self.assertTrue(RNG_NAMESPACE_BASE[DrafterKind.CHEAP]
                         > RNG_NAMESPACE_BASE[DrafterKind.FULL] + RNG_NAMESPACE_MASK)
 
+    def test_rng_slots_advance_by_count_not_count_squared(self):
+        r = HybridDrafterRouter()
+        slots = r.allocate_rng_slots(DrafterKind.FULL, 5)
+        self.assertEqual(len(set(slots)), 5)
+        self.assertEqual(r.rng_counters[DrafterKind.FULL], 5)
+        more = r.allocate_rng_slots(DrafterKind.FULL, 3)
+        self.assertEqual(r.rng_counters[DrafterKind.FULL], 8)
+        self.assertFalse(set(slots) & set(more))
+
     def test_deterministic_same_inputs_same_decisions(self):
         def run():
             r = HybridDrafterRouter()

@@ -444,6 +444,34 @@ class SplmSelection(unittest.TestCase):
                 str(Path(self.td.name) / "big.bin"))
 
 
+class SessionSafety(unittest.TestCase):
+    def test_run_plan_refuses_a_traversal_session(self):
+        for session in ("../victim", "a/b", "/abs", "..", ".", "a..b", ""):
+            with self.subTest(session=session):
+                plan = _plan(session=session)
+                rc = splice_cli.run_plan(_args(), None, _route(), plan, ["core"], {},
+                                         0, "", "")
+                self.assertEqual(rc, 2)
+
+    def test_run_plan_accepts_a_plain_session(self):
+        for session in ("s0", "splice123", "a.b-c_d"):
+            with self.subTest(session=session):
+                self.assertTrue(splice_cli._valid_session(session))
+
+    def test_spawn_refuses_a_symlinked_log_path(self):
+        # a predictable /tmp/splice-<session>-*.log must not clobber through a
+        # pre-planted symlink (S1 leftover): O_NOFOLLOW makes the open fail.
+        with tempfile.TemporaryDirectory() as tmp:
+            victim = Path(tmp) / "victim.txt"
+            victim.write_text("keep me")
+            link = Path(tmp) / "splice-evil.log"
+            link.symlink_to(victim)
+            kids = splice_cli.Children()
+            with self.assertRaises(OSError):
+                kids.spawn("x", ["/bin/true"], log=str(link))
+            self.assertEqual(victim.read_text(), "keep me")
+
+
 class Discovery(unittest.TestCase):
     def test_find_splice_core_env(self):
         with mock.patch.dict(os.environ, {"SPLICE_CORE_BIN": "/x/sc"}), \
