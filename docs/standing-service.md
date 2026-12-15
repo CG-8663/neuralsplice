@@ -76,8 +76,10 @@ systemctl --user enable --now splice-frontdoor-healthcheck.timer
   hardening (state dir carved out writable via `ReadWritePaths`).
 - **Healthcheck**: `/health` is a liveness ping.
   `GET /v1/splice/ready` returns 200 when a model ID is configured, 503
-  otherwise. It is not a live upstream probe. `splice-frontdoor-healthcheck.timer`
-  probes it every 60 s; three consecutive failures restart the door via
+  otherwise. It is not a live upstream probe. `splice doctor` also asks
+  `GET /v1/splice/engines`, which probes each served engine's `/v1/models`,
+  and exits 1 when none answers. `splice-frontdoor-healthcheck.timer`
+  probes `/v1/splice/ready` every 60 s; three consecutive failures restart the door via
   `splice-frontdoor-restart.service` (`try-restart`: a deliberately
   stopped door stays stopped — an active eval is never hijacked).
 - **Discovery refresh** (`splice-discover.timer`): OPTIONAL, off by

@@ -21,6 +21,12 @@ def door(tmp_path_factory):
     received = threading.Event()
 
     class Engine(BaseHTTPRequestHandler):
+        def do_GET(self):  # the door's liveness probe: GET /v1/models
+            self.send_response(200 if self.path == '/v1/models' else 404)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             mode = body['prompt']
@@ -105,6 +111,22 @@ def test_json_and_ready(door):
     status, body = request(door, 'offline', stream=True)
     assert status == 502 and json.loads(body)['error']
     assert request(door) == (200, b'{"ok":true}')
+
+
+def test_engines_reports_which_served_engines_answer(door):
+    """/v1/splice/ready only reads the route file (it says ready above with 'down'
+    configured); `splice doctor` asks this to learn whether a request can succeed."""
+    conn = http.client.HTTPConnection('127.0.0.1', door[0], timeout=3)
+    try:
+        conn.request('GET', '/v1/splice/engines')
+        resp = conn.getresponse()
+        assert resp.status == 200
+        assert json.loads(resp.read()) == {'engines': [
+            {'name': 'local', 'model': 'test', 'answers': True},
+            {'name': 'down', 'model': 'offline', 'answers': False},
+        ]}
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize('stream', [False, True])
