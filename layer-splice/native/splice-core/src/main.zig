@@ -100,6 +100,7 @@ pub fn main(init: std.process.Init) !void {
     var prompt_ids_s: []const u8 = "";
     var n_decode: usize = 32;
     var spec_k: usize = 0;
+    var spec_throttle = false;
     var drafter_chans: ?[]const u8 = null;
     var draft_op = false;
     var shared_gpu = false;
@@ -207,6 +208,8 @@ pub fn main(init: std.process.Init) !void {
             iters = try std.fmt.parseInt(usize, val.get(&i, args), 0);
         } else if (std.mem.eql(u8, a, "--file")) {
             plan_file = val.get(&i, args);
+        } else if (std.mem.eql(u8, a, "--spec-throttle")) {
+            spec_throttle = true;
         } else if (std.mem.eql(u8, a, "--send-logits")) {
             want_logits = true;
         } else if (std.mem.eql(u8, a, "--watchdog")) {
@@ -519,7 +522,7 @@ pub fn main(init: std.process.Init) !void {
             .draft_in_name = din,
             .draft_out_name = dout,
         };
-        var cfg = door.Config{ .tokenize_url = tok_url, .detokenize_url = detok_url, .template_url = tmpl_url, .spec_k = spec_k, .want_logits = want_logits, .timeout_s = timeout_s, .watchdog = watchdog, .intervene = intervene, .model_name = model_name, .session_name = session, .chans = chans, .worker_cmd = worker_cmd, .respawn_wait_s = respawn_wait, .respawn_max = respawn_max };
+        var cfg = door.Config{ .tokenize_url = tok_url, .detokenize_url = detok_url, .template_url = tmpl_url, .spec_k = spec_k, .want_logits = want_logits, .spec_throttle = spec_throttle, .timeout_s = timeout_s, .watchdog = watchdog, .intervene = intervene, .model_name = model_name, .session_name = session, .chans = chans, .worker_cmd = worker_cmd, .respawn_wait_s = respawn_wait, .respawn_max = respawn_max };
         cfg.native_us_per_token = native_us;
         if (std.mem.indexOfScalar(u8, listen, ':')) |ci| {
             cfg.listen = listen[0..ci];
@@ -540,9 +543,9 @@ pub fn main(init: std.process.Init) !void {
         const end_last = std.c.getenv("LS_DRIVE_NO_END") == null;
         var res: driver.PipeResult = undefined;
         if (mc) |*m| {
-            res = try driver.runSteeredSpecPipeline(gpa, drv_in, out_ch, &chunks, ids, n_decode, if (drafter) |*d| d else null, alt_target, router_ptr, m, end_last, hooks);
+            res = try driver.runSteeredSpecPipeline(gpa, drv_in, out_ch, &chunks, ids, n_decode, if (drafter) |*d| d else null, alt_target, router_ptr, m, end_last, spec_throttle, hooks);
         } else if (spec_k > 0) {
-            res = try driver.runSpecPipeline(gpa, drv_in, out_ch, &chunks, ids, n_decode, spec_k, if (drafter) |*d| d else null, want_logits, end_last, hooks);
+            res = try driver.runSpecPipeline(gpa, drv_in, out_ch, &chunks, ids, n_decode, spec_k, if (drafter) |*d| d else null, want_logits, end_last, spec_throttle, hooks);
         } else {
             res = try driver.runPipeline(gpa, drv_in, out_ch, &chunks, n_decode, want_logits, end_last, hooks);
         }

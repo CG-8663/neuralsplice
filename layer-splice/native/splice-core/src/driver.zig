@@ -99,25 +99,37 @@ fn observeSpecRound(stats: *Stats, draft_len: usize, m: usize) void {
 /// not have produced — rollback parity is preserved because k=0 is the stock
 /// path, not a divergent one.
 pub const Throttle = struct {
+    /// Opt-in gate: the mechanism is unmeasured on a paired live panel, so it
+    /// is disabled unless the caller turns it on (door --spec-throttle). When
+    /// disabled park() never fires and the decode path is exactly the stock
+    /// pre-throttle one.
+    enabled: bool = false,
     /// EWMA of accepted/offered per speculative round, in 1/1024 units so the
     /// integer math stays exact. 1024 = always-accept, 0 = always-reject.
+    /// Seeded at the floor so the estimate starts neutral.
     ewma_q10: u32 = 512,
     /// Speculative rounds seen with a real draft (offered>0).
     seen: u32 = 0,
     /// Rounds since the last park decision — used to space out probes.
     park_streak: u32 = 0,
     /// Minimum samples before parking is allowed at all — a handful of
-    /// unlucky early rounds must not park a good prompt.
-    pub const min_seen: u32 = 6;
+    /// unlucky early rounds must not park a good prompt. 4 is one drafting
+    /// leg's worth of rounds on wFP #31's held-out panel (legs carry ~4
+    /// drafts), so a leg can reach a park decision only on a losing streak.
+    pub const min_seen: u32 = 4;
     /// Every Nth parked round is a probe (drafts again) so a prompt whose
     /// acceptance recovers is re-admitted instead of parked forever.
     pub const probe_every: u32 = 8;
     /// Park when the EWMA acceptance fraction falls below this floor
-    /// (0.50 in q10 = 512/1024). Calibrated on wFP #31's held-out panel:
-    /// the three losers accept 0.417 (hreason-2), 0.528-0.556 (hcode-1) and
-    /// 0.600 (hedit-1) while the dev-panel winners run higher; a floor at
-    /// 0.28 parked nothing on that panel (zai wG8 #59). hedit-1 at 0.600
-    /// stays drafting — the floor splits only the sub-0.6 losers.
+    /// (0.50 in q10 = 512/1024). Honest calibration note (zai wG8 #59):
+    /// seeded at the floor, the EWMA transient dips below 0.50 on unlucky
+    /// stretches, so borderline prompts like hedit-1 (mean 0.600) still
+    /// park part-time early and recover via probes — the floor does NOT
+    /// cleanly split that panel's losers from its winners. Prompts with
+    /// fewer than min_seen speculative rounds (hreason-2's 4-draft legs on
+    /// the same panel) can park only on an early losing streak, never on
+    /// their mean rate. The paired wFP RTX 5060 Ti panel measurement must
+    /// decide the real floor before this gate can go default-on.
     pub const floor_q10: u32 = 512;
 
     /// Feed one speculative round: m accepted of `offered` proposed drafts.
@@ -134,8 +146,9 @@ pub const Throttle = struct {
 
     /// Should the next round park (k=0)? Parked rounds are lossless by
     /// construction; every probe_every-th parked round re-tests the water.
+    /// Disabled is a hard no — opt-in only.
     fn park(self: *Throttle) bool {
-        if (self.seen < min_seen) return false;
+        if (!self.enabled or self.seen < min_seen) return false;
         if (self.ewma_q10 >= floor_q10) {
             self.park_streak = 0;
             return false;
@@ -1101,12 +1114,13 @@ fn matchedPrefix(draft: []const u32, target: []const u32) !usize {
 
 /// run_spec_pipeline port: draft -> VERIFY batch -> accept prefix ->
 /// COMMIT trim. Emitted tokens are always target argmaxes (lossless).
-pub fn runSpecPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *Channel, chunks: []const []const u32, prompt_ids: []const u32, n_decode: usize, n_draft: usize, drafter: ?*Drafter, want_gaps: bool, end_last: bool, hooks: Hooks) !PipeResult {
+pub fn runSpecPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *Channel, chunks: []const []const u32, prompt_ids: []const u32, n_decode: usize, n_draft: usize, drafter: ?*Drafter, want_gaps: bool, end_last: bool, throttle_on: bool, hooks: Hooks) !PipeResult {
     if (hooks.chunk_pipe != null) return error.ProtocolViolation;
     var tokens = std.ArrayList(u32).empty;
     var history = std.ArrayList(u32).empty;
     try history.appendSlice(alloc, prompt_ids);
     var stats = Stats{};
+    stats.throttle.enabled = throttle_on;
 
     const t0 = nowUs();
     var scratch = std.ArrayList(u32).empty;
@@ -1276,6 +1290,7 @@ pub fn runSteeredSpecPipeline(
     router: ?*component_router.ComponentRouter,
     mc: *metacontroller.MetaController,
     end_last: bool,
+    throttle_on: bool,
     hooks: Hooks,
 ) !PipeResult {
     if (hooks.chunk_pipe != null) return error.ProtocolViolation;
@@ -1284,6 +1299,7 @@ pub fn runSteeredSpecPipeline(
     var history = std.ArrayList(u32).empty;
     try history.appendSlice(alloc, prompt_ids);
     var stats = Stats{};
+    stats.throttle.enabled = throttle_on;
 
     // Never dispatch even the prompt to an ineligible target.
     var previous_alt = false;
@@ -1736,15 +1752,25 @@ test "copy-span round observer tracks depth histogram and losing streak" {
     try std.testing.expectEqual(0, stats.abort_streak);
 }
 
-test "acceptance throttle parks a sustained loser and probes it back" {
+test "acceptance throttle is strictly opt-in" {
+    // Default-off per the no-unmeasured-default rule: a sustained loser can
+    // never park without the caller enabling the gate.
     var th = Throttle{};
+    var i: usize = 0;
+    while (i < 40) : (i += 1) th.observe(4, 0);
+    try std.testing.expectEqual(@as(u32, 0), th.park_streak);
+    try std.testing.expect(!th.park());
+}
+
+test "acceptance throttle parks a sustained loser and probes it back" {
+    var th = Throttle{ .enabled = true };
     // A high-acceptance prompt never parks — dev/high-accept wins stay intact.
     var i: usize = 0;
     while (i < 20) : (i += 1) th.observe(4, 4); // accept all 4 drafts
     try std.testing.expect(!th.park());
     // Intermittent total rejections park once enough samples accrue, unlike the
     // two-streak abort which needs consecutive zero rounds.
-    var th2 = Throttle{};
+    var th2 = Throttle{ .enabled = true };
     i = 0;
     while (i < 12) : (i += 1) th2.observe(4, if (i % 2 == 0) 0 else 1); // ~12% accept
     try std.testing.expect(th2.park());
@@ -1756,7 +1782,7 @@ test "acceptance throttle parks a sustained loser and probes it back" {
 }
 
 test "acceptance throttle re-admits a recovering prompt via probe rounds" {
-    var th = Throttle{};
+    var th = Throttle{ .enabled = true };
     var i: usize = 0;
     while (i < 12) : (i += 1) th.observe(4, 0); // sustained loser -> parked
     try std.testing.expectEqual(Throttle.min_seen <= th.seen, true);
@@ -1773,6 +1799,31 @@ test "acceptance throttle re-admits a recovering prompt via probe rounds" {
     i = 0;
     while (i < 24) : (i += 1) th.observe(4, 4);
     try std.testing.expect(!th.park());
+}
+
+test "acceptance throttle behavior at wFP #31 panel rates is pinned" {
+    // wFP #31 held-out losers: hreason-2 0.417, hcode-1 ~0.53-0.56, hedit-1
+    // 0.600 (zai wG8 #59). Pin the calibrated behavior instead of claiming a
+    // clean split: sustained rates AT or ABOVE the 0.50 floor never park;
+    // a sustained sub-floor rate parks after min_seen samples; a leg with
+    // fewer than min_seen rounds can never park on any rate.
+    var th60 = Throttle{ .enabled = true }; // hedit-1: steady 0.60
+    var th55 = Throttle{ .enabled = true }; // hcode-1: steady 0.55
+    var th42 = Throttle{ .enabled = true }; // hreason-2: steady 0.42
+    var th3 = Throttle{ .enabled = true }; // a 3-round leg (under min_seen)
+    var i: usize = 0;
+    var parks42: usize = 0;
+    while (i < 20) : (i += 1) {
+        th60.observe(5, 3); // 3/5 = 0.60
+        th55.observe(20, 11); // 11/20 = 0.55
+        th42.observe(12, 5); // 5/12 = 0.4167
+        if (i < 3) th3.observe(4, 0); // total rejection but only 3 samples
+        if (th60.park()) return error.TestUnexpectedResult; // 0.60 sustained never parks
+        if (th55.park()) return error.TestUnexpectedResult; // 0.55 sustained never parks
+        if (th42.park()) parks42 += 1;
+    }
+    try std.testing.expect(parks42 > 0); // sustained 0.42 parks
+    try std.testing.expect(!th3.park()); // under-sampled leg cannot park
 }
 
 test "only a verified EOG stops emission, including position one and the token limit" {
@@ -2063,10 +2114,10 @@ test "spec paths refuse an in-process chunk pipe" {
     var ch: Channel = undefined;
     const hooks = Hooks{ .chunk_pipe = &pipe };
     try std.testing.expectError(error.ProtocolViolation, runPipeline(alloc, &ch, &ch, &chunks, 1, true, false, hooks));
-    try std.testing.expectError(error.ProtocolViolation, runSpecPipeline(alloc, &ch, &ch, &chunks, &ids, 1, 1, null, false, false, hooks));
+    try std.testing.expectError(error.ProtocolViolation, runSpecPipeline(alloc, &ch, &ch, &chunks, &ids, 1, 1, null, false, false, false, hooks));
     var mc = metacontroller.MetaController.init(alloc, .{});
     defer mc.deinit();
-    try std.testing.expectError(error.ProtocolViolation, runSteeredSpecPipeline(alloc, &ch, &ch, &chunks, &ids, 1, null, null, null, &mc, false, hooks));
+    try std.testing.expectError(error.ProtocolViolation, runSteeredSpecPipeline(alloc, &ch, &ch, &chunks, &ids, 1, null, null, null, &mc, false, false, hooks));
 }
 test "prefill token credit follows the wait and memory floors" {
     try std.testing.expectEqual(@as(u32, 10), try prefillTokenCredit(100, 10, 4, 16, 1));

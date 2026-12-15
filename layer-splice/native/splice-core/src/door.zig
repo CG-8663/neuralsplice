@@ -33,6 +33,9 @@ pub const Config = struct {
     detokenize_url: ?[]const u8 = null, // POST {"tokens":[..]} -> {"content":str}
     spec_k: usize = 0, // 0 = plain decode
     want_logits: bool = false,
+    /// Opt-in acceptance-rate throttle (wFP #31); off until a paired live
+    /// panel measurement justifies default-on.
+    spec_throttle: bool = false,
     max_tokens_default: usize = 256,
     model_name: []const u8 = "splice",
     /// Wall-clock cap per generation request; 0 = no limit.
@@ -630,7 +633,7 @@ fn runPipelineHooked(
     if (session.drafter) |d| try driver.resetWorkerKv(d.inp);
     if (session.alt_target) |at| try driver.resetWorkerKv(at.in_ch);
     if (session.mc != null and session.mc.?.cfg.mode != .off) {
-        const result = try driver.runSteeredSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, session.drafter, session.alt_target, session.comp_router, session.mc.?, false, hooks);
+        const result = try driver.runSteeredSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, session.drafter, session.alt_target, session.comp_router, session.mc.?, false, cfg.spec_throttle, hooks);
         if (draft_arm) |ix| {
             const d = session.drafter.?;
             if (d.proposed != 0) session.comp_router.?.record(.draft, ix, d.draft_us, d.proposed);
@@ -638,7 +641,7 @@ fn runPipelineHooked(
         return result;
     }
     if (cfg.spec_k > 0) {
-        return driver.runSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, spec_k, session.drafter, cfg.want_logits, false, hooks);
+        return driver.runSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, spec_k, session.drafter, cfg.want_logits, false, cfg.spec_throttle, hooks);
     }
     // end_last=false: the worker must stay resident for later requests
     return driver.runPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, cfg.want_logits, false, hooks);

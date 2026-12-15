@@ -225,6 +225,7 @@ fn runScenario(
     target_us: u64,
     draft_us: u64,
     trace_path: ?[]const u8,
+    throttle_on: bool,
 ) !struct { tokens: []u32, decode_s: f64, offered: usize, accepted: usize, throttle_parks: usize, stats: metacontroller.ControllerStats } {
     var tgt_pair = try ChanPair.create(alloc, session_tag, "drv2a", "b2drv");
     defer tgt_pair.destroy(alloc);
@@ -292,7 +293,7 @@ fn runScenario(
             res = try driver.runPipeline(alloc, &tgt_pair.a, &tgt_pair.b, &chunks, n_decode, false, true, .{});
         },
         .static_k4 => {
-            res = try driver.runSpecPipeline(alloc, &tgt_pair.a, &tgt_pair.b, &chunks, prompt, n_decode, 4, &drf, true, true, .{});
+            res = try driver.runSpecPipeline(alloc, &tgt_pair.a, &tgt_pair.b, &chunks, prompt, n_decode, 4, &drf, true, true, throttle_on, .{});
         },
         .meta_shadow, .bad_verify, .rollback => {
             var mc = metacontroller.MetaController.init(alloc, .{
@@ -305,7 +306,7 @@ fn runScenario(
             var watch = try coherence.Watchdog.init(alloc, .{});
             defer watch.deinit(alloc);
             const hooks: driver.Hooks = if (mode == .rollback) .{ .watch = &watch, .intervene = true } else .{};
-            res = try driver.runSteeredSpecPipeline(alloc, &tgt_pair.a, &tgt_pair.b, &chunks, prompt, n_decode, &drf, null, null, &mc, true, hooks);
+            res = try driver.runSteeredSpecPipeline(alloc, &tgt_pair.a, &tgt_pair.b, &chunks, prompt, n_decode, &drf, null, null, &mc, true, throttle_on, hooks);
             mc_stats = mc.stats;
         },
         .meta_on => {
@@ -319,7 +320,7 @@ fn runScenario(
             defer mc.deinit();
             var watch = try coherence.Watchdog.init(alloc, .{ .accept_floor = 0 });
             defer watch.deinit(alloc);
-            res = try driver.runSteeredSpecPipeline(alloc, &tgt_pair.a, &tgt_pair.b, &chunks, prompt, n_decode, &drf, null, null, &mc, true, .{ .watch = &watch });
+            res = try driver.runSteeredSpecPipeline(alloc, &tgt_pair.a, &tgt_pair.b, &chunks, prompt, n_decode, &drf, null, null, &mc, true, throttle_on, .{ .watch = &watch });
             try std.testing.expect(mc.tap.features.logit_margin > 0);
             try std.testing.expectEqual(n_decode, watch.step_n);
             try std.testing.expect(watch.accept_rounds > 0);
@@ -349,7 +350,7 @@ fn runScenario(
             }
             const router_ptr: ?*component_router.ComponentRouter = &router;
             const sink = driver.StepSink{ .ctx = &mc.tap, .emit = injectFailoverSpike };
-            res = try driver.runSteeredSpecPipeline(alloc, &tgt_pair.a, &tgt_pair.b, &chunks, prompt, n_decode, &drf, alt_ch, router_ptr, &mc, true, .{ .sink = if (mode == .pressure) null else &sink });
+            res = try driver.runSteeredSpecPipeline(alloc, &tgt_pair.a, &tgt_pair.b, &chunks, prompt, n_decode, &drf, alt_ch, router_ptr, &mc, true, throttle_on, .{ .sink = if (mode == .pressure) null else &sink });
             const rs = router.stats[@intFromEnum(component_router.Component.dense_ffn)];
             // The injected verify spike must force at least one live swap
             // onto the alternate engine mid-run, with no output drift.
@@ -380,11 +381,15 @@ fn runScenario(
     if (mode == .static_k4) {
         // A hard stretch of rejections must not pay for a second chain every round.
         try std.testing.expect(drf_ctx.draft_rows >= res.stats.offered);
-        // Prefetch-discard slack: each accepted run may waste one lookahead
-        // (~5 rows), and each throttle probe round can do the same on a reject.
-        // Parked rounds themselves never draft, so they cannot add discards.
+        // Prefetch-discard slack, derived from the mechanism: every drafted
+        // round that is not a full accept can strand one pending lookahead
+        // (~5 rows at K=4). Full accepts reuse theirs. The stock bound
+        // charges the discard to the accepted run that produced it; throttle
+        // probe rounds draft too and can strand a lookahead on a reject, so
+        // they get the same 5-row allowance. Parked rounds never draft and
+        // cannot discard. Zero probes -> exactly the stock bound.
         const probes = res.stats.throttle_parks / driver.Throttle.probe_every;
-        try std.testing.expect(drf_ctx.draft_rows <= res.stats.offered + 6 * (1 + res.stats.accepted / 4 + probes));
+        try std.testing.expect(drf_ctx.draft_rows <= res.stats.offered + 5 * (res.stats.accepted / 4) + 5 * probes);
     }
 
     return .{
@@ -401,8 +406,8 @@ test "KV pressure replays to host before evicting device history without changin
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const prompt: [84]u32 = @splat(23);
-    const plain = try runScenario(arena.allocator(), "pressure-base", &prompt, 16, .monolith, 0, 0, null);
-    const routed = try runScenario(arena.allocator(), "pressure-host", &prompt, 16, .pressure, 0, 0, null);
+    const plain = try runScenario(arena.allocator(), "pressure-base", &prompt, 16, .monolith, 0, 0, null, false);
+    const routed = try runScenario(arena.allocator(), "pressure-host", &prompt, 16, .pressure, 0, 0, null, false);
     try std.testing.expectEqualSlices(u32, plain.tokens, routed.tokens);
 }
 
@@ -412,9 +417,9 @@ test "fixed and steered workers do not draft past the remaining token budget" {
     const alloc = arena.allocator();
     const prompt = &[_]u32{ 11, 22, 33, 44 };
     for ([_]usize{ 2, 3, 7, 8, 13, 28 }) |n| {
-        const plain = try runScenario(alloc, "tail-greedy", prompt, n, .monolith, 0, 0, null);
+        const plain = try runScenario(alloc, "tail-greedy", prompt, n, .monolith, 0, 0, null, false);
         inline for (.{ .static_k4, .meta_shadow }) |mode| {
-            const result = try runScenario(alloc, "tail-short", prompt, n, mode, 0, 0, null);
+            const result = try runScenario(alloc, "tail-short", prompt, n, mode, 0, 0, null, false);
             try std.testing.expectEqualSlices(u32, plain.tokens, result.tokens);
             if (n == 28) {
                 // Rejection with a shortened prefetch must trim only its actual rows.
@@ -434,7 +439,7 @@ test "a divergent VERIFY argmax fails parity and logs the pre-action snapshot" {
     const alloc = arena.allocator();
     const path = try std.fmt.allocPrintSentinel(alloc, "/tmp/meta-bad-{d}.jsonl", .{std.c.getpid()}, 0);
     defer _ = std.c.unlink(path);
-    _ = try runScenario(alloc, "mc-bad-verify", &.{ 11, 22, 33, 44 }, 8, .bad_verify, 0, 0, path);
+    _ = try runScenario(alloc, "mc-bad-verify", &.{ 11, 22, 33, 44 }, 8, .bad_verify, 0, 0, path, false);
     const data = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, alloc, .limited(65536));
     var lines = std.mem.tokenizeScalar(u8, data, '\n');
     const Row = struct { f: [8]f32, parity_ok: u8 };
@@ -458,11 +463,16 @@ test "End-to-end 100% bit-exact parity across monolith, static K=4, shadow, stee
     _ = std.c.unlink(trace_path);
     defer _ = std.c.unlink(trace_path);
 
-    const r_mono = try runScenario(alloc, "mc-test-mono", &prompt, n_decode, .monolith, 0, 0, null);
-    const r_stat = try runScenario(alloc, "mc-test-stat", &prompt, n_decode, .static_k4, 0, 0, null);
-    const r_shad = try runScenario(alloc, "mc-test-shad", &prompt, n_decode, .meta_shadow, 0, 0, null);
-    const r_meta = try runScenario(alloc, "mc-test-meta", &prompt, n_decode, .meta_on, 200, 40, trace_path);
-    const r_fail = try runScenario(alloc, "mc-test-fail", &prompt, n_decode, .meta_on_failover, 300, 50, null);
+    const r_mono = try runScenario(alloc, "mc-test-mono", &prompt, n_decode, .monolith, 0, 0, null, false);
+    const r_stat = try runScenario(alloc, "mc-test-stat", &prompt, n_decode, .static_k4, 0, 0, null, false);
+    const r_shad = try runScenario(alloc, "mc-test-shad", &prompt, n_decode, .meta_shadow, 0, 0, null, false);
+    const r_meta = try runScenario(alloc, "mc-test-meta", &prompt, n_decode, .meta_on, 200, 40, trace_path, false);
+    const r_fail = try runScenario(alloc, "mc-test-fail", &prompt, n_decode, .meta_on_failover, 300, 50, null, false);
+    // Opt-in variants: same scenario with the acceptance throttle enabled,
+    // on BOTH speculative pipelines. The hard regime (positions 24..44, 0%
+    // acceptance) must park rounds, and emitted tokens stay bit-exact.
+    const r_stat_thr = try runScenario(alloc, "mc-test-stat-thr", &prompt, n_decode, .static_k4, 0, 0, null, true);
+    const r_meta_thr = try runScenario(alloc, "mc-test-meta-thr", &prompt, n_decode, .meta_on, 0, 0, null, true);
 
     // 100% bit-exact token parity across ALL 5 runs!
     try std.testing.expectEqualSlices(u32, r_mono.tokens, r_stat.tokens);
@@ -475,23 +485,27 @@ test "End-to-end 100% bit-exact parity across monolith, static K=4, shadow, stee
     try std.testing.expectEqual(r_fail.offered, r_fail.stats.k_sum);
     try std.testing.expect(r_meta.stats.k_max >= 6);
     try std.testing.expect(r_meta.stats.monolith_steps >= 4);
-    // Probe recovery is provided by the metacontroller's own probes OR by the
-    // wFP #31 acceptance throttle parking + probing on the lossless k=0 path
-    // (the throttle fires first on a sustained loser, suppressing MC probes).
-    try std.testing.expect(r_meta.stats.probes_issued >= 1 or r_meta.throttle_parks > 0);
+    // Strict MC probe assertion restored: the throttle is opt-in and OFF in
+    // this scenario, so probe recovery here is the metacontroller's own.
+    try std.testing.expect(r_meta.stats.probes_issued >= 1);
     try std.testing.expect(r_meta.stats.meanDecideUs() < 50.0);
 
     // Verify worker contention failover actually switched to alternate route and kept 100% parity!
     try std.testing.expect(r_fail.stats.route_switches >= 1);
 
-    // wFP #31 throttle wiring (zai wG8 #59): the hard regime (positions 24..44,
-    // 0% acceptance) drags the EWMA under the 0.50 floor, so both pipeline
-    // variants must actually park rounds (target_k = 0) — not just compute
-    // the estimate — and still emit identical tokens (stock-identical via
-    // the k=0 path). static_k4 exercises runSpecPipeline; shadow/steered
-    // exercise runSteeredSpecPipeline.
-    try std.testing.expect(r_stat.throttle_parks > 0);
-    try std.testing.expect(r_shad.throttle_parks > 0);
+    // wFP #31 throttle wiring (zai wG8 #59): with the opt-in gate ENABLED,
+    // the hard regime (positions 24..44, 0% acceptance) drags the EWMA under
+    // the 0.50 floor and both pipelines must actually park rounds (k=0) -
+    // not just compute the estimate - while emitting identical tokens via
+    // the lossless k=0 path. With it disabled (default above), nothing can
+    // ever park.
+    try std.testing.expect(r_stat_thr.throttle_parks > 0);
+    try std.testing.expect(r_meta_thr.throttle_parks > 0);
+    try std.testing.expectEqualSlices(u32, r_mono.tokens, r_stat_thr.tokens);
+    try std.testing.expectEqualSlices(u32, r_mono.tokens, r_meta_thr.tokens);
+    // Opt-in pin: the disabled-by-default runs never park.
+    try std.testing.expectEqual(@as(usize, 0), r_stat.throttle_parks);
+    try std.testing.expectEqual(@as(usize, 0), r_meta.throttle_parks);
 
     // Verify trace file was written and contains valid JSONL records.
     const fd = std.c.open(trace_path, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
@@ -520,10 +534,10 @@ test "Matched ABBA wall-clock speedup with realistic draft/verify latencies (bit
     const n_decode: usize = 72;
     // Scaled realistic latencies (2.5ms target verify, 0.6ms per draft step):
     // Mirrors ~25ms GPU target / ~6ms CPU draft step while keeping test fast.
-    const a1 = try runScenario(alloc, "mc-abba-a1", &prompt, n_decode, .static_k4, 2500, 600, null);
-    const b1 = try runScenario(alloc, "mc-abba-b1", &prompt, n_decode, .meta_on, 2500, 600, null);
-    const b2 = try runScenario(alloc, "mc-abba-b2", &prompt, n_decode, .meta_on, 2500, 600, null);
-    const a2 = try runScenario(alloc, "mc-abba-a2", &prompt, n_decode, .static_k4, 2500, 600, null);
+    const a1 = try runScenario(alloc, "mc-abba-a1", &prompt, n_decode, .static_k4, 2500, 600, null, false);
+    const b1 = try runScenario(alloc, "mc-abba-b1", &prompt, n_decode, .meta_on, 2500, 600, null, false);
+    const b2 = try runScenario(alloc, "mc-abba-b2", &prompt, n_decode, .meta_on, 2500, 600, null, false);
+    const a2 = try runScenario(alloc, "mc-abba-a2", &prompt, n_decode, .static_k4, 2500, 600, null, false);
 
     // 100% bit-exact parity on every ABBA arm
     try std.testing.expectEqualSlices(u32, a1.tokens, b1.tokens);
@@ -567,6 +581,7 @@ test "steered prefill honors expired deadline even with a queued output" {
         null,
         null,
         &mc,
+        false,
         false,
         .{ .deadline_us = 1 },
     ));
@@ -634,7 +649,7 @@ test "component router fail-closed: no dispatch when every engine arm is dead" {
     const alt_ch = driver.TargetChannels{ .in_ch = &alt_pair.a, .out_ch = &alt_pair.b };
     try std.testing.expectError(error.NoHealthyEngine, driver.runSteeredSpecPipeline(
         alloc, &tgt_pair.a, &tgt_pair.b, &chunks, &prompt, 4, null, alt_ch,
-        &router, &mc, false, .{ .deadline_us = 1 },
+        &router, &mc, false, false, .{ .deadline_us = 1 },
     ));
     try std.testing.expectError(error.Timeout, tgt_pair.a.wait(0));
     try std.testing.expectError(error.Timeout, alt_pair.a.wait(0));
@@ -648,8 +663,8 @@ test "watchdog rollback discards entire verify span from trace and draft credits
     defer _ = std.c.unlink(path);
     // This prefix yields 720 three times; the first two drafts trigger loop rollback.
     const prompt = [_]u32{ 420, 17 };
-    const mono = try runScenario(alloc, "mc-rollback-ref", &prompt, 11, .monolith, 0, 0, null);
-    const result = try runScenario(alloc, "mc-rollback", &prompt, 11, .rollback, 0, 0, path);
+    const mono = try runScenario(alloc, "mc-rollback-ref", &prompt, 11, .monolith, 0, 0, null, false);
+    const result = try runScenario(alloc, "mc-rollback", &prompt, 11, .rollback, 0, 0, path, false);
     try std.testing.expectEqualSlices(u32, mono.tokens, result.tokens);
     try std.testing.expectEqual(@as(usize, 8), result.accepted);
     const data = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, alloc, .limited(65536));
