@@ -88,7 +88,7 @@ def arm_ewma_switch():
     return {
         "arm": "ewma_switch",
         "reset_ok": depth.acceptance_ewma == 0.0 and depth.latency_ewma == 0.0,
-        "trigger": cfg.trigger_threshold,
+        "trigger": cfg.trigger_threshold(4),   # method since c8bb512, not a property
         "wall_s": wall,
         "tok_s": 1 / wall if wall > 0 else 0.0,
     }
