@@ -84,11 +84,17 @@ def decode_node(tool, model, addr, prompts, repeat, n_gen) -> dict:
         engine.close()
 
 
-def service_run(url: str, prefills: dict[str, str]):
-    """A sweep run() that POSTs to a decode service; a remote run names its prefill node."""
+def service_run(url: str, prefills: dict[str, str], prefix_tokens: int = 0):
+    """A sweep run() that POSTs to a decode service; a remote run names its prefill node.
+
+    `prefix_tokens` marks the leading tokens of every remote prompt as a shared
+    prefix the service may hold resident; repeat requests then stream only the tail.
+    """
 
     def run(kind, tokens, n_gen):
         req = {"prompt": [int(t) for t in tokens], "n_gen": n_gen, "prefill": prefills.get(kind)}
+        if prefix_tokens and kind in prefills:
+            req["prefix_tokens"] = prefix_tokens
         t0 = time.perf_counter()
         post = urllib.request.Request(
             f"{url}/v1/decode", json.dumps(req).encode(), {"Content-Type": "application/json"}
@@ -206,6 +212,7 @@ def main() -> None:
         make_prompts(args[0], args[1], args[2], [int(a) for a in args[3:]])
     elif cmd == "prefill-node":
         import argparse
+
         p = argparse.ArgumentParser()
         p.add_argument("args", nargs="+")
         p.add_argument("--bind", default="127.0.0.1")
@@ -225,7 +232,10 @@ def main() -> None:
         else:
             url, prefill, prompts, repeat, n_gen = args[:5]
             prefills = _prefills(prefill)
-            receipt = sweep(service_run(url, prefills), prompts, int(repeat), int(n_gen), tuple(prefills))
+            prefix_tokens = int(args[5]) if len(args) > 5 else 0
+            receipt = sweep(
+                service_run(url, prefills, prefix_tokens), prompts, int(repeat), int(n_gen), tuple(prefills)
+            )
         print(json.dumps(receipt, indent=1))
     elif cmd == "project":
         receipt = json.loads(Path(args[0]).read_text())
