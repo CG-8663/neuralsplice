@@ -1,6 +1,7 @@
 """Bound concurrent handlers and frame reads before dispatching inference."""
 import json
 import threading
+from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BODY = 64 << 20
@@ -51,9 +52,11 @@ class LimitedHandler(BaseHTTPRequestHandler):
             raise error(400, "the request body is not JSON") from exc
         if not isinstance(body, dict):
             raise error(400, "the request body must be a JSON object")
-        for key, kind in (("stream_options", dict), ("model", str), ("stream", bool)):
+        for key, kind in (("model", str), ("stream", bool)):
             if key in body and not isinstance(body[key], kind):
                 raise error(400, "model must be a string" if key == "model" else f"invalid {key}")
+        if body.get("stream_options") is not None and not isinstance(body["stream_options"], Mapping):
+            raise error(400, "invalid stream_options")
         if "messages" in body and not (isinstance(body["messages"], list) and body["messages"]
                                        and all(isinstance(m, dict) for m in body["messages"])):
             raise error(400, "invalid messages")
