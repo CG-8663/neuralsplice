@@ -132,7 +132,7 @@ index 632ce4b71..799c80bae 100644
      // NVFP4: src1 precisions that MMQ does not take (e.g. F16 without GGML_CUDA_MMQ_PREC) stay with MMVQ and MMQ, like without few-row
      if (src0->type == GGML_TYPE_NVFP4 && !ggml_cuda_mmq_prec_src1_supported(prec_requested)) {
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 5a4a6108b..9380c3b2d 100644
+index 5a4a6108b..0109ab2da 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -748,6 +748,13 @@ static __global__ void mul_mat_vec_q(
@@ -154,16 +154,16 @@ index 5a4a6108b..9380c3b2d 100644
      };
  
 +    // Verify rows must reduce like single-row MMVQ. Some tables give the
-+    // ncols_dst==1 launch a different warp count or kernel variant than the
-+    // batched 2-4 column launch (GB10 promotes K-quants to 2x warps), which
-+    // changes the K reduction order; split only those into ncols_dst==1
-+    // launches. Where the configs already match the batched kernel is
-+    // bit-identical and the extra launches would be pure cost.
++    // ncols_dst==1 launch a different warp count than the batched 2-4 column
++    // launch (GB10 promotes K-quants to 2x warps), which changes the K
++    // reduction order; split only those into ncols_dst==1 launches. Where
++    // the configs already match the batched kernel is bit-identical and the
++    // extra launches would be pure cost.
 +    if (!has_ids && ncols_dst > 1 && ncols_dst <= 4 && nsamples_x == 1 && nsamples_dst == 1 &&
 +        ggml_cuda_splice_q4() && fusion.x_bias == nullptr && fusion.gate == nullptr &&
 +        fusion.gate_bias == nullptr && fusion.x_scale == nullptr && fusion.gate_scale == nullptr &&
 +        fusion.shared_up == nullptr &&
-+        (should_use_small_k(1) || should_halve_iters() ||
++        (should_halve_iters() ||
 +         calc_nwarps(type, 1, table_id) != calc_nwarps(type, ncols_dst, table_id))) {
 +        constexpr bool c_promoted =
 +            calc_nwarps(type, 1, MMVQ_PARAMETERS_GB10, false, true) !=

@@ -73,7 +73,7 @@ def test_external_patch_budget():
     # KV-only wiring. Measured total at this commit is 10207.
     # Budget 10207 -> 10231: the per-column MMVQ split moves inside
     # switch_ncols_dst and gates on the actual launch-config divergence
-    # (GB10 warp promotion, small-K variant, warp-count mismatch).
+    # (GB10 warp promotion, warp-count mismatch).
     assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10231
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
