@@ -41,6 +41,19 @@
 #define LS_STRATA_DIE(msg) ls_strata_die(msg)
 #endif
 
+// Does Eng expose the one-shot NextN MTP head (strata-mtp-porting.txt)?
+// int mtp_draft(int32_t anchor, uint32_t K, uint32_t * out): k proposals in
+// ONE graph launch; returns n_proposed (>0), or <0 when the pack carries no
+// NextN tensor / the head refuses — the loop then falls back to K
+// autoregressive single-token windows (identical records either way; the
+// driver's offered/accepted counts are computed downstream from VERIFY).
+template <typename T, typename = void>
+struct ls_has_mtp_draft : std::false_type {};
+template <typename T>
+struct ls_has_mtp_draft<T, std::void_t<decltype(std::declval<T &>().mtp_draft(
+                               (int32_t) 0, (uint32_t) 0,
+                               std::declval<uint32_t *>()))>> : std::true_type {};
+
 // argmax over a fp32 logits row: strictly-greater compare, so ties keep
 // the lowest index — identical to the scalar loop this replaces. The
 // branchy scan tops out ~6-12ms on a 248K vocab; NEON runs it ~10x down.
@@ -259,6 +272,24 @@ static int ls_strata_serve(Eng & eng,
             const uint32_t K = ((const uint32_t *) buf.data())[1];
             if (K == 0 || K > 512) LS_STRATA_DIE("bad draft K");
             std::vector<uint32_t> out_toks(K);
+            // One-shot NextN head when the engine exposes it (one graph
+            // launch instead of K windows); n <= 0 falls through to the
+            // autoregression below. Proposals are verified downstream, so
+            // the draft method cannot change committed tokens.
+            if constexpr (ls_has_mtp_draft<Eng>::value) {
+                int n = eng.mtp_draft((int32_t) anchor, K, out_toks.data());
+                if (n > 0) {
+                    if (dbg)
+                        fprintf(stderr, "draft mtp %d/%u one-shot pos=%lld\n",
+                                n, K, (long long) pos);
+                    uint32_t dshape[3] = { 1, (uint32_t) n, 1 };
+                    lsp1_produce(out, out_toks.data(), (uint64_t) n * 4, dshape,
+                                 flags & ~(LSP1_END_OF_SESSION | LSP1_DRAFT),
+                                 pending_end);
+                    if (pending_end) break;
+                    continue;
+                }
+            }
             int32_t cur = (int32_t) anchor;
             for (uint32_t i = 0; i < K; i++) {
                 flush_pending();
