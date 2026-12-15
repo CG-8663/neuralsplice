@@ -190,6 +190,68 @@ test "VERIFY rewind returns its snapshot checkpoint for worker replay" {
     try std.testing.expectEqual(@as(u32, 0), nano.ls_engine_replay_count(e));
 }
 
+// Reviewer repro (wFP, PR #63), appended as given. It failed at 42a8f200 with
+// `ls_engine_rewind` returning 0: the second VERIFY round rewound to the first
+// round's start, because the snapshot was captured only while none existed and
+// never released when a round completed.
+test "second VERIFY round rewinds to its own start, not the first round's" {
+    const e = openFull() orelse return error.OpenFailed;
+    defer nano.ls_engine_close(e);
+    var token: u32 = 4;
+    var out: u32 = 0;
+    // round 1: VERIFY at 0, keep 1 of 1 (worker trims nothing; no rewind)
+    try std.testing.expectEqual(@as(c_int, 0), nano.ls_engine_forward(e, -1, &token, 1, 8, &out, null));
+    // round 2: VERIFY at 1 with two rows, worker keeps 2 (trims one row)
+    var two = [_]u32{ 5, 6 };
+    try std.testing.expectEqual(@as(c_int, 0), nano.ls_engine_forward(e, -1, &two, 2, 8, &out, null));
+    // ls_worker_generic accepts only start == pos (2) or start == verify_start (1)
+    const start = nano.ls_engine_rewind(e, 2);
+    try std.testing.expect(start == 1 or start == 2);
+}
+
+// The reviewer's third point: the suite ran one round per engine. DRAFT takes
+// its snapshot unconditionally, so it never had the one-shot bug; this pins that
+// a second DRAFT round still rewinds to its own start and not the first's.
+test "a second DRAFT round rewinds to its own start, not the first round's" {
+    const e = openFull() orelse return error.OpenFailed;
+    defer nano.ls_engine_close(e);
+    var prop: [2]u32 = .{ 0, 0 };
+    // round 1: DRAFT K=2 at 0, then rewind keeping 1 of the 2 proposals.
+    try std.testing.expectEqual(@as(c_int, 0), nano.ls_engine_draft(e, 0, 2, &prop));
+    try std.testing.expectEqual(@as(u32, 1), nano.ls_engine_rewind(e, 1));
+    // round 2: DRAFT K=2 from 1. Its snapshot must be at 1, not 0.
+    try std.testing.expectEqual(@as(c_int, 0), nano.ls_engine_draft(e, 1, 2, &prop));
+    try std.testing.expectEqual(@as(u32, 2), nano.ls_engine_rewind(e, 2));
+    // Round 1's start is no longer a snapshot: rewinding to it restores nothing
+    // natively and asks the worker to replay from its own history.
+    try std.testing.expectEqual(std.math.maxInt(u32), nano.ls_engine_rewind(e, 0));
+}
+
+// The same cause, second symptom: a round that has ended must not keep owning
+// the position, or ls_engine_set_position refuses for the rest of the session.
+// A round ends at COMMIT (ls_worker_generic clears its verify_start there), so
+// that is the forward that must release it.
+test "a COMMIT ends the round and hands the position back" {
+    const e = openFull() orelse return error.OpenFailed;
+    defer nano.ls_engine_close(e);
+    var token: u32 = 4;
+    var out: u32 = 0;
+    try std.testing.expectEqual(@as(c_int, 0), nano.ls_engine_forward(e, -1, &token, 1, 8, &out, null));
+    // While the round is pending, the position is the round's, not the driver's.
+    try std.testing.expectEqual(@as(c_int, -1), nano.ls_engine_set_position(e, 0));
+    // COMMIT (16), no VERIFY: the round is over.
+    try std.testing.expectEqual(@as(c_int, 0), nano.ls_engine_forward(e, -1, &token, 1, 16, &out, null));
+    // Staying at the current position needs no snapshot and still answers.
+    const here = last_open.?.position;
+    try std.testing.expectEqual(here, nano.ls_engine_rewind(e, here));
+    // But a rewind to an earlier position now has nothing to restore to, which
+    // is what tells the worker to reopen instead of restoring a finished round.
+    try std.testing.expect(here > 0);
+    try std.testing.expectEqual(std.math.maxInt(u32), nano.ls_engine_rewind(e, here - 1));
+    // The round no longer owns the position: the driver may set it.
+    try std.testing.expectEqual(@as(c_int, 0), nano.ls_engine_set_position(e, 0));
+}
+
 test "hop replays reset only the model cursor" {
     var err: ?[*:0]const u8 = null;
     const e = nano.ls_engine_open("fake", 0, 2, 0, true, true, 32, &err) orelse return error.OpenFailed;

@@ -8,6 +8,7 @@ const ls_engine = opaque {};
 const nano_ls = opaque {};
 
 const LSP1_VERIFY: u32 = 8;
+const LSP1_COMMIT: u32 = 16;
 // Mirror lsp1.h; tests/unit/test_nano_backend_contract.py pins both values.
 const LSP1_DTYPE_BF16: u32 = 2;
 const LSP1_SEND_LOGITS: u32 = 2;
@@ -281,11 +282,24 @@ pub export fn ls_engine_forward(e: ?*ls_engine, cursor: c_int, in: ?*const anyop
         p.fail("unable to align model cursor for component replay", .{});
         return -1;
     }
-    if (flags & LSP1_VERIFY != 0 and p.verify_snapshot == null) {
+    // A snapshot belongs to one VERIFY round: it is where that round rewinds to
+    // if the worker trims its rows. So every VERIFY takes its own at its start,
+    // replacing the previous round's. Capturing only while none existed left
+    // round 1's snapshot in place for the whole session, so a second round
+    // rewound to round 1's start and the position stayed owned by a round that
+    // had completed.
+    if (flags & LSP1_VERIFY != 0) {
+        freeSnapshot(&p.verify_snapshot);
         if (!captureSnapshot(p, &p.verify_snapshot, &p.verify_snapshot_pos)) {
             p.fail("VERIFY snapshot failed", .{});
             return -1;
         }
+    } else if (flags & LSP1_COMMIT != 0) {
+        // A COMMIT ends the round: the worker clears its verify_start here and
+        // reopens the engine if it must rewind afterwards, so the snapshot has
+        // done its job. Releasing it is what tells a later rewind there is
+        // nothing to restore to, and what hands the position back.
+        freeSnapshot(&p.verify_snapshot);
     }
     const lo: u32 = if (cursor < 0) p.lo else p.lo + @as(u32, @intCast(cursor));
     const hi: u32 = if (cursor < 0) p.hi else lo + 1;
