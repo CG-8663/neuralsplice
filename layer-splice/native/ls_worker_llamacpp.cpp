@@ -1060,7 +1060,8 @@ int main(int argc, char ** argv) {
                 send_argmax(out_now, vocab, vtoks.data(), S, eog | flags, pending_end);
                 if (flags & LSP1_SEND_LOGITS) {
                     uint32_t vshape[3] = { 1, (uint32_t) S, 1 };
-                    lsp1_produce(out_now, vgaps.data(), (uint64_t) S * 2, vshape, 0, false);
+                    if (!lsp1_produce(out_now, vgaps.data(), (uint64_t) S * 2, vshape, 0, false))
+                        die("verify gap output exceeds channel capacity");
                 }
                 if (heat.collect) {
                     uint32_t dims[3] = { 1, (uint32_t) heat.report.size(), 0 };
@@ -1080,8 +1081,9 @@ int main(int argc, char ** argv) {
                     for (int32_t i = 0; i < n_vocab; i++)
                         hbuf[i] = f32_to_f16(logits[i]);
                     uint32_t lshape[3] = { 1, 1, (uint32_t) n_vocab };
-                    lsp1_produce(out_now, hbuf.data(), (uint64_t) n_vocab * 2,
-                                 lshape, 0, false);
+                    if (!lsp1_produce(out_now, hbuf.data(), (uint64_t) n_vocab * 2,
+                                      lshape, 0, false))
+                        die("logits output exceeds channel capacity");
                 }
             }
         } else {
