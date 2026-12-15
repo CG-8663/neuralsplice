@@ -63,6 +63,8 @@ def test_external_patch_budget():
     # one replay-pending flag that every recurrent graph reuse check reads.
     # Count raised 12 -> 13 and budget 9932 -> 9913: #23's tqllm-ls-overlay.patch
     # adds the tqLLM worker overlay on top of the merged #31/#55 surface.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9913
+    # Budget 9913 -> 9960: llama-cuda-verify.patch +47 closes two inexact
+    # verify-width paths on Qwen4-exp MoE (mmq-few ids gate, per-column MMVQ).
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9960
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
