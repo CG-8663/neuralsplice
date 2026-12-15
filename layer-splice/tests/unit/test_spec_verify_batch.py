@@ -9,9 +9,9 @@ while skipping vocab-wide log-probs on the sparse path.
 
 import pytest
 
-from layersplice import spec_verify_batch as sv
-
 mx = pytest.importorskip("mlx.core", reason="needs an MLX GPU backend")
+
+from layersplice import spec_verify_batch as sv
 
 
 class _S:
