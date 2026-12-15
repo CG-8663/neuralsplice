@@ -389,7 +389,7 @@ then the in-repo `zig-out` build.
 ## Verify
 
 **Exact CUDA VERIFY** is automatic on a patched backend (single Blackwell GPU, dense Qwen3
-Q4_K_M, 8 KV heads with 128-wide keys and values, context 259–2,048). Apply
+Q4_K_M, 8 KV heads with 128-wide keys and values, context 259 or larger; admission re-probes row-wise logits at n_ctx/2, capped at 16K positions). Apply
 [`llama-cuda-verify.patch`](../layer-splice/native/llama-cuda-verify.patch)
 to a separate LayerSplice llama.cpp checkout at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`
 and rebuild its CUDA backend. Leave the reference server unmodified.
