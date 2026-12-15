@@ -76,11 +76,10 @@ mean_k=2.83, k_range [0,3], 46 decide steps, tier2_polls=46,
 ## Artifacts
 
 - rows.jsonl (192 rows, ids+wall+stats per request):
-  ~/scratch/wAY-proof3/frozen4q3/rows.jsonl (local copy; VM /tmp/nsbench
-  wiped at watchdog)
-- manifest.json, leg3/leg4-tier2worker.log same dir.
-- Harness: /tmp/nsbench/frozen4q3.py on VM (frozen4.py variant, arms
-  natorig/spec/t1/t2); frozen4/ dir holds the aborted Qwen4 attempt.
+  receipts/2026-12-15-frozen4q3-rows.jsonl in this repository.
+- manifest: receipts/2026-12-15-frozen4q3-manifest.json.
+- Harness: frozen4q3.py (frozen4.py variant, arms natorig/spec/t1/t2)
+  on the bench host; the frozen4/ dir holds the aborted Qwen4 attempt.
 
 ## NOT CHECKED / follow-ups
 
