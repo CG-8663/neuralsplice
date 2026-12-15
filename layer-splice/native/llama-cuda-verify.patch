@@ -234,3 +234,60 @@
          if (!mctx) {
              return -2;
          }
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -338,6 +338,7 @@
+ 
+     // rs_replay: the ubatch first replays the kept pending tokens of the last ubatch (none is a no-op)
+     bool          has_rep  = false;
++    bool          any_rep  = false;   // a seq of the ubatch replays pending tokens
+     int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
+     int64_t       n_pend   = 0;       // pending slots per seq
+     ggml_tensor * rep_n    = nullptr; // I32 [n_seqs], kept pending tokens
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -619,6 +619,9 @@
+     res &= head == mctx->get_head();
+     res &= rs_z == mctx->get_rs_z();
+     res &= rs_in_place == mctx->get_rs_in_place();
++    bool rep = false;
++    for (uint32_t s = 0; has_rep && s < params.ubatch.n_seqs; ++s) rep |= mctx->get_rs_rep(s) > 0;
++    res &= rep == any_rep;
+ 
+     return res;
+ }
+@@ -4288,6 +4291,7 @@
+     inp->s_copy_rows = ggml_view_1d(ctx0, inp->s_copy, inp->rs_in_place ? 0 : n_rs, 0);
+ 
+     inp->has_rep = mctx_cur->get_rs_replay();
++    for (uint32_t s = 0; inp->has_rep && s < ubatch.n_seqs; ++s) inp->any_rep |= mctx_cur->get_rs_rep(s) > 0;
+     if (inp->has_rep) {
+         // the widest conv window of the model: the delta-net conv, or the PLE n-gram conv (qwen4exp)
+         const int64_t n_conv_r = hparams.ssm_d_conv - 1;
+--- a/src/models/delta-net-base.cpp
++++ b/src/models/delta-net-base.cpp
+@@ -234,17 +234,20 @@
+     ggml_tensor * cv  = ggml_reshape_4d(ctx0, spv,  S_v, H_v,   n_pend, spv->ne[1]);
+     ggml_tensor * cgb = ggml_reshape_4d(ctx0, spgb, g0,  H_v, 2*n_pend, spgb->ne[1]);
+ 
++    const bool keep = rs_replay_keep(cparams, n_seq_tokens);
++
+     const auto gather = [&](ggml_tensor * rows, ggml_tensor * c) {
+-        // the gdn op can store the new inputs into these rows while it replays them, so it reads a copy
+-        return ggml_reshape_4d(ctx0, build_rs(inp, rows, rows->ne[0], n_seqs, nullptr, true), c->ne[0], c->ne[1], c->ne[2], n_seqs);
++        // the gdn op can store the new inputs into these rows while it replays them, so it reads a copy;
++        // a ubatch that replays nothing and keeps nothing reads no pending row, so it skips the copy
++        ggml_tensor * src = inp->any_rep || keep ? build_rs(inp, rows, rows->ne[0], n_seqs, nullptr, true)
++            : ggml_view_2d(ctx0, rows, rows->ne[0], n_seqs, rows->nb[1], kv_head*rows->nb[1]);
++        return ggml_reshape_4d(ctx0, src, c->ne[0], c->ne[1], c->ne[2], n_seqs);
+     };
+ 
+     ggml_tensor * pk  = gather(spk,  ck);
+     ggml_tensor * pv  = gather(spv,  cv);
+     ggml_tensor * pgb = gather(spgb, cgb);
+ 
+-    const bool keep = rs_replay_keep(cparams, n_seq_tokens);
+-
+     ggml_tensor * state_dst = ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1], kv_head*row_size);
+ 
+     // store the inputs of the new tokens as pending; only used when keep, a longer ubatch stores its first n_pend tokens

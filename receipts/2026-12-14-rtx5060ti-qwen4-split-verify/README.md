@@ -72,16 +72,42 @@ Plain decode with the ring on (C) ran 99.57 tok/s, **0.977x** the opted-out plai
 was 2-3.6% slower on every prompt: llama.cpp replays the last ubatch's GDN inputs on
 each decode when `n_rs_seq > 0`.
 
+That panel kept split VERIFY opt-in. Two changes followed.
+
+## Panel v2: acceptance-priced gate + cheaper ring (`panel2-*.json`)
+
+- splice-core: a no-drafter lookup round drafts only while
+  (1 + mean accepted) x single-token ms >= lookup-round ms; while parked it probes every 8
+  steps, doubling the interval after a losing probe (max 64).
+- `llama-cuda-verify.patch`: a ubatch that replays and keeps no pending rows (single-token
+  decode) skips the three per-layer pending-row copies. Microbench, one row: ring off 9.200 ms,
+  on 9.342 ms (+1.5%, was +2.5%). Exactness unchanged: 36/36, 176/176, 176/176 + 12/12.
+
+Same prompts, legs and parity rule. A = plain, no ring. B = online + gate + split VERIFY
+(admitted via `LS_Q4_SPLIT_VERIFY=1`; the default-on head admits the same path without it).
+C = plain with the ring.
+
+| | A plain | B composite | B/A |
+|---|---|---|---|
+| pooled | 100.65 tok/s | 107.07 tok/s | **1.064x** |
+| pairs | | | 1.046 / 1.056 / 1.049 / 1.104 |
+| summarization | 98.5 | 119.0 | 1.208x (344/368 accepted) |
+| editing | 98.6 | 119.3 | 1.210x (488/592) |
+| reasoning | 102.8 | 96.5 | 0.939x (80/180) |
+| coding | 102.9 | 97.8 | 0.951x (44/96) |
+
+72/72 prompt-legs stock-identical; 0 refused ring trims. The A4 leg ran slow on four prompts
+(1.30-1.51 s vs about 1.26 s in A1-A3), which flatters pair 4; pairs 1-3 alone give 1.050x,
+and every pair is above 1.0 either way. C ran 0.995x A pooled, 0.985x against A1-A3.
+
 ## Decision
 
-Split VERIFY is **opt-in** (`LS_Q4_SPLIT_VERIFY=1`), not default. It pays where drafts are
-accepted (summaries, edits, copy-heavy text: up to 1.45x on one prompt) and loses where
-history lookup proposes drafts that get rejected. The online controller with no draft model
-drafts on every 3-token match and does not back off on low acceptance. A rejected 4-row
-batch costs 2.35x a single row, while the old one-row verify stopped at the first rejected
-row. Default-on needs an acceptance-priced draft gate and a ring whose cost is paid only
-while drafting.
+Split VERIFY is **on by default** (opt out `LS_NO_Q4_SPLIT_VERIFY=1`): pooled 1.064x with all
+four pairs above 1.0 meets the preregistered gate. Coding and reasoning still lose about 5%:
+the gate cut their drafts (coding offered 420 -> 96) but probes and the 1.5% ring cost remain.
+Removing the ring cost entirely needs the plain GDN path for single tokens with a different
+conv-state layout, a larger llama change.
 
 The worker calibrates a throwaway context before creating the real one, so a mismatch keeps
-the snapshot path instead of exiting. The patch comment was shortened to one line to stay
-inside the patch budget; the patch code is the code that was tested.
+the snapshot path instead of exiting. The external patch budget rises by exactly the 57-line
+skip-copy hunk (9575 -> 9632). The tested llama tree reverse-applies this patch cleanly.
