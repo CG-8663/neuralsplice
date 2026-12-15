@@ -58,7 +58,7 @@ def test_external_patch_budget():
     assert len(patches) <= 12
     # #31 llama-cuda-verify.patch: +72 plain delta-net op for ubatches with nothing to replay,
     # +54 a graph arena for single-token decode so verify does not evict its CUDA graph,
-    # +122 replay-pending graph key so plain decode never reuses a replay graph (the ring tax).
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9823
+    # +106 one replay-pending flag that every recurrent graph reuse check reads (a plain graph never runs a replay).
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9807
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

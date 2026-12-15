@@ -1,0 +1,88 @@
+# RTX 5060 Ti, Qwen4-35B-A3B IQ2X, verify-cost microbench (WFP_NCTX=4096, LS_Q4_SPLIT_VERIFY=1). r = n_rs_seq.
+# ALT_COST cycles a 4-row VERIFY with N single-token decodes; ms_per_cycle is the mean over the run.
+
+## v7 = head 91756a6 (4 graph arenas, conv window view): shape-switch cycles, ring 0 vs 3, plus CUDA graph debug counts
+4a7c3bb19e72a0c1fc9cd49954d0bae129c492a9624df1d33380c5f54cc65ad0  libllama.so
+d7acc06d318e44b29ae1030785bbe4596ae0e8a6b5b924c74b8a0ec196c46e4a  libggml-cuda.so
+r=0 ALT_COST pattern=4,1 ms_per_cycle=31.164 rows=5
+r=3 ALT_COST pattern=4,1 ms_per_cycle=34.033 rows=5
+r=0 ALT_COST pattern=4,1,1 ms_per_cycle=40.601 rows=6
+r=3 ALT_COST pattern=4,1,1 ms_per_cycle=46.173 rows=6
+r=0 ALT_COST pattern=4,1,1,1 ms_per_cycle=49.905 rows=7
+r=3 ALT_COST pattern=4,1,1,1 ms_per_cycle=54.751 rows=7
+r=0 debug: ALT_COST pattern=4,1,1 ms_per_cycle=40.313 rows=6 resets=0 captures=2 reused=28 keys=0
+r=3 debug: ALT_COST pattern=4,1,1 ms_per_cycle=45.486 rows=6 resets=0 captures=3 reused=0 keys=0
+ROUNDCOST_DONE
+
+## v8 (3 arenas, asymmetric reuse guard, conv window view): exactness, width 1, cycles
+614c33ef0eb8857f448dde3957293a727cd03791d7e4bec8ed61f815e32c0410  libllama.so
+EXACT plain rc=0
+36/36 rows bit-identical (248320 logits/row)
+EXACT --ngram8 rc=0
+176/176 rows bit-identical (248320 logits/row)
+EXACT --resident rc=0
+16/16 rollbacks bit-identical
+176/176 rows bit-identical (248320 logits/row)
+r=0 VERIFY_COST width=1 ms_per_batch=9.196 ms_per_row=9.196
+r=3 VERIFY_COST width=1 ms_per_batch=9.232 ms_per_row=9.232
+r=0 VERIFY_COST width=1 ms_per_batch=9.193 ms_per_row=9.193
+r=3 VERIFY_COST width=1 ms_per_batch=9.229 ms_per_row=9.229
+r=0 ALT_COST pattern=4,1 ms_per_cycle=33.890 rows=5
+r=3 ALT_COST pattern=4,1 ms_per_cycle=36.748 rows=5
+r=0 ALT_COST pattern=4,1,1 ms_per_cycle=43.168 rows=6
+r=3 ALT_COST pattern=4,1,1 ms_per_cycle=46.279 rows=6
+r=0 ALT_COST pattern=4,1,1,1 ms_per_cycle=52.526 rows=7
+r=3 ALT_COST pattern=4,1,1,1 ms_per_cycle=55.845 rows=7
+V8_DONE
+
+## v9 = this patch (v8 without the conv window view): exactness, width 1, cycles
+ef89de91bfba0ea8c199b100ce5f399935b0b573f1418b208471bd4daddad959  libllama.so
+EXACT plain rc=0
+36/36 rows bit-identical (248320 logits/row)
+EXACT --ngram8 rc=0
+176/176 rows bit-identical (248320 logits/row)
+EXACT --resident rc=0
+16/16 rollbacks bit-identical
+176/176 rows bit-identical (248320 logits/row)
+r=0 VERIFY_COST width=1 ms_per_batch=9.197 ms_per_row=9.197
+r=3 VERIFY_COST width=1 ms_per_batch=9.290 ms_per_row=9.290
+r=0 VERIFY_COST width=1 ms_per_batch=9.188 ms_per_row=9.188
+r=3 VERIFY_COST width=1 ms_per_batch=9.286 ms_per_row=9.286
+r=0 ALT_COST pattern=4,1 ms_per_cycle=33.881 rows=5
+r=3 ALT_COST pattern=4,1 ms_per_cycle=35.290 rows=5
+r=0 ALT_COST pattern=4,1,1 ms_per_cycle=43.141 rows=6
+r=3 ALT_COST pattern=4,1,1 ms_per_cycle=44.864 rows=6
+r=0 ALT_COST pattern=4,1,1,1 ms_per_cycle=52.555 rows=7
+r=3 ALT_COST pattern=4,1,1,1 ms_per_cycle=54.291 rows=7
+r=0 ALT_COST pattern=4,1,1,1,1,1,1,1 ms_per_cycle=98.187 rows=11
+r=3 ALT_COST pattern=4,1,1,1,1,1,1,1 ms_per_cycle=92.610 rows=11
+V9_DONE
+
+## same session, same tool: libllama v6 (head 66df6f4) vs v9 (this patch), ABBA by lib
+268e5e4e30e37f43b7a96b4c41f89f4c52606cd7b2fe4c17986553ad74dfca15  libllama.so
+V9_RESTORED_EXACT
+lib=v6 r=0 ALT_COST pattern=4,1 ms_per_cycle=33.876 rows=5
+lib=v6 r=3 ALT_COST pattern=4,1 ms_per_cycle=35.272 rows=5
+lib=v6 r=0 ALT_COST pattern=4,1,1 ms_per_cycle=43.344 rows=6
+lib=v6 r=3 ALT_COST pattern=4,1,1 ms_per_cycle=44.886 rows=6
+lib=v6 r=0 ALT_COST pattern=4,1,1,1,1,1 ms_per_cycle=70.895 rows=9
+lib=v6 r=3 ALT_COST pattern=4,1,1,1,1,1 ms_per_cycle=73.310 rows=9
+lib=v9 r=0 ALT_COST pattern=4,1 ms_per_cycle=33.903 rows=5
+lib=v9 r=3 ALT_COST pattern=4,1 ms_per_cycle=35.213 rows=5
+lib=v9 r=0 ALT_COST pattern=4,1,1 ms_per_cycle=43.222 rows=6
+lib=v9 r=3 ALT_COST pattern=4,1,1 ms_per_cycle=44.628 rows=6
+lib=v9 r=0 ALT_COST pattern=4,1,1,1,1,1 ms_per_cycle=70.880 rows=9
+lib=v9 r=3 ALT_COST pattern=4,1,1,1,1,1 ms_per_cycle=73.412 rows=9
+lib=v9 r=0 ALT_COST pattern=4,1 ms_per_cycle=33.866 rows=5
+lib=v9 r=3 ALT_COST pattern=4,1 ms_per_cycle=35.166 rows=5
+lib=v9 r=0 ALT_COST pattern=4,1,1 ms_per_cycle=43.341 rows=6
+lib=v9 r=3 ALT_COST pattern=4,1,1 ms_per_cycle=44.697 rows=6
+lib=v9 r=0 ALT_COST pattern=4,1,1,1,1,1 ms_per_cycle=70.904 rows=9
+lib=v9 r=3 ALT_COST pattern=4,1,1,1,1,1 ms_per_cycle=73.293 rows=9
+lib=v6 r=0 ALT_COST pattern=4,1 ms_per_cycle=33.967 rows=5
+lib=v6 r=3 ALT_COST pattern=4,1 ms_per_cycle=35.190 rows=5
+lib=v6 r=0 ALT_COST pattern=4,1,1 ms_per_cycle=43.264 rows=6
+lib=v6 r=3 ALT_COST pattern=4,1,1 ms_per_cycle=44.798 rows=6
+lib=v6 r=0 ALT_COST pattern=4,1,1,1,1,1 ms_per_cycle=70.795 rows=9
+lib=v6 r=3 ALT_COST pattern=4,1,1,1,1,1 ms_per_cycle=73.439 rows=9
+AB_DONE

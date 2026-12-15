@@ -199,7 +199,7 @@
      }
  
 -    auto * res = get_gf_res_prev();
-+    auto * res = get_gf_res_prev(ubatch.n_tokens, mctx);
++    auto * res = get_gf_res_prev(ubatch.n_tokens);
      auto * gf  = res->get_gf();
  
      // the new graph parameters
@@ -243,24 +243,23 @@
          if (!mctx) {
              return -2;
          }
-@@ -2970,8 +2994,9 @@
+@@ -2970,8 +2994,8 @@
      return static_cast<llm_graph_result *>(gf_res_reserve.get());
  }
  
 -llm_graph_result * llama_context::get_gf_res_prev() {
 -    return gf_res_prev[n_outputs > 0].get();
-+llm_graph_result * llama_context::get_gf_res_prev(uint32_t n_tokens, const llama_memory_context_i * mctx) {
-+    const bool rep = mctx && mctx->get_rs_any_rep();
-+    return gf_res_prev[n_outputs == 0 ? 0 : n_tokens > 1 ? 2 : rep ? 3 : 1].get();
++llm_graph_result * llama_context::get_gf_res_prev(uint32_t n_tokens) {
++    return gf_res_prev[n_outputs == 0 ? 0 : n_tokens == 1 ? 1 : 2].get();
  }
  
  // pack sampler outputs into as few sequences as possible before using sequences without samplers
-@@ -4359,7 +4384,7 @@
+@@ -4359,7 +4383,7 @@
                  break;
              }
  
 -            auto * res = get_gf_res_prev();
-+            auto * res = get_gf_res_prev(ubatch.n_tokens, mctx.get());
++            auto * res = get_gf_res_prev(ubatch.n_tokens);
  
              const auto gparams = graph_params(res, ubatch, mctx.get(), ctx_type_to_graph_type(cparams.ctx_type));
  
@@ -271,11 +270,11 @@
  
  private:
 -    llm_graph_result * get_gf_res_prev();
-+    llm_graph_result * get_gf_res_prev(uint32_t n_tokens, const llama_memory_context_i * mctx);
++    llm_graph_result * get_gf_res_prev(uint32_t n_tokens);
  
      llm_graph_params graph_params(
                          llm_graph_result * res,
-@@ -468,8 +468,10 @@
+@@ -468,8 +468,9 @@
      std::vector<ggml_backend_buffer_type_t> backend_buft;
      std::vector<size_t>                     backend_buf_exp_size; // expected buffer sizes
  
@@ -283,8 +282,7 @@
 -    std::array<llm_graph_result_ptr, 2> gf_res_prev;
 +    // Separate arenas give batches with and without outputs distinct CUDA graph cache keys, and a single-token
 +    // decode one apart from multi-row batches, so speculative verify does not evict the decode graph.
-+    // A single token that replays pending recurrent rows (right after a VERIFY) gets its own arena too.
-+    std::array<llm_graph_result_ptr, 4> gf_res_prev;
++    std::array<llm_graph_result_ptr, 3> gf_res_prev;
      llm_graph_result_ptr gf_res_reserve;
  
      llm_graph_result * gf_res_prev_active = nullptr;
@@ -326,7 +324,7 @@
      res &= head == mctx->get_head();
      res &= rs_z == mctx->get_rs_z();
      res &= rs_in_place == mctx->get_rs_in_place();
-+    res &= mctx->get_rs_any_rep() == any_rep;
++    res &= any_rep || !mctx->get_rs_any_rep(); // a replay graph also runs a ubatch with nothing pending
  
      return res;
  }
@@ -334,7 +332,7 @@
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
-+    res &= inp_rs->any_rep == mctx->get_rs_any_rep(); // a replaying ubatch builds different nodes
++    res &= inp_rs->any_rep || !mctx->get_rs_any_rep(); // a plain graph cannot replay pending tokens
  
      return res;
  }
@@ -342,7 +340,7 @@
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
-+    res &= inp_rs->any_rep == mctx->get_rs_any_rep(); // a replaying ubatch builds different nodes
++    res &= inp_rs->any_rep || !mctx->get_rs_any_rep(); // a plain graph cannot replay pending tokens
  
      return res;
  }
@@ -350,7 +348,7 @@
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
-+    res &= inp_rs->any_rep == mctx->get_rs_any_rep(); // a replaying ubatch builds different nodes
++    res &= inp_rs->any_rep || !mctx->get_rs_any_rep(); // a plain graph cannot replay pending tokens
  
      return res;
  }
@@ -358,7 +356,7 @@
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
-+    res &= inp_rs->any_rep == mctx->get_rs_any_rep(); // a replaying ubatch builds different nodes
++    res &= inp_rs->any_rep || !mctx->get_rs_any_rep(); // a plain graph cannot replay pending tokens
  
      return res;
  }
@@ -450,21 +448,7 @@
  using llama_memory_context_ptr = std::unique_ptr<llama_memory_context_i>;
 --- a/src/models/delta-net-base.cpp
 +++ b/src/models/delta-net-base.cpp
-@@ -177,8 +177,11 @@
-     GGML_ASSERT(win_cols && win_cols->ne[0] == n_conv);
- 
-     // [channels, n_conv + n_seq_tokens]: the window after the kept pending tokens, then the new tokens
--    // (built channels first, a transposed concat is much slower than a concat and a transpose)
--    ggml_tensor * cols = ggml_concat(ctx0, ggml_get_rows(ctx0, hist, win_cols), x, 1);
-+    // (built channels first, a transposed concat is much slower than a concat and a transpose). With nothing
-+    // to replay the window is the first n_conv columns, so read it in place instead of gathering it.
-+    ggml_tensor * win = inp->any_rep ? ggml_get_rows(ctx0, hist, win_cols)
-+        : ggml_view_3d(ctx0, hist, channels, n_conv, n_seqs, hist->nb[1], hist->nb[2], 0);
-+    ggml_tensor * cols = ggml_concat(ctx0, win, x, 1);
- 
-     ggml_tensor * conv_input = ggml_cont(ctx0, ggml_transpose(ctx0, cols));
-     cb(conv_input, "conv_input", il);
-@@ -223,6 +226,17 @@
+@@ -223,6 +223,17 @@
  
      const size_t row_size = ggml_row_size(ssm_states_all->type, hparams.n_embd_s());
  
