@@ -359,8 +359,9 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=%d rollbacks=%d (0 = exact) -> %s\n",
                 rows, rolls, q4_ring ? "on" : "off, snapshot path");
         if (q4_ring) cparams.n_rs_seq = CUDA_VERIFY_ROWS - 1;
-        else unsetenv("LS_Q4_SPLIT_VERIFY");
     }
+    // The patched llama reads the flag on every decode: a worker that was not admitted must not split batches.
+    if (!q4_ring) unsetenv("LS_Q4_SPLIT_VERIFY");
 #endif
     llama_context * ctx = llama_init_from_model(model, cparams);
     if (!ctx) die("ctx init failed");
