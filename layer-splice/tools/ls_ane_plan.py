@@ -180,10 +180,12 @@ def main():
             calls.append((name, sends, recvs))
 
     # Producer outputs named by dir-out links leave the wire, so their
-    # owner's recvs must not expect them.
+    # owner's recvs must not expect them. A dir-in link's spos is the
+    # producer's INPUT position and strips nothing.
     linked_by_name = {}
-    for cons, _k, sname, _d, spos in links:
-        linked_by_name.setdefault(sname, set()).add(spos)
+    for cons, _k, sname, d, spos in links:
+        if d == "out":
+            linked_by_name.setdefault(sname, set()).add(spos)
     calls = [(n, s,
               [(pos, b, yo) for pos, b, yo in r
                if pos not in linked_by_name.get(n, set())])
