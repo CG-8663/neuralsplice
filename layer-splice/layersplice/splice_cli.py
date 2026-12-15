@@ -76,6 +76,51 @@ def find_splice_core() -> str | None:
     return None
 
 
+def _resolve_host_profile(args, *, dry_run: bool, report=print) -> str:
+    """The host profile path to hand the door: an explicit flag, else a cached
+    profile, else one measured now. '' when the host stays unprofiled.
+
+    Measuring is skipped on a dry run: a dry run prints a command and must not
+    take seconds, write a scratch file or change any state.
+    """
+    explicit = getattr(args, "host_profile", "")
+    if explicit:
+        return explicit
+    cached = str(persist_state.host_profile_path())
+    if Path(cached).is_file():
+        return cached
+    if dry_run:
+        return ""
+    if _probe_host_profile(cached):
+        report(f"[splice] host profile measured: {cached}")
+        return cached
+    return ""
+
+
+def _probe_host_profile(path: str) -> str | None:
+    """Measure this machine's RAM/storage bandwidth and power mode on first boot.
+
+    Returns one summary line for the operator, or None on any failure: a host
+    profile is an optimisation, and a launch must never block on it.
+
+    The probe is implemented in the composer package, which owns `splice`. This
+    package may not import another lane's (tools/test_boundaries.py), so it runs
+    `splice profile-host` instead, the way it runs splice-core: one command,
+    bounded, and a missing command simply leaves the host unprofiled.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        result = subprocess.run(["splice", "profile-host", "--profile-out", path],
+                                capture_output=True, text=True, timeout=90)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not target.is_file():
+        return None
+    lines = result.stdout.strip().splitlines()
+    return lines[-1] if lines else "host profile measured"
+
+
 def find_llama_server() -> str | None:
     env = os.environ.get("LS_LLAMA_SERVER_BIN")
     if env and os.path.isfile(env):
@@ -464,10 +509,14 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
         if args.metacontroller != "off" else ""
     if meta_weights:
         cmd += ["--meta-weights", meta_weights]
+    # Like --mc-state and --router-state, the host profile is written state: it
+    # may not be pointed at a model, another profile, weights or a trace.
+    host_profile = getattr(args, "host_profile", "")
     inputs = (args.model, r.draft_model, meta_weights, args.component_profile, args.meta_trace)
     input_paths = {Path(f).resolve() for f in inputs if f}
     for flag, persisted in (("--mc-state", args.mc_state),
-                            ("--router-state", getattr(args, "router_state", ""))):
+                            ("--router-state", getattr(args, "router_state", "")),
+                            ("--host-profile", host_profile)):
         if persisted and Path(persisted).resolve() in input_paths:
             raise ValueError(f"{flag} must not overwrite a model, profile, weights, trace or router state")
     if args.mc_state:
@@ -480,6 +529,8 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
         cmd += ["--tier2-shm", args.tier2_shm]
     if args.component_profile:
         cmd += ["--component-profile", args.component_profile]
+    if host_profile:
+        cmd += ["--host-profile", host_profile]
     if getattr(args, "router_state", ""):
         cmd += ["--router-state", args.router_state]
     cmd += ["--n-ctx", str(args.n_ctx)]
@@ -788,6 +839,12 @@ def serve(args) -> int:
             elif not args.dry_run:
                 print(f"[splice] no cached hardware profile; seed it with: "
                       f"splice-core profile --profile-out {cached}", file=sys.stderr)
+        # The host profile is measured on first boot, unlike the component
+        # profile above, which needs real engine timings and is only suggested.
+        # An explicit flag wins; a failed probe leaves the host unprofiled.
+        args.host_profile = _resolve_host_profile(
+            args, dry_run=args.dry_run,
+            report=lambda line: print(line, file=sys.stderr))
         if not getattr(args, "router_state", ""):
             args.router_state = str(
                 persist_state.state_root()
@@ -929,6 +986,8 @@ def main(argv=None) -> int:
     sv.add_argument("--splice-only", action="store_true",
                     help="require NeuralSplice-specific endpoints/response fields; skip native handoff")
     sv.add_argument("--component-profile", default="", help="F.1 JSON from splice-core profile")
+    sv.add_argument("--host-profile", default="",
+                    help="measured RAM/storage bandwidth + power mode for this box (default: probe once on first boot)")
     sv.add_argument("--hot-experts", type=int, default=0,
                     help="CPU MoE GGUF only: prefetch this many hot experts per layer (0 disables)")
     sv.add_argument("--mc-state", default="", help="load/checkpoint online bandit state")

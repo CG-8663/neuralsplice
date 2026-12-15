@@ -4,6 +4,7 @@ import argparse
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from layersplice import persist_state, splice_cli, auto_router
+from layersplice import auto_router, persist_state, splice_cli
 
 
 def _args(**kw):
@@ -157,6 +158,175 @@ class ServePersistence(unittest.TestCase):
         m1 = d1[d1.index("--mc-state") + 1]
         m2 = d2[d2.index("--mc-state") + 1]
         self.assertNotEqual(m1, m2)
+
+
+class HostProfileBoot(unittest.TestCase):
+    """The per-machine profile the conductor's KV spill threshold reads.
+
+    Keyed by box alone: a machine's RAM and storage speed do not depend on the
+    model it serves, so one profile serves every model on the host."""
+
+    def setUp(self):
+        self.td = __import__("tempfile").TemporaryDirectory()
+        self.state_dir = Path(self.td.name)
+        self.env = mock.patch.dict(os.environ, {"SPLICE_STATE_DIR": str(self.state_dir)})
+        self.env.start()
+        os.environ.pop("SPLICE_NO_PERSIST", None)
+
+    def tearDown(self):
+        os.environ["SPLICE_NO_PERSIST"] = "1"
+        self.env.stop()
+        self.td.cleanup()
+
+    def test_path_is_per_box_not_per_model(self):
+        a = persist_state.host_profile_path(env={"SPLICE_STATE_DIR": str(self.state_dir)})
+        b = persist_state.host_profile_path(env={"SPLICE_STATE_DIR": str(self.state_dir)})
+        self.assertEqual(a, b)
+        self.assertEqual(a.parent, self.state_dir)
+        self.assertTrue(a.name.startswith("hostprofile-"))
+        # Another box gets another profile, whatever model it serves.
+        with mock.patch.object(persist_state, "_machine_id", return_value="other-box"):
+            self.assertNotEqual(a, persist_state.host_profile_path(env={"SPLICE_STATE_DIR": str(self.state_dir)}))
+
+    def test_an_existing_profile_is_passed_to_the_door(self):
+        cached = persist_state.host_profile_path()
+        cached.write_text(json.dumps({"version": 1, "power": "performance", "ram_read_Bps": 1e10}))
+        door = _serve_door(_args())
+        self.assertEqual(door[door.index("--host-profile") + 1], str(cached))
+
+    def test_a_missing_profile_is_probed_once_on_first_boot(self):
+        # A real launch, not a dry run: measuring takes seconds and writes a
+        # scratch file, so only a real launch does it.
+        def fake_probe(path):
+            Path(path).write_text(json.dumps({"version": 1, "power": "low_power"}))
+            return "low_power on battery"
+
+        with mock.patch.object(splice_cli, "_probe_host_profile", side_effect=fake_probe) as probe:
+            reported = []
+            resolved = splice_cli._resolve_host_profile(_args(), dry_run=False, report=reported.append)
+        self.assertEqual(probe.call_count, 1)
+        self.assertEqual(resolved, str(persist_state.host_profile_path()))
+        self.assertTrue(reported and "measured" in reported[0])
+        # A second launch finds the cached profile and does not measure again.
+        with mock.patch.object(splice_cli, "_probe_host_profile") as again:
+            self.assertEqual(splice_cli._resolve_host_profile(_args(), dry_run=False, report=lambda _l: None), resolved)
+        again.assert_not_called()
+
+    def test_a_dry_run_never_measures(self):
+        # A dry run prints a command; it must not take seconds, write a scratch
+        # file or change any state.
+        with mock.patch.object(splice_cli, "_probe_host_profile") as probe:
+            self.assertEqual(splice_cli._resolve_host_profile(_args(), dry_run=True), "")
+        probe.assert_not_called()
+        self.assertFalse(persist_state.host_profile_path().exists())
+
+    def test_a_failed_probe_never_blocks_the_launch(self):
+        with mock.patch.object(splice_cli, "_probe_host_profile", return_value=None):
+            self.assertEqual(splice_cli._resolve_host_profile(_args(), dry_run=False), "")
+            self.assertFalse(persist_state.host_profile_path().exists())
+
+    def test_power_refresh_rewrites_the_profile_only_on_a_change(self):
+        # Live adaptation: the door reads the profile once at launch, so a change
+        # of power mode has to rewrite it and the door has to be restarted.
+        profile = persist_state.host_profile_path()
+        profile.write_text(json.dumps({"version": 1, "power": "performance", "ram_read_Bps": 1e10,
+                                       "ssd_seq_read_Bps": 1e9, "notes": []}))
+        modes = iter(["performance", "low_power"])
+
+        def read_power():
+            return next(modes, "low_power")
+
+        with mock.patch.object(splice_cli, "_read_power_mode", side_effect=read_power) as probe:
+            # Unchanged: nothing is written and nothing needs a restart.
+            self.assertFalse(splice_cli._refresh_host_power(str(profile)))
+            # Changed: the profile is rewritten whole, with its measurements kept.
+            self.assertTrue(splice_cli._refresh_host_power(str(profile)))
+            data = json.loads(profile.read_text())
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(data["power"], "low_power")
+        self.assertEqual(data["ram_read_Bps"], 1e10)
+        self.assertEqual(data["ssd_seq_read_Bps"], 1e9)
+
+    def test_power_refresh_never_corrupts_a_profile(self):
+        # A half-written profile would leave the door unprofiled on its restart,
+        # so the rewrite is atomic and a failed read leaves the file untouched.
+        profile = persist_state.host_profile_path()
+        original = json.dumps({"version": 1, "power": "performance", "ram_read_Bps": 1e10})
+        profile.write_text(original)
+        with mock.patch.object(splice_cli, "_read_power_mode", return_value="low_power"), \
+             mock.patch.object(splice_cli, "_write_profile_atomic", side_effect=OSError("disk full")):
+            self.assertFalse(splice_cli._refresh_host_power(str(profile)))
+        self.assertEqual(profile.read_text(), original)
+        # No readable profile: there is nothing to refresh.
+        profile.write_text("not a profile")
+        with mock.patch.object(splice_cli, "_read_power_mode", return_value="low_power"):
+            self.assertFalse(splice_cli._refresh_host_power(str(profile)))
+
+    def test_the_power_check_runs_on_its_own_interval(self):
+        # A subprocess per loop pass (once a second) would be a steady cost; the
+        # check runs at most this often. The first clock read is at construction.
+        clock = iter([100.0, 100.0, 101.0, 129.0, 131.0, 132.0])
+        due = splice_cli._PowerRefresh(every_s=30.0, clock=lambda: next(clock))
+        self.assertFalse(due())  # t=100: not yet
+        self.assertFalse(due())  # t=101
+        self.assertFalse(due())  # t=129
+        self.assertTrue(due())   # t=131: 31 s since the last check
+        self.assertFalse(due())  # t=132: the interval restarted at 131
+
+    def test_the_probe_is_a_subprocess_not_an_import(self):
+        # The lanes are kept apart: this package may not import the composer
+        # package that implements the probe (tools/test_boundaries.py). It runs
+        # `splice profile-host` instead, the way it runs splice-core.
+        target = self.state_dir / "p.json"
+        target.write_text('{"version": 1, "power": "low_power"}')
+
+        def fake_run(argv, **kwargs):
+            self.assertEqual(argv[:3], ["splice", "profile-host", "--profile-out"])
+            self.assertEqual(argv[3], str(target))
+            return subprocess.CompletedProcess(argv, 0, stdout="RAM 10.3 GB/s, power performance\n", stderr="")
+
+        with mock.patch.object(splice_cli.subprocess, "run", side_effect=fake_run) as run:
+            summary = splice_cli._probe_host_profile(str(target))
+        run.assert_called_once()
+        self.assertIn("RAM 10.3 GB/s", summary)
+        # Bounded: the probe writes a scratch file and can hang on a device
+        # that is going away.
+        self.assertLessEqual(run.call_args.kwargs.get("timeout", 0), 120)
+
+    def test_without_the_composer_command_the_host_stays_unprofiled(self):
+        # No `splice` on PATH (an install of this package alone), or a probe
+        # that failed or wrote nothing: the host stays unprofiled and nothing
+        # is left behind, and a launch is never blocked.
+        target = self.state_dir / "p.json"
+        for outcome in (FileNotFoundError("splice"), subprocess.TimeoutExpired("splice", 90),
+                        subprocess.CompletedProcess("splice", 1, stdout="", stderr="boom")):
+
+            def raise_or_return(argv, _o=outcome, **kwargs):
+                if isinstance(_o, Exception):
+                    raise _o
+                return _o
+
+            with mock.patch.object(splice_cli.subprocess, "run", side_effect=raise_or_return):
+                self.assertIsNone(splice_cli._probe_host_profile(str(target)))
+            self.assertFalse(target.exists())
+        # A command that succeeds but writes no profile is not a profile.
+        with mock.patch.object(splice_cli.subprocess, "run",
+                               return_value=subprocess.CompletedProcess("splice", 0, stdout="", stderr="")):
+            self.assertIsNone(splice_cli._probe_host_profile(str(target)))
+
+    def test_explicit_profile_and_opt_outs(self):
+        explicit = str(self.state_dir / "mine.json")
+        Path(explicit).write_text("{}")
+        door = _serve_door(_args(host_profile=explicit))
+        self.assertEqual(door[door.index("--host-profile") + 1], explicit)
+        for opt_out in (dict(no_persist_state=True), dict(metacontroller="off")):
+            door = _serve_door(_args(**opt_out))
+            self.assertNotIn("--host-profile", door)
+        os.environ["SPLICE_NO_PERSIST"] = "1"
+        try:
+            self.assertNotIn("--host-profile", _serve_door(_args()))
+        finally:
+            os.environ.pop("SPLICE_NO_PERSIST", None)
 
 
 if __name__ == "__main__":

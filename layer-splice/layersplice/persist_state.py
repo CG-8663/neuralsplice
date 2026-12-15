@@ -87,3 +87,13 @@ def hardware_profile_path(p, args, env: dict | None = None) -> Path:
         getattr(p, "size_bytes", 0), getattr(p, "tokenizer_fp", ""),
     ]
     return state_root(env) / f"hwprofile-{fingerprint(*parts)}.json"
+
+
+def host_profile_path(env: dict | None = None) -> Path:
+    """Measured RAM/storage bandwidth and power mode for this box.
+
+    Keyed by the box alone, unlike the component profile above: a machine's
+    memory and storage speed do not depend on the model it serves, so one
+    profile serves every model on the host.
+    """
+    return state_root(env) / f"hostprofile-{fingerprint()}.json"
