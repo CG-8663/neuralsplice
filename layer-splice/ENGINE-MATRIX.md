@@ -47,6 +47,18 @@ and a compatible draft. A prediction head alone is not a decoder.
 
 `CAPABILITY-COVERAGE.md` separates manifest probes from model runs. Historical R1–R5 notes have no committed raw receipts. They are not verifiable parity evidence.
 
+## Managed-decode claim law (#12960)
+
+No engine is "supported/accelerated" unless it participates in managed decode:
+real offered/accepted counters plus lossless verify parity, receipted under
+`receipts/` and registered in `validate_capabilities.py
+MANAGED_DECODE_RECEIPTS`. Claims without receipts are CI failures
+(`test_draft_verify_claim_needs_managed_receipt`). Proxy-only HTTP doors state
+`mode=http-proxy` and `spec_decode_active:false` (PR #74); they never count as
+acceleration. Receipted managed decode today: **llama.cpp** (RTX 5060 Ti
+split-verify, offered=108/accepted=88). Everyone else: stub/absent until a
+receipt lands.
+
 ## Matrix
 
 | # | Engine | Family | Platforms | Adapter | Owner | Status | Tier | Notes |
@@ -55,10 +67,10 @@ and a compatible draft. A prediction head alone is not a decoder.
 | 2 | mlx / mlx-lm | mlx | macOS Metal, Linux | `layersplice/worker_mlx.py` (mlx 0.32.0/mlx-lm 0.31.3) | — | WIP | experimental | Counter sequence only; not a parity qualification. |
 | 3 | oMLX | mlx | macOS | `layersplice/worker_mlx.py` | — | WIP | experimental | The counter test ran worker_mlx.py, not oMLX. No oMLX receipt. |
 | 4 | mlx-serve | mlx | macOS (Metal) | `native/mlx-serve-ls.patch` → `zig build ls-worker` → `ls-worker-mlxserve` | — | DONE | Tier-1 | receipt R10 (`receipts/mlx-serve-parity.json`); patch on ddalcu/mlx-serve @ `1b323d5f` adds a standalone exe resolving the pack through its family plugin table (qwen3 / qwen3_5 / qwen3_next / qwen4_exp — the union of their `claims`) and driving the body's decoder blocks (Embed/Norm/Mixer/Mlp/Seam/Head) over lsp1.h; bodies with no block seam (qwen4_exp's hyper-connection trunk, qwen3_5's prism arm) run whole-model via `table.forward` with `layer_range:false, monolith:true` in the manifest — no engine changes needed beyond the build step; cut-points: embed, layer_range, attn, mlp, routed_experts (MoE bodies), lm_head, monolith, sample=greedy, verify/commit (Qwen3 attention spans only) — refused: norm (folded into the parts' seams), shared_expert, kv_export/import, draft. DeepSeek-V4.1-Flash-1214 is not an ls-worker split target: route its ddalcu lossless pack via stock mlx-serve / oMLX (Engram SSD offload on) |
-| 5 | llama.cpp | llamacpp | CUDA/Vulkan/CPU | `native/ls-worker-llamacpp` + `native/llama-ls-partial.patch` | — | DONE | Tier-1 | R1–R4 (historical); `receipts/2026-12-13-public-abba.json` |
+| 5 | llama.cpp | llamacpp | CUDA/Vulkan/CPU | `native/ls-worker-llamacpp` + `native/llama-ls-partial.patch` | — | DONE | Tier-1 | R1–R4 (historical); `receipts/2026-12-13-public-abba.json`; managed decode: `receipts/2026-12-14-rtx5060ti-qwen4-split-verify` (offered=108, accepted=88) per #12960 |
 | 6 | ik_llama.cpp | llamacpp | CUDA/CPU | `ls-worker-llamacpp` + `native/ik-ls-partial.patch` | — | DONE | experimental | greedy split parity receipt `receipts/ik-qwen3-0p6b-split-parity.json` (full = 2-stage = 3-stage, token-identical); same worker source via shim; qwen3 gated (other arches not yet) |
 | 7 | TensorFold | native | aarch64 macOS Metal (Zig 0.17; Qwen3.5 hybrid family) | `native/backends/ls_tensorfold.zig` (generic worker) + `native/tensorfold-ls-partial.patch` (`runSlice` + range `commit` + `libtf_ls` target) | — | WIP | experimental | `--capabilities` manifest via `ls_engine_capabilities()`; wire D = hidden bf16-packed f32; cut-points: layer_range+embed+attn (mixer: delta+attention)+mlp+norm_tail+lm_head+hop+sample+kv_export/kv_import (per-block: attn keys+values / delta recurrence+conv); shared/routed_experts absent (dense blocks), draft/verify absent (MTP head unwired) |
-| 8 | Strata | native (qwen4exp) | CUDA (macOS+Linux tree) | `native/ls-worker-strata` + `native/strata-ls-porting.txt` | — | DONE (`receipts/strata-parity.json`: teacher-forced sequential replay: 16/16 token-identical 2-way split 0:20→20:40 vs full 0:40 on GB10 CUDA) | experimental | `--capabilities` manifest; wire D = `handoff_floats(g)` = hc*n_embd+n_embd+hc (gated residual, NOT n_embd); cut-points: layer_range+embed+lm_head+sample+draft/verify on stock `Verifier::set_stage`; attn/mlp/shared_expert/routed_experts/norm_tail/kv_export/kv_import/hop need the intent patch (`strata_ls_*`, -DHAVE_STRATA_LS); parts extend to 4=shared_expert 5=routed_experts; fail-closed live gate `tests/test_strata_cuda_live.py` |
+| 8 | Strata | native (qwen4exp) | CUDA (macOS+Linux tree) | `native/ls-worker-strata` + `native/strata-ls-porting.txt` | — | DONE (`receipts/strata-parity.json`: teacher-forced sequential replay: 16/16 token-identical 2-way split 0:20→20:40 vs full 0:40 on GB10 CUDA) | experimental | `--capabilities` manifest; wire D = `handoff_floats(g)` = hc*n_embd+n_embd+hc (gated residual, NOT n_embd); cut-points: layer_range+embed+lm_head+sample on stock `Verifier::set_stage`; draft/verify claim FLIPPED to stub per #12960 (autoregression arm measured slower than plain, no counters; one-shot NextN MTP path in `ls_strata_worker.h` — line flips to supported on the first receipted RTX gate run); attn/mlp/shared_expert/routed_experts/norm_tail/kv_export/kv_import/hop need the intent patch (`strata_ls_*`, -DHAVE_STRATA_LS); parts extend to 4=shared_expert 5=routed_experts; fail-closed live gate `tests/test_strata_cuda_live.py` |
 | 9 | omarchy-ane | ane | Asahi (H13/T6001 verified) | `native/ls-worker-ane` (`backends/ls_ane.c` + `ls_ane.model` manifest; drives `ane-session` v2 LOADIDX/LINK/CALL, no libane link) | — | WIP | experimental | MLP-only comparison reported without a committed raw receipt; not full-model parity. |
 | 10 | sandrune | llamacpp-fork | Apple-Silicon Linux/Vulkan | `native/sandrune-ls-partial.patch` + `native/ls-worker-llamacpp` | — | DONE | experimental | receipt R8 (`receipts/sandrune-parity.json`); patch applied cleanly on 9d1acea — flagged batch_ext divergence does not exist on this tree |
 | 11 | vLLM | python | Linux CUDA | `layersplice/engines/vllm_backend.py` + `ls_worker_gpu.py` | — | DONE | Tier-1 | R5 (historical) |

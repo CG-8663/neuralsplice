@@ -1243,8 +1243,12 @@ int main(int argc, char ** argv) {
                 "\"kv_import\":%s,"
                 "\"norm_tail\":false,"
                 "\"hop\":%s,"
-                "\"draft\":true,"
-                "\"verify\":true,"
+                /* Joshua #12960: draft/verify advertise only with a managed
+                 * receipt (offered/accepted + lossless parity). The shared
+                 * source has none; llama.cpp row 5 re-asserts the claim from
+                 * receipts/2026-12-14-rtx5060ti-qwen4-split-verify. */
+                "\"draft\":false,"
+                "\"verify\":false,"
                 "\"commit\":true,"
                 "\"sample\":true}}\n",
                 lo, hi, (int) pos, n_layers, n_embd, n_vocab,

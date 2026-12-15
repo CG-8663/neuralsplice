@@ -128,7 +128,12 @@ static void print_capabilities() {
     printf("cap=norm_tail %s\n",          cap_state(patched));
     printf("cap=kv_export %s\n",          cap_state(patched));
     printf("cap=kv_import %s\n",          cap_state(patched));
-    printf("cap=draft %s\n",              eng ? "supported (--first --last autoregression)" : "stub");
+    /* Joshua #12960: draft claims need a managed receipt (offered/accepted
+     * + lossless parity). The autoregression arm has none (it measured
+     * slower than plain); the one-shot NextN MTP path ships in
+     * ls_strata_worker.h and this line flips supported on the first RTX
+     * 3090 gate run with real counters. */
+    printf("cap=draft %s\n",              eng ? "stub (autoregression only; managed receipt pending per #12960; NextN MTP path in tree)" : "stub");
     printf("cap=verify %s\n",             eng ? "supported (per-row argmax record)" : "stub");
     printf("cap=commit_trim %s\n",        eng ? "supported within the last window" : "stub");
     printf("cap=hop %s\n",                cap_state(patched));
