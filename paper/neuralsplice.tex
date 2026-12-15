@@ -702,13 +702,15 @@ reps, eight counterbalanced legs at ctx 2048 and
 \texttt{verify\_limit} 4. The door route medians 164.3 tok/s, +9.8\%
 over native greedy (149.7) and +18.4\% over native draft-simple
 (138.8); the tier-2 h13 advisory fired nine causal overrides on the
-live trajectory. Twenty of 24 (domain, rep) groups are
+live trajectory but did not beat door-only on this panel (160.8
+tok/s, 2.1\% slower and within run noise). Twenty of 24
+(domain, rep) groups are
 token-identical across all four arms; the four exceptions match on
 the shared prefix with the door arms stopping one token earlier, the
 disclosed door convention. The ctx-8192 sibling run is why the gate
 exists: at that context the admission check drops
-\texttt{verify\_limit} to 1 and the same setup loses 42\% to serial
-verify. The gate also holds \texttt{verify\_limit} at 1 whenever the
+\texttt{verify\_limit} to 1 and the same setup loses 41.4\% (t1)
+and 42.4\% (t2) to serial verify. The gate also holds \texttt{verify\_limit} at 1 whenever the
 model is not fully GPU-resident (\texttt{--n-gpu-layers} 99). The
 fix removing the \texttt{n\_ctx} bound is in review.
 
