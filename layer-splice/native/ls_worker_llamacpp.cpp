@@ -83,7 +83,8 @@ struct ExpertHeat {
 
 // A stock CUDA backend changes reduction trees even at two rows. Never trust an env flag alone.
 static int cuda_verify_limit(ggml_backend_dev_t gpu, const llama_model * model,
-                             llama_context * ctx, llama_batch_ext * batch, int vocab) {
+                             llama_context * ctx, llama_batch_ext * batch, int vocab,
+                             int n_ctx) {
     using Enabled = bool (*)();
     auto enabled = reinterpret_cast<Enabled>(ggml_backend_reg_get_proc_address(
         ggml_backend_dev_backend_reg(gpu), "ggml_cuda_splice_verify_v1"));
@@ -100,7 +101,16 @@ static int cuda_verify_limit(ggml_backend_dev_t gpu, const llama_model * model,
         if (strcmp(dim, "128")) return 1;
     }
     // Probe both sides of the attention tile boundary before admitting the first request.
-    const int failures = cuda_verify_failures(ctx, batch, vocab, {48, 255});
+    // A third probe sits just under a 256-token KV pad boundary deep in the cache
+    // (deep = min(n_ctx/2, 16K, n_ctx-8), then rounded down to boundary-1): batched
+    // VERIFY rows decode against the full KV prefix, so admission at large contexts
+    // must show the same row-wise logits identity with the pad boundary inside the
+    // probed rows, not only at the shallow prefixes the patch was first validated on.
+    const int deep = std::min<int>({n_ctx / 2, 16384, n_ctx - 8});
+    const int deep_prefix = (deep / 256) * 256 - 1;
+    const int failures = deep_prefix > 255
+        ? cuda_verify_failures(ctx, batch, vocab, {48, 255, deep_prefix})
+        : cuda_verify_failures(ctx, batch, vocab, {48, 255});
     llama_memory_clear(llama_get_memory(ctx), true);
     llama_batch_ext_clear(batch);
     fprintf(stderr, "ls-worker-llamacpp: CUDA full-logit calibration %s\n", failures ? "failed" : "passed");
@@ -597,8 +607,8 @@ int main(int argc, char ** argv) {
     // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
     if (snap_state) verify_limit = 1;
     else if (cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
-        n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && !kv_in && !component && n_ctx >= 259 && n_ctx <= 2048) {
-        verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab);
+        n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && !kv_in && !component && n_ctx >= 259) {
+        verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab, n_ctx);
     }
     fprintf(stderr, "ls-worker-llamacpp: verify_limit=%d\n", verify_limit);
     bool reported_stable = false;
