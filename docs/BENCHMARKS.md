@@ -209,7 +209,7 @@ the x86 worker skipped noncontending logits in groups of 16 and the CUDA
 worker no longer requested unused prompt logits for whole-model greedy
 prefill. Across ten new prompts K=0 reached 130.78 tok/s vs plain 126.20;
 on prose it reached 148.27 vs 146.44. This is not a paired estimate of
-the code change. Online reached 154.61 overall but only 129.84 on prose,
+the code change. Online reached 154.61 overall but only 129.83 on prose,
 and lost to plain on four prompts. **No gate ran.** The native lookup
 control generated zero proposals in both orders: this llama.cpp revision
 requires at least N continuation tokens but returns at most M, so N=8,

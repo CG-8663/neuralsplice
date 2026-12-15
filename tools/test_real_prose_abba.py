@@ -19,3 +19,16 @@ class CompletionEvidence(unittest.TestCase):
                 stats = abba.arm_stats(result)
                 self.assertEqual(stats["errors"], 0 if choice.get("text") else 1)
                 self.assertEqual(stats["gen_tokens"], 2 if choice.get("text") else 0)
+                self.assertEqual(stats["tokens_estimated"], 0)
+
+    def test_estimated_tokens_are_flagged_not_silent(self):
+        body = {"choices": [{"text": "hello"}], "usage": {}}
+        with patch.object(
+            abba.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(body).encode())
+        ):
+            result = abba.run_arm("test", "http://localhost", [
+                {"id": 1, "prompt": "Greet me", "max_tokens": 2}
+            ], 1)
+            stats = abba.arm_stats(result)
+            self.assertEqual(stats["tokens_estimated"], 1)
+            self.assertGreater(stats["gen_tokens"], 0)

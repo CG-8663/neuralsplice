@@ -87,7 +87,7 @@ def stage_unit(seam, repo, pytest_args):
         zig = shutil_which("zig")
         if not zig:
             return {"ok": False, "cmd": "zig build test",
-                    "error": "zig not on PATH; install 0.17.0 to verify "
+                    "error": "zig not on PATH; install 0.17.1 to verify "
                              "the steering seam"}
         cmd = [zig, "build", "test"]
         cwd = Path(repo) / "layer-splice/native/splice-core"
