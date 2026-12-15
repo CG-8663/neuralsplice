@@ -296,7 +296,10 @@ def estimate(mode: Mode, request: Request) -> Estimate:
             detail = f"KV {kv_bytes / 2**20:.1f} MiB in {transfer_s:.3f} s"
             if None in stages:
                 detail += " (an unmeasured KV export or import stage counts as free)"
-            ttft = prefill_s + mode.link.rtt_s
+            # The descriptor carries the prefill node's first token (xkv node.py measures ttft
+            # as its arrival), so ttft ends at prefill — but it still pays the session handoff
+            # and the hop out and back, the same setup `start` charges.
+            ttft = mode.handoff_s + mode.link.rtt_s + prefill_s
             return Estimate(mode.label, ttft, start + mode.decode.decode_run(prompt + 1, remaining), detail)
         case _:
             assert_never(mode)
