@@ -24,6 +24,7 @@ PROOF2 = Path(
 PROOF2HELDOUT = Path(
     "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/heldout-summary.json"
 )
+PROOF3 = Path("receipts/2026-12-15-frozen4q3c-rows.jsonl")
 PAPER = "Before\n% BEGIN RECEIPT TABLES\nstale\n% END RECEIPT TABLES\nAfter\n"
 
 
@@ -38,7 +39,8 @@ class PaperSyncTest(unittest.TestCase):
         if source.exists():
             shutil.copyfile(source, self.script)
         for receipt in (CUDA, X32, X14, FROZEN3, SAMEHOST, HELDOUT, MARGINVETO,
-                        SPLITVERIFY, SPLIT5060, PROOF2, PROOF2HELDOUT):
+                        SPLITVERIFY, SPLIT5060, PROOF2, PROOF2HELDOUT,
+                        PROOF3):
             dest = self.root / receipt
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / receipt, dest)
@@ -198,7 +200,10 @@ class PaperSyncTest(unittest.TestCase):
     def register_pin(self, payload, key, name="verified-proof.json"):
         path = self.root / "receipts" / name
         path.parent.mkdir(exist_ok=True)
-        data = json.dumps(payload).encode()
+        if isinstance(payload, list):
+            data = ("\n".join(json.dumps(r) for r in payload) + "\n").encode()
+        else:
+            data = json.dumps(payload).encode()
         path.write_bytes(data)
         pins = json.loads(self.pins.read_text())
         pins[key] = {
@@ -214,7 +219,7 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn(r"\label{tab:proof2}", generated)
         self.assertIn(r"\label{tab:proof2heldout}", generated)
         self.assertIn(r"\label{tab:proof3}", generated)
-        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 10)
+        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 9)
         self.assertIn("coding & 101.92 & 113.74 & 1.116$\\times$", generated)
         self.assertIn("pooled & 101.77 & 117.51 & 1.155$\\times$", generated)
         self.assertIn("plain + ring control & -- & 99.76", generated)
@@ -231,6 +236,12 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn("8 measured prompts x up to 128 tokens", generated)
         self.assertIn("Coding, reasoning sit below plain decode, so the "
                       "every-prompt gate fails", generated)
+        self.assertIn("native greedy & 149.7 & --", generated)
+        self.assertIn("door t1 & 164.3 & +9.8\\%", generated)
+        self.assertIn("door t2 + tier-2 & 160.8 & +7.5\\%", generated)
+        self.assertIn("20/24 (domain, rep) groups are token-identical",
+                      generated)
+        self.assertIn("fired 9 causal overrides", generated)
         self.register_pin(
             {
                 "panel": "4 prompts x 128 tokens",
@@ -265,13 +276,17 @@ class PaperSyncTest(unittest.TestCase):
         )
         ids = [3, 5, 7, 11]
         rows = [
-            {"leg": n, "arm": arm, "wall_s": w, "ids": ids}
-            for n, arm, w in (
-                (1, "mono", 2.0), (2, "conductor", 1.0),
-                (3, "conductor", 1.0), (4, "mono", 2.0),
-            )
+            {"leg": 0, "arm": "natorig", "dom": "d1", "rep": 0,
+             "wall": 1.0, "tps": 100.0, "ids": ids, "stats": {}},
+            {"leg": 0, "arm": "natorig", "dom": "d2", "rep": 0,
+             "wall": 1.0, "tps": 100.0, "ids": ids, "stats": {}},
+            {"leg": 1, "arm": "t1", "dom": "d1", "rep": 0,
+             "wall": 1.0, "tps": 120.0, "ids": ids,
+             "stats": {"metacontroller": {"tier2_overrides": 2}}},
+            {"leg": 1, "arm": "t1", "dom": "d2", "rep": 0,
+             "wall": 1.0, "tps": 120.0, "ids": ids, "stats": {}},
         ]
-        self.register_pin({"rows": rows}, "PROOF3", name="proof3.json")
+        self.register_pin(rows, "PROOF3", name="proof3.jsonl")
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
         generated = self.paper.read_text()
@@ -287,8 +302,11 @@ class PaperSyncTest(unittest.TestCase):
                       "excluded from every rate", generated)
         self.assertIn("The coding row rests on one measured prompt",
                       generated)
-        self.assertIn("conductor & 4.00 & 2/2", generated)
-        self.assertIn("mono & 2.00 & 2/2", generated)
+        self.assertIn("native greedy & 100.0 & --", generated)
+        self.assertIn("door t1 & 120.0 & +20.0\\%", generated)
+        self.assertIn("2/2 (domain, rep) groups are token-identical",
+                      generated)
+        self.assertIn("fired 2 causal overrides", generated)
         self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 9)
 
     def test_ambiguous_table_anchor_refuses_to_write(self):

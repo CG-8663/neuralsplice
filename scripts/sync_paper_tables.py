@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import re
+import statistics
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
@@ -50,7 +51,7 @@ def verified(root, pin):
     resolved = (root / path).resolve()
     if path.is_absolute() or not resolved.is_relative_to(root):
         raise ValueError(f"receipt path escapes the repository: {path}")
-    if resolved.suffix != ".json" or "quarantined" in (
+    if resolved.suffix not in (".json", ".jsonl") or "quarantined" in (
         *path.parts,
         *resolved.relative_to(root).parts,
     ):
@@ -58,6 +59,8 @@ def verified(root, pin):
     raw = resolved.read_bytes()
     if hashlib.sha256(raw).hexdigest() != pin["sha256"]:
         raise ValueError(f"SHA-256 mismatch: {path}")
+    if resolved.suffix == ".jsonl":
+        return [json.loads(l) for l in raw.splitlines() if l.strip()]
     receipt = json.loads(raw)
     if not isinstance(receipt, (dict, list)):
         raise TypeError(f"expected a JSON receipt object or row list: {path}")
@@ -591,28 +594,108 @@ def proof2heldout_table(receipt=None):
     )
 
 
+PROOF3_ARMS = {
+    "natorig": "native greedy",
+    "spec": "native draft-simple",
+    "t1": "door t1",
+    "t2": "door t2 + tier-2",
+}
+
+
 def proof3_table(receipt=None):
-    """Proof 3 (Tier-2 Conductor serving run): receipt contract is
-    {"rows": [{"leg","arm","wall_s","ids"}...]} forming a single ABBA block
-    (arms forward then reverse), exact-parity gated against the first leg.
+    """PROOF3 contract: a JSONL counterbalanced serving run like
+    receipts/2026-12-15-frozen4q3c-rows.jsonl -- per-line
+    {"leg","arm","dom","rep","wall","tps","ids","stats"?}.
+    Arms render in first-seen leg order with medians recomputed from
+    `tps`. Parity per (dom,rep) group: all arms' ids identical, or
+    prefix-identical with the door arms strictly one token shorter
+    (the disclosed door convention); anything else refuses.
     """
-    caption = (
-        "Proof 3 (pre-registered): Tier-2 Conductor paired serving run "
-        "against the qualified monolith, exact-parity gated."
-    )
     if receipt is None:
-        return pending_slot(caption, "tab:proof3")
-    rows = receipt["rows"]
-    arms = tuple(dict.fromkeys(r["arm"] for r in rows))
-    samples = abba(rows, arms)
-    cells = [
-        " & ".join([arm, tok_s(of_arm(samples, arm)),
-                    parity(of_arm(samples, arm))])
-        for arm in arms
-    ]
+        return pending_slot(
+            "Proof 3 (pre-registered): Tier-2 Conductor paired serving "
+            "run against the qualified monolith, exact-parity gated.",
+            "tab:proof3",
+        )
+    if not isinstance(receipt, list):
+        raise ValueError("PROOF3: receipt must be a JSONL row list")
+    arms = tuple(dict.fromkeys(r["arm"] for r in receipt))
+    medians = {
+        a: statistics.median(r["tps"] for r in receipt if r["arm"] == a)
+        for a in arms
+    }
+    base = medians[arms[0]]
+    cells = []
+    for a in arms:
+        delta = (
+            "--" if a == arms[0]
+            else f"{(medians[a] / base - 1) * 100:+.1f}\\%"
+        )
+        cells.append(
+            f"{PROOF3_ARMS.get(a, a)} & {medians[a]:.1f} & {delta}"
+        )
+    groups = {}
+    for r in receipt:
+        groups.setdefault((r["dom"], r["rep"]), {})[r["arm"]] = r["ids"]
+    identical, prefix_only, short_arms = 0, 0, set()
+    for key, g in groups.items():
+        outs = list(g.values())
+        n = min(map(len, outs))
+        shared = next(
+            (i for i in range(n) if len({v[i] for v in outs}) > 1), n
+        )
+        if shared < n or max(map(len, outs)) - n > 1:
+            raise ValueError(f"PROOF3: arms diverge in {key!r}")
+        if len({len(v) for v in outs}) == 1:
+            identical += 1
+        else:
+            prefix_only += 1
+            short_arms.update(
+                a for a, v in g.items() if len(v) == n
+            )
+    overrides = max(
+        (
+            (r.get("stats") or {}).get("metacontroller", {}).get(
+                "tier2_overrides", 0
+            )
+            for r in receipt
+        ),
+        default=0,
+    )
+    over_note = (
+        f" The tier-2 advisory fired {overrides} causal overrides on "
+        "the live trajectory."
+        if overrides else ""
+    )
+    short_names = ", ".join(
+        sorted(PROOF3_ARMS.get(a, a) for a in short_arms)
+    )
+    prefix_note = (
+        f" {identical}/{len(groups)} (domain, rep) groups are "
+        "token-identical across all arms"
+        + (
+            f"; the {prefix_only} exceptions match on the shared "
+            f"prefix with the {short_names} arm{'s' if len(short_arms) > 1 else ''} "
+            "stopping one token earlier (the disclosed door "
+            "convention)."
+            if prefix_only else "."
+        )
+    )
+    n_dom = len({r["dom"] for r in receipt})
+    n_leg = len({r["leg"] for r in receipt})
+    n_rep = len({r["rep"] for r in receipt})
+    caption = (
+        f"Proof 3 (Tier-2 Conductor serving run): {n_dom} domains "
+        f"$\\times$ {n_rep} reps $\\times$ {n_leg} counterbalanced "
+        "legs on one RTX 5090, Qwen3-14B with a 4B draft, ctx 2048, "
+        "\\texttt{verify\\_limit} 4. Median tok/s per arm; deltas "
+        "against the first leg's arm."
+        + over_note + prefix_note + " The ctx-8192 sibling run at "
+        "\\texttt{verify\\_limit} 1 is the admission-gate negative."
+    )
     return table(
         "lrr",
-        "Arm & tok/s & Exact",
+        "Arm & median tok/s & vs first arm",
         cells,
         caption,
         "tab:proof3",

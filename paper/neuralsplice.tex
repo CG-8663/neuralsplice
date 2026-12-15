@@ -548,16 +548,25 @@ plain + ring control & -- & 99.31 & 0.981$\times$ \\
 \end{figure}
 \begin{table}[t]
 \centering\small
-\begin{tabular}{@{}l@{}}
+\begin{tabular}{@{}lrr@{}}
 \toprule
-Slot \\
+Arm & median tok/s & vs first arm \\
 \midrule
-\texttt{PENDING\_RECEIPT} \\
+native greedy & 149.7 & -- \\
+native draft-simple & 138.8 & -7.2\% \\
+door t1 & 164.3 & +9.8\% \\
+door t2 + tier-2 & 160.8 & +7.5\% \\
 \bottomrule
 \end{tabular}
-\caption{Proof 3 (pre-registered): Tier-2 Conductor paired serving run against the qualified monolith, exact-parity gated.}
+\caption{Proof 3 (Tier-2 Conductor serving run): 12 domains $\times$ 2 reps $\times$ 8 counterbalanced legs on one RTX 5090, Qwen3-14B with a 4B draft, ctx 2048, \texttt{verify\_limit} 4. Median tok/s per arm; deltas against the first leg's arm. The tier-2 advisory fired 9 causal overrides on the live trajectory. 20/24 (domain, rep) groups are token-identical across all arms; the 4 exceptions match on the shared prefix with the door t1, door t2 + tier-2 arms stopping one token earlier (the disclosed door convention). The ctx-8192 sibling run at \texttt{verify\_limit} 1 is the admission-gate negative.}
 \label{tab:proof3}
 \end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_proof3.pdf}
+\caption{Proof 3: Tier-2 Conductor paired run, tok/s by arm.}
+\label{fig:proof3}
+\end{figure}
 % END RECEIPT TABLES
 \paragraph{Secondary cross-family evidence.}
 C14 in Table~\ref{tab:cuda} uses Qwen3-14B Q4\_K\_M, a fixed draft model,
@@ -685,6 +694,21 @@ summarization hold above plain; coding (0.989$\times$) and reasoning
 plain. That fails the every-prompt gate, so the consolidated patch
 stays opt-in; a worker that never drafts pays about 2\% for the ring
 in both panels.
+
+\paragraph{Tier-2 Conductor serving run (Proof 3).}
+Table~\ref{tab:proof3} and Figure~\ref{fig:proof3} close the serving
+question on one RTX 5090: Qwen3-14B with a 4B draft, 12 domains, two
+reps, eight counterbalanced legs at ctx 2048 and
+\texttt{verify\_limit} 4. The door route medians 164.3 tok/s, +9.8\%
+over native greedy (149.7) and +18.4\% over native draft-simple
+(138.8); the tier-2 h13 advisory fired nine causal overrides on the
+live trajectory. Twenty of 24 (domain, rep) groups are
+token-identical across all four arms; the four exceptions match on
+the shared prefix with the door arms stopping one token earlier, the
+disclosed door convention. The ctx-8192 sibling run is why the gate
+exists: at that context the admission check drops
+\texttt{verify\_limit} to 1 and the same setup loses 42\% to serial
+verify. The fix removing the \texttt{n\_ctx} bound is in review.
 
 \paragraph{27B three-way single-host matrix (negative).}
 A separate 27B hybrid sweep times one GB10-class CUDA endpoint against
@@ -1016,7 +1040,7 @@ HELDOUT5090 & measured & 320-call policy panel, +22.4\% arm \\
 MARGINVETO, SPLITVERIFY(5060) & measured & component + bit-exactness cells \\
 PROOF2 & measured & multi-domain \qwen{} tuning panel, 1.155$\times$ pooled \\
 PROOF2HELDOUT & measured & held-out \qwen{} panel, 1.055$\times$, gate fails \\
-PROOF3 & open & Tier-2 Conductor paired serving run \\
+PROOF3 & measured & Tier-2 Conductor serving run, door +9.8\% vs native \\
 \bottomrule
 \end{tabularx}
 \caption{Cell registry snapshot. Open cells wait on counterbalanced

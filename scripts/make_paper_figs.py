@@ -46,6 +46,8 @@ def verified(root, name):
     data = path.read_bytes()
     got = hashlib.sha256(data).hexdigest()
     assert got == pin["sha256"], f"{name}: pin mismatch for {path}"
+    if path.suffix == ".jsonl":
+        return [json.loads(l) for l in data.splitlines() if l.strip()]
     return json.loads(data)
 
 
@@ -193,30 +195,39 @@ def fig_proof2heldout(receipt):
     _proof2_panel_fig(receipt, "fig_proof2heldout.pdf")
 
 
-def fig_proof3(receipt):
-    """Proof 3 (Tier-2 Conductor): tok/s per arm from a paired ABBA run.
+PROOF3_LABELS = {
+    "natorig": "native\ngreedy",
+    "spec": "native\ndraft-simple",
+    "t1": "door t1",
+    "t2": "door t2\n+ tier-2",
+}
 
-    Receipt contract: {"rows": [{"leg","arm","wall_s","ids"}]}.
+
+def fig_proof3(receipt):
+    """Proof 3 (Tier-2 Conductor): median tok/s per arm from the
+    counterbalanced serving run, delta vs the native arm annotated.
+
+    Receipt contract: JSONL row list with {"arm","tps"} per row.
     """
-    rows = receipt["rows"]
-    stats = {}
-    for r in rows:
-        s = stats.setdefault(r["arm"], {"wall": 0.0, "toks": 0})
-        s["wall"] += r["wall_s"]
-        s["toks"] += len(r["ids"])
-    arms = sorted(stats)
-    rates = [stats[a]["toks"] / stats[a]["wall"] for a in arms]
+    import statistics
+    arms = tuple(dict.fromkeys(r["arm"] for r in receipt))
+    medians = [
+        statistics.median(r["tps"] for r in receipt if r["arm"] == a)
+        for a in arms
+    ]
+    base = medians[0]
     fig, ax = plt.subplots(figsize=(3.2, 1.9))
-    colors = [GREY if a == arms[0] else BLUE for a in arms]
-    ax.bar(arms, rates, color=colors, edgecolor=DARK, linewidth=0.4)
-    for i, r in enumerate(rates):
-        ax.annotate(f"{r:.1f}", (i, r), textcoords="offset points",
+    colors = [GREY if a in ("natorig", "spec") else BLUE for a in arms]
+    ax.bar(range(len(arms)), medians, color=colors, edgecolor=DARK,
+           linewidth=0.4)
+    for i, (a, m) in enumerate(zip(arms, medians)):
+        delta = f"{m:.1f}" if a == arms[0] else f"{m / base - 1:+.1%}"
+        ax.annotate(delta, (i, m), textcoords="offset points",
                     xytext=(0, 2), ha="center", fontsize=5.8)
-    ax.set_ylabel("tok/s")
-    ax.set_ylim(0, max(rates) * 1.18)
-    ax.tick_params(axis="x", rotation=30)
-    for lbl in ax.get_xticklabels():
-        lbl.set_ha("right")
+    ax.set_xticks(range(len(arms)))
+    ax.set_xticklabels([PROOF3_LABELS.get(a, a) for a in arms])
+    ax.set_ylabel("median tok/s")
+    ax.set_ylim(0, max(medians) * 1.18)
     ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout(pad=0.3)
     fig.savefig(FIGS / "fig_proof3.pdf")
