@@ -247,3 +247,32 @@ def test_draft_verify_fold_keeps_the_weakest_state():
         "e", {"draft": "supported",
               "verify": "requires-engine.patch"})
     assert man["cut_points"]["draft_verify"]["state"] == "patch-required"
+
+
+def test_draft_verify_fold_is_order_independent_below_supported():
+    """Neither alias supported: the fold must still pick the weakest
+    state and bucket it identically in either order — a stage plan must
+    not advertise a mode either alias refuses (wFW #35)."""
+    cases = [
+        ({"draft": "stub", "verify": "absent"}, "stub", "absent"),
+        ({"verify": "absent", "draft": "stub"}, "stub", "absent"),
+        ({"draft": "requires-engine.patch", "verify": "absent"},
+         "patch-required", "absent"),
+        ({"verify": "absent", "draft": "requires-engine.patch"},
+         "patch-required", "absent"),
+    ]
+    for raw, first_state, weakest in cases:
+        man = vc.canonicalize("e", raw)
+        state = man["cut_points"]["draft_verify"]["state"]
+        assert state == weakest, (
+            f"{raw}: folded to {state!r} (first seen {first_state!r}), "
+            f"want weakest {weakest!r}")
+        # Bucket membership is decided by the folded state, so it too is
+        # order-independent: absent -> neither list; stub -> zero-patch.
+        if weakest == "absent":
+            assert "draft_verify" not in man["zero_engine_patch_modes"]
+            assert "draft_verify" not in man["patch_required_modes"]
+        elif weakest == "stub":
+            assert "draft_verify" in man["zero_engine_patch_modes"]
+        elif weakest == "patch-required":
+            assert "draft_verify" in man["patch_required_modes"]

@@ -79,6 +79,17 @@ STATE_STUB = "stub"
 STATE_ABSENT = "absent"
 STATE_PATCH = "patch-required"
 
+# Weakness order for folding two aliases into one cut: the least-capable
+# state wins regardless of arrival order (a stage plan must not compose a
+# mode either alias refuses). Absent is weakest; supported strongest.
+STATE_WEAKNESS = {
+    STATE_ABSENT: 0,
+    "unknown": 1,
+    STATE_STUB: 2,
+    STATE_PATCH: 3,
+    STATE_OK: 4,
+}
+
 
 def norm_state(raw: str) -> tuple[str, str]:
     """Normalize a manifest state string to (state, note)."""
@@ -115,12 +126,13 @@ def canonicalize(engine: str, raw_cuts: dict) -> dict:
         canon = ALIASES.get(key, key)
         state, note = norm_state(str(raw))
         if canon in CANONICAL_CUTS:
-            # draft/verify fold into draft_verify: both must hold, so a
-            # non-supported entry always wins over a supported one —
-            # independent of which alias arrives first.
+            # draft/verify fold into draft_verify: both must hold, so the
+            # weakest state wins — independent of which alias arrives first
+            # or whether either side is "supported".
             prev = man["cut_points"].get(canon)
-            if prev is None or (prev["state"] == STATE_OK
-                                and state != STATE_OK):
+            if prev is None or (
+                    STATE_WEAKNESS.get(state, 1)
+                    < STATE_WEAKNESS.get(prev["state"], 1)):
                 man["cut_points"][canon] = {"state": state, "note": note}
         else:
             man["extra_cuts"][canon] = {"state": state, "note": note}
