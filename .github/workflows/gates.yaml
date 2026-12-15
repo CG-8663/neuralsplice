@@ -50,7 +50,7 @@ jobs:
                 *) docs_only=false ;;
               esac
               case "$f" in
-                formal/lean/*|.github/workflows/*) lean=true ;;
+                formal/lean/*|.github/workflows/*|layer-splice/native/*|layer-splice/layersplice/*) lean=true ;;
               esac
               case "$f" in
                 layer-splice/native/*|layer-splice/tools/*|composer/*|spec-fabric/*|xkv-bridge/*|tools/*|formal/*|squeal.config.json|.github/workflows/*) zig=true ;;
@@ -178,6 +178,7 @@ jobs:
             elan default "$(cat formal/lean/lean-toolchain)"
           fi
           cd formal/lean
+          python3 verify_pin.py
           lake build
 
   splice-core-zig:
