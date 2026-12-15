@@ -106,11 +106,17 @@ def to_myengine(k: list[EncodedTensor], v: list[EncodedTensor], st):
     ...
 ```
 
-Serve it through `xkv/service.py`: add your engine's `kind` branch to
-`_engine()` (it dispatches `xkv serve <port> <kind>` to a class whose
-handler parses engine state, writes `Writer(desc)` frames, and feeds
-received `Reader` chunks back through `to_myengine`). See
-`engines/ggml_state.py` (`parse`/`emit_parts`) and `engines/mlx_cache.py`
+Serve it through `xkv/service.py`, started as
+`python -m xkv.service <port> <kind> [args ...]`; there is no `xkv`
+console script. Adding an engine takes two edits in that file: add the
+`kind` to the `choices` tuple in `main()`, or argparse rejects it before
+`_engine()` runs, and add its branch to `_engine()`, which maps the kind
+to an engine class. That class needs a `model_id` attribute and the
+`local` and `remote` methods that `node.run_local` and `node.run_remote`
+call (`prefill` as well if it serves prefill). The existing ones are
+`MlxDecoder` in `engines/mlx_decode.py` and `LlamaServe` in
+`engines/llama_serve.py`. See `engines/ggml_state.py`
+(`parse`/`emit_parts`) and `engines/mlx_cache.py`
 (`from_mlx`/`to_mlx`) for working translators.
 
 Rules: declare the descriptor you emit (peers check `kv_layers` lengths,
@@ -118,8 +124,8 @@ per-layer formats and the state-layer map before trusting a frame — see
 `desc.py` consistency checks); keep layouts in `engines/`, never in
 `wire.py`/`codecs.py`; if the engine's own dtype is not one the wire can
 encode exactly, dequantize on export and say so (see `_wire_rounding` in
-`engines/mlx_cache.py` — a block it cannot carry losslessly is refused,
-not approximated).
+`engines/mlx_cache.py` — a quantized format whose arithmetic the wire
+cannot reproduce is dequantized on export, never approximated).
 
 ## Seam 3 — a new Neural Reflex steering rule in splice-core
 
