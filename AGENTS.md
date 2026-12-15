@@ -73,7 +73,7 @@ This is single-engine routing; do not claim speculative acceleration from this s
 
 Keep the reference server stock. Use a **separate**, clean llama.cpp checkout
 (`LLAMA_SRC`, absolute path) at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`,
-a CUDA toolchain, one SM120 GPU and a supported dense Qwen3 Q4_K_M `TARGET`.
+a CUDA toolchain, one SM120/SM121 GPU and a supported dense Qwen3 Q4_K_M or Qwen4-exp MoE `TARGET`.
 
 ```sh
 export LLAMA_SRC LLAMA_BUILD="$LLAMA_SRC/build-ls"
