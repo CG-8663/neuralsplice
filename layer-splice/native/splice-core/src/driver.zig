@@ -106,8 +106,11 @@ pub const Throttle = struct {
     enabled: bool = false,
     /// EWMA of accepted/offered per speculative round, in 1/1024 units so the
     /// integer math stays exact. 1024 = always-accept, 0 = always-reject.
-    /// Seeded at the floor so the estimate starts neutral.
-    ewma_q10: u32 = 512,
+    /// Seeded at always-accept, not the floor: the estimate must EARN a park
+    /// on evidence. wFP's fresh panel showed an at-floor seed transient-parks
+    /// a sustained 0.62 winner on early noise (freason-1 -3.8%). With this
+    /// prior, any rate that converges above the floor can never park.
+    ewma_q10: u32 = 1024,
     /// Speculative rounds seen with a real draft (offered>0).
     seen: u32 = 0,
     /// Rounds since the last park decision — used to space out probes.
@@ -121,15 +124,15 @@ pub const Throttle = struct {
     /// acceptance recovers is re-admitted instead of parked forever.
     pub const probe_every: u32 = 8;
     /// Park when the EWMA acceptance fraction falls below this floor
-    /// (0.50 in q10 = 512/1024). Honest calibration note (zai wG8 #59):
-    /// seeded at the floor, the EWMA transient dips below 0.50 on unlucky
-    /// stretches, so borderline prompts like hedit-1 (mean 0.600) still
-    /// park part-time early and recover via probes — the floor does NOT
-    /// cleanly split that panel's losers from its winners. Prompts with
-    /// fewer than min_seen speculative rounds (hreason-2's 4-draft legs on
-    /// the same panel) can park only on an early losing streak, never on
-    /// their mean rate. The paired wFP RTX 5060 Ti panel measurement must
-    /// decide the real floor before this gate can go default-on.
+    /// (0.50 in q10 = 512/1024). Seeded at always-accept, the estimate
+    /// converges to the measured rate: a sustained rate AT or above the
+    /// floor can never park, a sustained sub-floor rate parks once the
+    /// transient washes out (~7 rounds at 0.42), and a total loser parks
+    /// at min_seen. Prompts with fewer than min_seen speculative rounds
+    /// (hreason-2's 4-draft legs on wFP #31's held-out panel) can park
+    /// only on an early losing streak. The paired wFP RTX 5060 Ti panel
+    /// measurement (fresh + unseen gate panels) decides whether this
+    /// floor and prior hold before any default-on.
     pub const floor_q10: u32 = 512;
 
     /// Feed one speculative round: m accepted of `offered` proposed drafts.
@@ -1804,9 +1807,10 @@ test "acceptance throttle re-admits a recovering prompt via probe rounds" {
 test "acceptance throttle behavior at wFP #31 panel rates is pinned" {
     // wFP #31 held-out losers: hreason-2 0.417, hcode-1 ~0.53-0.56, hedit-1
     // 0.600 (zai wG8 #59). Pin the calibrated behavior instead of claiming a
-    // clean split: sustained rates AT or ABOVE the 0.50 floor never park;
-    // a sustained sub-floor rate parks after min_seen samples; a leg with
-    // fewer than min_seen rounds can never park on any rate.
+    // clean split: with the always-accept seed, sustained rates AT or ABOVE
+    // the 0.50 floor never park (the EWMA converges to the measured rate);
+    // a sustained sub-floor rate parks once the transient washes out; a
+    // leg with fewer than min_seen rounds can never park on any rate.
     var th60 = Throttle{ .enabled = true }; // hedit-1: steady 0.60
     var th55 = Throttle{ .enabled = true }; // hcode-1: steady 0.55
     var th42 = Throttle{ .enabled = true }; // hreason-2: steady 0.42
