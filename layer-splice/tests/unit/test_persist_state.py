@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -72,9 +73,10 @@ class StateRoot(unittest.TestCase):
         env = {"XDG_STATE_HOME": "/xdg"}
         self.assertEqual(persist_state.state_root(env), Path("/xdg/neuralsplice"))
         env = {}
-        with mock.patch.object(Path, "home", return_value=Path("/home/u")):
+        home = Path(tempfile.mkdtemp(prefix="ns-home-"))   # fake home; no literal home-dir path
+        with mock.patch.object(Path, "home", return_value=home):
             self.assertEqual(persist_state.state_root(env),
-                             Path("/home/u/.local/state/neuralsplice"))
+                             home / ".local/state/neuralsplice")
 
     def test_persist_disabled_values(self):
         for v in ("1", "true", "YES", "on"):
