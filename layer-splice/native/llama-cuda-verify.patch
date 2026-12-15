@@ -56,7 +56,7 @@ index f19ed6203..a98941bca 100644
          case BEST_FATTN_KERNEL_NONE:
              GGML_ABORT("fatal error");
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index fbac41fdb..a1b5ea18b 100644
+index fbac41fdb..9ec701ece 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -160,6 +160,22 @@ static bool ggml_cuda_env_set(const char * name) {
@@ -132,7 +132,7 @@ index 632ce4b71..799c80bae 100644
      // NVFP4: src1 precisions that MMQ does not take (e.g. F16 without GGML_CUDA_MMQ_PREC) stay with MMVQ and MMQ, like without few-row
      if (src0->type == GGML_TYPE_NVFP4 && !ggml_cuda_mmq_prec_src1_supported(prec_requested)) {
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 5a4a6108b..bae6047ec 100644
+index 5a4a6108b..2a4dbecad 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -748,6 +748,13 @@ static __global__ void mul_mat_vec_q(
@@ -149,15 +149,18 @@ index 5a4a6108b..bae6047ec 100644
      uint32_t channel_x;
      uint32_t channel_y;
      uint32_t sample_dst;
-@@ -1672,11 +1679,27 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -1672,11 +1679,30 @@ void ggml_cuda_mul_mat_vec_q(
  
      const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
  
 +    // The batched expert kernel reduces in a different order from greedy MMVQ.
 +    const bool verify_rows = ids && ncols_dst > 1 && ncols_dst <= 4 && ne03 == 1 && ne3 == 1 &&
 +                             ggml_cuda_splice_q4();
++    // Only the K-quants whose batched MMVQ reduction order differs need the split.
 +    if (!ids && ncols_dst > 1 && ncols_dst <= 4 && ne03 == 1 && ne3 == 1 &&
-+        ggml_cuda_splice_q4() && fusion == nullptr) {
++        ggml_cuda_splice_q4() && fusion == nullptr &&
++        (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q6_K ||
++         src0->type == GGML_TYPE_Q8_0 || src0->type == GGML_TYPE_Q4_0)) {
 +        for (int64_t col = 0; col < ncols_dst; ++col) {
 +            mul_mat_vec_q_switch_type(
 +                src0->data, src0->type,

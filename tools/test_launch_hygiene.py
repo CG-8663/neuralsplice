@@ -71,6 +71,8 @@ def test_external_patch_budget():
     # lines (+246) because it now carries the whole partial-forward shim
     # (forwardPartial, transactional rewind, validated KV) in place of the
     # KV-only wiring. Measured total at this commit is 10207.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10207
+    # Budget 10207 -> 10210: the per-column MMVQ split gates to the four
+    # quant types whose batched reduction order actually diverges.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10210
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
