@@ -65,6 +65,8 @@ def test_external_patch_budget():
     # adds the tqLLM worker overlay on top of the merged #31/#55 surface.
     # Budget 9913 -> 9960: llama-cuda-verify.patch +47 closes two inexact
     # verify-width paths on Qwen4-exp MoE (mmq-few ids gate, per-column MMVQ).
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9960
+    # Budget 9960 -> 9961: the splice_q4 proc gate narrows to NVIDIA cc
+    # [BLACKWELL, RUBIN) so Rubin/HIP/MUSA never resolve it.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 9961
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

@@ -103,12 +103,13 @@ index fbac41fdb..a1b5ea18b 100644
      if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11, /*mul_mat_id =*/ false)) {
          // The custom vector kernel can be used over batched cuBLAS GEMM.
          // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
-@@ -4856,6 +4886,11 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -4856,6 +4886,12 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
  
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
      GGML_UNUSED(reg);
++    const int cc = ggml_cuda_info().devices[0].cc;
 +    if (strcmp(name, "ggml_cuda_splice_q4_v1") == 0 && ggml_cuda_splice_verify() &&
-+        ggml_cuda_info().devices[0].cc >= GGML_CUDA_CC_BLACKWELL) return (void *) splice_set_mode;
++        GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_BLACKWELL && cc < GGML_CUDA_CC_RUBIN) return (void *) splice_set_mode;
 +    if (strcmp(name, "ggml_cuda_splice_verify_v1") == 0) {
 +        return (void *)ggml_cuda_splice_verify;
 +    }
