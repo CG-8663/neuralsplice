@@ -149,13 +149,83 @@ pub const KVPolicy = struct {
     eviction_priority: KVEvictionPriority = .none,
 };
 
-/// Derive the KV policy from live pressure and prefill demand.
-pub fn kvPolicyOf(vram_pressure: f32, kv_occupancy_ratio: f32, prefill_spike: f32) KVPolicy {
+/// Live power state of the host, from the OS's own answer (macOS `pmset`,
+/// Linux `powerprofilesctl` and the AC/battery supply). The conductor only
+/// distinguishes the two states that change an I/O decision.
+pub const PowerMode = enum(u8) {
+    unknown = 0, // the OS gave no answer: no power-based change
+    performance = 1, // on mains, or the user asked for full performance
+    low_power = 2, // on battery or in a low-power mode
+
+    pub fn name(self: PowerMode) []const u8 {
+        return switch (self) {
+            .unknown => "unknown",
+            .performance => "performance",
+            .low_power => "low_power",
+        };
+    }
+};
+
+/// What this host can serve, measured once at first boot and refreshed when
+/// the power mode changes. Built off the controller's step path (a bandwidth
+/// probe takes seconds; a step has 50 us) and handed in as plain values.
+/// Only the facts that change a decision live here: the chip tier and
+/// accelerator list are reported by the probe for the operator, but no
+/// routing, offload or pipelining arm reads them.
+pub const HostProfile = struct {
+    /// Sustained read bandwidth of the KV RAM tier, in bytes per second.
+    /// Zero when unmeasured.
+    ram_read_Bps: f32 = 0,
+    /// Sustained sequential read bandwidth of the spill tier, in bytes per second.
+    /// Zero when unmeasured: a spill is then priced exactly as it is with no profile.
+    ssd_seq_read_Bps: f32 = 0,
+    power: PowerMode = .unknown,
+
+    /// How well the spill tier serves a spill relative to the RAM tier, in
+    /// (0, 1]. Unmeasured bandwidths give the neutral 1/4, which is the ratio
+    /// today's fixed thresholds were written for, so an unmeasured host is
+    /// priced exactly as before.
+    pub fn spill_ratio(self: HostProfile) f32 {
+        const neutral: f32 = 0.25;
+        if (!(self.ram_read_Bps > 0) or !(self.ssd_seq_read_Bps > 0)) return neutral;
+        const ratio = self.ssd_seq_read_Bps / self.ram_read_Bps;
+        return @min(@max(ratio, 0.01), 1.0);
+    }
+};
+
+/// The demand spike at which prefill outruns the RAM tier and a spill starts.
+/// Without a profile it is the fixed 1.25 every host gets today. With one it
+/// follows the spill tier: storage that reads as fast as RAM serves a spill
+/// without stalling compute, so the spill starts at a lower spike (a ratio of
+/// 1 gives 1.0); storage that is far slower would stall compute, so the same
+/// pressure is held in RAM until a larger spike forces it.
+///
+/// The curve is `1 + (1 - ratio) / 3`: it falls as the spill tier gets
+/// faster, and passes through both anchors exactly (ratio 1/4 gives the
+/// unprofiled 1.25, ratio 1 gives 1.0).
+///
+/// On low power the spill is withheld further at every ratio: the I/O costs
+/// energy the battery would rather keep.
+pub fn spill_spike_threshold(profile: ?HostProfile) f32 {
+    const p = profile orelse return 1.25;
+    const by_storage = 1.0 + (1.0 - p.spill_ratio()) / 3.0;
+    return if (p.power == .low_power) by_storage * 1.6 else by_storage;
+}
+
+/// Derive the KV policy from live pressure, prefill demand and the host's
+/// measured storage and power state. `null` prices the tiers exactly as the
+/// unprofiled `kvPolicyOf` does.
+pub fn kvPolicyOfProfiled(
+    vram_pressure: f32,
+    kv_occupancy_ratio: f32,
+    prefill_spike: f32,
+    profile: ?HostProfile,
+) KVPolicy {
     var p = KVPolicy{};
     p.precision_hint = kvPrecisionHint(vram_pressure, kv_occupancy_ratio);
     if (vram_pressure < 0.70 and kv_occupancy_ratio < 0.75) {
         p.placement_hint = .vram_all;
-    } else if (vram_pressure < 0.85 and kv_occupancy_ratio < 0.90 and prefill_spike <= 1.25) {
+    } else if (vram_pressure < 0.85 and kv_occupancy_ratio < 0.90 and prefill_spike <= spill_spike_threshold(profile)) {
         // RAM tier serves the prefill demand: no spill yet.
         p.placement_hint = .vram_ram;
     } else {
@@ -164,6 +234,13 @@ pub fn kvPolicyOf(vram_pressure: f32, kv_occupancy_ratio: f32, prefill_spike: f3
         p.eviction_priority = .low_demand_first;
     }
     return p;
+}
+
+/// Derive the KV policy from live pressure and prefill demand alone: the
+/// unprofiled case, with the fixed thresholds every host got before a
+/// profile existed.
+pub fn kvPolicyOf(vram_pressure: f32, kv_occupancy_ratio: f32, prefill_spike: f32) KVPolicy {
+    return kvPolicyOfProfiled(vram_pressure, kv_occupancy_ratio, prefill_spike, null);
 }
 
 /// Bounded per-layer KV precision hint: an advisory policy output
@@ -401,6 +478,11 @@ pub const MetaController = struct {
 
     // Dynamic steering state (hysteresis + bounded probes)
     cur_k: u8 = 4,
+    /// This host's measured storage and power state, or null until a probe
+    /// hands one in. Runtime state, not boot config: it is refreshed when the
+    /// power mode changes. Null prices every tier exactly as before.
+    host_profile: ?HostProfile = null,
+
     cur_route: RouteMode = .spec_model_draft,
     cur_worker_route: WorkerRoute = .primary,
     worker_dwell: u32 = 0,
@@ -481,6 +563,20 @@ pub const MetaController = struct {
         return mc;
     }
 
+    /// Hand in this host's measured profile. Returns true when the spill
+    /// threshold actually moved, so a periodic refresh that finds the power
+    /// mode unchanged is not reported as a change. Setting null returns to
+    /// the unprofiled thresholds.
+    pub fn setHostProfile(self: *MetaController, profile: ?HostProfile) bool {
+        const moved = spill_spike_threshold(profile) != spill_spike_threshold(self.host_profile);
+        self.host_profile = profile;
+        return moved;
+    }
+
+    /// The demand spike at which the current host profile starts a spill.
+    pub fn spillSpikeThreshold(self: *const MetaController) f32 {
+        return spill_spike_threshold(self.host_profile);
+    }
     pub fn deinit(self: *MetaController) void {
         self.checkpoint();
         if (self.expert_plan) |tp| {
@@ -681,7 +777,12 @@ pub const MetaController = struct {
             policy_dec.is_probe = false;
             policy_dec.action_id = MetaDecision.encodeActionId(0, .monolith_direct, false, policy_dec.worker_route);
         }
-        policy_dec.kv_policy = kvPolicyOf(feat.vram_pressure, feat.kv_occupancy_ratio, feat.lat_stage_spike_ratio);
+        policy_dec.kv_policy = kvPolicyOfProfiled(
+            feat.vram_pressure,
+            feat.kv_occupancy_ratio,
+            feat.lat_stage_spike_ratio,
+            self.host_profile,
+        );
 
         const dt_ns: u64 = @intCast(@max(0, nowNs() - t0));
         self.stats.steps += 1;
@@ -1644,6 +1745,100 @@ test "KV policy: placement widens with pressure and prefill demand spike" {
     try std.testing.expectEqual(KVEvictionPriority.low_demand_first, kvPolicyOf(0.95, 0.95, 1.40).eviction_priority);
     // No pressure: eviction unchanged.
     try std.testing.expectEqual(KVEvictionPriority.none, kvPolicyOf(0.5, 0.5, 1.0).eviction_priority);
+}
+
+// The host profile adapts the placement thresholds to the machine the KV tiers
+// actually sit on. Every case below is a physical tradeoff, not a lookup table:
+// a spill is only worth starting early when the SSD can serve it without
+// stalling compute, and it costs energy a battery would rather keep.
+test "host profile: no profile keeps every threshold exactly where it was" {
+    const before = kvPolicyOf(0.80, 0.85, 1.40);
+    const after = kvPolicyOfProfiled(0.80, 0.85, 1.40, null);
+    try std.testing.expectEqual(before.placement_hint, after.placement_hint);
+    try std.testing.expectEqual(before.eviction_priority, after.eviction_priority);
+    try std.testing.expectEqual(before.precision_hint, after.precision_hint);
+    // The threshold itself is bit-identical, so a demand sitting exactly on it
+    // cannot flip between a profiled and an unprofiled host.
+    try std.testing.expectEqual(@as(f32, 1.25), spill_spike_threshold(null));
+}
+
+test "host profile: unmeasured bandwidths price the tiers exactly as no profile" {
+    // A host whose bandwidth probe failed still gets a profile; it must not move a threshold.
+    try std.testing.expectEqual(@as(f32, 1.25), spill_spike_threshold(HostProfile{}));
+    try std.testing.expectEqual(@as(f32, 1.25), spill_spike_threshold(HostProfile{ .power = .unknown }));
+    // Storage as fast as RAM: the spill starts as soon as demand outruns RAM at all.
+    try std.testing.expectEqual(@as(f32, 1.0), spill_spike_threshold(HostProfile{ .ram_read_Bps = 10e9, .ssd_seq_read_Bps = 10e9 }));
+    // The ratio is bounded: storage faster than RAM is still a RAM-priced spill, never below 1.0.
+    try std.testing.expectEqual(@as(f32, 1.0), spill_spike_threshold(HostProfile{ .ram_read_Bps = 10e9, .ssd_seq_read_Bps = 50e9 }));
+}
+
+test "host profile: the live controller decides unprofiled until a profile is set" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    var mc = MetaController.init(fba.allocator(), .{ .max_context_len = 4096 });
+    defer mc.deinit();
+    // No profile has been handed in: the controller is exactly where it was.
+    try std.testing.expect(mc.host_profile == null);
+    try std.testing.expectEqual(@as(f32, 1.25), mc.spillSpikeThreshold());
+    // A probe hands in a fast spill tier: the same live features now spill earlier.
+    const moved = mc.setHostProfile(.{ .ram_read_Bps = 50e9, .ssd_seq_read_Bps = 14e9 });
+    try std.testing.expect(moved);
+    try std.testing.expect(mc.host_profile != null);
+    try std.testing.expect(mc.spillSpikeThreshold() < 1.25);
+    // Handing the same profile in again is not a change: a periodic power refresh
+    // that finds nothing new must not look like one.
+    try std.testing.expect(!mc.setHostProfile(.{ .ram_read_Bps = 50e9, .ssd_seq_read_Bps = 14e9 }));
+    // Clearing it restores the unprofiled threshold exactly.
+    try std.testing.expect(mc.setHostProfile(null));
+    try std.testing.expect(mc.host_profile == null);
+    try std.testing.expectEqual(@as(f32, 1.25), mc.spillSpikeThreshold());
+}
+test "host profile: a fast SSD admits the spill at a lower demand spike" {
+    const fast = HostProfile{ .ram_read_Bps = 50e9, .ssd_seq_read_Bps = 14e9 };
+    // The threshold moved down, so there is a demand the unprofiled policy holds
+    // in RAM that a fast spill tier now serves.
+    try std.testing.expect(spill_spike_threshold(fast) < spill_spike_threshold(null));
+    const demand = (spill_spike_threshold(fast) + spill_spike_threshold(null)) / 2;
+    try std.testing.expectEqual(KVPlacementHint.vram_ram, kvPolicyOf(0.80, 0.85, demand).placement_hint);
+    try std.testing.expectEqual(
+        KVPlacementHint.vram_ram_ssd,
+        kvPolicyOfProfiled(0.80, 0.85, demand, fast).placement_hint,
+    );
+    // The spill carries the same minimal-stall eviction priority it always did.
+    try std.testing.expectEqual(
+        KVEvictionPriority.low_demand_first,
+        kvPolicyOfProfiled(0.80, 0.85, demand, fast).eviction_priority,
+    );
+}
+
+test "host profile: a slow SSD withholds the spill until pressure forces it" {
+    const slow = HostProfile{ .ram_read_Bps = 50e9, .ssd_seq_read_Bps = 0.5e9 };
+    // The threshold moved up, so there is a demand the unprofiled policy spills
+    // that a slow spill tier holds in RAM rather than stalling compute on.
+    try std.testing.expect(spill_spike_threshold(slow) > spill_spike_threshold(null));
+    const demand = (spill_spike_threshold(null) + spill_spike_threshold(slow)) / 2;
+    try std.testing.expectEqual(KVPlacementHint.vram_ram_ssd, kvPolicyOf(0.80, 0.85, demand).placement_hint);
+    try std.testing.expectEqual(KVPlacementHint.vram_ram, kvPolicyOfProfiled(0.80, 0.85, demand, slow).placement_hint);
+    // Withholding also withholds the eviction work: no spill, nothing to evict for.
+    try std.testing.expectEqual(
+        KVEvictionPriority.none,
+        kvPolicyOfProfiled(0.80, 0.85, demand, slow).eviction_priority,
+    );
+    // But hard pressure still forces it: withholding past the RAM limit is not an option.
+    try std.testing.expectEqual(KVPlacementHint.vram_ram_ssd, kvPolicyOfProfiled(0.95, 0.85, 1.00, slow).placement_hint);
+}
+
+test "host profile: low power withholds the spill and its eviction work" {
+    // A demand spike that spills on mains power.
+    try std.testing.expectEqual(KVPlacementHint.vram_ram_ssd, kvPolicyOf(0.80, 0.85, 1.40).placement_hint);
+    const saver = HostProfile{ .ram_read_Bps = 50e9, .ssd_seq_read_Bps = 14e9, .power = .low_power };
+    // On battery the spill is deferred: the I/O costs energy the battery would rather keep.
+    try std.testing.expectEqual(KVPlacementHint.vram_ram, kvPolicyOfProfiled(0.80, 0.85, 1.40, saver).placement_hint);
+    // Hard pressure still forces it: losing work costs more energy than the spill.
+    try std.testing.expectEqual(KVPlacementHint.vram_ram_ssd, kvPolicyOfProfiled(0.95, 0.85, 1.00, saver).placement_hint);
+    // Full performance never withholds a spill that mains would take.
+    const perf = HostProfile{ .power = .performance };
+    try std.testing.expectEqual(KVPlacementHint.vram_ram_ssd, kvPolicyOfProfiled(0.80, 0.85, 1.40, perf).placement_hint);
 }
 
 test "KV policy: hint is bounded and named" {
