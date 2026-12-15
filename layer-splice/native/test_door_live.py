@@ -67,10 +67,10 @@ def check_generation(post):
     prompt = [151644, 872, 198, 45764, 15588, 13, 608, 2152, 5854, 766,
               151645, 198, 151644, 77091, 198, 151667, 271, 151668, 271]
     answer = post(prompt, max_tokens=32)
-    assert answer["finish_reason"] == "stop" and 151645 not in answer["token_ids"], answer
+    assert answer["finish_reason"] == "stop" and answer["token_ids"][-1] == 151645, answer
     raw = post(prompt, max_tokens=32, return_tokens=True)
     assert raw["text"] == answer["text"] and raw["finish_reason"] == "stop"
-    assert raw["token_ids"] == [*answer["token_ids"], 151645], raw
+    assert raw["token_ids"] == answer["token_ids"], raw
     limited = post(prompt, max_tokens=1, return_tokens=True)
     assert limited["finish_reason"] == "length" and limited["token_ids"] == raw["token_ids"][:1]
     ids = [40, 1079, 311]

@@ -512,6 +512,9 @@ fn tokenIds(alloc: std.mem.Allocator, visible: []const u32, terminal_id: ?u32) !
     return try std.mem.concat(alloc, u32, &.{ visible, &.{tid} });
 }
 
+// completion_tokens counts the ids the client received: buffered replies
+// report len(token_ids); streams carry no token_ids, so every generated id
+// including the verified terminal id is counted (llama.cpp accounting).
 const Usage = struct {
     prompt_tokens: usize,
     completion_tokens: usize,
@@ -1157,7 +1160,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     else
         try out.writer.print("\"text\":{f}", .{std.json.fmt(text, .{})});
     try out.writer.print(",\"finish_reason\":\"{s}\",\"token_ids\":{f}}}],\"usage\":{f}", .{
-        res.stats.finishReason(), std.json.fmt(returned, .{}), std.json.fmt(Usage.init(ids.len, res.tokens.len), .{}),
+        res.stats.finishReason(), std.json.fmt(returned, .{}), std.json.fmt(Usage.init(ids.len, returned.len), .{}),
     });
     if (root != null) {
         try out.writer.print(",\"timings\":{{\"root_n\":{d},\"restored\":{s},\"snapped\":{s},\"root_status\":{d},\"prompt_n\":{d}", .{
@@ -1195,7 +1198,7 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
     door.recordRequest(ids.len, res, @intCast(nowUs() - started));
     try sink.finish();
 
-    sink.chunk(null, res.stats.finishReason(), Usage.init(ids.len, res.tokens.len)) catch return;
+    sink.chunk(null, res.stats.finishReason(), Usage.init(ids.len, res.tokens.len + (if (res.stats.terminal_id != null) 1 else 0))) catch return;
     try bw.writer.writeAll("data: [DONE]\n\n");
     try bw.end();
     door.checkFloor(started, res.tokens.len);
