@@ -40,6 +40,18 @@ class TestSpecFabricRoute(unittest.TestCase):
         self.assertGreater(result.proposed, 0)
         self.assertGreater(result.acceptance, 0.0)
 
+    def test_max_tokens_is_a_hard_cap(self):
+        # every step of a fully-accepting draft emits depth+1 tokens; the
+        # result must stop AT the cap, not overshoot it.
+        draft = LocalReferenceDraft(depth=4, seed=7)
+        verify = LocalReferenceVerify(greedy=True)
+        route = SpecFabricRoute(draft, verify, mode="greedy", depth=4, seed=99)
+        result = route.generate([3, 1, 4, 1, 5], max_tokens=7)
+        self.assertEqual(len(result.tokens), 7)
+        # and the capped stream is still the exact committed prefix
+        full = route.generate([3, 1, 4, 1, 5], max_tokens=7 + 1)
+        self.assertEqual(result.tokens, full.tokens[:7])
+
     def test_vocab_mismatch_refuses_at_construction(self):
         draft = LocalReferenceDraft(vocab_size=64)
         verify = LocalReferenceVerify(vocab_size=128)
