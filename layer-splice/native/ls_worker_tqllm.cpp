@@ -107,10 +107,7 @@ struct LsFlashNext final : Engine, FrameSource {
 
     // ---- FrameSource ----
     std::vector<uint32_t> ingest(const uint32_t * ids, int n) override { return session->ingest(ids, n); }
-    void trim(uint32_t n_trim) override {
-        if (n_trim == UINT32_MAX) reset();
-        else session->trim(n_trim);
-    }
+    void trim(uint32_t n_trim) override { session->commit_trim(n_trim); }
     uint32_t eos() const override { return e.eos(); }
 
     std::vector<uint8_t> export_state() override {

@@ -78,10 +78,7 @@ struct Source final : lstq::FrameSource {
     size_t imported_bytes = 0;
     explicit Source(FakeEngine & e) : engine(e), session(e, 4096) {}
     std::vector<uint32_t> ingest(const uint32_t * ids, int n) override { return session.ingest(ids, n); }
-    void trim(uint32_t n_trim) override {
-        if (n_trim == UINT32_MAX) session.reset();
-        else session.trim(n_trim);
-    }
+    void trim(uint32_t n_trim) override { session.commit_trim(n_trim); }
     uint32_t eos() const override { return eos_id; }
     std::vector<uint8_t> export_state() override {
         if (!can_export) return lstq::FrameSource::export_state();

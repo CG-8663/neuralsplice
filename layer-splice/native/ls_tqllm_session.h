@@ -73,9 +73,16 @@ public:
         return next;
     }
 
-    // COMMIT: drop the last n_trim positions. The engine ends where it would have
-    // ended with only the kept rows, fed one row a pass as before: from the
-    // checkpoint when it covers the goal, else from the first row of the session.
+    // COMMIT: drop the last n_trim positions, or RESET the whole session when
+    // the bridge signals it with UINT32_MAX. The engine ends where it would
+    // have ended with only the kept rows, fed one row a pass as before: from
+    // the checkpoint when it covers the goal, else from the first row of the
+    // session. One shared entry so the worker and its fakes run the same glue.
+    void commit_trim(uint32_t n_trim) {
+        if (n_trim == UINT32_MAX) { reset(); return; }
+        trim(n_trim);
+    }
+
     void trim(uint32_t n_trim) {
         require(n_trim <= pos_, "commit trim underflow");
         const uint32_t goal = pos_ - n_trim;
@@ -95,6 +102,8 @@ public:
         }
         // The id at the goal is the last replayed row's greedy id. When no row is
         // replayed, the goal is the start of record i, whose id the record kept.
+        // Never seed it from token_ (the live cursor): a boundary trim must pin
+        // the id at the cursor to the record it lands on (w71 #23).
         uint32_t at_goal = cut_token_[i];
         for (uint32_t p = cuts_[i]; p < goal; ++i) {
             const uint32_t a = cuts_[i];
