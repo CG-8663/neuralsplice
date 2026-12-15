@@ -6,7 +6,9 @@ run this file and must not report it.
   TQLLM_SRC          a tqLLM tree at the pinned commit
   TQLLM_WORKER       ls-worker-tqllm, built from that tree with tqllm-ls-overlay.patch
   TQSERVE_BIN        the stock tqserve of the same commit: the untouched reference
-  MODEL, MODEL2      two Flash-Next models. The second is only for the mismatch refusal.
+  MODEL              a Flash-Next model
+  MODEL2             optional: a second Flash-Next model, for a true cross-model refusal.
+                     Without it the gate rebinds the exported state to another file name.
   TQSERVE_TOKENIZER  optional, handed to tqserve when its model needs one
 
 Every arm runs on raw token ids with greedy decoding and no end-of-generation stop:
@@ -339,6 +341,23 @@ def refused(worker, needle=None):
     return True
 
 
+def other_model_state(blob):
+    """The same state bound to another model, same length.
+
+    The engine states its model in the state's layout text, "|model=<file>:<bytes>".
+    The stand-in states it as eight bytes after its magic. Neither format carries a
+    digest, so the blob stays well-formed and the worker refuses on the binding alone.
+    """
+    out = bytearray(blob)
+    if blob.count(b"|model=") == 1:
+        i = blob.index(b"|model=") + len(b"|model=")
+        out[i] = ord("X") if out[i] != ord("X") else ord("Y")      # another file name
+        return bytes(out)
+    if len(out) >= 12 and out[:4] == b"GFSL":
+        out[4] ^= 1
+        return bytes(out)
+    raise AssertionError("the state names its model in a form this gate does not know")
+
 def state_arm(binary, model, model2, prompt_ids, want):
     """Export after four consumed rows, then import into fresh workers.
     Returns the problems found; empty means every check held."""
@@ -391,9 +410,13 @@ def state_arm(binary, model, model2, prompt_ids, want):
     if diff:
         bad.append(f"state: the continuation after the import differs, {diff}")
 
-    for tag, model_, state_, needle in (("another model", model2, state, "import"),
-                                        ("a truncated state", model, state[:-8], None),
-                                        ("trailing bytes", model, state + bytes(8), "trailing")):
+    # Another model without a second 78 GiB download: the same state, bound to another file.
+    cases = [("another model", model, other_model_state(state), "import"),
+             ("a truncated state", model, state[:-8], None),
+             ("trailing bytes", model, state + bytes(8), "trailing")]
+    if model2:
+        cases.append(("a second model", model2, state, "import"))
+    for tag, model_, state_, needle in cases:
         w = Worker(binary, model_, "refuse", state=state_)
         try:
             why = refused(w, needle)
@@ -453,12 +476,15 @@ def _ask_tqserve(proc, log, port, lists, steps):
 
 
 def _inputs():
-    names = ("TQLLM_SRC", "TQLLM_WORKER", "TQSERVE_BIN", "MODEL", "MODEL2")
+    names = ("TQLLM_SRC", "TQLLM_WORKER", "TQSERVE_BIN", "MODEL")
     missing = [n for n in names if not os.environ.get(n)]
     if missing:
         pytest.fail(f"{', '.join(missing)} are required; missing inputs are a failure")
-    src, worker, serve, model, model2 = (os.environ[n] for n in names)
-    for what, path in (("TQLLM_WORKER", worker), ("TQSERVE_BIN", serve), ("MODEL", model), ("MODEL2", model2)):
+    src, worker, serve, model = (os.environ[n] for n in names)
+    paths = [("TQLLM_WORKER", worker), ("TQSERVE_BIN", serve), ("MODEL", model)]
+    if os.environ.get("MODEL2"):
+        paths.append(("MODEL2", os.environ["MODEL2"]))
+    for what, path in paths:
         if not os.path.exists(path):
             pytest.fail(f"{what} does not exist: {path}")
     head = subprocess.run(["git", "-C", src, "rev-parse", "HEAD"], capture_output=True, text=True)
@@ -472,7 +498,8 @@ def _inputs():
 
 def test_live_raw_id_parity():
     _inputs()
-    binary, model, model2 = os.environ["TQLLM_WORKER"], os.environ["MODEL"], os.environ["MODEL2"]
+    binary, model = os.environ["TQLLM_WORKER"], os.environ["MODEL"]
+    model2 = os.environ.get("MODEL2", "")
     lists = prompts()
     native = native_ids(os.environ["TQSERVE_BIN"], model, os.environ.get("TQSERVE_TOKENIZER"),
                         lists, STEPS + SPARE)

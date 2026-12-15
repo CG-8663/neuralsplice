@@ -105,9 +105,10 @@ def main():
     if why is not True:
         sys.exit(f"test_tqllm_driver: a trim into the prompt was not refused: {why}")
 
-    bad = gate.state_arm(binary, model, other, lists[0], want[0])
-    if bad:
-        sys.exit("test_tqllm_driver: the state arm failed:\n  " + "\n  ".join(bad))
+    for second, what in ((other, "with a second model"), ("", "without a second model")):
+        bad = gate.state_arm(binary, model, second, lists[0], want[0])
+        if bad:
+            sys.exit(f"test_tqllm_driver: the state arm {what} failed:\n  " + "\n  ".join(bad))
 
     print(f"test_tqllm_driver: ok ({len(lists)} prompts: fresh, commit, reuse, refusals, state, fail-closed)")
 
