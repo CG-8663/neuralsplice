@@ -380,6 +380,8 @@ fn reloadHostProfile(door: *Door, io: std.Io, session: *Session, path: []const u
     if (!reloading_host.load(.acquire) or !door.mu.tryLock()) return;
     defer door.mu.unlock(io);
     reloading_host.store(false, .release);
+    // Only the controller consumes a profile; with none there is nothing to apply.
+    if (session.mc == null) return;
     if (metacontroller.loadHostProfile(std.heap.page_allocator, io, path)) |parsed| {
         if (session.mc) |m| _ = m.reloadHostProfile(parsed);
     } else |err| {
