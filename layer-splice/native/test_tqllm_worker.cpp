@@ -177,6 +177,30 @@ static void test_trim_paths() {
     }
 }
 
+// A trim that lands exactly on a record boundary replays nothing, so the id at
+// the new cursor must come from the record it lands on — not the live token_.
+// Kills the at_goal = token_ mutant (w71 #23: boundary seed gives 2 vs 412).
+static void test_trim_to_a_record_boundary_pins_its_token() {
+    static FakeEngine engine;
+    engine = FakeEngine();
+    Session session(engine, 4096);
+    std::vector<uint32_t> h = prompt20();
+    session.ingest(h.data(), int(h.size()));
+    for (uint32_t k = 0; k < 4; k++) {
+        const uint32_t rec[3] = {500u + k, 501u, 502u};
+        session.ingest(rec, 3);
+        h.insert(h.end(), rec, rec + 3);
+    }
+    // pos is 32; trimming 3 rows lands exactly on the last record's start (29),
+    // replaying nothing. The boundary id is the kept id at the end of h[..29).
+    session.trim(3);
+    assert(session.pos() == 29);
+    h.resize(29);
+    const auto tokens = session.state_tokens();   // history + id at the cursor
+    assert(tokens.size() == 30);                  // 29 rows + the boundary id
+    assert(tokens.back() == greedy(h, h.size() - 1));
+}
+
 static void test_refusals() {
     FakeEngine engine;
     Session session(engine, 30);
@@ -504,6 +528,7 @@ static void test_unanswerable_requests_stop_the_worker() {
 int main() {
     test_fresh_prompt_and_records();
     test_trim_paths();
+    test_trim_to_a_record_boundary_pins_its_token();
     test_refusals();
     test_reset_starts_a_fresh_sequence();
     test_loop_commits_reset_and_ends();
