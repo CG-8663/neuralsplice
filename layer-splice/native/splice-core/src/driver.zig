@@ -45,6 +45,10 @@ pub const Stats = struct {
     survial_hist: [17]usize = @splat(0),
     rollback_us: i128 = 0,
     abort_streak: usize = 0,
+    // Sustained-acceptance throttle (wFP #31): parks low-acceptance prompts on
+    // the lossless k=0 path so rejected draft rounds stop burning verify time.
+    throttle: Throttle = .{},
+    throttle_parks: usize = 0,
     // Per target-arm attribution for door-side per-engine telemetry
     // (Joshua #12286): committed tokens, offered/accepted drafts and net
     // decode time per engine arm. Arm 0 is the primary worker, arm 1 the
@@ -82,6 +86,61 @@ fn observeSpecRound(stats: *Stats, draft_len: usize, m: usize) void {
     stats.spec_rounds += 1;
     stats.survial_hist[@min(m, stats.survial_hist.len - 1)] += 1;
     stats.abort_streak = if (draft_len > 0 and m == 0) stats.abort_streak + 1 else 0;
+}
+
+/// Online acceptance-rate throttle (NeuralSplice 1.0 / wFP #31 held-out
+/// finding): the abort streak only parks on *consecutive* full rejects, so a
+/// prompt that loses intermittently keeps paying verify cost for rounds that
+/// return near-zero accepted drafts. Track a slow EWMA of the per-round
+/// acceptance fraction; when it stays below the floor over enough samples the
+/// round parks (k=0, the already-lossless single-row verify path) instead of
+/// speculating. Probes keep landing so a recovering prompt is never parked
+/// permanently, and the gate never reaches a state the stock engine could
+/// not have produced — rollback parity is preserved because k=0 is the stock
+/// path, not a divergent one.
+pub const Throttle = struct {
+    /// EWMA of accepted/offered per speculative round, in 1/1024 units so the
+    /// integer math stays exact. 1024 = always-accept, 0 = always-reject.
+    ewma_q10: u32 = 512,
+    /// Speculative rounds seen with a real draft (offered>0).
+    seen: u32 = 0,
+    /// Rounds since the last park decision — used to space out probes.
+    park_streak: u32 = 0,
+    /// Every Nth parked round is a probe (drafts again) so a prompt whose
+    /// acceptance recovers is re-admitted instead of parked forever.
+    probe_every: u32 = 8,
+
+    /// Minimum samples before parking is allowed at all — a handful of
+    /// unlucky early rounds must not park a good prompt.
+    pub const min_seen: u32 = 6;
+    /// Park when the EWMA acceptance fraction falls below this floor
+    /// (0.28 in q10 ≈ 287/1024): below it a verify round costs more than the
+    /// accepted tokens it returns on the held-out losers wFP measured.
+    pub const floor_q10: u32 = 287;
+
+    /// Feed one speculative round: m accepted of `offered` proposed drafts.
+    /// offered==0 is a k=0 (already-parked) round and is ignored so probes
+    /// and parked rounds do not drag the estimate down.
+    fn observe(self: *Throttle, offered: usize, m: usize) void {
+        if (offered == 0) return;
+        const rate = @as(u32, @intCast(@min(m * 1024 / offered, 1024)));
+        // alpha 1/4: slow enough to ride out single unlucky rounds, fast
+        // enough to park a sustained loser inside ~8 rounds.
+        self.ewma_q10 = (self.ewma_q10 * 3 + rate) / 4;
+        self.seen += 1;
+    }
+
+    /// Should the next round park (k=0)? Parked rounds are lossless by
+    /// construction; every probe_every-th parked round re-tests the water.
+    fn park(self: *Throttle) bool {
+        if (self.seen < min_seen) return false;
+        if (self.ewma_q10 >= floor_q10) {
+            self.park_streak = 0;
+            return false;
+        }
+        self.park_streak += 1;
+        return self.park_streak % self.probe_every != 0;
+    }
 }
 
 /// Per-token observer (SSE deltas, watchdog feeds, callers' metrics).
@@ -1400,7 +1459,12 @@ pub fn runSteeredSpecPipeline(
         // A single-row VERIFY gives K=0 the same compact margin and atomic
         // commit boundary as speculation, even on a tiny output mailbox.
         const rem = n_decode - tokens.items.len;
-        const target_k = if (lose_streak >= losing_abort_streak) 0 else @min(@as(usize, dec.draft_k), rem - 1);
+        // wFP #31 throttle: a sustained low acceptance rate parks drafting on
+        // the lossless k=0 path (probe rounds still land so recovery is
+        // re-admitted). Parked rounds are stock-identical by construction.
+        const throttled = stats.throttle.park();
+        if (throttled) stats.throttle_parks += 1;
+        const target_k = if (throttled or lose_streak >= losing_abort_streak) 0 else @min(@as(usize, dec.draft_k), rem - 1);
         const mono = stats.spec_disabled or target_k == 0 or dec.route_mode == .monolith_direct;
         var draft: []const u32 = undefined;
         var used_model_drafter = false;
@@ -1494,6 +1558,7 @@ pub fn runSteeredSpecPipeline(
 
         const m = try matchedPrefix(draft, step_out.toks);
         observeSpecRound(&stats, draft.len, m);
+        stats.throttle.observe(draft.len, m);
         lose_streak = stats.abort_streak;
         const emit = step_out.toks[0 .. m + 1];
         const before = tokens.items.len;
@@ -1662,6 +1727,45 @@ test "copy-span round observer tracks depth histogram and losing streak" {
     try std.testing.expectEqual(2, stats.survial_hist[0]);
     observeSpecRound(&stats, 0, 0); // no draft offered: not a loss, streak resets
     try std.testing.expectEqual(0, stats.abort_streak);
+}
+
+test "acceptance throttle parks a sustained loser and probes it back" {
+    var th = Throttle{};
+    // A high-acceptance prompt never parks — dev/high-accept wins stay intact.
+    var i: usize = 0;
+    while (i < 20) : (i += 1) th.observe(4, 4); // accept all 4 drafts
+    try std.testing.expect(!th.park());
+    // Intermittent total rejections park once enough samples accrue, unlike the
+    // two-streak abort which needs consecutive zero rounds.
+    var th2 = Throttle{};
+    i = 0;
+    while (i < 12) : (i += 1) th2.observe(4, if (i % 2 == 0) 0 else 1); // ~12% accept
+    try std.testing.expect(th2.park());
+    // offered==0 (an already-parked/probe-suppressed round) must not drag the
+    // estimate down or count as a sample.
+    const seen = th2.seen;
+    th2.observe(0, 0);
+    try std.testing.expectEqual(seen, th2.seen);
+}
+
+test "acceptance throttle re-admits a recovering prompt via probe rounds" {
+    var th = Throttle{};
+    var i: usize = 0;
+    while (i < 12) : (i += 1) th.observe(4, 0); // sustained loser -> parked
+    try std.testing.expectEqual(Throttle.min_seen <= th.seen, true);
+    // Parked rounds still probe every probe_every-th time so a recovery is
+    // re-admitted rather than parked forever.
+    var saw_probe = false;
+    i = 0;
+    while (i < th.probe_every * 2) : (i += 1) {
+        if (!th.park()) saw_probe = true;
+    }
+    try std.testing.expect(saw_probe);
+    // Once the probe wins consistently, the EWMA climbs back over the floor
+    // and the gate opens.
+    i = 0;
+    while (i < 24) : (i += 1) th.observe(4, 4);
+    try std.testing.expect(!th.park());
 }
 
 test "only a verified EOG stops emission, including position one and the token limit" {
