@@ -75,11 +75,14 @@ mean_k=2.83, k_range [0,3], 46 decide steps, tier2_polls=46,
 
 ## Artifacts
 
-- rows.jsonl (192 rows, ids+wall+stats per request):
-  receipts/2026-12-15-frozen4q3-rows.jsonl in this repository.
-- manifest: receipts/2026-12-15-frozen4q3-manifest.json.
-- Harness: frozen4q3.py (frozen4.py variant, arms natorig/spec/t1/t2)
-  on the bench host; the frozen4/ dir holds the aborted Qwen4 attempt.
+- rows.jsonl (192 rows, ids+wall+stats per request): committed at
+  receipts/2026-12-15-frozen4q3-rows.jsonl; manifest at
+  receipts/2026-12-15-frozen4q3-manifest.json. The frozen4q3c rerun
+  (verify_limit=4) has its own committed rows/manifest alongside.
+- leg3/leg4-tier2worker.log were VM-local and wiped at watchdog; the
+  tier2 stats they evidenced are summarized in the rows' stats fields.
+- Harness ran on the rented VM and was wiped at teardown; the frozen4/
+  dir there held the aborted Qwen4 attempt.
 
 ## NOT CHECKED / follow-ups
 
