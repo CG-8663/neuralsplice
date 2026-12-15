@@ -16,6 +16,23 @@ it reads serving telemetry and entropy trajectories off the GPU to advise on
 reasoning loops, active experts, and phase handoffs, without taking cycles
 from the GPU.
 
+**It measures the machine it lands on.** On the first `splice serve`, before
+the model loads, the Conductor measures the host: the chip (Apple M1 through
+M6, base to Ultra), which accelerators it has (ANE, NPU, GPU), sustained RAM
+read bandwidth, storage sequential and random read speed, and the live power
+mode (macOS Low Power Mode; Linux power profile, with a discharging battery
+counting as low power). Those numbers set where the KV cache spills from RAM
+to SSD: a fast SSD admits the spill earlier, a slow one is held back until
+pressure forces it, and on battery it is deferred because the I/O costs energy.
+Nothing is estimated. A quantity that cannot be measured is reported as
+unmeasured, and an unmeasured host is priced exactly as an unprofiled one.
+The profile is cached under the state dir and reused on every later launch;
+`--no-persist-state` or `SPLICE_NO_PERSIST=1` skips it, `--host-profile PATH`
+supplies your own, and a dry run never measures. If the power mode changes
+while serving (a laptop unplugged), the door re-reads the profile in place,
+without a restart or a dropped request. To tune policy configs for one model
+against real tok/s, TTFT and lossless parity, see `splice engines tune`.
+
 **Not another inference engine.** NeuralSplice sits in front of the engines
 you already run (llama.cpp, Strata, oMLX, mlx-serve) on one OpenAI port,
 `:18092`. It picks the fastest backend for your GPU on every call and speeds

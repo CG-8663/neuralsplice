@@ -216,6 +216,23 @@ supported neural accelerator (the Apple Neural Engine). End-to-end
 latency claims come from the serving
 runs below, which used the measured configuration.
 
+\paragraph{Host-aware cache placement.}
+The Tier-1 controller's cache placement (\path{vram_all} $\rightarrow$
+\path{vram_ram} $\rightarrow$ \path{vram_ram_ssd}) sets the demand
+spike at which the KV state spills to storage from the machine it runs on.
+A first-boot probe measures sustained RAM read bandwidth, storage sequential
+and random read bandwidth and the live power mode, and the spill threshold
+follows the measured storage-to-RAM ratio: storage that serves a spill without
+stalling compute admits it earlier, storage that would stall compute is held
+in RAM until pressure forces it, and a low-power mode defers it. An unprofiled
+host, or one whose bandwidth could not be measured, is priced exactly as an
+unprofiled controller was before. A storage number is emitted only when the
+probe shows it got past the cache, by comparing its cold read with a warm one;
+otherwise it reports the quantity unmeasured rather than estimating it. The
+threshold function and its in-place reload on a power-mode change are verified
+by unit tests on the controller and the door. No end-to-end serving claim is
+made for this mechanism: it has not been measured against a fixed threshold.
+
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[font=\footnotesize,node distance=5mm and 7mm]
@@ -813,9 +830,12 @@ Allotrope~\cite{gan2026allotrope}, SealKV~\cite{yang2026sealkv}
 Context Folding~\cite{harris2026contextfolding}
 & Lossy KV-cache compression: real-token representatives with per-head count scalar and Layer-0 witness protection
 & Complementary: folds repeated context within one engine's cache; \sys{} translates state across separately-built engines with every token retained. \\
-SGF~\cite{siemens2026sgf}, StateCake~\cite{wu2026statecake}
-& Fixed-memory cache replacement with disk recall; versioned recurrent-state storage
-& Replacement and branching representations address a different problem than moving the state the receiving graph expects. \\
+SGF~\cite{siemens2026sgf}
+& Training-free, fixed-size replacement for the KV cache of an unmodified model, with exact details paged to disk and recalled into context; about 19~MB resident from 4K to 4M tokens on Gemma~4~E2B, scored on RULER
+& A replacement representation judged by benchmark score. A fixed-size state standing in for the whole history is not the target's own KV cache, so preserving its greedy IDs is not a property it claims. \sys{} keeps the engine's KV layout and moves all of it, so losslessness is a token-identity test rather than an accuracy curve. \\
+StateCake~\cite{wu2026statecake}
+& Versioned recurrent-state storage
+& A branching representation addresses a different problem than moving the state the receiving graph expects. \\
 Medusa~\cite{cai2024medusa}, EAGLE~\cite{li2024eagle}, EAGLE-3~\cite{li2025eagle3}
 & Additional decoding heads and feature-based proposals
 & Reflex controls work attempted by a proposal method; the proposal head itself is orthogonal. \\

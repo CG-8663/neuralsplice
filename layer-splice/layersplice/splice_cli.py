@@ -76,6 +76,154 @@ def find_splice_core() -> str | None:
     return None
 
 
+def _resolve_host_profile(args, *, dry_run: bool, report=print) -> str:
+    """The host profile path to hand the door: an explicit flag, else a cached
+    profile, else one measured now. '' when the host stays unprofiled.
+
+    Measuring is skipped on a dry run: a dry run prints a command and must not
+    take seconds, write a scratch file or change any state.
+    """
+    explicit = getattr(args, "host_profile", "")
+    if explicit:
+        return explicit
+    cached = str(persist_state.host_profile_path())
+    if Path(cached).is_file():
+        return cached
+    if dry_run:
+        return ""
+    if _probe_host_profile(cached):
+        report(f"[splice] host profile measured: {cached}")
+        return cached
+    return ""
+
+
+def _probe_host_profile(path: str) -> str | None:
+    """Measure this machine's RAM/storage bandwidth and power mode on first boot.
+
+    Returns one summary line for the operator, or None on any failure: a host
+    profile is an optimisation, and a launch must never block on it.
+
+    The probe is implemented in the composer package, which owns `splice`. This
+    package may not import another lane's (tools/test_boundaries.py), so it runs
+    `splice profile-host` instead, the way it runs splice-core: one command,
+    bounded, and a missing command simply leaves the host unprofiled.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        result = subprocess.run(["splice", "profile-host", "--profile-out", path],
+                                capture_output=True, text=True, timeout=90)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not target.is_file():
+        return None
+    lines = result.stdout.strip().splitlines()
+    return lines[-1] if lines else "host profile measured"
+
+
+def _read_power_mode() -> str | None:
+    """The live power mode right now, or None when it cannot be read.
+
+    Asked of the OS directly, with the same commands the probe uses: `pmset` on
+    macOS, `powerprofilesctl` on Linux, with a discharging battery limiting
+    whatever the profile claims. This package may not import the composer lane
+    that implements the full probe, and it does not need to: this is one short
+    command, never called on the door's own request path, only from the
+    supervisor loop.
+    """
+    system = sys.platform
+    try:
+        if system == "darwin":
+            text = subprocess.run(["pmset", "-g"], capture_output=True, text=True,
+                                  timeout=10, check=True).stdout
+            low = re.search(r"^\s*lowpowermode\s+(\d)", text, re.MULTILINE | re.IGNORECASE)
+            return ("low_power" if low[1] == "1" else "performance") if low else None
+        if system.startswith("linux"):
+            for uevent in sorted(Path("/sys/class/power_supply").glob("*/uevent")):
+                try:
+                    if "POWER_SUPPLY_STATUS=Discharging" in uevent.read_text(errors="replace"):
+                        return "low_power"
+                except OSError:
+                    continue
+            profile = subprocess.run(["powerprofilesctl", "get"], capture_output=True, text=True,
+                                     timeout=10, check=True).stdout.strip()
+            if profile in ("power-saver", "low-power"):
+                return "low_power"
+            if profile in ("balanced", "performance"):
+                # "balanced" is the everyday profile of a plugged-in laptop and
+                # limits nothing.
+                return "performance"
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _write_profile_atomic(data: dict, path: str) -> None:
+    """Replace a profile whole. A half-written one would leave the door unprofiled."""
+    target = Path(path)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    os.replace(tmp, target)
+
+
+def _refresh_host_power(path: str) -> bool:
+    """Bring a host profile's power mode up to date. True when it changed.
+
+    The door reads the profile at launch and again on SIGUSR1, so a power-mode
+    change only rewrites the profile: the caller sends SIGUSR1 and the door
+    re-reads it in place. No restart, no teardown, no dropped request. Never
+    leaves a profile corrupt: a failed write leaves the previous file untouched
+    and reports no change.
+    """
+    mode = _read_power_mode()
+    if mode is None:
+        return False
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("power") == mode:
+        return False
+    data["power"] = mode
+    try:
+        _write_profile_atomic(data, path)
+    except OSError:
+        return False
+    return True
+
+
+def _signal_power_change(profile: str) -> bool:
+    """True when the power mode changed and the door must re-read its profile.
+
+    This mirrors a contract with the door: the supervisor sends USR1 only when
+    it handed the door a host profile, and the door handles USR1 exactly when
+    it was handed one (``--host-profile``), with or without a metacontroller.
+    An unprofiled host never reaches here, so nothing is signalled that would
+    terminate an unprepared door.
+    """
+    return bool(profile) and _refresh_host_power(profile)
+
+
+class _PowerRefresh:
+    """Runs the power check at most once per interval.
+
+    The supervisor loop wakes once a second; a subprocess on every pass would be
+    a steady cost for a fact that changes a few times a day.
+    """
+
+    def __init__(self, every_s: float = 30.0, clock=time.monotonic):
+        self.every_s = every_s
+        self.clock = clock
+        self.last = self.clock()
+
+    def __call__(self) -> bool:
+        now = self.clock()
+        if now - self.last < self.every_s:
+            return False
+        self.last = now
+        return True
+
+
 def find_llama_server() -> str | None:
     env = os.environ.get("LS_LLAMA_SERVER_BIN")
     if env and os.path.isfile(env):
@@ -464,10 +612,14 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
         if args.metacontroller != "off" else ""
     if meta_weights:
         cmd += ["--meta-weights", meta_weights]
+    # Like --mc-state and --router-state, the host profile is written state: it
+    # may not be pointed at a model, another profile, weights or a trace.
+    host_profile = getattr(args, "host_profile", "")
     inputs = (args.model, r.draft_model, meta_weights, args.component_profile, args.meta_trace)
     input_paths = {Path(f).resolve() for f in inputs if f}
     for flag, persisted in (("--mc-state", args.mc_state),
-                            ("--router-state", getattr(args, "router_state", ""))):
+                            ("--router-state", getattr(args, "router_state", "")),
+                            ("--host-profile", host_profile)):
         if persisted and Path(persisted).resolve() in input_paths:
             raise ValueError(f"{flag} must not overwrite a model, profile, weights, trace or router state")
     if args.mc_state:
@@ -480,6 +632,8 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
         cmd += ["--tier2-shm", args.tier2_shm]
     if args.component_profile:
         cmd += ["--component-profile", args.component_profile]
+    if host_profile:
+        cmd += ["--host-profile", host_profile]
     if getattr(args, "router_state", ""):
         cmd += ["--router-state", args.router_state]
     cmd += ["--n-ctx", str(args.n_ctx)]
@@ -788,6 +942,12 @@ def serve(args) -> int:
             elif not args.dry_run:
                 print(f"[splice] no cached hardware profile; seed it with: "
                       f"splice-core profile --profile-out {cached}", file=sys.stderr)
+        # The host profile is measured on first boot, unlike the component
+        # profile above, which needs real engine timings and is only suggested.
+        # An explicit flag wins; a failed probe leaves the host unprofiled.
+        args.host_profile = _resolve_host_profile(
+            args, dry_run=args.dry_run,
+            report=lambda line: print(line, file=sys.stderr))
         if not getattr(args, "router_state", ""):
             args.router_state = str(
                 persist_state.state_root()
@@ -895,8 +1055,19 @@ def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, 
             return profile_http(door_cmd[0], probe, args.ready_wait, r.mode)
         banner(args, p, r, session, tok_port, tok_kind)
 
+        # Live adaptation. The door reads its host profile once at launch, so a
+        # change of power mode (a laptop unplugged mid-serve) rewrites it and
+        # asks the door to re-read it with USR1. No teardown and no dropped
+        # request: the door swaps the profile in place under its own lock.
+        # Only when a profile is in use; an unprofiled host has nothing to adapt.
+        power_due = _PowerRefresh()
+        power_profile = getattr(args, "host_profile", "") or ""
         while door.poll() is None:
             kids.respawn_dead()
+            if power_profile and power_due() and _signal_power_change(power_profile):
+                print(f"[splice] power mode changed; door re-reading {power_profile}", file=sys.stderr)
+                with suppress(ProcessLookupError, OSError):
+                    door.send_signal(signal.SIGUSR1)
             with suppress(subprocess.TimeoutExpired):
                 door.wait(timeout=1)
         print(f"[splice] door exited rc={door.returncode}", file=sys.stderr)
@@ -929,6 +1100,8 @@ def main(argv=None) -> int:
     sv.add_argument("--splice-only", action="store_true",
                     help="require NeuralSplice-specific endpoints/response fields; skip native handoff")
     sv.add_argument("--component-profile", default="", help="F.1 JSON from splice-core profile")
+    sv.add_argument("--host-profile", default="",
+                    help="measured RAM/storage bandwidth + power mode for this box (default: probe once on first boot)")
     sv.add_argument("--hot-experts", type=int, default=0,
                     help="CPU MoE GGUF only: prefetch this many hot experts per layer (0 disables)")
     sv.add_argument("--mc-state", default="", help="load/checkpoint online bandit state")
