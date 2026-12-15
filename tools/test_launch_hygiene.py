@@ -38,6 +38,20 @@ def test_launch_hygiene():
     assert not hits, '\n' + '\n'.join(hits)
 
 
+def test_documented_installs_keep_layer_splice_editable():
+    # splice-door looks for splice-core and the workers beside its own package
+    # (splice_cli.py REPO_SPLICE_CORE, adapters.py NATIVE). A copied install
+    # looks in site-packages and never finds what the reader just built.
+    names = subprocess.check_output(["git", "ls-files", "*.md"], cwd=ROOT, text=True).splitlines()
+    copied = [
+        f"{name}:{i}"
+        for name in names
+        for i, line in enumerate((ROOT / name).read_text().splitlines(), 1)
+        if "pip install" in line and "./layer-splice" in line and not re.search(r"-e\s+'?\./layer-splice", line)
+    ]
+    assert not copied, copied
+
+
 def test_network_ranges():
     for subnet in ("10.0", "172.16", "172.31", "192.168", "100.64", "100.127"):
         assert PRIVATE.search(subnet + ".0.1:9000")

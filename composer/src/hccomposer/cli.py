@@ -543,7 +543,12 @@ def _splice_serve(args: argparse.Namespace) -> int:
                 server.serve_forever()
             return 0
         binary = _engine_door()
-        print(f"OpenAI base URL: http://{args.bind}:{args.port}/v1\nModel: {models[0]}", file=sys.stderr)
+        print(
+            f"OpenAI base URL: http://{args.bind}:{args.port}/v1\nModel: {models[0]}\n"
+            "Routing only: requests go to the engine unchanged, with no drafts and no speedup. "
+            "For managed decode run `splice up MODEL.gguf` (docs/standing-service.md).",
+            file=sys.stderr,
+        )
         os.execv(binary, [binary, str(args.config), args.bind, str(args.port)])
     except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.CalledProcessError) as error:
         print(f"splice: {error}", file=sys.stderr)

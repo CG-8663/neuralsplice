@@ -33,35 +33,36 @@ while serving (a laptop unplugged), the door re-reads the profile in place,
 without a restart or a dropped request. To tune policy configs for one model
 against real tok/s, TTFT and lossless parity, see `splice engines tune`.
 
-**Not another inference engine.** NeuralSplice sits in front of the engines
-you already run (llama.cpp, Strata, oMLX, mlx-serve) on one OpenAI port,
-`:18092`. It picks the fastest backend for your GPU on every call and speeds
-up every call losslessly: the real model checks every draft, so responses
-are identical, not approximated.
+**Not another inference engine.** NeuralSplice serves one OpenAI port,
+`:18092`, in two modes. `splice up MODEL.gguf` runs the decode loop itself
+(managed decode): it drafts tokens and the real model checks every draft, so
+responses are identical, not approximated. `splice up` with no model only
+routes each request by model ID to an engine you already run (llama.cpp,
+Strata, oMLX, mlx-serve): no drafts, no speedup.
 
 ```
-your app ──OpenAI API──> NeuralSplice :18092 ──fastest route──> llama.cpp / Strata / oMLX / mlx-serve
-                        │
-                        └── live counters: GET /v1/splice/stats
+splice up MODEL.gguf   your app ──> NeuralSplice :18092 ──drafts + checks──> llama.cpp worker
+                                    └── live counters: GET /v1/splice/stats
+splice up              your app ──> NeuralSplice :18092 ──forwards as is──> llama.cpp / Strata / oMLX / mlx-serve
 ```
 
 ## Quickstart (3 steps)
 
-1. **Install:** `python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer`
-2. **Start an engine with your model.** `splice engines recommend` shows options; install only if approved: `splice engines install`
-3. **Put NeuralSplice in front of it.** `splice up`, then point your client at `http://127.0.0.1:18092/v1`
+1. **Install:** `python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer -e ./layer-splice`
+2. **Build the managed path:** the worker, tokenizer and door in [Serve your own model](docs/standing-service.md#serve-your-own-model)
+3. **Serve your model.** `splice up MODEL.gguf`, then point your client at `http://127.0.0.1:18092/v1`
 
-**Do not stop after step 2.** An engine that is installed but not fronted on :18092 gives you zero speedup.
+**`splice up` with no model is not step 3.** It forwards to an engine that is already running and gives you zero speedup.
 
 ## Paste this into your coding agent
 
 ````text
-Set up NeuralSplice on this machine. Do all 5 steps. Never stop after installing an engine.
-1. Install this repo: python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer
-2. Run `splice engines recommend`; install one engine only with the user's approval, then start it with the user's model.
-3. Start NeuralSplice IN FRONT of that engine: `splice up` (binds http://127.0.0.1:18092).
+Set up NeuralSplice on this machine. Do all 5 steps. Never stop before step 5.
+1. Install this repo: python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer -e ./layer-splice
+2. Build the managed path as docs/standing-service.md "Serve your own model" lists it (patched llama.cpp, ls-worker-llamacpp, ls-tokenizer, splice-core). Ask the user before downloading sources or weights.
+3. Start managed decode with the user's model: `splice up MODEL.gguf` (binds http://127.0.0.1:18092). Do not use bare `splice up` here: with no model it only forwards to a running engine and adds zero speedup.
 4. Repoint the client base URL to http://127.0.0.1:18092/v1 (model ID from GET /v1/models). Send one streaming chat completion and confirm it streams.
-5. Verify acceleration is live: GET http://127.0.0.1:18092/v1/splice/stats must show requests > 0 and spec.offered > 0. Then print a 5-line before/after summary: direct engine vs NeuralSplice (tokens/s, time to first token, identical output yes/no, stats counters, next step).
+5. Verify speculation is live: GET http://127.0.0.1:18092/v1/splice/stats must show requests > 0 and spec.offered > 0. A 404 means no NeuralSplice decode is on the port (bare `splice up` is running, or the log shows `[splice] direct:` because a plain server won the startup trial): report "not accelerated", never a speedup. Then print a 5-line before/after summary: direct engine vs NeuralSplice (tokens/s, time to first token, identical output yes/no, stats counters, next step).
 ````
 
 Start on one GPU or one laptop (Linux NVIDIA/AMD/Intel or Apple Silicon), out

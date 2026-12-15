@@ -21,7 +21,7 @@ PYTHONPATH=src python3 -m hccomposer.cli <command>
 | `plan PLAN.json [--ledger DIR] [--prompt N]` | the winning mode per prompt-length segment, with exact boundaries; a split mode counts only when its latest parity receipt passed (`--assume-active` ignores the ledger) |
 | `parity ...` | runs the same-tokens-first gate between a reference and a candidate endpoint and records the receipt in the ledger; exits 1 when it fails |
 | `route ROUTE.json [--bind H] [--port P]` | serves OpenAI `/v1/completions` and runs each request in the mode the plan picks for its prompt length and `max_tokens`; a mode label as `model` forces that mode |
-| `serve ROUTE.json [--spec-url URL]` | the unified NeuralSplice front door: drop-in `/v1/models`, `/v1/completions`, `/v1/chat/completions` (streaming included), `/v1/splice/status` and `/v1/splice/plan` on one port; specfabric modes run through a spec executor (`--spec-url` points at a spec-fabric front door) |
+| `serve ROUTE.json` | starts the OpenAI port from a saved route. A plain engine-only route runs the native `splice-engine-door`: `/v1/models`, `/v1/completions`, `/v1/chat/completions` (streaming included) and `/v1/splice/ready`, routed by model ID, with no planner. A route with a stateful key (`slot_dir`, `relay`, `xkv`, `prefill_node`, `prefix_tokens`, `offload_proof`) or `"specfabric_executor": true` runs the Router, the same surface as `route`. `--spec-url` is refused |
 
 ## Plan file
 
@@ -143,6 +143,10 @@ tokenize and plan), `elapsed_s`, seconds per stage, and for a split `kv_tokens`,
 request and checks slot sizes, not prompts.
 
 ## NeuralSplice front door
+
+**No command starts this door today.** `splice serve` runs the engine door or the Router (see the
+command table): `model` "splice"/"auto", `/v1/splice/status`, `/v1/splice/plan` and `--spec-url` are
+not served. What follows describes `splice_server.py`, which only its tests load.
 
 `splice serve ROUTE.json` puts one drop-in OpenAI port in front of the whole fabric. `model`
 "splice", "composer" or "auto" runs the same decision the `route` service makes — short prompts land on the

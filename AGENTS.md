@@ -5,15 +5,16 @@ Ask before installing drivers, downloading weights or replacing a running servic
 
 ## MANDATORY 5-step end-to-end setup (any coding agent)
 
-**Installing or recommending an engine is not done.** NeuralSplice only helps
-when it runs IN FRONT of that engine on port 18092. Never stop after the
-engine install step.
+**Installing an engine or routing to it is not done.** NeuralSplice only speeds
+anything up when it runs the decode loop itself: `splice up MODEL.gguf` on port
+18092. Bare `splice up` (no model) forwards requests to a running engine
+(Strata, llama.cpp, oMLX, mlx-serve) unchanged. Never stop before step 5.
 
-1. **Build NeuralSplice.** venv + `python -m pip install -e ./composer` (native build steps below when needed).
-2. **Pick and start an engine with the user's model.** `splice engines recommend`; install only with explicit user approval (`splice engines install`), then start the engine (Strata, llama.cpp, oMLX, mlx-serve) and wait for `/health` or `/v1/models`.
-3. **Start NeuralSplice in front of it.** `splice up` (binds `127.0.0.1:18092`). Forbidden: ending the task after step 2.
+1. **Install.** venv + `python -m pip install -e ./composer -e ./layer-splice`. Both editable: the door looks for its binaries beside the checkout.
+2. **Build the managed path.** Follow [Serve your own model](docs/standing-service.md#serve-your-own-model): patched llama.cpp, `ls-worker-llamacpp`, `ls-tokenizer`, `splice-core`. Ask before downloading sources or weights.
+3. **Start managed decode with the user's model.** `splice up MODEL.gguf` (binds `127.0.0.1:18092`). Forbidden: bare `splice up` for this step, or ending the task after step 2.
 4. **Repoint the client.** Base URL `http://127.0.0.1:18092/v1`, model ID from `GET /v1/models`. Send one streaming chat completion; confirm streamed deltas and a terminal `[DONE]`.
-5. **Verify acceleration is active, then report.** Run `splice doctor`; `curl http://127.0.0.1:18092/v1/splice/stats` must show `requests > 0` and `spec.offered > 0`. Print a 5-line before/after summary: direct engine vs via NeuralSplice (tokens/s, time to first token, output identical yes/no, stats counters, next step).
+5. **Verify speculation is active, then report.** Run `splice doctor`; `curl http://127.0.0.1:18092/v1/splice/stats` must show `requests > 0` and `spec.offered > 0`. A 404 means no NeuralSplice decode is on the port: bare `splice up` is running, or the supervisor logged `[splice] direct:` because a plain server won the startup trial. Report that as "not accelerated", never as a speedup. Print a 5-line before/after summary: direct engine vs via NeuralSplice (tokens/s, time to first token, output identical yes/no, stats counters, next step).
 
 ## Detect and build
 
@@ -21,7 +22,7 @@ On Linux or macOS, use Python 3.11+, `make` and a C compiler. Start with a fresh
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-python -m pip install -e ./composer './layer-splice[test]' ./spec-fabric ./xkv-bridge
+python -m pip install -e ./composer -e './layer-splice[test]' ./spec-fabric ./xkv-bridge
 splice engines recommend
 ```
 
