@@ -216,6 +216,23 @@ supported neural accelerator (the Apple Neural Engine). End-to-end
 latency claims come from the serving
 runs below, which used the measured configuration.
 
+\paragraph{Host-aware cache placement.}
+The Tier-1 controller's cache placement (\path{vram_all} $\rightarrow$
+\path{vram_ram} $\rightarrow$ \path{vram_ram_ssd}) sets the demand
+spike at which the KV state spills to storage from the machine it runs on.
+A first-boot probe measures sustained RAM read bandwidth, storage sequential
+and random read bandwidth and the live power mode, and the spill threshold
+follows the measured storage-to-RAM ratio: storage that serves a spill without
+stalling compute admits it earlier, storage that would stall compute is held
+in RAM until pressure forces it, and a low-power mode defers it. An unprofiled
+host, or one whose bandwidth could not be measured, is priced exactly as an
+unprofiled controller was before. A storage number is emitted only when the
+probe shows it got past the cache, by comparing its cold read with a warm one;
+otherwise it reports the quantity unmeasured rather than estimating it. The
+threshold function and its in-place reload on a power-mode change are verified
+by unit tests on the controller and the door. No end-to-end serving claim is
+made for this mechanism: it has not been measured against a fixed threshold.
+
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[font=\footnotesize,node distance=5mm and 7mm]
