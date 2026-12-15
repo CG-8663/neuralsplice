@@ -121,18 +121,42 @@ translate-c'd into `tier2_bridge.zig`). The ABI is frozen
 (`_Static_assert` sizes); a new model changes the weights/decision policy,
 not the layout.
 
-Copy-paste template — `layer-splice/tier2-ane/tier2_ane/my_model.py`:
+Plug in a model with the worker's `--model-module` hook — a Python file that
+defines `create_engine(backend=...)` returning an object with the
+`Tier2NeuralEngine` surface (`infer_snapshot`, `backend_kind`,
+`jobs_per_inference`, `close`). Run it in place of a compiled package:
+
+```sh
+python -m tier2_ane.worker --shm /dev/shm/layersplice-NAME.t2 \
+    --model-module /path/to/my_model.py --backend cpu
+```
+
+Copy-paste template — `my_model.py` (loadable anywhere; it imports the
+installed `tier2_ane` package, not by relative path):
 
 ```python
-"""A Neural Conductor advisory model: telemetry window -> Advisory."""
-from .shm_bridge import Tier2Advisory
+"""A Neural Conductor advisory model: telemetry snapshot -> Advisory."""
+from tier2_ane.shm_bridge import TIER2_BACKEND_CPU_REF, Tier2Advisory
 
-class MyModel:
-    def decide(self, window) -> Tier2Advisory:
-        # same field rules as the prototype: valid_until_step bounded,
-        # backend_kind honest (CPU_REF when no ANE), fail-open consumers
+class Engine:
+    backend_kind = TIER2_BACKEND_CPU_REF   # honest: name your real backend
+    jobs_per_inference = 0                 # ANE jobs charged per inference
+
+    def infer_snapshot(self, snap, *, ttl_steps, epoch) -> Tier2Advisory:
+        # snap is the telemetry window the reflex just published; return a
+        # Tier2Advisory with valid_until_step <= snap.latest_step + ttl_steps
+        # and worker_alive_epoch = epoch
         ...
+
+    def close(self) -> None: ...
+
+def create_engine(*, backend: str) -> Engine:
+    return Engine()
 ```
+
+`backend` is the worker's `--backend` choice (`auto`/`ane`/`cpu`); honor it or
+ignore it, but keep `backend_kind` truthful — consumers gate on it. The worker
+refuses a module without `create_engine` or an engine missing a member.
 
 Fail-open TTL rules you must keep (enforced by the Neural Reflex reader):
 odd/zero seqlock -> discard; `current_step > valid_until_step` -> discard;

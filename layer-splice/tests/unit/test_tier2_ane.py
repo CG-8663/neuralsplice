@@ -547,3 +547,77 @@ def test_worker_persist_opt_out_and_explicit_disable(tmp_path: Path, monkeypatch
             assert w.state_path.name.startswith("conductor-")
         finally:
             w.close()
+
+
+def _write_plugin(tmp_path: Path, body: str) -> Path:
+    plugin = tmp_path / "my_advisory.py"
+    plugin.write_text(body)
+    return plugin
+
+
+_PLUGIN = """\
+from tier2_ane.shm_bridge import Tier2Advisory, TIER2_BACKEND_CPU_REF
+CALLS = []
+class Engine:
+    backend_kind = TIER2_BACKEND_CPU_REF
+    jobs_per_inference = 0
+    def infer_snapshot(self, snap, *, ttl_steps, epoch):
+        CALLS.append((snap.latest_step, ttl_steps, epoch))
+        return Tier2Advisory(
+            issued_step=snap.latest_step,
+            valid_until_step=snap.latest_step + ttl_steps,
+            issued_timestamp_ns=1, ane_exec_us=0.0,
+            proactive_spiral_prob=0.1, spiral_prob_h8=0.42, spiral_prob_h16=0.43,
+            preemptive_action=0, recommended_moe_k=6, eq4_rescale_enabled=0,
+            eq4_alpha_hint=0.0, moe_difficulty_score=0.5,
+            recommended_phase_route=0, route_confidence=0.7,
+            backend_kind=TIER2_BACKEND_CPU_REF, worker_alive_epoch=epoch)
+    def close(self):
+        CALLS.append("closed")
+def create_engine(*, backend):
+    CALLS.append(("backend", backend))
+    return Engine()
+"""
+
+
+def test_model_module_plugin_supplies_the_engine(tmp_path: Path) -> None:
+    plugin = _write_plugin(tmp_path, _PLUGIN)
+    path = tmp_path / "plug.shm"
+    with Tier2ShmClient.create(path) as page:
+        worker = Tier2Worker(path, model_module=plugin, backend="cpu", ttl_steps=9)
+        try:
+            page.push_telemetry_window(np.zeros((16, 8), dtype=np.float32), 3)
+            assert worker.step_once()
+            adv = page.poll_advisory(3)
+            assert adv is not None
+            assert adv.spiral_prob_h8 == pytest.approx(0.42)
+            assert adv.recommended_moe_k == 6
+            calls = sys.modules["tier2_model_plugin"].CALLS
+            assert calls[:1] == [("backend", "cpu")]
+            assert calls[1] == (3, 9, 1)
+        finally:
+            worker.close()
+        assert sys.modules["tier2_model_plugin"].CALLS[-1] == "closed"
+
+
+def test_model_module_needs_create_engine(tmp_path: Path) -> None:
+    plugin = _write_plugin(tmp_path, "X = 1\n")
+    with Tier2ShmClient.create(tmp_path / "a.shm"):
+        with pytest.raises(ValueError, match="create_engine"):
+            Tier2Worker(tmp_path / "a.shm", model_module=plugin)
+
+
+def test_model_module_engine_must_satisfy_the_contract(tmp_path: Path) -> None:
+    plugin = _write_plugin(tmp_path, "def create_engine(*, backend): return object()\n")
+    with Tier2ShmClient.create(tmp_path / "b.shm"):
+        with pytest.raises(ValueError, match="lacks infer_snapshot"):
+            Tier2Worker(tmp_path / "b.shm", model_module=plugin)
+
+
+def test_worker_needs_exactly_one_engine_source(tmp_path: Path) -> None:
+    plugin = _write_plugin(tmp_path, _PLUGIN)
+    with Tier2ShmClient.create(tmp_path / "c.shm"):
+        with pytest.raises(ValueError, match="exactly one"):
+            Tier2Worker(tmp_path / "c.shm")
+        with pytest.raises(ValueError, match="exactly one"):
+            Tier2Worker(tmp_path / "c.shm", ARTIFACTS_H13, model_module=plugin)
