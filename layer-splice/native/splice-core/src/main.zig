@@ -529,6 +529,9 @@ pub fn main(init: std.process.Init) !void {
         // or unreadable profile warns and continues, where a bad component
         // profile above aborts: that one seeds the learned router.
         if (host_profile) |hp| {
+            // The path is recorded whether or not it loads now: the door re-reads
+            // it on USR1, so a profile that appears later is picked up live.
+            mc.?.cfg.host_profile_path = hp;
             if (metacontroller.loadHostProfile(gpa, io, hp)) |parsed| {
                 _ = mc.?.setHostProfile(parsed);
             } else |err| {

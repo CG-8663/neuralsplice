@@ -358,6 +358,30 @@ fn requestShutdown(_: std.posix.SIG) callconv(.c) void {
     terminating.store(true, .release);
 }
 
+/// Set by the supervisor (USR1) when this machine's power mode changed and the
+/// host profile on disk was rewritten. Read only on the accept thread, like
+/// `terminating`: a handler never does I/O and never races an in-flight decode.
+var reloading_host = std.atomic.Value(bool).init(false);
+
+fn requestHostReload(_: std.posix.SIG) callconv(.c) void {
+    reloading_host.store(true, .release);
+}
+
+/// Apply a pending USR1: re-read the host profile and swap it in. Called only
+/// from the accept thread and only with the lock free, so a step never sees a
+/// half-applied profile; a busy lock leaves the flag set to retry next pass.
+/// A profile that vanished or broke is not fatal: the last good one stands.
+fn reloadHostProfile(door: *Door, io: std.Io, session: *Session, path: []const u8) void {
+    if (!reloading_host.load(.acquire) or !door.mu.tryLock()) return;
+    defer door.mu.unlock(io);
+    reloading_host.store(false, .release);
+    if (metacontroller.loadHostProfile(std.heap.page_allocator, io, path)) |parsed| {
+        if (session.mc) |m| _ = m.reloadHostProfile(parsed);
+    } else |err| {
+        std.debug.print("host profile reload '{s}' failed ({s}); keeping the last one\n", .{ path, @errorName(err) });
+    }
+}
+
 /// Serve forever: one thread per accepted connection. The mailbox is
 /// SPSC so pipeline work serializes on Door.mu; liveness endpoints stay
 /// concurrent and never block behind an in-flight or wedged request.
@@ -374,9 +398,19 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
             .flags = std.posix.SA.RESTART,
         }, null);
     }
+    // A host profile is re-read on USR1, so a change of power mode adapts the
+    // spill threshold without a restart: no teardown, no dropped request.
+    const host_profile_path = if (session.mc) |m| m.cfg.host_profile_path else null;
+    if (host_profile_path != null) {
+        std.posix.sigaction(.USR1, &.{
+            .handler = .{ .handler = requestHostReload },
+            .mask = std.posix.sigemptyset(),
+            .flags = std.posix.SA.RESTART,
+        }, null);
+    }
     std.debug.print("splice-core door on {s}:{d}\n", .{ cfg.listen, cfg.port });
     while (true) {
-        if (persist or cfg.native_us_per_token != 0) {
+        if (persist or cfg.native_us_per_token != 0 or host_profile_path != null) {
             // Only the accept thread handles shutdown. Never do I/O in a
             // signal handler or race an in-flight decode's bandit updates.
             if (persist and terminating.load(.acquire)) {
@@ -388,6 +422,11 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
                 }
                 std.process.exit(0);
             }
+            // Re-read the host profile after a USR1. Like shutdown, only here and
+            // only with the lock free: a step never sees a half-applied profile,
+            // and a busy lock leaves the flag set to retry next pass. A profile
+            // that vanished or broke is not fatal; the last good one stands.
+            if (host_profile_path) |hp| reloadHostProfile(&door, io, session, hp);
             // The supervisor releases the model before exec'ing the measured server.
             if (door.canHandoff()) std.process.exit(75);
             var fds = [_]std.posix.pollfd{.{ .fd = server.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
@@ -1239,6 +1278,57 @@ test "completed HTTP requests drain the trace before an immediate supervisor exi
         defer alloc.free(data);
         try std.testing.expectEqual(request, std.mem.countScalar(u8, data, '\n'));
     }
+}
+
+test "a pending USR1 re-reads the host profile in place and a broken one keeps the last" {
+    const alloc = std.testing.allocator;
+    const path = try std.fmt.allocPrint(alloc, "/tmp/door-hostprofile-{d}.json", .{std.c.getpid()});
+    defer alloc.free(path);
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+
+    const config = metacontroller.Config{ .mode = .on, .host_profile_path = path, .io = std.testing.io };
+    var mc = metacontroller.MetaController.init(alloc, config);
+    defer mc.deinit();
+    var ch: Channel = undefined;
+    var session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = &mc };
+    var door = Door{ .io = std.testing.io, .cfg = &.{}, .session = &session };
+
+    // No signal pending: a changed file on disk changes nothing by itself.
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path,
+        .data = "{\"version\":1,\"ram_read_Bps\":50000000000.0,\"ssd_seq_read_Bps\":14000000000.0}" });
+    reloading_host.store(false, .release);
+    reloadHostProfile(&door, std.testing.io, &session, path);
+    try std.testing.expect(mc.host_profile == null);
+
+    // Signal pending: the profile is swapped in, in place, and the flag clears.
+    reloading_host.store(true, .release);
+    reloadHostProfile(&door, std.testing.io, &session, path);
+    try std.testing.expect(mc.host_profile != null);
+    try std.testing.expect(mc.spillSpikeThreshold() < 1.25);
+    try std.testing.expect(!reloading_host.load(.acquire));
+
+    // The power mode changes on disk (a laptop unplugged): the next signal
+    // raises the threshold, so the same demand is now held in RAM.
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path,
+        .data = "{\"version\":1,\"power\":\"low_power\",\"ram_read_Bps\":50000000000.0,\"ssd_seq_read_Bps\":14000000000.0}" });
+    reloading_host.store(true, .release);
+    reloadHostProfile(&door, std.testing.io, &session, path);
+    try std.testing.expect(mc.spillSpikeThreshold() > 1.25);
+    const kept = mc.spillSpikeThreshold();
+
+    // A profile that broke on disk is not fatal: the last good one stands and
+    // the flag still clears, so the door is not stuck reloading every pass.
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = "{\"version\":99}" });
+    reloading_host.store(true, .release);
+    reloadHostProfile(&door, std.testing.io, &session, path);
+    try std.testing.expectEqual(kept, mc.spillSpikeThreshold());
+    try std.testing.expect(!reloading_host.load(.acquire));
+    // And one that vanished entirely.
+    std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+    reloading_host.store(true, .release);
+    reloadHostProfile(&door, std.testing.io, &session, path);
+    try std.testing.expectEqual(kept, mc.spillSpikeThreshold());
+    try std.testing.expect(!reloading_host.load(.acquire));
 }
 
 test "completed requests checkpoint online state before teardown" {

@@ -397,6 +397,9 @@ pub const Config = struct {
     /// per-box online-bandit state file (JSON). Loaded at init if it
     /// exists; checkpointed after completed requests and at shutdown.
     mc_state_path: ?[]const u8 = null,
+    /// Where this host's measured profile lives, so the door can re-read it on a
+    /// reload. The profile itself is runtime state (`host_profile`), not config.
+    host_profile_path: ?[]const u8 = null,
     tier2_bridge: ?*tier2.Tier2Bridge = null,
     /// Runtime IO handle for state-file persistence (zig 0.17 std.Io).
     io: ?std.Io = null,
@@ -619,6 +622,13 @@ pub const MetaController = struct {
         return moved;
     }
 
+    /// Re-read the host profile in place, as a door does on a reload signal.
+    /// Returns true when the spill threshold moved, so a periodic refresh that
+    /// finds an unchanged machine reports no change. Touches nothing else: the
+    /// learned state, the trace and the step count are exactly as they were.
+    pub fn reloadHostProfile(self: *MetaController, profile: ?HostProfile) bool {
+        return self.setHostProfile(profile);
+    }
     /// The demand spike at which the current host profile starts a spill.
     pub fn spillSpikeThreshold(self: *const MetaController) f32 {
         return spill_spike_threshold(self.host_profile);
@@ -1889,6 +1899,29 @@ test "host profile: loadHostProfile reads a file and names why it could not" {
     // so under low power the threshold is the floor (1.0) widened by the low-power factor.
     const threshold = spill_spike_threshold(loaded);
     try std.testing.expect(threshold > 1.59 and threshold < 1.61);
+}
+
+test "host profile: a reload swaps the profile in place and reports whether it mattered" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    var mc = MetaController.init(fba.allocator(), .{ .max_context_len = 4096 });
+    defer mc.deinit();
+    // Unprofiled, as a door starts when its profile could not be read.
+    try std.testing.expect(mc.reloadHostProfile(null) == false);
+    try std.testing.expect(mc.host_profile == null);
+    // The operator's first boot measures the machine: the reload takes effect
+    // without restarting, and the learned state is untouched.
+    const before = mc.stats.steps;
+    try std.testing.expect(mc.reloadHostProfile(.{ .ram_read_Bps = 50e9, .ssd_seq_read_Bps = 14e9 }));
+    try std.testing.expect(mc.host_profile != null);
+    try std.testing.expect(mc.spillSpikeThreshold() < 1.25);
+    try std.testing.expectEqual(before, mc.stats.steps);
+    // A periodic refresh that finds the same profile is not a change.
+    try std.testing.expect(mc.reloadHostProfile(.{ .ram_read_Bps = 50e9, .ssd_seq_read_Bps = 14e9 }) == false);
+    // Power mode changes alone are a change: that is what a laptop being
+    // unplugged looks like.
+    try std.testing.expect(mc.reloadHostProfile(.{ .ram_read_Bps = 50e9, .ssd_seq_read_Bps = 14e9, .power = .low_power }));
+    try std.testing.expect(mc.spillSpikeThreshold() > 1.25);
 }
 
 test "host profile: a fast SSD admits the spill at a lower demand spike" {

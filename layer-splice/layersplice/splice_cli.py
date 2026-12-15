@@ -121,6 +121,96 @@ def _probe_host_profile(path: str) -> str | None:
     return lines[-1] if lines else "host profile measured"
 
 
+def _read_power_mode() -> str | None:
+    """The live power mode right now, or None when it cannot be read.
+
+    Asked of the OS directly, with the same commands the probe uses: `pmset` on
+    macOS, `powerprofilesctl` on Linux, with a discharging battery limiting
+    whatever the profile claims. This package may not import the composer lane
+    that implements the full probe, and it does not need to: this is one short
+    command, never called on the door's own request path, only from the
+    supervisor loop.
+    """
+    system = sys.platform
+    try:
+        if system == "darwin":
+            text = subprocess.run(["pmset", "-g"], capture_output=True, text=True,
+                                  timeout=10, check=True).stdout
+            low = re.search(r"^\s*lowpowermode\s+(\d)", text, re.MULTILINE | re.IGNORECASE)
+            return ("low_power" if low[1] == "1" else "performance") if low else None
+        if system.startswith("linux"):
+            for uevent in sorted(Path("/sys/class/power_supply").glob("*/uevent")):
+                try:
+                    if "POWER_SUPPLY_STATUS=Discharging" in uevent.read_text(errors="replace"):
+                        return "low_power"
+                except OSError:
+                    continue
+            profile = subprocess.run(["powerprofilesctl", "get"], capture_output=True, text=True,
+                                     timeout=10, check=True).stdout.strip()
+            if profile in ("power-saver", "low-power"):
+                return "low_power"
+            if profile in ("balanced", "performance"):
+                # "balanced" is the everyday profile of a plugged-in laptop and
+                # limits nothing.
+                return "performance"
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _write_profile_atomic(data: dict, path: str) -> None:
+    """Replace a profile whole. A half-written one would leave the door unprofiled."""
+    target = Path(path)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    os.replace(tmp, target)
+
+
+def _refresh_host_power(path: str) -> bool:
+    """Bring a host profile's power mode up to date. True when it changed.
+
+    The door reads the profile once at launch, so when the power mode changes
+    the profile has to be rewritten and the door restarted; the caller does the
+    restart through its existing respawn path. Never leaves a profile corrupt:
+    a failed write leaves the previous file untouched and reports no change.
+    """
+    mode = _read_power_mode()
+    if mode is None:
+        return False
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("power") == mode:
+        return False
+    data["power"] = mode
+    try:
+        _write_profile_atomic(data, path)
+    except OSError:
+        return False
+    return True
+
+
+class _PowerRefresh:
+    """Runs the power check at most once per interval.
+
+    The supervisor loop wakes once a second; a subprocess on every pass would be
+    a steady cost for a fact that changes a few times a day.
+    """
+
+    def __init__(self, every_s: float = 30.0, clock=time.monotonic):
+        self.every_s = every_s
+        self.clock = clock
+        self.last = self.clock()
+
+    def __call__(self) -> bool:
+        now = self.clock()
+        if now - self.last < self.every_s:
+            return False
+        self.last = now
+        return True
+
+
 def find_llama_server() -> str | None:
     env = os.environ.get("LS_LLAMA_SERVER_BIN")
     if env and os.path.isfile(env):
@@ -952,8 +1042,19 @@ def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, 
             return profile_http(door_cmd[0], probe, args.ready_wait, r.mode)
         banner(args, p, r, session, tok_port, tok_kind)
 
+        # Live adaptation. The door reads its host profile once at launch, so a
+        # change of power mode (a laptop unplugged mid-serve) rewrites it and
+        # asks the door to re-read it with USR1. No teardown and no dropped
+        # request: the door swaps the profile in place under its own lock.
+        # Only when a profile is in use; an unprofiled host has nothing to adapt.
+        power_due = _PowerRefresh()
+        power_profile = getattr(args, "host_profile", "") or ""
         while door.poll() is None:
             kids.respawn_dead()
+            if power_profile and power_due() and _refresh_host_power(power_profile):
+                print(f"[splice] power mode changed; door re-reading {power_profile}", file=sys.stderr)
+                with suppress(ProcessLookupError, OSError):
+                    door.send_signal(signal.SIGUSR1)
             with suppress(subprocess.TimeoutExpired):
                 door.wait(timeout=1)
         print(f"[splice] door exited rc={door.returncode}", file=sys.stderr)
