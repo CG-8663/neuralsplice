@@ -1198,7 +1198,7 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
     door.recordRequest(ids.len, res, @intCast(nowUs() - started));
     try sink.finish();
 
-    sink.chunk(null, res.stats.finishReason(), Usage.init(ids.len, res.tokens.len + (if (res.stats.terminal_id != null) 1 else 0))) catch return;
+    sink.chunk(null, res.stats.finishReason(), Usage.init(ids.len, res.tokens.len + @intFromBool(res.stats.terminal_id != null))) catch return;
     try bw.writer.writeAll("data: [DONE]\n\n");
     try bw.end();
     door.checkFloor(started, res.tokens.len);
@@ -1311,6 +1311,19 @@ test "token_ids appends the verified terminal id once, matching native return_to
     try std.testing.expectEqualSlices(u32, &.{ 10, 20, 30, 151645 }, ids);
     const plain = try tokenIds(alloc, &visible, null);
     try std.testing.expectEqualSlices(u32, &visible, plain);
+}
+
+test "buffered and streamed usage.completion_tokens count the same ids" {
+    const alloc = std.testing.allocator;
+    const tokens = [_]u32{ 10, 20, 30 };
+    const terminal: ?u32 = 151645;
+    const returned = try tokenIds(alloc, &tokens, terminal);
+    defer alloc.free(returned);
+    const buffered = Usage.init(5, returned.len);
+    const streamed = Usage.init(5, tokens.len + @intFromBool(terminal != null));
+    try std.testing.expectEqual(buffered.completion_tokens, streamed.completion_tokens);
+    try std.testing.expectEqual(@as(usize, 4), buffered.completion_tokens);
+    try std.testing.expectEqual(@as(usize, 9), buffered.total_tokens);
 }
 
 test "splitWorkerCmd parses argv and ready file" {
