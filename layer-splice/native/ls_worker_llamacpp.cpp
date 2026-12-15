@@ -298,10 +298,10 @@ int main(int argc, char ** argv) {
     cparams.n_batch = (uint32_t) n_ctx;
     cparams.n_ubatch = 512;
 #ifdef HAVE_LLAMA_TOP2
-    cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
+    cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS_WIDE; // sampler rows, not the raw prefill batch
 #endif
     // Opt-in Qwen4 split VERIFY (LS_Q4_SPLIT_VERIFY=1; llama-cuda-verify.patch, sm_120): batched rows are
-    // bit-exact, and a COMMIT inside the last VERIFY rolls back through a 3-row ring instead of snapshot
+    // bit-exact, and a COMMIT inside the last VERIFY rolls back through a ring instead of snapshot
     // replay. Not default: on held-out prompts (RTX 5060 Ti) coding and reasoning ran 0.98-0.99x plain, and
     // plain decode without drafting pays ~2% for the ring. Admission also needs a passing calibration.
     bool q4_ring = false;
@@ -340,18 +340,18 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_RS_SEQ
     if (q4_ring) {
         // Calibrate a throwaway context with the runtime parameters, before the real one exists, so a
-        // mismatch falls back to the snapshot path instead of failing: every logit of every width 2-4,
-        // then every ring rollback of 1-3 rows, at prefixes on both sides of the attention tile.
+        // mismatch falls back to the snapshot path instead of failing: every logit of every width 2-8,
+        // then every ring rollback of 1-7 rows, at prefixes on both sides of the attention tile.
         setenv("LS_Q4_SPLIT_VERIFY", "1", 1);   // the patched llama reads it on each decode
         auto cal = cparams;
-        cal.n_rs_seq = CUDA_VERIFY_ROWS - 1;
+        cal.n_rs_seq = CUDA_VERIFY_ROWS_WIDE - 1;
         int rows = -1, rolls = -1;
         if (llama_context * c = llama_init_from_model(model, cal)) {
-            if (llama_n_rs_seq(c) == CUDA_VERIFY_ROWS - 1) {
+            if (llama_n_rs_seq(c) == CUDA_VERIFY_ROWS_WIDE - 1) {
                 llama_batch_ext * b = llama_batch_ext_init(c);
                 const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
-                rows = cuda_verify_failures(c, b, vocab, {48, 255});
-                if (rows == 0) rolls = cuda_rollback_failures(c, b, vocab, {48, 255});
+                rows = cuda_verify_failures(c, b, vocab, {48, 255}, CUDA_VERIFY_ROWS_WIDE);
+                if (rows == 0) rolls = cuda_rollback_failures(c, b, vocab, {48, 255}, CUDA_VERIFY_ROWS_WIDE);
                 llama_batch_ext_free(b);
             }
             llama_free(c);
@@ -359,7 +359,7 @@ int main(int argc, char ** argv) {
         q4_ring = rows == 0 && rolls == 0;
         fprintf(stderr, "ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=%d rollbacks=%d (0 = exact) -> %s\n",
                 rows, rolls, q4_ring ? "on" : "off, snapshot path");
-        if (q4_ring) cparams.n_rs_seq = CUDA_VERIFY_ROWS - 1;
+        if (q4_ring) cparams.n_rs_seq = CUDA_VERIFY_ROWS_WIDE - 1;
     }
     // The patched llama reads the flag on every decode: a worker that was not admitted must not split batches.
     if (!q4_ring) unsetenv("LS_Q4_SPLIT_VERIFY");
@@ -652,7 +652,9 @@ int main(int argc, char ** argv) {
     int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
     // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
     if (snap_state) verify_limit = 1;
-    if (q4_ring) verify_limit = CUDA_VERIFY_ROWS;   // calibrated before the context was created
+    // Qwen4-exp ring VERIFY is calibrated at the wide width; other admits stay at CUDA_VERIFY_ROWS.
+    const int verify_rows = q4_ring ? CUDA_VERIFY_ROWS_WIDE : CUDA_VERIFY_ROWS;
+    if (q4_ring) verify_limit = verify_rows;   // calibrated before the context was created
     else if (!snap_state && cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
         n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && !kv_in && !component && n_ctx >= 259 && n_ctx <= 2048) {
         verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab, n_ctx);
@@ -679,7 +681,7 @@ int main(int argc, char ** argv) {
     std::vector<uint16_t> vgaps;
 #ifdef HAVE_LLAMA_TOP2
     // The top-2 tie fallback rewinds a whole 4-row submit, one row deeper than the ring keeps.
-    bool compact = verify_limit == CUDA_VERIFY_ROWS && !q4_ring;
+    bool compact = verify_limit == verify_rows && !q4_ring;
     llama_sampler * sampler = nullptr;
     auto detach = [&] {
         llama_synchronize(ctx);
@@ -814,7 +816,7 @@ int main(int argc, char ** argv) {
             bool trimmed = false;
 #ifdef HAVE_LLAMA_STATE_SEQ
             // The ring holds the rows of the last submit only; it refuses deeper trims without mutating.
-            if (q4_ring && n_trim && n_trim < CUDA_VERIFY_ROWS && n_trim <= history.size() &&
+            if (q4_ring && n_trim && n_trim < (uint32_t) verify_rows && n_trim <= history.size() &&
                 llama_memory_seq_rm(llama_get_memory(ctx), 0, pos - (llama_pos) n_trim, -1)) {
                 pos -= (llama_pos) n_trim;
                 history.resize(history.size() - n_trim);
@@ -1046,7 +1048,7 @@ int main(int argc, char ** argv) {
         // Changing row count resets CUDA graph warmup. The calibrated causal prefix cannot see right padding.
         // Legacy VERIFY used bit 15, which has a different meaning on DRAFT.
         const uint32_t stable = LSP1_VERIFY_STABLE | (1u << 15);
-        const bool pad = verify && (flags & stable) && width == CUDA_VERIFY_ROWS &&
+        const bool pad = verify && (flags & stable) && width == verify_rows &&
                          S < width && pos <= n_ctx - width && !snap_state;
         if (verify) flags &= ~(stable | LSP1_VERIFY_PREFIX);
         uint32_t eog = 0;
