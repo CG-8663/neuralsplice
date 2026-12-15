@@ -99,9 +99,13 @@ def test_backend_externs_exist_in_shim_patch():
     assert not missing, f"backend binds shim functions the patch lacks: {missing}"
 
 
-def test_patch_is_wellformed_and_pinned():
+def test_patch_is_wellformed_and_pinned(tmp_path):
+    # The patch targets the upstream nanoattention tree (build.zig, src/), not
+    # this repo: inside the neuralsplice checkout git apply filters the paths
+    # against the cwd subdir and reports nothing. Run it in a neutral dir.
     out = subprocess.check_output(
-        ["git", "apply", "--numstat", str(PATCH)], text=True).strip()
+        ["git", "apply", "--numstat", str(PATCH)],
+        text=True, cwd=tmp_path).strip()
     assert out, "patch produces no changes"
     text = PATCH.read_text()
     assert "956bd7b" in text and "v0.3.86" in text, \
