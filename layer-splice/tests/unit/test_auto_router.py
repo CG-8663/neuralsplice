@@ -98,6 +98,30 @@ def test_hf_moe_profile(tmp_path):
     assert p.params_active < p.params_total * 0.3
 
 
+V41_CFG = dict(architectures=["DeepseekV41ForCausalLM"], model_type="deepseek_v41",
+               text_config=dict(
+                   num_hidden_layers=40, hidden_size=5120, vocab_size=129280,
+                   num_attention_heads=64, num_key_value_heads=1, head_dim=512,
+                   q_lora_rank=1280, o_lora_rank=1024, o_groups=8,
+                   moe_intermediate_size=2304, n_routed_experts=384,
+                   n_shared_experts=1, num_experts_per_tok=6,
+                   kv_source_layer_ids=[2, 8, 14, 20],
+                   index_source_layer_ids=[2, 8, 14, 20, 24, 28, 32, 36],
+                   compress_ratios=[0, 0] + [2] * 18 + [1] * 20 + [0] * 3,
+                   tie_word_embeddings=False))
+
+
+def test_hf_deepseek_v41_profile(tmp_path):
+    d = _hf_dir(str(tmp_path), "ds-v41", V41_CFG)
+    p = ar.profile_model(d)
+    assert p.is_moe and p.num_experts == 384 and p.top_k == 6
+    assert p.model_type == "deepseek_v41"
+    # ~551B total (545B MoE + 5B shared-latent attn + 1.3B embed), ~16B active
+    assert 500 < p.params_total < 620
+    assert 10 < p.params_active < 25
+    assert p.params_active < p.params_total * 0.05
+
+
 def test_hf_deepseek_profile(tmp_path):
     d = _hf_dir(str(tmp_path), "ds-v3", DS_CFG)
     p = ar.profile_model(d)

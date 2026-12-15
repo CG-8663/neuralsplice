@@ -507,6 +507,58 @@ fn readiness(alloc: std.mem.Allocator, engines: *const Engines) !Readiness {
     return .{ .ready = runnable.items.len > 0, .runnable = runnable.items, .engines = names.len, .engine_names = names };
 }
 
+/// Assemble the upstream body: the caller's JSON with `model` rewritten to
+/// the engine's wire id plus route defaults the caller left out. Content
+/// blocks (text, image_url, ...) pass through untouched: only the top-level
+/// model/stream keys are touched, never the messages array. Multimodal
+/// bodies (array content with image blocks) therefore survive verbatim.
+fn forwardBody(alloc: std.mem.Allocator, body: []const u8, wire_model: []const u8, defaults: ?std.json.ObjectMap, wants_stream: bool) ![]u8 {
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, alloc, body, .{
+        .max_value_len = body.len,
+    });
+    var forward = std.Io.Writer.Allocating.init(alloc);
+    errdefer forward.deinit();
+    if (parsed == .object) {
+        var obj = parsed;
+        if (obj.object.getPtr("model")) |mv| mv.* = .{ .string = wire_model };
+        if (wants_stream) try obj.object.put(alloc, "stream", .{ .bool = true });
+        if (defaults) |dv| {
+            var dit = dv.iterator();
+            while (dit.next()) |d| {
+                if (!obj.object.contains(d.key_ptr.*)) {
+                    try obj.object.put(alloc, d.key_ptr.*, d.value_ptr.*);
+                }
+            }
+        }
+        try std.json.Stringify.value(obj, .{}, &forward.writer);
+    } else {
+        try forward.writer.writeAll(body);
+    }
+    return forward.toOwnedSlice();
+}
+
+test "forwardBody preserves multimodal content blocks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const body =
+        "{\"model\":\"v41\",\"messages\":[{\"role\":\"user\",\"content\":[" ++
+        "{\"type\":\"text\",\"text\":\"describe this\"}," ++
+        "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}]}]," ++
+        "\"max_tokens\":8}";
+    const out = try forwardBody(alloc, body, "wire-v41", null, false);
+    const re = try std.json.parseFromSliceLeaky(std.json.Value, alloc, out, .{});
+    try std.testing.expectEqualStrings("wire-v41", re.object.get("model").?.string);
+    const content = re.object.get("messages").?.array.items[0].object.get("content").?.array;
+    try std.testing.expectEqual(2, content.items.len);
+    try std.testing.expectEqualStrings("text", content.items[0].object.get("type").?.string);
+    try std.testing.expectEqualStrings("image_url", content.items[1].object.get("type").?.string);
+    try std.testing.expectEqualStrings(
+        "data:image/png;base64,iVBORw0KGgo=",
+        content.items[1].object.get("image_url").?.object.get("url").?.string,
+    );
+}
+
 fn handleReqME(
     alloc: std.mem.Allocator,
     io: std.Io,
@@ -597,25 +649,10 @@ fn handleReqME(
 
     // forward the body with the model rewritten to the engine's own id and
     // any route.json default_body_fields the caller left out
-    var forward = std.Io.Writer.Allocating.init(alloc);
-    if (parsed == .object) {
-        var obj = parsed;
-        if (obj.object.getPtr("model")) |mv| mv.* = .{ .string = route.wire_model };
-        if (wants_stream) obj.object.put(alloc, "stream", .{ .bool = true }) catch {};
-        if (route.engine.default_body_fields) |defaults| {
-            var dit = defaults.iterator();
-            while (dit.next()) |d| {
-                if (!obj.object.contains(d.key_ptr.*)) {
-                    obj.object.put(alloc, d.key_ptr.*, d.value_ptr.*) catch {};
-                }
-            }
-        }
-        try std.json.Stringify.value(obj, .{}, &forward.writer);
-    } else {
-        try forward.writer.writeAll(body);
-    }
+    const fwd = try forwardBody(alloc, body, route.wire_model, route.engine.default_body_fields, wants_stream);
+    defer alloc.free(fwd);
 
-    const res = relayResponse(alloc, io, req, route, forward.written(), wants_stream, authorization, started) catch |err| switch (err) {
+    const res = relayResponse(alloc, io, req, route, fwd, wants_stream, authorization, started) catch |err| switch (err) {
         error.PreResponse => blk: {
             try writeJson(req, .bad_gateway, "{\"error\":{\"message\":\"engine unreachable\"}}");
             break :blk RelayResult{};
