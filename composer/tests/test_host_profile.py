@@ -1,0 +1,194 @@
+"""`hccomposer.host_profile`: the per-machine signals the Neural Conductor's
+KV spill threshold reads. Every test runs with an injected command runner and
+no hardware: a probe that cannot measure must report unmeasured, never hang
+first boot and never invent a number."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from hccomposer import host_profile
+from hccomposer.host_profile import PowerMode, chip_tier, profile_host
+
+
+def fake_run(outputs: dict[tuple[str, ...], str]):
+    def run(argv):
+        key = tuple(argv)
+        if key not in outputs:
+            raise FileNotFoundError(argv[0])
+        return outputs[key]
+
+    return run
+
+
+def never(_argv):
+    raise AssertionError("no probe may shell out when its inputs are injected")
+
+
+# --- chip tier -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "family", "tier"),
+    [
+        ("Apple M1", "M1", "base"),
+        ("Apple M1 Pro", "M1", "pro"),
+        ("Apple M1 Max", "M1", "max"),
+        ("Apple M1 Ultra", "M1", "ultra"),
+        ("Apple M2 Ultra", "M2", "ultra"),
+        ("Apple M3 Pro", "M3", "pro"),
+        ("Apple M4", "M4", "base"),
+        ("Apple M4 Max", "M4", "max"),
+        ("Apple M5", "M5", "base"),
+        ("Apple M6 Max", "M6", "max"),
+        # system_profiler's GPU line carries the tier after the family.
+        ("Apple M2 Max GPU (38-core)", "M2", "max"),
+        ("Apple M3 (10-core)", "M3", "base"),
+        # Linux's devicetree model and macOS's brand string agree on this form.
+        ("Apple Silicon", None, None),
+    ],
+)
+def test_chip_tier_names_family_and_tier(label, family, tier):
+    assert chip_tier(label) == (family, tier)
+
+
+def test_unknown_silicon_has_no_tier_rather_than_a_guess():
+    assert chip_tier("AMD Ryzen 9 7950X") == (None, None)
+    assert chip_tier("") == (None, None)
+    assert chip_tier("Apple M99 Max") == (None, None)
+
+
+# --- power mode ----------------------------------------------------------------
+
+
+def test_power_mode_reads_macos_low_power_setting():
+    # `pmset -g` prints "Lowpowermode: 1" when the user enabled Low Power Mode.
+    run = fake_run({("pmset", "-g"): "Currently in use:\n lowpowermode      1\n"})
+    assert host_profile.power_mode("darwin", run=run, root=Path("/nonexistent")) == PowerMode.low_power
+
+
+def test_power_mode_is_performance_on_macos_when_low_power_is_off():
+    run = fake_run({("pmset", "-g"): "Currently in use:\n lowpowermode      0\n"})
+    assert host_profile.power_mode("darwin", run=run, root=Path("/nonexistent")) == PowerMode.performance
+
+
+def test_power_mode_reads_linux_powerprofilesctl():
+    run = fake_run({("powerprofilesctl", "get"): "power-saver\n"})
+    assert host_profile.power_mode("linux", run=run, root=Path("/nonexistent")) == PowerMode.low_power
+    run = fake_run({("powerprofilesctl", "get"): "performance\n"})
+    assert host_profile.power_mode("linux", run=run, root=Path("/nonexistent")) == PowerMode.performance
+
+
+def test_linux_balanced_profile_is_full_performance_when_plugged_in():
+    # "balanced" is the everyday profile of an ordinary plugged-in Linux laptop and
+    # limits nothing. Treating it as low power would have put every such machine
+    # into the conservative spill mode.
+    run = fake_run({("powerprofilesctl", "get"): "balanced\n"})
+    assert host_profile.power_mode("linux", run=run, root=Path("/nonexistent")) == PowerMode.performance
+
+
+def test_power_mode_on_linux_battery_overrides_a_performance_profile(tmp_path):
+    # On battery the machine is power-limited whatever the profile claims.
+    (tmp_path / "sys/class/power_supply/BAT0").mkdir(parents=True)
+    (tmp_path / "sys/class/power_supply/BAT0/uevent").write_text("POWER_SUPPLY_STATUS=Discharging\n")
+    run = fake_run({("powerprofilesctl", "get"): "performance\n"})
+    assert host_profile.power_mode("linux", run=run, root=tmp_path) == PowerMode.low_power
+
+
+def test_power_mode_is_unknown_when_the_os_gives_no_answer():
+    # Unknown changes no decision: an unprofiled host is priced exactly as before.
+    assert host_profile.power_mode("darwin", run=fake_run({}), root=Path("/nonexistent")) == PowerMode.unknown
+    assert host_profile.power_mode("linux", run=fake_run({}), root=Path("/nonexistent")) == PowerMode.unknown
+    assert host_profile.power_mode("freebsd", run=never, root=Path("/nonexistent")) == PowerMode.unknown
+
+
+# --- the whole profile ---------------------------------------------------------
+
+
+def test_profile_reports_every_signal_the_brief_names(tmp_path):
+    run = fake_run(
+        {
+            ("sysctl", "-n", "machdep.cpu.brand_string"): "Apple M3 Max\n",
+            ("sysctl", "-n", "hw.memsize"): "34359738368\n",
+            ("sysctl", "-n", "hw.optional.arm64"): "1\n",
+            ("system_profiler", "SPDisplaysDataType", "-json"): json.dumps(
+                {"SPDisplaysDataType": [{"sppci_model": "Apple M3 Max", "sppci_cores": "30"}]}
+            ),
+            ("pmset", "-g"): "Currently in use:\n lowpowermode      0\n",
+        }
+    )
+    profile = profile_host(
+        system="darwin",
+        run=run,
+        root=tmp_path,
+        ram_read_Bps=lambda: 80.0e9,
+        ssd_read_Bps=lambda: 7.0e9,
+        ssd_random_read_Bps=lambda: 400.0e6,
+    )
+    assert profile.chip_family == "M3" and profile.chip_tier == "max"
+    assert profile.ram_read_Bps == 80.0e9
+    assert profile.ssd_seq_read_Bps == 7.0e9
+    assert profile.ssd_random_read_Bps == 400.0e6
+    assert profile.power == PowerMode.performance
+    # The accelerator classes the conductor routes between.
+    assert profile.has_ane is True
+    assert "gpu" in profile.accelerator_kinds
+
+
+def test_unmeasured_bandwidth_is_zero_and_flagged_not_estimated(tmp_path):
+    def unavailable():
+        raise TimeoutError("the probe could not run on this host")
+
+    run = fake_run(
+        {
+            ("sysctl", "-n", "machdep.cpu.brand_string"): "Apple M2\n",
+            ("sysctl", "-n", "hw.memsize"): "17179869184\n",
+            ("sysctl", "-n", "hw.optional.arm64"): "1\n",
+        }
+    )
+    profile = profile_host(
+        system="darwin",
+        run=run,
+        root=tmp_path,
+        ram_read_Bps=unavailable,
+        ssd_read_Bps=unavailable,
+        ssd_random_read_Bps=unavailable,
+    )
+    assert profile.ram_read_Bps == 0
+    assert profile.ssd_seq_read_Bps == 0
+    assert profile.ssd_random_read_Bps == 0
+    # Each unmeasured fact is named, so a reader can see it was not estimated.
+    assert "ram bandwidth: unmeasured" in profile.notes
+    assert "ssd sequential read: unmeasured" in profile.notes
+
+
+def test_profile_json_round_trips_and_carries_a_version(tmp_path):
+    run = fake_run({("pmset", "-g"): " lowpowermode      1\n"})
+    profile = profile_host(
+        system="darwin",
+        run=run,
+        root=tmp_path,
+        ram_read_Bps=lambda: 50e9,
+        ssd_read_Bps=lambda: 2e9,
+        ssd_random_read_Bps=lambda: 100e6,
+    )
+    path = tmp_path / "host-profile.json"
+    host_profile.save(profile, path)
+    data = json.loads(path.read_text())
+    assert data["version"] == host_profile.VERSION
+    assert data["chip"] == {"family": None, "tier": None}
+    assert data["ram_read_Bps"] == 50e9
+    assert data["power"] == "low_power"
+    # What a file must preserve is every fact a decision reads. The inventory is
+    # context gathered at probe time, not part of the profile's identity.
+    restored = host_profile.load(path)
+    for field in ("chip_family", "chip_tier", "power", "ram_read_Bps", "ssd_seq_read_Bps", "ssd_random_read_Bps"):
+        assert getattr(restored, field) == getattr(profile, field), field
+
+
+def test_load_refuses_a_future_version_rather_than_misreading_it(tmp_path):
+    path = tmp_path / "host-profile.json"
+    path.write_text(json.dumps({"version": host_profile.VERSION + 1, "power": "performance"}))
+    with pytest.raises(host_profile.UnsupportedProfile):
+        host_profile.load(path)
