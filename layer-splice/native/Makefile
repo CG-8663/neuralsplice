@@ -169,8 +169,8 @@ ls-worker-ollama: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h lsp1.o lsp1.
 	ln -sf $(OLLAMA_BUILD)/bin/libggml-*.so .
 
 $(NANO_LS_LIB):
-	@echo "libnano_ls.a missing: apply nano-ls-partial.patch to $(NANO_SRC) and run 'zig build nano-ls' there" >&2
-	@echo "  git -C $(NANO_SRC) apply $(abspath nano-ls-partial.patch) && cd $(NANO_SRC) && zig build nano-ls" >&2
+	@echo "libnano_ls.a missing: apply nano-ls-partial.patch to $(NANO_SRC) and run 'zig build nano-ls -Doptimize=ReleaseFast' there" >&2
+	@echo "  git -C $(NANO_SRC) apply $(abspath nano-ls-partial.patch) && cd $(NANO_SRC) && zig build nano-ls -Doptimize=ReleaseFast" >&2
 	@exit 1
 
 ls-worker-tensorfold: $(TF_LS_LIB) ls_worker_generic.o ls_tensorfold.o lsp1.o ls_engine.h

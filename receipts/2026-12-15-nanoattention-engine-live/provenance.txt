@@ -19,8 +19,11 @@ reply_sha256=15a75769a9cb520ba71e5563b1e68c080cef81973e3dc78a723147b7dbe64acf
 This run started 12 minutes after the one above, on the same content, only to
 produce per-test names. It was killed at t=156 s because swap used crossed the
 26 GB ceiling (26,884 MB). At that point the gate had finished one engine-level
-test; a parallel build owned by another lane was running on the host. It is not
-evidence for or against the engine and is recorded only so the stop is visible.
+test. The swap growth was this job's own model load: each loaded engine copies
+its 22.6 GB checkpoint into GPU buffers that cannot be swapped, so the kernel
+swaps other pages to make room. A build owned by another lane was running at
+the same time and was first blamed for it; it was not the cause. The stop is not
+evidence for or against the engine and is recorded only so it is visible.
 
 BOUNDED reclaimable_gb=42 swap_used_mb=14327.31 max_s=2400 caps=26000/28000
 SUPERVISOR_PID=1519
