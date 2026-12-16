@@ -1,7 +1,7 @@
 0.00.003.979 I srv  llama_server: initializing ...
 0.00.003.987 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
 0.00.004.728 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
-0.00.006.001 I srv    load_model: loading model '/home/joshuawarren/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf'
+0.00.006.001 I srv    load_model: loading model '~/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf'
 0.00.157.082 W model has unused tensor blk.40.hc_attn_norm.weight (size = 32768 bytes) -- ignoring
 0.00.157.089 W model has unused tensor blk.40.hc_attn_up.weight (size = 1720320 bytes) -- ignoring
 0.00.157.102 W model has unused tensor blk.40.hc_attn_down_inject.weight (size = 1747200 bytes) -- ignoring

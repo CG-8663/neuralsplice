@@ -1,6 +1,6 @@
 ggml_vulkan: Found 1 Vulkan devices:
 ggml_vulkan: 0 = Apple M1 Max (G13C C0) (Borealis) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 0 | matrix cores: KHR_coopmat
-llama_model_loader: loaded meta data with 72 key-value pairs and 912 tensors from /home/joshuawarren/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf (version GGUF V3 (latest))
+llama_model_loader: loaded meta data with 72 key-value pairs and 912 tensors from ~/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf (version GGUF V3 (latest))
 llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
 llama_model_loader: - kv   0:                       general.architecture str              = qwen4exp
 llama_model_loader: - kv   1:                               general.type str              = model
@@ -70,7 +70,7 @@ llama_model_loader: - kv  64:                    tokenizer.chat_template str    
 llama_model_loader: - kv  65:                tokenizer.ggml.clean_spaces bool             = false
 llama_model_loader: - kv  66:               general.quantization_version u32              = 2
 llama_model_loader: - kv  67:                          general.file_type u32              = 19
-llama_model_loader: - kv  68:                      quantize.imatrix.file str              = /home/joshuawarren/scratch/wFR-cos401...
+llama_model_loader: - kv  68:                      quantize.imatrix.file str              = SCRATCH_DIR/wFR-cos401...
 llama_model_loader: - kv  69:                   quantize.imatrix.dataset str              = calib-r13.txt
 llama_model_loader: - kv  70:             quantize.imatrix.entries_count u32              = 633
 llama_model_loader: - kv  71:              quantize.imatrix.chunks_count u32              = 154
@@ -3841,10 +3841,10 @@ sched_reserve:    Vulkan0 compute buffer size =   528.81 MiB
 sched_reserve: Vulkan_Host compute buffer size =    21.36 MiB
 sched_reserve: graph: nodes = 5484, splits = 2, input objects = 6, input tensors = 19
 sched_reserve: reserve took 78.63 ms, sched copies = 1
-ls-worker-llamacpp: model=/home/joshuawarren/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: model=~/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
 ls-worker-llamacpp: verify_limit=4
-common_speculative_init_result: loading draft model '/home/joshuawarren/models/Qwen4-35B-A3B-Dflash2/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf'
-llama_model_loader: loaded meta data with 37 key-value pairs and 81 tensors from /home/joshuawarren/models/Qwen4-35B-A3B-Dflash2/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf (version GGUF V3 (latest))
+common_speculative_init_result: loading draft model '~/models/Qwen4-35B-A3B-Dflash2/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf'
+llama_model_loader: loaded meta data with 37 key-value pairs and 81 tensors from ~/models/Qwen4-35B-A3B-Dflash2/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf (version GGUF V3 (latest))
 llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
 llama_model_loader: - kv   0:                       general.architecture str              = dflash
 llama_model_loader: - kv   1:                               general.name str              = Qwen4-35B-A3B-DFlash2
