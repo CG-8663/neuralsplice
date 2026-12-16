@@ -110,13 +110,11 @@ jobs:
       - name: cache unpacked squeal
         uses: actions/cache@v4
         with:
-          path: ${{ env.HOME }}/.cache/neuralsplice-squeal
+          path: ~/.cache/neuralsplice-squeal
           key: squeal-${{ env.SQUEAL_PIN_SHA256 }}
 
       - name: unpack pinned squeal
-        env:
-          SQUEAL_CACHE_DIR: ${{ env.HOME }}/.cache/neuralsplice-squeal
-        run: bash tools/ci-squeal-install.sh
+        run: SQUEAL_CACHE_DIR="$HOME/.cache/neuralsplice-squeal" bash tools/ci-squeal-install.sh
 
       - name: cache pip downloads
         uses: actions/cache@v4
