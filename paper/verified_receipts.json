@@ -356,5 +356,32 @@
     "note": "Strata layer-split greedy parity on GB10: 16/16 decode steps identical across full and 2-stage split",
     "path": "layer-splice/receipts/strata-parity.json",
     "sha256": "77e66a05195b4d4c43520c19eb6b0e3d130a497a009df23cdfa7ab6ab290fb0e"
+  },
+  "ENGPRISMML": {
+    "note": "PrismML PTQ1_0 managed decode on RTX 3090: 3 prompts x 64 IDs token-identical through LSP1_MANAGED rounds; single-row verify, no speedup claim yet (#125)",
+    "path": "receipts/2026-12-16-rtx3090-prismml-ptq10-managed/managed-live.log",
+    "sha256": "cd4efd247c29cc9b3c09635bb7e121ecea54753bc38e20c0780b22cdceda5a95",
+    "values": {
+      "p0": [
+        "64/64",
+        "prompt 0: 64/64 IDs identical, rounds=63 offered=0"
+      ],
+      "p1": [
+        "64/64",
+        "prompt 1: 64/64 IDs identical, rounds=37 offered=29 accepted=26"
+      ],
+      "p2": [
+        "64/64",
+        "prompt 2: 64/64 IDs identical, rounds=63 offered=0"
+      ],
+      "offered": [
+        "29",
+        "offered=29"
+      ],
+      "accepted": [
+        "26",
+        "accepted=26"
+      ]
+    }
   }
 }

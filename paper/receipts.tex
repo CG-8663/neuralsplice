@@ -83,6 +83,9 @@
 \@namedef{rv@engines.llama3090.speedup}{1.06}
 \@namedef{rv@engines.mlx.engines}{2}
 \@namedef{rv@engines.mlx.parity}{144/144}
+\@namedef{rv@engines.prismml.accepted}{26}
+\@namedef{rv@engines.prismml.offered}{29}
+\@namedef{rv@engines.prismml.parity}{192/192}
 \@namedef{rv@engines.strata.parity}{16/16}
 \@namedef{rv@engines.vulkanm1.managed}{22.94}
 \@namedef{rv@engines.vulkanm1.parity}{84/84}
@@ -334,11 +337,11 @@ llama.cpp, adaptive-K & RTX 5060 Ti & Qwen3-4B \texttt{Q4\_K\_M} & 1.45$\times$ 
 llama.cpp, Vulkan & M1 Max & Qwen4-35B IQ2X-mix & 0.84$\times$ & 84/84 \\
 llama.cpp, DFlash2 & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 0.71$\times$ & 132/132 \\
 Strata & GB10 & Qwen4-35B, 40-layer split & -- & 16/16 \\
-PrismML & RTX 3090 & Ternary-Bonsai-2.5-27B \texttt{PTQ1\_0} & -- & \textit{in review} \\
+PrismML & RTX 3090 & Ternary-Bonsai-2.5-27B \texttt{PTQ1\_0} & -- & 192/192 \\
 MLX (mlx-lm, oMLX) & CPU & tiny Qwen3 & -- & 144/144 $\times$ 2 \\
 \bottomrule
 \end{tabular}
-\caption{Managed-decode coverage by worker engine, one newest verified receipt per engine. Managed/plain is managed tok/s over plain tok/s on the same host and target; ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Parity counts raw token IDs equal to the plain or stock reference. The PrismML cell fills when its parity receipt lands.}
+\caption{Managed-decode coverage by worker engine, one newest verified receipt per engine. Managed/plain is managed tok/s over plain tok/s on the same host and target; ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Parity counts raw token IDs equal to the plain or stock reference. PrismML's verify runs single-row per round on this tree, so its cell carries parity without a speed claim.}
 \label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%

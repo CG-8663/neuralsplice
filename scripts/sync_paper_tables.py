@@ -1236,7 +1236,8 @@ def engines_table(root, pins, out, df5060):
         r"engine. Managed/plain is managed tok/s over plain tok/s on the same host and "
         r"target; ``--'' marks cells with no measured speed claim, and losses carry the "
         r"same weight as wins. Parity counts raw token IDs equal to the plain or stock "
-        r"reference. The PrismML cell fills when its parity receipt lands.",
+        r"reference. PrismML's verify runs single-row per round on this tree, so its "
+        r"cell carries parity without a speed claim.",
         "tab:engines",
         wide=True,
     )
