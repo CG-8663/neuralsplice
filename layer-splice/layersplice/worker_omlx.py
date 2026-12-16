@@ -13,6 +13,9 @@ Input channel (u32, records [1,S,1]):
   plain ingest -> token ids; emit argmax [1,1,1] + EOG flag
   VERIFY       -> [anchor, d1..dK]; emit per-position argmax [1,S,1] + EOG
                   flag; saves pre-anchor state for the commit transaction
+  SEND_LOGITS  -> after the argmax record, a second fp16 record: the per-row
+                  top-2 logit gaps [1,S] on VERIFY, else the last row's
+                  logits [1,1,V] (the door's margin and sampling inputs)
   DRAFT        -> {anchor, K}; emit K argmaxes [1,K,1]; KV ends at d[K-2]
   COMMIT       -> u32 trim; emits nothing. Trims each trimmable cache, or
                   restores the pre-anchor deep snapshot and replays the
@@ -53,10 +56,12 @@ RESET = 128
 UINT32_MAX = 0xFFFFFFFF
 
 # Request bits this worker acts on and echoes. END_OF_SESSION travels apart.
-_OPS = {"COMMIT": COMMIT, "DRAFT": DRAFT, "EXPORT_KV": EXPORT_KV, "RESET": RESET, "VERIFY": VERIFY}
+SEND_LOGITS = 2
+_OPS = {"COMMIT": COMMIT, "DRAFT": DRAFT, "EXPORT_KV": EXPORT_KV, "RESET": RESET, "VERIFY": VERIFY,
+        "SEND_LOGITS": SEND_LOGITS}
 _IMPLEMENTED = sum(_OPS.values())
 # Requests whose reply a driver waits for, or whose state change it relies on.
-_REFUSED = {"SEND_LOGITS": 2, "NEXT_COMPANION": 64, "EXPERT_PLAN": 16384,
+_REFUSED = {"NEXT_COMPANION": 64, "EXPERT_PLAN": 16384,
             "ROOT_SNAP": 0x20000, "ROOT_RESTORE": 0x40000, "ROOT_DROP": 0x80000}
 
 CAPABILITIES = {
@@ -65,7 +70,7 @@ CAPABILITIES = {
     "whole_model_only": True,
     "cut_points": {
         "embed": {"stage": "--first", "in": "u32 [1,S] token ids"},
-        "lm_head": {"stage": "--last", "emits": "argmax u32"},
+        "lm_head": {"stage": "--last", "emits": "argmax u32 (+fp16 logits on SEND_LOGITS)"},
         "sample": {"modes": ["greedy-argmax"]},
         "kv_export": {"chan": "--chan-kv", "flag": "EXPORT_KV"},
         "kv_import": {"chan": "--chan-kv-in"},
@@ -92,6 +97,8 @@ def _recv(ch, timeout_s=600.0):
     if got is None:
         raise TimeoutError("lsp1 consume timeout")
     data, shape, flags = got
+    # The door writes one-id records as {1,1,0}; lsp1.c ignores zero dims (ABI §2).
+    shape = tuple(d for d in shape if d) or (1,)
     arr = np.frombuffer(data, dtype=_DTYPE_BYTES[ch.dtype]).reshape(shape)
     return arr, flags & ~END_OF_SESSION, bool(flags & END_OF_SESSION)
 
@@ -387,24 +394,35 @@ class Worker:
 
     # -- forward ----------------------------------------------------------
 
-    def _forward(self, ids):
-        """ids: list[int] -> per-position argmax np[S] (eval'd pre-return).
+    def _forward(self, ids, logits=""):
+        """ids: list[int] -> (per-position argmax np[S], fp16 extra or None).
 
-        Runs entirely on the executor thread; mx.eval precedes any emit."""
+        logits="gaps": per-row top-2 logit gaps [1,S]; "row": the last row's
+        logits [1,1,V]. Runs entirely on the executor thread; mx.eval
+        precedes any emit."""
+        mx = self._mx
+
         def _do():
-            t = self._mx.array([ids])
-            logits = self.model(t, cache=self.caches)
-            top = self._mx.argmax(logits, axis=-1)
-            self._mx.eval(top)
-            return np.asarray(top[0]).astype(np.uint32)
+            out = self.model(mx.array([ids]), cache=self.caches)
+            top = mx.argmax(out, axis=-1)
+            if logits == "gaps":
+                top2 = mx.topk(out, k=2, axis=-1)  # unordered pair: the gap is max - min
+                extra = (mx.max(top2, axis=-1) - mx.min(top2, axis=-1)).astype(mx.float16)
+            elif logits == "row":
+                extra = out[:, -1:, :].astype(mx.float16)
+            else:
+                extra = None
+            mx.eval(top, *([extra] if extra is not None else []))
+            return (np.asarray(top[0]).astype(np.uint32),
+                    None if extra is None else np.asarray(extra))
         return self._run_mlx(_do)
 
-    def _ingest(self, ids):
-        top = self._forward(list(ids))
+    def _ingest(self, ids, logits=""):
+        top, extra = self._forward(list(ids), logits)
         self.ids.extend(ids)
         self.counters["tokens_ingested"] += len(ids)
         self._boundary_note()
-        return top
+        return top, extra
 
     # -- commit -----------------------------------------------------------
 
@@ -597,11 +615,14 @@ class Worker:
                 # so COMMIT can restore + replay the retained input only.
                 self.verify_snap = (self._snapshot_all(), self.total)
                 self.counters["verify_calls"] += 1
-            top = self._ingest([int(x) for x in ids])
+            want = ("gaps" if verify else "row") if flags & SEND_LOGITS else ""
+            top, extra = self._ingest([int(x) for x in ids], want)
             emit = top.reshape(1, -1, 1) if verify \
                 else top[-1:].reshape(1, 1, 1)
             eflags = _reply_flags(flags, emit, self.stop_ids)
             _send(self.out, emit, flags=eflags, end=end)
+            if extra is not None:  # as worker_mlx: the fp16 record follows its argmax record
+                _send(self.out, extra, dtype=np.float16)
             self.counters["argmaxes_emitted"] += int(emit.shape[1])
             if flags & EXPORT_KV:
                 self._export_kv()

@@ -4,10 +4,12 @@ The oMLX engine needs Apple Silicon. Everything here is the part of the
 worker that does not: the argv every adapter builds, who owns the channels,
 which request flags it answers, and what it says it can do.
 """
+import collections
 import json
 import os
 import subprocess
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -63,8 +65,8 @@ def test_capabilities_are_printed_without_an_engine():
     assert not {"layer_range", "attn", "mlp", "hop", "shared_expert", "routed_experts"} & cuts.keys()
     # No managed-decode receipt exists for oMLX, so neither half is claimed (#12960).
     assert cuts["draft"] is False and cuts["verify"] is False
-    assert man["wire_ops"] == ["COMMIT", "DRAFT", "EXPORT_KV", "RESET", "VERIFY"]
-    assert "SEND_LOGITS" in man["refused_flags"]
+    assert man["wire_ops"] == ["COMMIT", "DRAFT", "EXPORT_KV", "RESET", "SEND_LOGITS", "VERIFY"]
+    assert "SEND_LOGITS" not in man["refused_flags"] and "NEXT_COMPANION" in man["refused_flags"]
 
 
 def _bare_worker(session, **over):
@@ -103,6 +105,49 @@ def test_without_a_driver_channel_the_worker_creates_its_own(session):
     assert np.frombuffer(reader.consume(5.0)[0], np.uint32).tolist() == [3]
 
 
+def test_a_door_control_record_with_a_trailing_zero_dim_parses(session):
+    """splice-core sends one-id records as {1,1,0}; the C consumer ignores zero dims, so must we."""
+    os.makedirs(lsp1py.session_dir(session), exist_ok=True)
+    door = lsp1py.Channel.create(lsp1py.channel_path(session, "in"), "in", 4096, lsp1py.LSP1_DTYPE_U32, 3)
+    door.produce(np.array([3], np.uint32).tobytes(), (1, 1, 0), flags=worker_omlx.COMMIT)
+    arr, flags, end = worker_omlx._recv(lsp1py.Channel.attach(session, "in", timeout_s=5.0), 5.0)
+    assert (arr.reshape(-1).tolist(), flags, end) == ([3], worker_omlx.COMMIT, False)
+
+
+def test_send_logits_follows_each_argmax_record_with_its_fp16_record(session):
+    """The door's steered path asks VERIFY|SEND_LOGITS every round: per-row top-2
+    gaps [1,S] after a verify, the full fp16 row [1,1,V] after a plain step."""
+    os.makedirs(lsp1py.session_dir(session), exist_ok=True)
+    door_in = lsp1py.Channel.create(lsp1py.channel_path(session, "in"), "in", 4096, lsp1py.LSP1_DTYPE_U32, 3)
+    door_out = lsp1py.Channel.create(lsp1py.channel_path(session, "out"), "out", 4096, lsp1py.LSP1_DTYPE_U32, 3)
+    worker = _bare_worker(session)
+    worker._open_channels()
+    worker.kv_in, worker.stop_ids, worker.verify_snap = None, set(), None
+    worker.counters = collections.Counter()
+    worker.base, worker.ids = 0, []
+    worker._snapshot_all = lambda: None
+    vocab = np.arange(6, dtype=np.float16)
+
+    def ingest(ids, logits=""):
+        extra = {"": None, "gaps": np.full((1, len(ids)), 0.5, np.float16), "row": vocab.reshape(1, 1, -1)}
+        return np.asarray(ids, np.uint32) + 1, extra[logits]
+    worker._ingest = ingest
+    send_logits = lsp1py.LSP1_SEND_LOGITS
+    serving = threading.Thread(target=worker.serve, daemon=True)  # one-slot mailboxes: run beside the door
+    serving.start()
+    door_in.produce(np.array([5, 6, 7], np.uint32).tobytes(), (1, 3, 1), flags=worker_omlx.VERIFY | send_logits)
+    door_in.produce(np.array([8], np.uint32).tobytes(), (1, 1, 0), flags=send_logits, end=True)
+    top, gaps, plain, row = [door_out.consume(5.0) for _ in range(4)]
+    serving.join(5.0)
+    assert not serving.is_alive()
+    assert (np.frombuffer(top[0], np.uint32).tolist(), tuple(top[1]), top[2]) == (
+        [6, 7, 8], (1, 3, 1), worker_omlx.VERIFY | send_logits)
+    # fp16 records on a u32 slot: the door reads shape-many halves, as here.
+    assert (np.frombuffer(gaps[0], np.float16)[:3].tolist(), tuple(gaps[1])[:2]) == ([0.5] * 3, (1, 3))
+    assert (np.frombuffer(plain[0], np.uint32).tolist(), plain[2] & 0xFFFF) == ([9], send_logits | 1)
+    assert (np.frombuffer(row[0], np.float16)[:6].tolist(), tuple(row[1])) == (vocab.tolist(), (1, 1, 6))
+
+
 def test_replies_carry_only_the_ops_the_worker_implements():
     hints = lsp1py.LSP1_VERIFY | 0x20000000 | 0x40000000 | 256  # VERIFY_PREFIX, VERIFY_STABLE, WANT_PIECES
     top = np.array([[[5], [2], [9]]])
@@ -112,13 +157,14 @@ def test_replies_carry_only_the_ops_the_worker_implements():
     assert worker_omlx._reply_flags(lsp1py.LSP1_DRAFT | 0x80000000 | 1024, top, {5}) == lsp1py.LSP1_DRAFT | (1 << 16)
 
 
-@pytest.mark.parametrize("flag", [lsp1py.LSP1_SEND_LOGITS, 64, 16384, 0x20000, 0x40000, 0x80000])
+@pytest.mark.parametrize("flag", [64, 16384, 0x20000, 0x40000, 0x80000])
 def test_a_request_that_needs_an_answer_the_worker_cannot_give_is_refused(flag):
     with pytest.raises(RuntimeError, match="does not implement"):
         worker_omlx._refuse_unanswerable(lsp1py.LSP1_VERIFY | flag)
 
 
 def test_requests_the_worker_can_answer_or_decline_pass():
-    for flags in (0, lsp1py.LSP1_VERIFY, lsp1py.LSP1_DRAFT | 1024, lsp1py.LSP1_EXPORT_KV | 256,
+    for flags in (0, lsp1py.LSP1_VERIFY, lsp1py.LSP1_VERIFY | lsp1py.LSP1_SEND_LOGITS,
+                  lsp1py.LSP1_SEND_LOGITS, lsp1py.LSP1_DRAFT | 1024, lsp1py.LSP1_EXPORT_KV | 256,
                   lsp1py.LSP1_COMMIT | lsp1py.LSP1_RESET, lsp1py.LSP1_VERIFY | 0x20000000 | 0x40000000):
         worker_omlx._refuse_unanswerable(flags)
