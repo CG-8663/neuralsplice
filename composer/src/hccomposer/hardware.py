@@ -39,6 +39,9 @@ NPU_DRIVERS: dict[str, tuple[Vendor, str, bool]] = {
 VULKAN_UNIFIED = {"PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU": True, "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU": False}
 NVIDIA_SMI_FREE = ("--query-gpu=memory.free", "--format=csv,noheader,nounits")
 NVIDIA_SMI_QUERY = ("--query-gpu=pci.bus_id,name,memory.total,driver_version", "--format=csv,noheader,nounits")
+# A separate query: a driver that cannot report compute_cap fails the whole query,
+# and that must not cost the inventory the base fields above.
+NVIDIA_SMI_CC = ("--query-gpu=pci.bus_id,compute_cap", "--format=csv,noheader,nounits")
 MACOS_VENDORS: dict[str, Vendor] = {
     "apple": "apple",
     "nvidia": "nvidia",
@@ -60,6 +63,10 @@ class Accelerator:
     bus: str | None = None
     pci_id: str | None = None
     sources: tuple[Source, ...] = ()
+    # CUDA compute capability ("12.0"), as nvidia-smi reports it. NVIDIA only.
+    compute_capability: str | None = None
+    # GPU core count, as system_profiler reports it. Apple only.
+    cores: int | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +189,17 @@ def _add_nvidia_smi(gpus: list[Accelerator], run: CommandRunner, notes: list[str
             driver_version=version,
             dedicated_memory_bytes=int(memory_mib) * 2**20 if memory_mib.isdigit() else None,
         )
+    if not any("nvidia-smi" in gpu.sources for gpu in gpus):
+        return
+    reported = _run_tool(run, [], "nvidia-smi", *NVIDIA_SMI_CC)
+    if not reported:
+        notes.append("nvidia-smi: compute capability unreported")
+    for line in reported.splitlines():
+        bus, _, capability = (field.strip() for field in line.partition(","))
+        address = _pci_address(bus)
+        index = next((i for i, gpu in enumerate(gpus) if address and _pci_address(gpu.bus) == address), None)
+        if index is not None and re.fullmatch(r"\d+\.\d+", capability):
+            gpus[index] = replace(gpus[index], compute_capability=capability)
 
 
 def _vulkan_devices(summary: str) -> list[dict[str, str]]:
@@ -263,6 +281,7 @@ def _macos_gpu(entry: dict[str, str]) -> Accelerator:
         driver_version=f"Metal {metal[1]}" if metal else None,
         unified_memory=True if vendor == "apple" else None,
         sources=("system_profiler",),
+        cores=int(cores) if cores and cores.isdigit() else None,
     )
 
 

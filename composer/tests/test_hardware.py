@@ -96,6 +96,9 @@ def test_linux_apple_silicon_laptop(tmp_path: Path):
         ("nvidia-smi", "--query-gpu=pci.bus_id,name,memory.total,driver_version", "--format=csv,noheader,nounits"): (
             "00000001:09:00.0, NVIDIA GeForce RTX 5060 Ti, 16311, 580.105.08\n"
         ),
+        ("nvidia-smi", "--query-gpu=pci.bus_id,compute_cap", "--format=csv,noheader,nounits"): (
+            "00000001:09:00.0, 12.0\n"
+        ),
         ("vulkaninfo", "--summary"): (
             "Devices:\n"
             "========\n"
@@ -159,6 +162,7 @@ def test_linux_apple_silicon_laptop(tmp_path: Path):
         bus="0001:09:00.0",
         pci_id="10de:2f16",
         sources=("sysfs", "nvidia-smi"),
+        compute_capability="12.0",
     )
     assert ane == Accelerator(
         kind="npu",
@@ -180,9 +184,14 @@ def test_linux_gb10_na_memory(tmp_path: Path):
         ("nvidia-smi", "--query-gpu=pci.bus_id,name,memory.total,driver_version", "--format=csv,noheader,nounits"): (
             "00000000:01:00.0, NVIDIA GB10, [N/A], 580.95.05\n"
         ),
+        # GB10 reports 12.1 (read on a GB10 host, 2026-12-16).
+        ("nvidia-smi", "--query-gpu=pci.bus_id,compute_cap", "--format=csv,noheader,nounits"): (
+            "00000000:01:00.0, 12.1\n"
+        ),
     }
     inv = probe(root, outputs)
     (gpu,) = inv.accelerators
+    assert gpu.compute_capability == "12.1"
     assert gpu.name == "NVIDIA GB10"
     assert gpu.vendor == "nvidia"
     assert gpu.dedicated_memory_bytes is None
@@ -231,6 +240,7 @@ def test_macos_apple_silicon(tmp_path: Path):
         dedicated_memory_bytes=None,
         unified_memory=True,
         sources=("system_profiler",),
+        cores=64,
     )
     assert ane == Accelerator(
         kind="npu",
@@ -243,6 +253,16 @@ def test_macos_apple_silicon(tmp_path: Path):
     assert inv.cpu_model == "Apple M1 Ultra"
     assert inv.ram_bytes == 107374182400
     assert inv.os == "darwin"
+
+
+def test_a_driver_that_cannot_report_compute_capability_keeps_the_rest(tmp_path: Path):
+    make_linux_base(tmp_path)
+    make_pci_gpu(tmp_path, "0000:01:00.0", "nvidia", vendor="0x10de", device="0x2204")
+    base = ("nvidia-smi", "--query-gpu=pci.bus_id,name,memory.total,driver_version", "--format=csv,noheader,nounits")
+    inv = probe(tmp_path, {base: "00000000:01:00.0, NVIDIA GeForce RTX 3090, 24576, 470.256.02\n"})
+    (gpu,) = inv.accelerators
+    assert (gpu.dedicated_memory_bytes, gpu.compute_capability) == (24576 * 2**20, None)
+    assert "nvidia-smi: compute capability unreported" in inv.notes
 
 
 def test_unsupported_os(tmp_path: Path):

@@ -53,9 +53,10 @@ import tempfile
 import time
 import urllib.request
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
-from . import adapters, auto_router, persist_state
+from . import adapters, admission, auto_router, persist_state
 from .checkout import LS_ROOT
 
 XKV = LS_ROOT.parent / "xkv-bridge"
@@ -241,12 +242,21 @@ def tune(args) -> int:
     chip = " ".join(v for v in (profile.get("chip") or {}).values() if v) or "unknown chip"
     print(f"[splice] host profile: {path}")
     print(f"  chip:         {chip}")
+    if profile.get("ram_bytes"):
+        print(f"  RAM:          {profile['ram_bytes'] / 2**30:.0f} GiB")
     print(f"  accelerators: {', '.join(profile.get('accelerators') or []) or 'none found'}")
+    for unit in profile.get("accelerator_detail") or []:
+        facts = [f"{unit['memory_bytes'] / 2**30:.1f} GiB" if unit.get("memory_bytes") else "",
+                 "unified memory" if unit.get("unified_memory") else "",
+                 f"compute capability {unit['compute_capability']}" if unit.get("compute_capability") else "",
+                 f"{unit['cores']} cores" if unit.get("cores") else ""]
+        print(f"    {unit['kind']}: {unit['name'] or unit['vendor']}" + "".join(f", {f}" for f in facts if f))
     ram, seq, rnd = (profile.get(key) or 0 for key in ("ram_read_Bps", "ssd_seq_read_Bps", "ssd_random_read_Bps"))
     print(f"  RAM read:     {f'{ram / 1e9:.1f} GB/s' if ram else 'unmeasured'}")
     print("  storage read: " + (f"{seq / 1e9:.1f} GB/s sequential, {rnd / 1e9:.1f} GB/s random"
                                if seq and rnd else "unmeasured"))
     print(f"  power:        {profile.get('power', 'unknown')}")
+    print(f"  thermal:      {profile.get('thermal', 'unknown')}")
     for note in profile.get("notes") or []:
         if "unmeasured" in note:
             print(f"  note:         {note}")
@@ -256,6 +266,14 @@ def tune(args) -> int:
             os.kill(pid, signal.SIGUSR1)
     print(f"[splice] {len(doors)} running door{'' if len(doors) == 1 else 's'} re-reading it"
           if doors else "[splice] no door is running; the next `splice serve` or `splice up MODEL` reads it")
+    moved = admission.measured_elsewhere(persist_state.state_root(), profile.get("hardware_signature") or "")
+    if moved:
+        print(f"[splice] {moved} recorded launch decision{'' if moved == 1 else 's'} measured on other hardware; "
+              "each model measures every arm again on its next start")
+    if args.model:
+        print(f"[splice] measuring every serving arm for {args.model}", file=sys.stderr)
+        # The configuration `splice up MODEL` serves, so the decision is the one it replays.
+        return main(["serve", "--model", args.model, "--metacontroller", "online", "--retune", "--tune-only"])
     return 0
 
 
@@ -885,6 +903,27 @@ def profile_http(core, port, timeout, label, *, native=False):
     return result
 
 
+def _variant(cmd):
+    return cmd[cmd.index("--spec-type") + 1] if "--spec-type" in cmd else "plain"
+
+
+def probe_native(core, cmd, timeout):
+    """One native server started alone and measured; None when it could not be."""
+    kids = Children()
+    port = probe_port()
+    try:
+        p = kids.spawn("baseline", [*cmd, "--port", str(port)], supervise=False)
+        if not http_ok(f"http://127.0.0.1:{port}/v1/models", timeout, p):
+            raise RuntimeError("standalone did not become ready")
+        result = profile_http(core, port, timeout, f"{cmd[0]} {_variant(cmd)}", native=True)
+        return None if p.poll() is not None else result
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+        print(f"[splice] skipping native candidate {cmd[0]}: {exc}", file=sys.stderr)
+        return None
+    finally:
+        kids.stop_all()
+
+
 def fastest_native(core, commands, timeout):
     # Sequential probes: never co-reside competing models or charge one for the other's load.
     # No LS_Q4_SPLIT_VERIFY set here: the worker defaults split VERIFY on
@@ -896,27 +935,16 @@ def fastest_native(core, commands, timeout):
         spec = "--spec-type" in cmd
         if spec and cmd[0] not in controls:
             continue
-        kids = Children()
-        port = probe_port()
-        try:
-            p = kids.spawn("baseline", [*cmd, "--port", str(port)], supervise=False)
-            if not http_ok(f"http://127.0.0.1:{port}/v1/models", timeout, p):
-                raise RuntimeError("standalone did not become ready")
-            variant = cmd[cmd.index("--spec-type") + 1] if spec else "plain"
-            result = profile_http(core, port, timeout, f"{cmd[0]} {variant}", native=True)
-            if p.poll() is not None:
-                continue
-            if not spec:
-                controls[cmd[0]] = result
-            elif not splice_wins(controls[cmd[0]], result):
-                print(f"[splice] rejecting {variant}: no verified gain over plain", file=sys.stderr)
-                continue
-            if not best or result["us_per_token"] < best[0]["us_per_token"]:
-                best = result, cmd
-        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
-            print(f"[splice] skipping native candidate {cmd[0]}: {exc}", file=sys.stderr)
-        finally:
-            kids.stop_all()
+        result = probe_native(core, cmd, timeout)
+        if result is None:
+            continue
+        if not spec:
+            controls[cmd[0]] = result
+        elif not splice_wins(controls[cmd[0]], result):
+            print(f"[splice] rejecting {_variant(cmd)}: no verified gain over plain", file=sys.stderr)
+            continue
+        if not best or result["us_per_token"] < best[0]["us_per_token"]:
+            best = result, cmd
     return best
 
 
@@ -954,6 +982,160 @@ def managed_arm(args, r, plan, dflash2):
     return arm, arm_plan
 
 
+@dataclass
+class Launch:
+    """Everything one `serve` needs to measure an arm or start one."""
+    core: str
+    args: argparse.Namespace
+    p: auto_router.ModelProfile
+    r: auto_router.Route
+    plan: dict
+    door_cmd: list
+    door_env: dict
+    tok: tuple
+    dflash2: str
+
+    def managed(self):
+        """(args, plan, door command) of the managed arm, or None. ValueError for a bad door command."""
+        arm = managed_arm(self.args, self.r, self.plan, self.dflash2)
+        if not arm:
+            return None
+        arm_args, arm_plan = arm
+        return arm_args, arm_plan, build_door_cmd(self.core, arm_plan, self.r, arm_args, self.tok[0],
+                                                  self.p.params_total)
+
+    def probe_managed(self, arm):
+        arm_args, arm_plan, arm_cmd = arm
+        port = probe_port()
+        return run_plan(arm_args, self.p, self.r, arm_plan, listen_on(arm_cmd, port), self.door_env, *self.tok, port)
+
+    def probe_door(self):
+        port = probe_port()
+        probe = listen_on(self.door_cmd, port)
+        with tempfile.TemporaryDirectory() as tmp:
+            # Admission traffic must not train the persisted production bandits.
+            for flag, persisted in (("--mc-state", self.args.mc_state),
+                                    ("--router-state", getattr(self.args, "router_state", ""))):
+                if persisted:
+                    state = Path(tmp, f"{flag[2:]}.json")
+                    if Path(persisted).is_file():
+                        shutil.copyfile(persisted, state)
+                    probe[probe.index(flag) + 1] = str(state)
+            return run_plan(self.args, self.p, self.r, self.plan, probe, self.door_env, *self.tok, port)
+
+    def launch(self, decision):
+        """Start the decided arm. A door or managed arm hands back to the native reference
+        when it falls behind it."""
+        args, choice, native = self.args, decision["choice"], decision.get("native")
+        if choice == "native":
+            return exec_native(decision["native_cmd"], args.port)
+        pace = ["--native-us-per-token", str(native["us_per_token"])] if native else []
+        if choice == "managed":
+            arm_args, arm_plan, arm_cmd = self.managed()
+            rc = run_plan(arm_args, self.p, self.r, arm_plan, arm_cmd + pace, self.door_env, *self.tok)
+        else:
+            self.door_cmd += pace
+            rc = run_plan(args, self.p, self.r, self.plan, self.door_cmd, self.door_env, *self.tok)
+        return exec_native(decision["native_cmd"], args.port) if native and rc == NATIVE_HANDOFF else rc
+
+
+def admit(launch, commands):
+    """Measure every arm; the decision is the fastest one token-identical to native."""
+    winner = fastest_native(launch.core, commands, launch.args.ready_wait)
+    if not winner:
+        # No native reference: the door serves unmeasured, and nothing is recorded.
+        return {"choice": "door", "native": None}
+    baseline, cmd = winner
+    decided = {"native": baseline, "native_cmd": cmd}
+    if arm := launch.managed():
+        measured = launch.probe_managed(arm)
+        if splice_wins(baseline, measured):
+            print(f"[splice] managed decode (in-worker draft-dflash2 {os.path.basename(launch.dflash2)}): "
+                  f"{measured['us_per_token']} vs native {baseline['us_per_token']} us/token, "
+                  "token-identical", file=sys.stderr)
+            return {**decided, "choice": "managed", "winner": measured, "dflash2": launch.dflash2}
+        print("[splice] managed decode (draft-dflash2): not token-identical and faster than native; not used",
+              file=sys.stderr)
+    measured = launch.probe_door()
+    if splice_wins(baseline, measured):
+        return {**decided, "choice": "door", "winner": measured}
+    return {**decided, "choice": "native", "winner": baseline}
+
+
+def replay(launch, record, commands):
+    """(decision, '') when the recorded arm still holds, measured now; else (None, why not).
+
+    Only the recorded arm is measured. It must reproduce the recorded native
+    reference token for token, a door or managed arm must still beat the
+    recorded native speed, and no arm may be slower than its record by more
+    than the regression tolerance.
+    """
+    cmd, choice, native = record["native_cmd"], record["choice"], record["native"]
+    if cmd not in commands:
+        return None, "its native reference is no longer offered"
+    if choice == "native":
+        measured = probe_native(launch.core, cmd, launch.args.ready_wait)
+    elif choice == "managed":
+        arm = launch.managed() if record.get("dflash2") == launch.dflash2 else None
+        if arm is None:
+            return None, "its managed arm is no longer available"
+        measured = launch.probe_managed(arm)
+    else:
+        measured = launch.probe_door()
+    if not isinstance(measured, dict):
+        return None, "it could not be measured"
+    if not admission.same_tokens(native, measured):
+        return None, "it lost 100% token parity with the recorded native reference"
+    if choice != "native" and not splice_wins(native, measured):
+        return None, "it is no longer faster than native"
+    if admission.regressed(record, measured):
+        return None, (f"it regressed: {measured['us_per_token']} us/token against "
+                      f"{record['winner']['us_per_token']} recorded")
+    return {"choice": choice, "native": native, "native_cmd": cmd, "winner": measured,
+            "dflash2": record.get("dflash2", "")}, ""
+
+
+def conduct(launch, commands, record_file, host, files):
+    """The launch decision: replayed from this machine's record when it still holds,
+    else measured across every arm and recorded."""
+    args = launch.args
+    if record_file and not getattr(args, "retune", False):
+        record, why = admission.load(record_file, signature=host["hardware_signature"], files=files)
+        if record:
+            decision, why = replay(launch, record, commands)
+            if decision:
+                print(f"[splice] Neural Conductor: {decision['choice']} arm measured {record['measured_at']} "
+                      f"still holds: {decision['winner']['us_per_token']} us/token, token-identical to the "
+                      f"native reference ({len(record['native']['ids'])} IDs)", file=sys.stderr)
+                return decision
+            admission.retire(record_file, why)
+            print(f"[splice] Neural Conductor: rolled back the recorded {record['choice']} arm ({why}); "
+                  "measuring every arm again", file=sys.stderr)
+        elif why != "no decision recorded":
+            print(f"[splice] Neural Conductor: recorded decision not used ({why}); measuring every arm",
+                  file=sys.stderr)
+    decision = admit(launch, commands)
+    if record_file and decision["native"]:
+        admission.save(record_file, decision, host=host, files=files)
+        print(f"[splice] Neural Conductor: recorded the {decision['choice']} arm for this machine "
+              f"({record_file})", file=sys.stderr)
+    return decision
+
+
+def report_decision(decision, record_file) -> int:
+    """`splice tune MODEL`: what was measured and kept, and nothing served."""
+    native, winner = decision.get("native"), decision.get("winner")
+    if not native:
+        print("[splice] tune: no native reference could be measured, so no decision is recorded", file=sys.stderr)
+        return 1
+    print(f"  serves:       {decision['choice']} arm")
+    print(f"  native:       {native['us_per_token']} us/token ({shlex.join(decision['native_cmd'])})")
+    print(f"  chosen:       {winner['us_per_token']} us/token, "
+          f"{native['us_per_token'] / winner['us_per_token']:.2f}x native, token-identical")
+    print(f"  recorded in:  {record_file or 'nothing (persistence is off)'}")
+    return 0
+
+
 def listen_on(door_cmd, port):
     probe = door_cmd.copy()
     probe[probe.index("--listen") + 1] = f"127.0.0.1:{port}"
@@ -972,8 +1154,9 @@ def serve(args) -> int:
         print(f"splice-core binary not found (SPLICE_CORE_BIN, PATH, or {REPO_SPLICE_CORE})", file=sys.stderr)
         return 2
 
+    tune_only = getattr(args, "tune_only", False)
     if not args.dry_run:
-        if not port_free(args.port):
+        if not tune_only and not port_free(args.port):
             print(f"[splice] 127.0.0.1:{args.port} is already serving", file=sys.stderr)
             return 1
 
@@ -1017,6 +1200,9 @@ def serve(args) -> int:
     commands = native_commands(args, draft, embedded_mtp=p.arch == "qwen4exp" and p.nextn_layers == 1,
                                dflash2=dflash2)
     if not r.engine:
+        if tune_only:
+            print("[splice] tune: " + "; ".join(r.reasons), file=sys.stderr)
+            return 1
         if commands and not args.dry_run:
             winner = fastest_native(core, commands, args.ready_wait)
             if winner:
@@ -1116,50 +1302,26 @@ def serve(args) -> int:
         print(json.dumps(out, indent=2))
         return 0
 
-    winner = fastest_native(core, commands, args.ready_wait)
-    # Managed decode is only ever measured against a native baseline: no winner, no unmeasured default.
-    if winner and (arm := managed_arm(args, r, plan, dflash2)):
-        baseline, cmd = winner
-        arm_args, arm_plan = arm
-        try:
-            arm_cmd = build_door_cmd(core, arm_plan, r, arm_args, tok_port, p.params_total)
-        except ValueError as exc:
-            print(f"[splice] {exc}", file=sys.stderr)
-            return 2
-        port = probe_port()
-        measured = run_plan(arm_args, p, r, arm_plan, listen_on(arm_cmd, port), door_env,
-                            tok_port, tok_bin, tok_kind, port)
-        if splice_wins(baseline, measured):
-            print(f"[splice] managed decode (in-worker draft-dflash2 {os.path.basename(dflash2)}): "
-                  f"{measured['us_per_token']} vs native {baseline['us_per_token']} us/token, "
-                  "token-identical", file=sys.stderr)
-            arm_cmd += ["--native-us-per-token", str(baseline["us_per_token"])]
-            rc = run_plan(arm_args, p, r, arm_plan, arm_cmd, door_env, tok_port, tok_bin, tok_kind)
-            return exec_native(cmd, args.port) if rc == NATIVE_HANDOFF else rc
-        print("[splice] managed decode (draft-dflash2): not token-identical and faster than native; not used",
-              file=sys.stderr)
-    if winner:
-        baseline, cmd = winner
-        port = probe_port()
-        probe = listen_on(door_cmd, port)
-        with tempfile.TemporaryDirectory() as tmp:
-            # Admission traffic must not train the persisted production bandits.
-            for flag, persisted in (("--mc-state", args.mc_state),
-                                    ("--router-state", getattr(args, "router_state", ""))):
-                if persisted:
-                    state = Path(tmp, f"{flag[2:]}.json")
-                    if Path(persisted).is_file():
-                        shutil.copyfile(persisted, state)
-                    probe[probe.index(flag) + 1] = str(state)
-            measured = run_plan(args, p, r, plan, probe, door_env, tok_port, tok_bin, tok_kind, port)
-        if not splice_wins(baseline, measured):
-            return exec_native(cmd, args.port)
-        door_cmd += ["--native-us-per-token", str(baseline["us_per_token"])]
-
-    rc = run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind)
-    if winner and rc == NATIVE_HANDOFF:
-        return exec_native(winner[1], args.port)
-    return rc
+    launch = Launch(core, args, p, r, plan, door_cmd, door_env, (tok_port, tok_bin, tok_kind), dflash2)
+    # The Neural Conductor keeps the measured launch decision per machine and
+    # model, keyed on the hardware signature `splice tune` measures and on every
+    # binary the arms run, so a restart replays it instead of re-measuring.
+    record_file, host, files = None, {}, {}
+    if commands and not getattr(args, "no_persist_state", False) and not persist_state.persist_disabled():
+        record_file = persist_state.admission_path(p, r, args)
+        host = admission.host_facts(_resolve_host_profile(
+            args, dry_run=False, report=lambda line: print(line, file=sys.stderr)))
+        stages = [st["argv"][0] for st in plan["stages"] if st.get("argv")]
+        files = admission.identity([core, args.model, draft, dflash2, getattr(args, "draft_model", ""),
+                                    *stages, *(cmd[0] for cmd in commands)])
+    try:
+        decision = conduct(launch, commands, record_file, host, files)
+    except ValueError as exc:
+        print(f"[splice] {exc}", file=sys.stderr)
+        return 2
+    if tune_only:
+        return report_decision(decision, record_file)
+    return launch.launch(decision)
 
 
 def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, probe=0):
@@ -1305,9 +1467,14 @@ def main(argv=None) -> int:
                     "per round instead of K serial ingests")
     sv.add_argument("--dry-run", action="store_true",
                     help="print plan + commands, spawn nothing")
+    sv.add_argument("--retune", action="store_true",
+                    help="measure every arm again instead of replaying this machine's recorded decision")
+    sv.add_argument("--tune-only", action="store_true", help=argparse.SUPPRESS)
     tn = sub.add_parser("tune", help="re-measure this machine's accelerators, RAM, storage and power mode "
                                      "and hand the profile to running doors")
     tn.add_argument("--host-profile", default="", help="profile to refresh (default: this box's persisted one)")
+    tn.add_argument("--model", default="",
+                    help="also measure every serving arm for this model and record the fastest lossless one")
     args = ap.parse_args(argv)
     if args.cmd == "serve":
         managed = bool(managed_flags(args))
