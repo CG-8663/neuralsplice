@@ -688,9 +688,16 @@ fn handleReqME(
 
     var body_buf: [8192]u8 = undefined;
     const rd = req.readerExpectNone(&body_buf);
-    const body = rd.allocRemaining(alloc, .limited(1 << 20)) catch {
-        try writeJson(req, .bad_request, "{\"error\":{\"message\":\"body read\"}}");
-        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 400, .wall_us = nowUs() - started });
+    // A base64 image or an agent transcript is megabytes of JSON.
+    const body = rd.allocRemaining(alloc, .limited(32 << 20)) catch |err| {
+        const too_long = err == error.StreamTooLong;
+        // Read the rest so the client gets the answer, not a reset mid-upload.
+        if (too_long) _ = rd.discardRemaining() catch {};
+        try writeJson(req, if (too_long) .payload_too_large else .bad_request, if (too_long)
+            "{\"error\":{\"message\":\"request body over 32 MiB\"}}"
+        else
+            "{\"error\":{\"message\":\"body read\"}}");
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = if (too_long) 413 else 400, .wall_us = nowUs() - started });
         return;
     };
 

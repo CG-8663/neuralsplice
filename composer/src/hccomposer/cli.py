@@ -575,6 +575,16 @@ def _splice_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _context(text: str) -> int:
+    try:
+        size = int(text)
+    except ValueError:
+        size = 0
+    if size < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a context size: use a positive token count")
+    return size
+
+
 def _up_model(argv: Sequence[str]) -> int:
     """A model path gives us the decode loop; existing servers keep their own."""
     parser = argparse.ArgumentParser(prog="splice up")
@@ -587,6 +597,11 @@ def _up_model(argv: Sequence[str]) -> int:
         help="managed decode: speculator types the target worker hosts in-process (draft-mtp, draft-dflash2, ...)",
     )
     parser.add_argument("--draft-model", help="managed decode: draft GGUF for --draft-spec types that need one")
+    parser.add_argument(
+        "--n-ctx",
+        type=_context,
+        help="context size in tokens (default 8192): a prompt past it is refused with context_length_exceeded",
+    )
     parser.add_argument(
         "--no-persist-state",
         action="store_true",
@@ -620,6 +635,8 @@ def _up_model(argv: Sequence[str]) -> int:
         cmd.extend(["--splice-only", "--meta-weights", args.meta_weights])
     if args.tier2_shm:
         cmd.extend(["--tier2-shm", args.tier2_shm])
+    if args.n_ctx:
+        cmd.extend(["--n-ctx", str(args.n_ctx)])
     if args.no_persist_state:
         cmd.append("--no-persist-state")
     if args.dry_run:

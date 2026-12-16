@@ -66,10 +66,15 @@ pub const Config = struct {
 
 const ChatReq = struct {
     model: ?[]const u8 = null,
-    messages: ?[]const Msg = null,
+    /// Kept as the client sent them: content parts, null content and tool
+    /// turns are the chat template's to render, not the door's to parse.
+    messages: ?std.json.Value = null,
+    tools: ?std.json.Value = null,
+    tool_choice: ?std.json.Value = null,
     prompt: ?std.json.Value = null, // string or [int]
     prompt_token_ids: ?[]const u32 = null,
     max_tokens: ?usize = null,
+    max_completion_tokens: ?usize = null, // the name current OpenAI clients send
     stream: bool = false,
     temperature: f64 = 0,
     top_p: f64 = 1,
@@ -82,7 +87,51 @@ const ChatReq = struct {
     root_prefix: ?usize = null,
     root_epoch: ?u64 = null,
 };
-const Msg = struct { role: []const u8 = "user", content: []const u8 = "" };
+
+/// True when the client offered tools the model may call.
+/// shortcut: tool_choice "required" or a named function reaches the template but is not
+/// enforced, because the door decodes greedily with no grammar; constrain the decode to enforce it.
+fn offersTools(req: ChatReq) bool {
+    const tools = req.tools orelse return false;
+    if (tools != .array or tools.array.items.len == 0) return false;
+    if (req.tool_choice) |choice| {
+        if (choice == .string and std.mem.eql(u8, choice.string, "none")) return false;
+    }
+    return true;
+}
+
+/// The body both /apply-template and /parse-chat read: the client's own
+/// messages and tools, plus the generated text when there is a reply to parse.
+fn templatePayload(alloc: std.mem.Allocator, req: ChatReq, reply: ?[]const u8) ![]const u8 {
+    var b = std.Io.Writer.Allocating.init(alloc);
+    try b.writer.print("{{\"messages\":{f}", .{std.json.fmt(req.messages.?, .{})});
+    if (req.tools) |tools| try b.writer.print(",\"tools\":{f}", .{std.json.fmt(tools, .{})});
+    if (req.tool_choice) |choice| try b.writer.print(",\"tool_choice\":{f}", .{std.json.fmt(choice, .{})});
+    if (reply) |text| try b.writer.print(",\"content\":{f}", .{std.json.fmt(text, .{})});
+    try b.writer.writeAll("}");
+    return b.written();
+}
+
+/// Tokens this request may generate, or null when the prompt leaves no room.
+/// A prompt past the context cannot be sent to the worker at all, and one
+/// that decodes past it kills the worker: both are the client's to shorten.
+fn admit(n_prompt: usize, n_max: usize, n_ctx: usize) ?usize {
+    if (n_prompt >= n_ctx) return null;
+    return @min(n_max, n_ctx - n_prompt);
+}
+
+/// How many calls an assistant message from /parse-chat carries.
+fn toolCalls(message: std.json.Value) usize {
+    if (message != .object) return 0;
+    const calls = message.object.get("tool_calls") orelse return 0;
+    return if (calls == .array) calls.array.items.len else 0;
+}
+
+/// A complete reply that carries tool calls ends with "tool_calls"; a cut-off or plain one keeps its reason.
+fn finishReason(decoded: []const u8, message: ?std.json.Value) []const u8 {
+    const m = message orelse return decoded;
+    return if (toolCalls(m) != 0 and std.mem.eql(u8, decoded, "stop")) "tool_calls" else decoded;
+}
 
 const RootReq = struct {
     n: usize,
@@ -145,24 +194,48 @@ fn tokenize(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg:
     return @constCast(parsed.tokens);
 }
 
-fn applyTemplate(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, msgs: []const Msg) ![]const u8 {
+fn applyTemplate(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, req: ChatReq) ![]const u8 {
+    const msgs = req.messages.?;
+    if (msgs != .array) return error.BadPrompt;
     if (cfg.template_url) |url| {
-        var payload = std.Io.Writer.Allocating.init(alloc);
-        try payload.writer.writeAll("{\"messages\":[");
-        for (msgs, 0..) |m, i| {
-            if (i > 0) try payload.writer.writeAll(",");
-            try payload.writer.print("{{\"role\":{f},\"content\":{f}}}", .{ std.json.fmt(m.role, .{}), std.json.fmt(m.content, .{}) });
-        }
-        try payload.writer.writeAll("]}");
-        const body = try postJson(alloc, io, client, url, payload.written());
+        const body = try postJson(alloc, io, client, url, try templatePayload(alloc, req, null));
         const parsed = try std.json.parseFromSliceLeaky(struct { prompt: []const u8 }, alloc, body, .{ .ignore_unknown_fields = true });
         return parsed.prompt;
     }
-    // no template endpoint: naive concat (documented fallback)
+    return naivePrompt(alloc, msgs.array.items);
+}
+
+/// No template endpoint: concatenate the plain-text turns (documented fallback).
+fn naivePrompt(alloc: std.mem.Allocator, msgs: []const std.json.Value) ![]const u8 {
     var b = std.Io.Writer.Allocating.init(alloc);
-    for (msgs) |m| try b.writer.print("{s}: {s}\n", .{ m.role, m.content });
+    for (msgs) |m| {
+        if (m != .object) return error.BadPrompt;
+        const role = m.object.get("role") orelse std.json.Value{ .string = "user" };
+        const content = m.object.get("content") orelse std.json.Value{ .string = "" };
+        if (role != .string or content != .string) return error.BadPrompt;
+        try b.writer.print("{s}: {s}\n", .{ role.string, content.string });
+    }
     try b.writer.writeAll("assistant:");
     return b.written();
+}
+
+/// The assistant message the model's text encodes, tool calls split out by
+/// the same template that rendered the tools into the prompt. Null unless it
+/// carries a call: with an older tokenizer, a plain answer, or a malformed
+/// call (which the lenient parser drops), the caller returns the text as is.
+fn parseChat(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, req: ChatReq, reply: []const u8) ?std.json.Value {
+    const url = parseChatUrl(alloc, cfg.template_url orelse return null) orelse return null;
+    const payload = templatePayload(alloc, req, reply) catch return null;
+    const body = postJson(alloc, io, client, url, payload) catch return null;
+    const parsed = std.json.parseFromSliceLeaky(struct { message: std.json.Value }, alloc, body, .{ .ignore_unknown_fields = true }) catch return null;
+    return if (toolCalls(parsed.message) != 0) parsed.message else null;
+}
+
+/// /parse-chat lives beside /apply-template on the tokenizer service.
+fn parseChatUrl(alloc: std.mem.Allocator, template_url: []const u8) ?[]const u8 {
+    const suffix = "/apply-template";
+    if (!std.mem.endsWith(u8, template_url, suffix)) return null;
+    return std.fmt.allocPrint(alloc, "{s}/parse-chat", .{template_url[0 .. template_url.len - suffix.len]}) catch null;
 }
 
 fn detokenize(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, toks: []const u32) ![]const u8 {
@@ -195,8 +268,8 @@ fn chatIds(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: 
             else => return error.BadPrompt,
         }
     }
-    if (req.messages) |msgs| {
-        const text = try applyTemplate(alloc, io, client, cfg, msgs);
+    if (req.messages != null) {
+        const text = try applyTemplate(alloc, io, client, cfg, req);
         return tokenize(alloc, io, client, cfg, text);
     }
     return error.BadPrompt;
@@ -528,6 +601,17 @@ fn handleConn(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *D
     }
 }
 
+const max_body_bytes = 32 << 20;
+
+/// The OpenAI error clients key on to compact a conversation and try again.
+fn contextError(alloc: std.mem.Allocator, n_prompt: usize, n_ctx: usize) ![]const u8 {
+    return std.fmt.allocPrint(
+        alloc,
+        "{{\"error\":{{\"message\":\"the prompt is {d} tokens and the context is {d}: shorten it, or serve with `splice up MODEL --n-ctx N`\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}}}",
+        .{ n_prompt, n_ctx },
+    );
+}
+
 fn writeJson(req: *std.http.Server.Request, status: std.http.Status, body: []const u8) !void {
     try req.respond(body, .{ .status = status, .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }} });
 }
@@ -602,6 +686,9 @@ const TextSink = struct {
     pending_len: usize = 0,
     piece_start: usize = 0,
     from_worker: bool = true,
+    /// Keep the text back from the stream: a reply that may be a tool call is
+    /// sent once, parsed, when it is complete.
+    hold: bool = false,
 
     fn needsPieces(self: *const TextSink) bool {
         return self.bw != null or self.stops.len != 0 or self.cfg.detokenize_url == null;
@@ -647,7 +734,7 @@ const TextSink = struct {
             }
         }
         try self.flush(end);
-        if (self.bw != null and end == self.text.items.len) {
+        if (self.bw != null and !self.hold and end == self.text.items.len) {
             self.text.clearRetainingCapacity();
             self.sent = 0;
         }
@@ -663,6 +750,7 @@ const TextSink = struct {
     }
 
     fn flush(self: *TextSink, end: usize) !void {
+        if (self.hold) return;
         const delta = self.text.items[self.sent..end];
         self.sent = end;
         if (self.bw == null or delta.len == 0) return;
@@ -678,12 +766,20 @@ const TextSink = struct {
     }
 
     fn chunk(self: *TextSink, delta: ?[]const u8, reason: ?[]const u8, usage: ?Usage) !void {
+        return self.frame(delta, null, reason, usage);
+    }
+
+    /// One SSE frame. `message` is a whole assistant delta (content and
+    /// tool_calls) and wins over the plain-text `delta`.
+    fn frame(self: *TextSink, delta: ?[]const u8, message: ?std.json.Value, reason: ?[]const u8, usage: ?Usage) !void {
         const bw = self.bw.?;
         const w = &bw.writer;
         try w.writeAll("data: ");
         try self.beginChoice(w);
         if (!self.is_chat) {
             try w.print("\"text\":{f}", .{std.json.fmt(delta orelse "", .{})});
+        } else if (message) |m| {
+            try w.print("\"delta\":{f}", .{std.json.fmt(m, .{})});
         } else if (delta) |content| {
             try w.print("\"delta\":{{\"content\":{f}}}", .{std.json.fmt(content, .{})});
         } else {
@@ -1186,9 +1282,15 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     if (!(is_chat or is_comp)) return writeJson(req, .not_found, "{\"error\":\"not found\"}");
     if (req.head.method != .POST) return writeJson(req, .method_not_allowed, "{\"error\":\"post only\"}");
 
-    const body_buf = try alloc.alloc(u8, 1024 * 1024);
+    const body_buf = try alloc.alloc(u8, 64 * 1024);
     const rd = req.readerExpectNone(body_buf);
-    const body = rd.readAllocShort(alloc, body_buf.len) catch return writeJson(req, .bad_request, "{\"error\":\"body read\"}");
+    // A long agent transcript is megabytes of JSON; a cut-off read used to be reported as "bad json".
+    const body = rd.allocRemaining(alloc, .limited(max_body_bytes)) catch |e| {
+        if (e != error.StreamTooLong) return writeJson(req, .bad_request, "{\"error\":\"body read\"}");
+        // Read the rest so the client gets the answer, not a reset mid-upload.
+        _ = rd.discardRemaining() catch {};
+        return writeJson(req, .payload_too_large, "{\"error\":\"request body over 32 MiB\"}");
+    };
 
     const parsed = std.json.parseFromSliceLeaky(ChatReq, alloc, body, .{ .ignore_unknown_fields = true }) catch
         return writeJson(req, .bad_request, "{\"error\":\"bad json\"}");
@@ -1200,11 +1302,15 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     const started = nowUs();
     const ids = chatIds(alloc, io, client, cfg, parsed) catch
         return writeJson(req, .bad_request, "{\"error\":\"cannot resolve prompt to token ids (send prompt_token_ids or configure --tokenize-url)\"}");
-    const n_max = parsed.max_tokens orelse cfg.max_tokens_default;
+    const n_asked = parsed.max_completion_tokens orelse parsed.max_tokens orelse cfg.max_tokens_default;
     const req_id = epochSec();
 
-    if (n_max == 0 or ids.len == 0)
+    if (n_asked == 0 or ids.len == 0)
         return writeJson(req, .bad_request, "{\"error\":\"empty prompt or zero max_tokens\"}");
+    // The prompt channel holds one context of token ids: the plan sizes it and the worker's --n-ctx together.
+    const n_ctx = door.session.drv_in.capacity / @sizeOf(u32);
+    const n_max = admit(ids.len, n_asked, n_ctx) orelse
+        return writeJson(req, .bad_request, try contextError(alloc, ids.len, n_ctx));
     // Managed root lease: session+root_prefix mark the frozen causal prefix.
     var root: ?RootReq = null;
     if (parsed.root_prefix != null or parsed.session != null) {
@@ -1219,7 +1325,8 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     var rev: RootEvidence = .{};
     const root_ev: ?*RootEvidence = if (root != null) &rev else null;
     var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat };
-    if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root);
+    const tools: ?ChatReq = if (is_chat and parsed.messages != null and offersTools(parsed)) parsed else null;
+    if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root, tools);
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
@@ -1237,14 +1344,17 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         "";
     const visible = if (stops.len > 0) res.tokens[0..sink.ends.items.len] else res.tokens;
     const returned = try tokenIds(alloc, visible, res.stats.terminal_id);
+    const message: ?std.json.Value = if (tools) |t| parseChat(alloc, io, client, cfg, t, text) else null;
     var out = std.Io.Writer.Allocating.init(alloc);
     try sink.beginChoice(&out.writer);
-    if (is_chat)
+    if (message) |m|
+        try out.writer.print("\"message\":{f}", .{std.json.fmt(m, .{})})
+    else if (is_chat)
         try out.writer.print("\"message\":{{\"role\":\"assistant\",\"content\":{f}}}", .{std.json.fmt(text, .{})})
     else
         try out.writer.print("\"text\":{f}", .{std.json.fmt(text, .{})});
     try out.writer.print(",\"finish_reason\":\"{s}\",\"token_ids\":{f}}}],\"usage\":{f}", .{
-        res.stats.finishReason(), std.json.fmt(returned, .{}), std.json.fmt(Usage.init(ids.len, returned.len), .{}),
+        finishReason(res.stats.finishReason(), message), std.json.fmt(returned, .{}), std.json.fmt(Usage.init(ids.len, returned.len), .{}),
     });
     if (root != null) {
         try out.writer.print(",\"timings\":{{\"root_n\":{d},\"restored\":{s},\"snapped\":{s},\"root_status\":{d},\"prompt_n\":{d}", .{
@@ -1258,7 +1368,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     door.checkFloor(started, res.tokens.len);
 }
 
-fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, sink: *TextSink, req: *std.http.Server.Request, ids: []const u32, n_max: usize, started: i128, root: ?RootReq) !void {
+fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, sink: *TextSink, req: *std.http.Server.Request, ids: []const u32, n_max: usize, started: i128, root: ?RootReq, tools: ?ChatReq) !void {
     var sbuf: [8 * 1024]u8 = undefined;
     var bw = req.respondStreaming(&sbuf, .{ .respond_options = .{
         .extra_headers = &.{
@@ -1268,6 +1378,9 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
     } }) catch return;
 
     sink.bw = &bw;
+    // shortcut: a reply that may be a tool call is sent whole at the end, so a tools request
+    // streams no partial text; parse incrementally in the tokenizer if time-to-first-token matters there.
+    sink.hold = tools != null;
     if (sink.is_chat) sink.chunk(null, null, null) catch return;
 
     door.mu.lockUncancelable(io);
@@ -1281,8 +1394,14 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
     };
     door.recordRequest(ids.len, res, @intCast(nowUs() - started));
     try sink.finish();
+    var message: ?std.json.Value = null;
+    if (tools) |t| {
+        message = parseChat(alloc, io, sink.client, cfg, t, sink.text.items);
+        sink.hold = false;
+        if (message) |m| sink.frame(null, m, null, null) catch return else try sink.flush(sink.text.items.len);
+    }
 
-    sink.chunk(null, res.stats.finishReason(), Usage.init(ids.len, res.tokens.len + @intFromBool(res.stats.terminal_id != null))) catch return;
+    sink.chunk(null, finishReason(res.stats.finishReason(), message), Usage.init(ids.len, res.tokens.len + @intFromBool(res.stats.terminal_id != null))) catch return;
     try bw.writer.writeAll("data: [DONE]\n\n");
     try bw.end();
     door.checkFloor(started, res.tokens.len);
@@ -1684,4 +1803,117 @@ test "latency window wraps at LAT_WIN and drops the oldest samples" {
     try std.testing.expectEqual(@as(u64, 999_000), door.lat_win[0]);
     try std.testing.expectApproxEqAbs(@as(f64, 2.0), door.latPercentileMs(0), 0.01);
     try std.testing.expectApproxEqAbs(@as(f64, 999.0), door.latPercentileMs(1.0), 0.01);
+}
+
+fn chatReq(alloc: std.mem.Allocator, body: []const u8) !ChatReq {
+    return std.json.parseFromSliceLeaky(ChatReq, alloc, body, .{ .ignore_unknown_fields = true });
+}
+
+test "a chat request parses in the shapes OpenAI clients send" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // content parts, a null-content assistant tool turn and a tool result were each 400 "bad json"
+    const req = try chatReq(alloc,
+        \\{"model":"m","max_completion_tokens":7,"max_tokens":null,"messages":[
+        \\ {"role":"user","content":[{"type":"text","text":"weather?"}]},
+        \\ {"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"w","arguments":"{}"}}]},
+        \\ {"role":"tool","tool_call_id":"c1","content":"18 C"}],
+        \\ "tools":[{"type":"function","function":{"name":"w","parameters":{}}}]}
+    );
+    try std.testing.expectEqual(@as(?usize, 7), req.max_completion_tokens);
+    try std.testing.expectEqual(@as(?usize, null), req.max_tokens);
+    try std.testing.expect(offersTools(req));
+
+    // the template service receives the turns and the tools as sent
+    const sent = try std.json.parseFromSliceLeaky(std.json.Value, alloc, try templatePayload(alloc, req, null), .{});
+    const turns = sent.object.get("messages").?.array.items;
+    try std.testing.expectEqual(3, turns.len);
+    try std.testing.expectEqualStrings("weather?", turns[0].object.get("content").?.array.items[0].object.get("text").?.string);
+    try std.testing.expect(turns[1].object.get("content").? == .null);
+    try std.testing.expectEqualStrings("c1", turns[1].object.get("tool_calls").?.array.items[0].object.get("id").?.string);
+    try std.testing.expectEqualStrings("c1", turns[2].object.get("tool_call_id").?.string);
+    try std.testing.expectEqualStrings("w", sent.object.get("tools").?.array.items[0].object.get("function").?.object.get("name").?.string);
+    try std.testing.expect(sent.object.get("content") == null);
+
+    // the reply to parse rides the same body
+    const parse = try std.json.parseFromSliceLeaky(std.json.Value, alloc, try templatePayload(alloc, req, "<tool_call>"), .{});
+    try std.testing.expectEqualStrings("<tool_call>", parse.object.get("content").?.string);
+}
+
+test "tools are offered only when there are some and tool_choice allows them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const tool = "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"w\"}}]";
+    try std.testing.expect(offersTools(try chatReq(alloc, "{" ++ tool ++ "}")));
+    try std.testing.expect(offersTools(try chatReq(alloc, "{" ++ tool ++ ",\"tool_choice\":\"auto\"}")));
+    try std.testing.expect(!offersTools(try chatReq(alloc, "{" ++ tool ++ ",\"tool_choice\":\"none\"}")));
+    try std.testing.expect(!offersTools(try chatReq(alloc, "{\"tools\":[]}")));
+    try std.testing.expect(!offersTools(try chatReq(alloc, "{\"messages\":[]}")));
+}
+
+test "a prompt is admitted only with room to generate, and never past the context" {
+    // 20,000 tokens into an 8192 context used to kill and reload the worker twice, then answer 500
+    try std.testing.expectEqual(@as(?usize, null), admit(20000, 256, 8192));
+    try std.testing.expectEqual(@as(?usize, null), admit(8192, 256, 8192));
+    try std.testing.expectEqual(@as(?usize, 1), admit(8191, 256, 8192));
+    try std.testing.expectEqual(@as(?usize, 192), admit(8000, 256, 8192));
+    try std.testing.expectEqual(@as(?usize, 256), admit(31, 256, 8192));
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const said = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), try contextError(arena.allocator(), 20000, 8192), .{});
+    const err = said.object.get("error").?.object;
+    try std.testing.expectEqualStrings("context_length_exceeded", err.get("code").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, err.get("message").?.string, "20000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, err.get("message").?.string, "8192") != null);
+}
+
+test "a complete reply with tool calls finishes as tool_calls" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const call = try std.json.parseFromSliceLeaky(std.json.Value, alloc,
+        \\{"role":"assistant","content":"","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"w","arguments":"{}"}}]}
+    , .{});
+    const plain = try std.json.parseFromSliceLeaky(std.json.Value, alloc, "{\"role\":\"assistant\",\"content\":\"hi\"}", .{});
+    try std.testing.expectEqualStrings("tool_calls", finishReason("stop", call));
+    try std.testing.expectEqualStrings("length", finishReason("length", call)); // cut off: the call may be partial
+    try std.testing.expectEqualStrings("stop", finishReason("stop", plain));
+    try std.testing.expectEqualStrings("stop", finishReason("stop", null));
+}
+
+test "parse-chat is found beside apply-template, and nowhere else" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("http://127.0.0.1:9/parse-chat", parseChatUrl(arena.allocator(), "http://127.0.0.1:9/apply-template").?);
+    try std.testing.expect(parseChatUrl(arena.allocator(), "http://127.0.0.1:9/template") == null);
+}
+
+test "without a template service only plain-text turns make a prompt" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const plain = try chatReq(alloc, "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
+    try std.testing.expectEqualStrings("user: hi\nassistant:", try naivePrompt(alloc, plain.messages.?.array.items));
+    const parts = try chatReq(alloc, "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]}");
+    try std.testing.expectError(error.BadPrompt, naivePrompt(alloc, parts.messages.?.array.items));
+}
+
+test "a held sink keeps its text for one parsed frame" {
+    const alloc = std.testing.allocator;
+    var out = std.Io.Writer.Allocating.init(alloc);
+    defer out.deinit();
+    var bw: std.http.BodyWriter = undefined;
+    var sink = TextSink{ .alloc = alloc, .io = std.testing.io, .client = undefined, .cfg = &.{}, .stops = &.{}, .id = 1, .is_chat = true, .bw = &bw, .hold = true };
+    defer sink.text.deinit(alloc);
+    for ([_][]const u8{ "<tool_call>", "{}", "</tool_call>" }, 0..) |piece, i| {
+        try std.testing.expect(try TextSink.emit(&sink, @intCast(i), piece));
+    }
+    try sink.finish();
+    // nothing went to the stream, and nothing was dropped: a failed attempt is still retryable
+    try std.testing.expect(!sink.streamed);
+    try std.testing.expectEqualStrings("<tool_call>{}</tool_call>", sink.text.items);
+    try std.testing.expectEqual(@as(usize, 0), sink.sent);
 }

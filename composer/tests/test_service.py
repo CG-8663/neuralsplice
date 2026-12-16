@@ -677,3 +677,20 @@ def test_deploy_dir_finds_the_checkout_and_accepts_explicit(tmp_path):
     assert service.deploy_dir(deploy) is None  # no units inside
     (deploy / "splice-frontdoor.service").write_text("#\n")
     assert service.deploy_dir(deploy) == deploy
+
+
+def test_up_model_passes_the_context_size_to_the_supervisor(native_door, tmp_path):
+    """The managed door answers a prompt past its 8192-token default with `splice up MODEL --n-ctx N`;
+    `splice up` has to take the flag it names."""
+    from hccomposer.cli import main
+
+    door = tmp_path / "splice-door"
+    door.symlink_to("/bin/true")
+    model = tmp_path / "qwen.gguf"
+    model.touch()
+    assert main(["up", str(model), "--n-ctx", "32768"]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "18092",
+                                 "--metacontroller", "online", "--n-ctx", "32768"]
+    with pytest.raises(SystemExit):
+        main(["up", str(model), "--n-ctx", "0"])
+    assert not native_door

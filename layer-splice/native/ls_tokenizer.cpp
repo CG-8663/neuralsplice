@@ -16,9 +16,13 @@
 //                      -> {"tokens":[...]}
 //   POST /detokenize      {"tokens":[...]} -> {"content":str}
 //   POST /apply-template  {"messages":[{role,content,...}],
+//                          "tools":[...],"tool_choice":str,
 //                          "add_generation_prompt":bool,
 //                          "enable_thinking":bool}
 //                      -> {"prompt":str}
+//   POST /parse-chat      the /apply-template body plus {"content":str},
+//                         the text the model generated for that prompt
+//                      -> {"message":{role,content,tool_calls?,...}}
 //
 // Semantics match llama-server's exactly (tokenize_mixed /
 // tokens_to_str / oaicompat messages through common_chat_templates_apply)
@@ -37,6 +41,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <random>
 #include <string>
 
 static void fatal(const char * msg) {
@@ -48,6 +53,32 @@ static std::string err_json(const std::string & what) {
     common_json e = common_json::object();
     e["error"] = what;
     return e.dump();
+}
+
+// One reading of a chat request for both /apply-template and /parse-chat:
+// the parser that splits a reply must come from the prompt that produced it.
+static common_chat_templates_inputs chat_inputs(const common_json & body) {
+    common_chat_templates_inputs inputs;
+    if (body.contains("messages"))
+        inputs.messages = common_chat_msgs_parse_oaicompat(body.at("messages"));
+    inputs.add_generation_prompt = body.value("add_generation_prompt", true);
+    inputs.enable_thinking = body.value("enable_thinking", true);
+    if (body.contains("tools"))
+        inputs.tools = common_chat_tools_parse_oaicompat(body.at("tools"));
+    if (body.contains("tool_choice"))
+        inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(
+            body.at("tool_choice"), inputs.tools);
+    inputs.use_jinja = true;
+    return inputs;
+}
+
+static std::string tool_call_id() {
+    static const char alnum[] =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    static thread_local std::mt19937 rng{std::random_device{}()};
+    std::string id = "call_";
+    for (int i = 0; i < 24; i++) id += alnum[rng() % (sizeof alnum - 1)];
+    return id;
 }
 
 // llama-server's tokenize_mixed: a string prompt is one segment; an array
@@ -175,22 +206,42 @@ int main(int argc, char ** argv) {
         }
         try {
             const common_json body = common_json::parse(req.body);
-            common_chat_templates_inputs inputs;
-            if (body.contains("messages"))
-                inputs.messages =
-                    common_chat_msgs_parse_oaicompat(body.at("messages"));
-            inputs.add_generation_prompt =
-                body.value("add_generation_prompt", true);
-            inputs.enable_thinking = body.value("enable_thinking", true);
-            if (body.contains("tools"))
-                inputs.tools =
-                    common_chat_tools_parse_oaicompat(body.at("tools"));
-            inputs.use_jinja = true;
             const common_chat_params params =
-                common_chat_templates_apply(tmpls.get(), inputs);
+                common_chat_templates_apply(tmpls.get(), chat_inputs(body));
             common_json outj = common_json::object();
             outj["prompt"] = params.prompt.str();
             res.set_content(outj.dump(), "application/json");
+        } catch (const std::exception & e) {
+            res.status = 400;
+            res.set_content(err_json(e.what()), "application/json");
+        }
+    });
+
+    // The reply half of a tools request: the door generates raw text, and the
+    // template that rendered the tools is the one that can split calls out.
+    // A reply that does not parse answers 400 and the door returns it as text.
+    svr.Post("/parse-chat", [&](const httplib::Request & req, httplib::Response & res) {
+        if (!tmpls) {
+            res.status = 503;
+            res.set_content(err_json("model has no chat template"),
+                            "application/json");
+            return;
+        }
+        try {
+            const common_json body = common_json::parse(req.body);
+            common_chat_session session(tmpls.get(), vocab, chat_inputs(body));
+            common_chat_msg msg = session.finish(
+                common_chat_input(body.at("content").get<std::string>()));
+            for (auto & call : msg.tool_calls)
+                if (call.id.empty()) call.id = tool_call_id();
+            common_json message = msg.to_json_oaicompat();
+            // a streamed delta needs each call's position; a buffered message ignores it
+            if (message.contains("tool_calls"))
+                for (size_t i = 0; i < message["tool_calls"].size(); i++)
+                    message["tool_calls"][i]["index"] = (int32_t) i;
+            common_json outj = common_json::object();
+            outj["message"] = message;
+            res.set_content(outj.dump_safe(), "application/json");
         } catch (const std::exception & e) {
             res.status = 400;
             res.set_content(err_json(e.what()), "application/json");
