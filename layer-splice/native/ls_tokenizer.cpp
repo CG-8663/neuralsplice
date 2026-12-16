@@ -15,6 +15,9 @@
 //                          "add_special":bool,"parse_special":bool}
 //                      -> {"tokens":[...]}
 //   POST /detokenize      {"tokens":[...]} -> {"content":str}
+//   GET  /vocab           -> {"n_vocab":N,"eog":[...]}: the logits row width
+//                         and the end-of-generation ids, for the door's
+//                         sampled (temperature > 0) requests
 //   POST /apply-template  {"messages":[{role,content,...}],
 //                          "tools":[...],"tool_choice":str,
 //                          "add_generation_prompt":bool,
@@ -154,6 +157,16 @@ int main(int argc, char ** argv) {
 
     svr.Get("/health", [](const httplib::Request &, httplib::Response & res) {
         res.set_content("{\"status\":\"ok\"}", "application/json");
+    });
+
+    common_json vocab_info = common_json::object();
+    vocab_info["n_vocab"] = llama_vocab_n_tokens(vocab);
+    vocab_info["eog"] = common_json::array();
+    for (llama_token t = 0; t < llama_vocab_n_tokens(vocab); t++)
+        if (llama_vocab_is_eog(vocab, t)) vocab_info["eog"].push_back(t);
+    const std::string vocab_body = vocab_info.dump();
+    svr.Get("/vocab", [&](const httplib::Request &, httplib::Response & res) {
+        res.set_content(vocab_body, "application/json");
     });
 
     svr.Post("/tokenize", [&](const httplib::Request & req, httplib::Response & res) {
