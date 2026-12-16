@@ -51,8 +51,8 @@ the engine's internal overlap do the work (see Routing below).
 
 ## Honest scoping (what this PR does NOT do)
 
-- No GB200-class hardware exists on this fleet (jarvis-ml is a 3090;
-  DGX Spark is ARM/Blackwell); the reference numbers (Qwen3.8-27B class)
+- No GB200-class hardware exists on this fleet (the NVIDIA hosts are an RTX 3090
+  and an ARM/Blackwell DGX Spark); the reference numbers (Qwen3.8-27B class)
   are NVIDIA's, not ours. Nothing here is benchmarked on our iron.
 - No weights vendored: the LoRA adapters live upstream under their own
   terms; the code dependency is MIT (THIRD-PARTY.txt in-repo covers the

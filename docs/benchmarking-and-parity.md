@@ -1,0 +1,51 @@
+# Benchmarking and parity
+
+[Documentation home](README.md) · Previous: [Neural Conductor](neural-conductor.md) · Next: [Troubleshooting](troubleshooting.md)
+
+Every number NeuralSplice publishes is measured, not estimated, and every speedup is gated on output that is identical to the plain engine — not approximately equal. This page says how results are measured, which numbers are current, and how to reproduce them. The full record with per-run controls is [BENCHMARKS.md](BENCHMARKS.md).
+
+## How results are measured
+
+- **Paired arms.** Each arm is run against its own direct control in the same session, and palindromic ABBA ordering (arm A, arm B, arm B, arm A) cancels drift and thermal order effects. Only the 64K long-context row below was measured this way; the 16K and 48K rows are single-run qualification measurements (one card, one model, one prompt family), and the 48K row carries the single index-4 tie-flip.
+- **Token-ID parity, not text.** Responses are compared by token ID against the standalone engine's own greedy decode. A full text match is not enough; the gate requires IDs.
+- **Held-out prompts.** Promotion decisions use prompts that were not used to pick the winning policy, under a frozen harness.
+- **Honest exceptions.** A tie flip — two backends choosing between effectively equal logits, margin under 0.25 logits — is reported and counted, never hidden inside a pass. A row that is not exact says so.
+
+## Current headline numbers
+
+All from [xkv-bridge long context](xkv-bridge-long-context.md), on one host (a 16-inch M1 Max with a 16 GB RTX 5060 Ti as an eGPU): llama.cpp prefills on the CUDA card and the KV cache streams over loopback. The decode device differs per row — the 16K and 48K rows decode with mlx-omarchy on the RTX 5060 Ti (CUDA), the 64K row decodes with mlx-omarchy on the Apple iGPU (Vulkan, local legs chunked with `LOCAL_STEP=512`). Baseline is MLX doing its own prefill and decode on the same device as that row's bridge leg, so the CUDA-card and iGPU baselines are never mixed. Model: Qwen3-0.6B bf16, a matched pair with identical effective weights on both sides.
+
+| Prompt | Decode device | Bridge | Local baseline | Speedup | Token parity |
+|---|---|---:|---:|---:|---|
+| 16K | RTX 5060 Ti, mlx-omarchy CUDA | 10.26 s | 45.23 s | **4.4x** | Exact, 24 of 24 |
+| 48K | RTX 5060 Ti, mlx-omarchy CUDA | 41.60 s | 251.13 s | **6.0x** | One greedy tie-flip at index 4, resynchronized next token |
+| 64K | Apple iGPU, mlx-omarchy Vulkan (`LOCAL_STEP=512`) | 47.48 s | 339.90 s | **7.16x** | Exact in all 4 ABBA pairs, zero ties |
+
+The 64K run held 9,298 MiB (9.3 GB) of VRAM on the 16 GB card at the prefill node. The 64K row ran as a true ABBA sequence with the top five logits captured on every generated token; the smallest top-1 to top-2 margin on either path was 0.32 logits.
+
+On GB10 (DGX Spark, kept distinct from the RTX 5060 Ti rows above), the held-out lossless verification panel passed its exactness gate — **72 of 72 prompt-legs matched the stock engine** (36 token-exact, 36 equal up to stock's trailing end-of-generation token) — but pooled held-out speed was **0.996x plain, failing the default-on 1.05x bar**, so split VERIFY stays opt-in. Within that panel the editing domain measured **1.226x**, driven by the single prompt hedit-2 at **1.387x** (hedit-1 1.093x). On a held-out RTX 5090 panel, the online-history policy measured 164.42 tok/s against 134.29 plain on the same frozen prompts (+22.44%), with all 260 gated responses matching token for token.
+
+## Formal proofs
+
+The rollback rules are machine-checked, not just tested:
+
+- **Lean 4 proofs** cover greedy rollback, the shared-memory sequence counter, and the recurrent-state ring — see [formal/lean/](../formal/lean/).
+- A **TLA+ model** covers draft, verify and KV rollback across two hosts with retransmitted steps — see [formal/SpecFabricRollback.tla](../formal/SpecFabricRollback.tla).
+
+Run them with `python3 -m pytest tools formal` (the `formal` suite needs Java 11+ and fetches the pinned TLA+ tools).
+
+## Reproduce
+
+Every table in [BENCHMARKS.md](BENCHMARKS.md) names its receipt, harness, prompts and controls:
+
+```sh
+python3 -m pytest tools/test_docs.py        # the docs and parity gates
+python3 -m pytest -q layer-splice/tests/unit/test_heldout.py   # the held-out promotion verdict
+python3 -m pytest tools formal                # lane-boundary gate + TLA+ suite
+```
+
+Build commands run from the repository root. Numbers belong to the revision, hardware, prompts and controls in each linked receipt; experimental results are not defaults or guarantees.
+
+## Where to go next
+
+- [Troubleshooting](troubleshooting.md): when tokens differ or the door is not ready.
