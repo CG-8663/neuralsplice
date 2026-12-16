@@ -1,0 +1,7 @@
+nodes: 1-row 4710, 2-row 4709
+DIFF node 31  (view)                      op=VIEW         ne=[3,8192,1,1] elem 0: 0x1.c88p-3 vs -0x1.f68p+0
+DIFF node 32 cache_r_l0 (view) (copy of  (view)) op=CPY          ne=[24576,1,1,1] elem 0: 0x1.c88p-3 vs -0x1.f68p+0
+DIFF node 60 new_state-0                  op=VIEW         ne=[128,128,32,1] elem 0: 0x1.fb4bccp-14 vs 0x1.9b7272p-11
+DIFF node 62 cache_s_l0 (view) (copy of new_state-0) op=CPY          ne=[524288,1,1,1] elem 0: 0x1.fb4bccp-14 vs 0x1.9b7272p-11
+DIFF node 73 node_89                      op=MUL_MAT      ne=[260,1,1,1] elem 1: -0x1.55712cp+4 vs -0x1.55712ap+4
+DIFF node 74 node_90                      op=SCALE        ne=[260,1,1,1] elem 1: -0x1.55712cp+2 vs -0x1.55712ap+2

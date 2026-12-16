@@ -109,7 +109,7 @@ index fbac41f..9ec701e 100644
      GGML_UNUSED(reg);
 +    const int cc = ggml_cuda_info().devices[0].cc;
 +    if (strcmp(name, "ggml_cuda_splice_q4_v1") == 0 && ggml_cuda_splice_verify() &&
-+        GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_BLACKWELL && cc < GGML_CUDA_CC_RUBIN) return (void *) splice_set_mode;
++        GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE && cc < GGML_CUDA_CC_RUBIN) return (void *) splice_set_mode;
 +    if (strcmp(name, "ggml_cuda_splice_verify_v1") == 0) {
 +        return (void *)ggml_cuda_splice_verify;
 +    }

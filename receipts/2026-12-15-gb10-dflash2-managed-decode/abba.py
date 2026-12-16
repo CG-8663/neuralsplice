@@ -35,7 +35,9 @@ CORE = HC / "splice-core/zig-out/bin/splice-core"
 WORKER = HC / "ls-worker-llamacpp"
 PORT = 18477
 NGL = "99"
-EXPECT_DEVICE = "GB10"
+# Other hosts set the device name the loader logs and the stock server's minimum GPU-resident MiB (#101, #3090).
+EXPECT_DEVICE = os.environ.get("EXPECT_DEVICE", "GB10")
+STOCK_MIB_MIN = int(os.environ.get("STOCK_MIB_MIN", 15000))
 ENV = dict(os.environ, CUDA_VISIBLE_DEVICES="0", LS_ENGINE="llamacpp")
 for k in ("LS_Q4_SPLIT_VERIFY", "LS_NO_Q4_SPLIT_VERIFY", "LS_CUDA_VERIFY"):
     ENV.pop(k, None)
@@ -149,7 +151,7 @@ def stock_leg(out, label, prompts, verbose):
                                   capture_output=True, text=True, check=True).stdout
             mib = {int(a): int(b) for a, b in (line.split(",") for line in apps.strip().splitlines())}
             # The verbose pass logs "CUDA0 model buffer size = 20164 MiB" for this target; the rest is CUDA_Host.
-            if mib.get(proc.pid, 0) < 15000:
+            if mib.get(proc.pid, 0) < STOCK_MIB_MIN:
                 raise AssertionError(f"{label}: stock server holds {mib.get(proc.pid, 0)} MiB on the GPU")
         rows = []
         for p in prompts:

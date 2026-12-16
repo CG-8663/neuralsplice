@@ -1,0 +1,7 @@
+nodes: 1-row 821, 2-row 821
+DIFF node 22 node_28                      op=FLASH_ATTN_EXT ne=[128,16,1,1] elem 0: -0x1.4fdac6p-4 vs -0x1.4ff816p-4
+DIFF node 23 kqv_out-0                    op=RESHAPE      ne=[2048,1,1,1] elem 0: -0x1.4fdac6p-4 vs -0x1.4ff816p-4
+DIFF node 24 node_30                      op=MUL_MAT      ne=[1024,1,1,1] elem 0: -0x1.421e74p-1 vs -0x1.4214dp-1
+DIFF node 25 ffn_inp-0                    op=ADD          ne=[1024,1,1,1] elem 0: -0x1.50d964p-1 vs -0x1.50cfcp-1
+DIFF node 26 norm-0                       op=RMS_NORM     ne=[1024,1,1,1] elem 0: -0x1.9e291ep+1 vs -0x1.9e1cf2p+1
+DIFF node 27 ffn_norm-0                   op=MUL          ne=[1024,1,1,1] elem 0: -0x1.892108p+0 vs -0x1.89157ap+0

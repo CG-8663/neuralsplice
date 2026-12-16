@@ -1,0 +1,5 @@
+2026-12-16T15:51:55Z
+f5b8591e-cd2e-47e7-9ec4-17f01002cba5
+ 15:51:55 up 1 day, 23:06,  3 users,  load average: 6.05, 6.63, 6.70
+pid, used_gpu_memory [MiB], process_name
+758024, 3052 MiB, $HOME/.local/share/mise/installs/node/22.22.0/bin/node
