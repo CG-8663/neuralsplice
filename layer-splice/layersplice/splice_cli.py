@@ -204,6 +204,61 @@ def _signal_power_change(profile: str) -> bool:
     return bool(profile) and _refresh_host_power(profile)
 
 
+def _doors_reading(profile: str) -> list[int]:
+    """PIDs of the doors that were handed this host profile.
+
+    Only those handle SIGUSR1 (see `_signal_power_change`); to any other process
+    the signal's default action is to terminate. A path with spaces does not
+    match, which leaves that door unsignalled until its next start.
+    """
+    try:
+        listing = subprocess.run(["ps", "-axww", "-o", "pid=,args="], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    doors = []
+    for line in listing.stdout.splitlines():
+        pid, *argv = line.split()
+        if len(argv) > 2 and os.path.basename(argv[0]) == "splice-core" and argv[1] == "serve" \
+                and "--host-profile" in argv[:-1] and argv[argv.index("--host-profile") + 1] == profile:
+            doors.append(int(pid))
+    return doors
+
+
+def tune(args) -> int:
+    """Re-measure this machine and hand the result to the doors serving on it.
+
+    `serve` measures the host once, on first boot. This is the same probe on
+    demand, for a machine that changed (a new disk, an eGPU, a different power
+    source): the profile is replaced whole and each running door re-reads it in
+    place, so the Conductor's spill and draft policy follow without a restart.
+    """
+    path = args.host_profile or str(persist_state.host_profile_path())
+    if _probe_host_profile(path) is None:
+        print(f"[splice] host not measured; {path} is unchanged "
+              "(`splice profile-host` must be installed and able to run)", file=sys.stderr)
+        return 1
+    profile = json.loads(Path(path).read_text())
+    chip = " ".join(v for v in (profile.get("chip") or {}).values() if v) or "unknown chip"
+    print(f"[splice] host profile: {path}")
+    print(f"  chip:         {chip}")
+    print(f"  accelerators: {', '.join(profile.get('accelerators') or []) or 'none found'}")
+    ram, seq, rnd = (profile.get(key) or 0 for key in ("ram_read_Bps", "ssd_seq_read_Bps", "ssd_random_read_Bps"))
+    print(f"  RAM read:     {f'{ram / 1e9:.1f} GB/s' if ram else 'unmeasured'}")
+    print("  storage read: " + (f"{seq / 1e9:.1f} GB/s sequential, {rnd / 1e9:.1f} GB/s random"
+                               if seq and rnd else "unmeasured"))
+    print(f"  power:        {profile.get('power', 'unknown')}")
+    for note in profile.get("notes") or []:
+        if "unmeasured" in note:
+            print(f"  note:         {note}")
+    doors = _doors_reading(path)
+    for pid in doors:
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGUSR1)
+    print(f"[splice] {len(doors)} running door{'' if len(doors) == 1 else 's'} re-reading it"
+          if doors else "[splice] no door is running; the next `splice serve` or `splice up MODEL` reads it")
+    return 0
+
+
 class _PowerRefresh:
     """Runs the power check at most once per interval.
 
@@ -1167,6 +1222,9 @@ def main(argv=None) -> int:
                     "per round instead of K serial ingests")
     sv.add_argument("--dry-run", action="store_true",
                     help="print plan + commands, spawn nothing")
+    tn = sub.add_parser("tune", help="re-measure this machine's accelerators, RAM, storage and power mode "
+                                     "and hand the profile to running doors")
+    tn.add_argument("--host-profile", default="", help="profile to refresh (default: this box's persisted one)")
     args = ap.parse_args(argv)
     if args.cmd == "serve":
         managed = bool(managed_flags(args))
@@ -1198,6 +1256,8 @@ def main(argv=None) -> int:
         if args.alt_target and args.metacontroller == "off":
             ap.error("--alt-target requires a metacontroller")
         return serve(args)
+    if args.cmd == "tune":
+        return tune(args)
     return 2
 
 
