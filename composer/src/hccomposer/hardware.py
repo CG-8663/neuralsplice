@@ -37,6 +37,7 @@ NPU_DRIVERS: dict[str, tuple[Vendor, str, bool]] = {
     "qaic": ("qualcomm", "Qualcomm Cloud AI 100", False),
 }
 VULKAN_UNIFIED = {"PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU": True, "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU": False}
+NVIDIA_SMI_FREE = ("--query-gpu=memory.free", "--format=csv,noheader,nounits")
 NVIDIA_SMI_QUERY = ("--query-gpu=pci.bus_id,name,memory.total,driver_version", "--format=csv,noheader,nounits")
 MACOS_VENDORS: dict[str, Vendor] = {
     "apple": "apple",
@@ -284,6 +285,33 @@ def _macos_accelerators(run: CommandRunner, notes: list[str]) -> list[Accelerato
             )
         )
     return accelerators
+
+
+def free_model_memory(
+    *, system: str | None = None, root: Path = Path("/"), run: CommandRunner = run_command
+) -> int | None:
+    """Bytes one more model load can take right now, or None when this host cannot say.
+
+    NVIDIA with its own memory: the emptiest GPU. No GPU memory pool (CPU only, or a
+    unified-memory GPU that prints [N/A], as GB10 does): MemAvailable. macOS and AMD
+    VRAM are not measured, and a caller must not guess for them.
+    """
+    if (system or platform.system().lower()) != "linux":
+        return None
+    try:
+        rows = run(("nvidia-smi", *NVIDIA_SMI_FREE)).split()
+    except FileNotFoundError:
+        rows = []
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+        return None
+    if rows and all(row.isdigit() for row in rows):
+        return max(map(int, rows)) * 2**20
+    if any(row != "[N/A]" for row in rows) or any(gpu.dedicated_memory_bytes for gpu in _sysfs_gpus(root)):
+        return None
+    for line in (_read(root / "proc/meminfo") or "").splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) * 1024
+    return None
 
 
 def probe_host(

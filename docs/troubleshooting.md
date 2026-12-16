@@ -20,7 +20,7 @@ splice engines recommend
 curl -fsS http://127.0.0.1:18092/v1/models
 ```
 
-`splice up` only fronts engines running on the same machine with an OpenAI-compatible endpoint. Confirm the engine's own port answers first; NeuralSplice never starts an engine you did not start.
+`splice up` only fronts engines running on the same machine with an OpenAI-compatible endpoint. Confirm the engine's own port answers first. NeuralSplice loads a model itself only for managed decode, and only a model that one of those engines already serves or that you named.
 
 ## Drafts are not offered
 
@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:18092/v1/models
 curl -fsS http://127.0.0.1:18092/v1/splice/stats
 ```
 
-`spec.offered` counts draft tokens offered to the target model. If it stays at zero: no compatible drafter was found for the model (check `splice engines recommend`), managed decode is not active (use `splice up MODEL.gguf`, not just `splice up`), or the metacontroller chose K=0 on every round — look at `spec.accepted` and the conductor counters in the same stats payload. Drafting never changes output: every proposal is verified by the target model before it is committed.
+`spec.offered` counts draft tokens offered to the target model. If it stays at zero: no compatible drafter was found for the model (check `splice engines recommend`), managed decode is not active (`splice up` prints `managed decode not started:` and the reason; `splice up MODEL.gguf` asks for it outright), or the metacontroller chose K=0 on every round — look at `spec.accepted` and the conductor counters in the same stats payload. Drafting never changes output: every proposal is verified by the target model before it is committed.
 
 ## Tokens differ from the plain engine
 
