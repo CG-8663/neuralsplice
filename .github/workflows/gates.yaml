@@ -233,6 +233,8 @@ jobs:
           cd layer-splice/native/splice-core
           zig build
           python3 ../test_component_arms.py zig-out/bin/splice-core
+          make -C .. test_strata_worker
+          (cd .. && python3 test_strata_managed_door.py splice-core/zig-out/bin/splice-core)
           zig build test --summary all
           zig build -Doptimize=ReleaseFast
           test -x zig-out/bin/splice-engine-door

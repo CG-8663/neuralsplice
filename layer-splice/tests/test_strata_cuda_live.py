@@ -9,17 +9,21 @@ Live gate (CUDA host, STRATA_SRC + real pack): the LSP1 mailbox path must
 reproduce the full-model arm token for token from the 2-stage split arm
 (teacher-forced sequential replay -- the method of
 receipts/strata-parity.json, 16/16 token-identical on GB10), and the
-split output must equal the stock driver's ids in STRATA_GOLDEN.
+split output must equal the stock driver's ids in STRATA_GOLDEN. The managed
+arm (MANAGED rounds drafted by the pack's NextN head, MTP_RT from
+tools/mtp_rt.py) must equal the whole-model arm before and after a RESET,
+with real offered/accepted counters.
 
 Run from the repo root:
 
     STRATA_SRC=... STRATA_BUILD=... MODEL=<pack dir> \
     NATIVE_GGUF=<dense shard .gguf> PLE_GGUF=<PLE table .gguf> \
     STRATA_GOLDEN=<file of space-separated stock-driver ids> \
+    MTP_RT=<NextN runtime dir> \
     python3 -m pytest -q -x layer-splice/tests/test_strata_cuda_live.py
 
-Missing STRATA_SRC, STRATA_BUILD, MODEL, NATIVE_GGUF, PLE_GGUF or
-STRATA_GOLDEN fails. This file does not skip the live legs.
+Missing STRATA_SRC, STRATA_BUILD, MODEL, NATIVE_GGUF, PLE_GGUF, STRATA_GOLDEN
+or MTP_RT fails. This file does not skip the live legs.
 """
 
 import contextlib
@@ -294,7 +298,7 @@ class _Stage:
     """One live worker stage over fresh LSP1 channels."""
 
     def __init__(self, session: str, env: dict, layers: str,
-                 first: bool, last: bool, wire_d: int):
+                 first: bool, last: bool, wire_d: int, extra=()):
         self.session = session
         os.makedirs(mb.session_dir(session), exist_ok=True)
         self.in_dtype = "u32" if first else "fp32"
@@ -329,6 +333,7 @@ class _Stage:
             cmd.append("--first")
         if last:
             cmd.append("--last")
+        cmd += list(extra)
         log_fd = os.open(
             f"/tmp/ls-{session}.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644
         )
@@ -351,6 +356,12 @@ class _Stage:
     def step(self, record_bytes: bytes, shape, flags=0):
         """Send one wire record; return (payload_bytes, shape, flags)."""
         self.in_w.send_frame(record_bytes, tuple(shape), flags)
+        return self.recv()
+
+    def send(self, record_bytes: bytes, shape, flags=0):
+        self.in_w.send_frame(record_bytes, tuple(shape), flags)
+
+    def recv(self):
         buf, shape, rflags, _end = self.out_r.recv_frame(600_000_000_000)
         if self.proc.poll() is not None:
             raise AssertionError("worker died mid-run")
@@ -447,6 +458,40 @@ def test_full_model_arm_matches_two_stage_split(live_worker):
         "split arm diverged from the whole-model arm: "
         f"full={full} split={split[:STEPS]}"
     )
+
+
+def _decode_managed(worker, k=3):
+    """Managed arm: the pack's NextN head drafts in the worker (--mtp), each
+    MANAGED round verifies [anchor, proposals]; two requests split by RESET."""
+    env = worker["env"]
+    stage = _Stage("strata-live-managed", env, f"0:{N_LAYERS}", first=True, last=True,
+                   wire_d=WIRE_D, extra=("--mtp", _need("MTP_RT")))
+    answers, offered, accepted = [], 0, 0
+    try:
+        for _request in range(2):
+            stage.send(_tokens([0xFFFFFFFF]).tobytes(), (1, 1), mb.FLAG_RESET | mb.FLAG_COMMIT)
+            payload, shape, _f = stage.step(_tokens(PROMPT).tobytes(), (1, len(PROMPT)))
+            out = [int(_argmax_rows(payload, shape).reshape(-1)[-1])]
+            while len(out) < STEPS:
+                payload, shape, flags = stage.step(_tokens([out[-1], k]).tobytes(), (1, 2), mb.FLAG_MANAGED)
+                assert flags & mb.FLAG_MANAGED_DONE == mb.FLAG_MANAGED_DONE, flags
+                out += [int(t) for t in _argmax_rows(payload, shape).reshape(-1)]
+                spayload, _s, _sf = stage.recv()
+                stats = np.frombuffer(spayload, dtype=np.uint32)
+                assert stats[1] <= stats[0] <= k and stats[2] == stats[0] + 1, stats
+                offered += int(stats[0])
+                accepted += int(stats[1])
+            answers.append(out[:STEPS])
+    finally:
+        stage.stop()
+    return answers, offered, accepted
+
+
+def test_managed_rounds_match_the_whole_model_arm(live_worker):
+    full = _decode_full(live_worker)
+    (first, second), offered, accepted = _decode_managed(live_worker)
+    assert first == full and second == full, f"full={full} managed={first} after reset={second}"
+    assert offered > 0 and 0 <= accepted <= offered, (accepted, offered)
 
 
 def test_split_output_matches_stock_golden(live_worker):

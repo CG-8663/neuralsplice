@@ -56,6 +56,18 @@
 \@namedef{rv@ctx8k.t1}{87.5}
 \@namedef{rv@ctx8k.t1.vs-native}{$-$41.4}
 \@namedef{rv@ctx8k.t2.vs-native}{$-$42.4}
+\@namedef{rv@dense.gb10.14b.rows}{36/36}
+\@namedef{rv@dense.gb10.32b.rows}{36/36}
+\@namedef{rv@dense.gb10.admit}{24}
+\@namedef{rv@dense.gb10.before.14b}{0.49}
+\@namedef{rv@dense.gb10.before.32b}{0.38}
+\@namedef{rv@dense.gb10.calib-fail}{27}
+\@namedef{rv@df5060.parity}{132/132}
+\@namedef{rv@df5060.plain.ms}{10.02}
+\@namedef{rv@df5060.pooled}{0.71}
+\@namedef{rv@df5060.round-steps}{2.46}
+\@namedef{rv@df5060.round.ms}{24.62}
+\@namedef{rv@df5060.tokens-per-round}{1.75}
 \@namedef{rv@dflash2.gb10.acc.hi}{0.76}
 \@namedef{rv@dflash2.gb10.acc.lo}{0.35}
 \@namedef{rv@dflash2.gb10.identical}{5/8}
@@ -142,6 +154,20 @@
 \@namedef{rv@gb10.splice}{66.9}
 \@namedef{rv@gb10.summarization}{0.93}
 \@namedef{rv@gb10.yield}{8.7}
+\@namedef{rv@gb10veto.14b.parity}{48/48}
+\@namedef{rv@gb10veto.14b.plain}{23.88}
+\@namedef{rv@gb10veto.14b.static}{34.06}
+\@namedef{rv@gb10veto.14b.static-vs-plain}{1.43}
+\@namedef{rv@gb10veto.14b.veto}{32.75}
+\@namedef{rv@gb10veto.14b.veto-vs-plain}{1.37}
+\@namedef{rv@gb10veto.14b.veto-vs-static}{0.96}
+\@namedef{rv@gb10veto.32b.parity}{48/48}
+\@namedef{rv@gb10veto.32b.plain}{10.19}
+\@namedef{rv@gb10veto.32b.static}{18.70}
+\@namedef{rv@gb10veto.32b.static-vs-plain}{1.84}
+\@namedef{rv@gb10veto.32b.veto}{14.20}
+\@namedef{rv@gb10veto.32b.veto-vs-plain}{1.39}
+\@namedef{rv@gb10veto.32b.veto-vs-static}{0.76}
 \@namedef{rv@held.below}{3}
 \@namedef{rv@held.coding}{0.99}
 \@namedef{rv@held.editing}{1.09}
@@ -151,6 +177,7 @@
 \@namedef{rv@held.pair.lo}{1.041}
 \@namedef{rv@held.plain}{101.2}
 \@namedef{rv@held.pooled}{1.055}
+\@namedef{rv@held.prompt-lo}{0.75}
 \@namedef{rv@held.prompts}{8}
 \@namedef{rv@held.reasoning}{0.98}
 \@namedef{rv@held.ring}{0.981}
@@ -207,6 +234,7 @@
 \@namedef{rv@tuned.pair.lo}{1.153}
 \@namedef{rv@tuned.plain}{101.8}
 \@namedef{rv@tuned.pooled}{1.155}
+\@namedef{rv@tuned.prompt-lo}{0.72}
 \@namedef{rv@tuned.prompts}{8}
 \@namedef{rv@tuned.reasoning}{1.12}
 \@namedef{rv@tuned.ring}{0.980}
@@ -287,6 +315,8 @@ Device & Target & $W\le4$ & $W\le9$ & Resident & Rollbacks \\
 RTX 5090, \texttt{sm\_120} & \qwen{} \texttt{IQ3\_XXS} & -- & 176/176 & 176/176 & -- \\
 RTX 5060 Ti, \texttt{sm\_120} & \qwen{} \texttt{IQ2\_XXS} mix & 36/36 & 176/176 & 176/176 & 12/12 \\
 GB10, \texttt{sm\_121} & \qwen{} \texttt{Q4\_K\_M} & 36/36 & 176/176 & 176/176 & 16/16 \\
+GB10, \texttt{sm\_121} & Qwen3-14B \texttt{Q4\_K\_M} & 36/36 & -- & -- & -- \\
+GB10, \texttt{sm\_121} & Qwen3-32B \texttt{Q4\_K\_M} & 36/36 & -- & -- & -- \\
 \midrule%
 A100, \texttt{sm\_80} & Qwen3-4B \texttt{Q4\_K\_M} & 36/36 & -- & -- & -- \\
 L40S, \texttt{sm\_89} & Qwen3-4B \texttt{Q4\_K\_M} & 36/36 & -- & -- & -- \\
@@ -383,6 +413,27 @@ pooled & 0.996 & 304/504 & 14.4 & 8.7 \\
 \caption{GB10 held-out panel by prompt. Offered and accepted are lookup draft tokens as a share of the 3{,}492 tokens emitted over the 4 split-VERIFY legs.}
 \label{tab:gb10}
 \end{table}}
+\@namedef{rt@gb10veto}{%
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Arm & tok/s & vs.\ plain & Exact \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Qwen3-32B \texttt{Q4\_K\_M}}} \\
+Plain decode & 10.19 & -- & 48/48 \\
+Static $K=3$ & 18.70 & 1.84$\times$ & 48/48 \\
+Learned margin veto & 14.20 & 1.39$\times$ & 48/48 \\
+\midrule%
+\multicolumn{4}{@{}l}{\textit{Qwen3-14B \texttt{Q4\_K\_M} (fine-tune)}} \\
+Plain decode & 23.88 & -- & 48/48 \\
+Static $K=3$ & 34.06 & 1.43$\times$ & 48/48 \\
+Learned margin veto & 32.75 & 1.37$\times$ & 48/48 \\
+\bottomrule
+\end{tabular}
+\caption{Dense Qwen3 on GB10 against plain decode of the same worker: static $K=3$ speculation with a \qmini{} draft, and the same speculation with each round first scored by the learned margin veto. Wall-clock ABBA, four held-out prompts, four repeats per arm, 96 greedy tokens; every speculative run is token-identical to the plain arm.}
+\label{tab:gb10veto}
+\end{table}}
 \@namedef{rt@heldout}{%
 \begin{table}[t]
 \centering\small\setlength{\tabcolsep}{4.5pt}
@@ -459,7 +510,10 @@ Lookup drafter & RTX 5090 & \qwen{} & verify-off build & $-$3.9\% & 48/48 replie
 Split VERIFY, tuned & RTX 5060 Ti & \qwen{} & plain worker & 1.155$\times$ & 72/72 legs \\
 Split VERIFY, held-out & RTX 5060 Ti & \qwen{} & plain worker & 1.055$\times$ & 72/72 legs \\
 Split VERIFY, held-out & GB10 & \qwen{} & plain worker & 0.996$\times$ & 72/72 legs \\
+Static $K=3$, draft model & GB10 & Qwen3-32B & plain worker & 1.84$\times$ & 48/48 runs \\
+Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & 1.43$\times$ & 48/48 runs \\
 MLX draft, Metal verify & M1 Ultra & \qwen{} & Metal monolith & 0.27$\times$ & 8/8 arms \\
+DFlash2 drafter, managed & RTX 5060 Ti & \qwen{} & plain worker & 0.71$\times$ & 132/132 legs \\
 \midrule%
 State bridge, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & receiver alone & 7.16$\times$ & 4/4 pairs \\
 State bridge, 48K & RTX 3090 & Qwen3-0.6B & receiver alone & 0.07$\times$ & 4/4 pairs \\
@@ -480,6 +534,7 @@ Neural Engine, M1 Max & Inference p50 385.7\,$\mu$s over 300 runs; decisions equ
 \addlinespace Neural Engine, M6 & Inference 402.7\,$\mu$s on one engine, 750.4\,$\mu$s split across two \\
 \addlinespace CPU, serving loop & 10 overrides in the run of Table~\ref{tab:proof3}; $-$2.1\% against Tier 1 alone \\
 \addlinespace Offline, logged margins & Margin veto: 57 losing rounds avoided, 34 winners vetoed, net +23 of 281 held-out rounds \\
+\addlinespace Wall clock, GB10 & Static $K=3$ beats plain at 1.84$\times$ (Qwen3-32B) and 1.43$\times$ (Qwen3-14B), all runs exact; the learned veto trails static (0.76$\times$, 0.96$\times$) and is not promoted \\
 \bottomrule
 \end{tabular}
 \caption{Tier-2 evidence by backend. The accelerator rows are inference on simulated and replayed telemetry windows; the serving row is the only one with the advisory in a live decode loop.}

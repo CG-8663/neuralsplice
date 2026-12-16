@@ -97,16 +97,27 @@ NextN tensor — the worker's draft/verify caps are already declared.
 1. **Probe (no code)**: on the RTX host, `ls-worker-strata --capabilities`
    + `test_strata_cuda_live.py` protocol legs — confirm pack has the NextN
    head tensor; record n_vocab/wire_d/geometry. Fail-closed if absent.
-2. **Wiring (engine, ~1 patch file)**: expose the MTP head's k proposals per
-   step next to `Verifier::set_stage` autoregression — MTPLX's
-   `_sample_mtp_k1_draft` shape (propose k, verify one batched forward,
-   commit prefix). Follow `strata-ls-porting.txt` conventions: named free
-   functions, friend accessors, refuse-don't-guess.
-3. **Worker loop**: extend `ls_strata_worker.h`'s `Eng` concept with
-   `draft(int k, int32_t* out) -> n_proposed` and make verify consume the
-   offered/accepted pair into the LSP1 record the door's counters read.
-   Lossless rule stays: greedy verify, ties keep lowest index
-   (`argmax_f32` is already the pinned tie-break).
+2. **Wiring (no engine patch)**: Strata ships the head as
+   `strata::core::MtpDrafter` (`include/strata/core/mtp.hpp`). The worker
+   (`--mtp RT_DIR`, the runtime `tools/mtp_rt.py` writes) makes the calls
+   `generate.cpp`'s spec loop makes: `load` before the expert tier, `bind`
+   on `Verifier::final_R_all()`, `prefill` for window rows the next window
+   overwrites, `draft_long(T, argmaxes, p, a)` after each committed window.
+   `--expert-vram-mib N --expert-profile FILE` fills Strata's `ExpertCache`
+   with the profile's hottest experts (all of them when they fit), as
+   `generate.cpp`'s R4.2e fill does; the rest stay with the CPU pool.
+3. **Worker loop** (`ls_strata_worker.h`, done): LSP1_MANAGED rounds
+   {anchor, K} -> head proposals -> one verify window -> commit up to the
+   first rejection, reply + {offered, accepted, rows, draft/verify us}.
+   RESET starts a request at position 0, `--eog` marks end tokens, root ops
+   answer "unsupported". Covered without CUDA by `test_strata_worker`
+   (`t_managed*`) and end to end through the door by
+   `test_strata_managed_door.py`. Launch on the GPU host:
+   `splice-core serve --managed-decode --spec-k 3 --session S --in drv2a
+   --out b2drv --chans 'drv2a:u32:1x262144;b2drv:u32:1x262144'` plus
+   `ls-worker-strata --model PACK --native GGUF --ple-gguf PLE --mtp RT
+   --layers 0:N --first --last --eog IDS --expert-vram-mib M
+   --session S --chan-in drv2a --chan-out b2drv`.
 4. **Gate**: extend `test_strata_cuda_live.py` with a managed-decode leg:
    full monolith arm vs MTP-managed arm, raw IDs bit-exact (24/24 like
    frozen5), offered/accepted counters >0 and consistent
