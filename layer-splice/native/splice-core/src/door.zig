@@ -1180,14 +1180,14 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
             try b.writer.print("{{\"ready\":true,\"model\":{f}}}", .{std.json.fmt(cfg.model_name, .{})});
             return writeJson(req, .ok, b.written());
         }
-        // Joshua #12956/#12960: label by what actually runs — mirror the
-        // runPipelineHooked steering (mc-steered OR fixed-k spec), else the
-        // door does engine-native plain decode, no Splice acceleration.
-        const mc_on = sessionMcOn(door.session);
-        if (mc_on or cfg.spec_k > 0) {
-            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"managed-decode\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+        // Joshua #12956/#12960: the exact mode expression /v1/splice/stats
+        // prints, so a managed door with --spec-k 0 can never answer plain
+        // here while the stats and the banner say decode.
+        const hp = pipePath(cfg, door.session);
+        if (hp == .plain) {
+            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"{s}\",\"spec_decode_active\":false,\"warning\":\"metacontroller off and spec_k=0: plain engine-native decode, no managed spec acceleration\",\"respawn_fails\":{d}}}", .{ modeLabel(hp), door.respawn_fails.load(.monotonic) });
         } else {
-            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"managed-plain\",\"spec_decode_active\":false,\"warning\":\"metacontroller off and spec_k=0: plain engine-native decode, no managed spec acceleration\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"{s}\",\"respawn_fails\":{d}}}", .{ modeLabel(hp), door.respawn_fails.load(.monotonic) });
         }
         return writeJson(req, .ok, b.written());
     }
@@ -1679,6 +1679,15 @@ test "serve mode follows actual steering (#12956/#12960)" {
     try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &plain_session));
     try std.testing.expectEqualStrings("managed-decode", modeLabel(pipePath(&managed_cfg, &plain_session)));
     try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &mc_session));
+
+    // w71 #102: /health printed mc_on|spec_k>0 while stats printed pipePath —
+    // managed + spec_k=0 disagreed. Both now print modeLabel(pipePath(...)),
+    // so the mode answers identically on every config.
+    for ([_]*const Config{ &managed_cfg, &fixed_cfg, &plain_cfg }) |c|
+        for ([_]*Session{ &plain_session, &mc_session, &off_session }) |s| {
+            const p = pipePath(c, s);
+            try std.testing.expectEqualStrings(modeLabel(p), if (p == .plain) "managed-plain" else "managed-decode");
+        };
 }
 
 test "splitWorkerCmd parses argv and ready file" {
