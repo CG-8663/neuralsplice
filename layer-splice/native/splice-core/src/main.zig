@@ -603,7 +603,7 @@ pub fn main(init: std.process.Init) !void {
         for (res.tokens) |t| std.debug.print(" {d}", .{t});
         std.debug.print("\nprefill {d:.3}s  decode {d:.3}s ({d:.1} tok/s)\n", .{ res.stats.t_prefill_s, res.stats.t_decode_s, if (res.stats.t_decode_s > 0) @as(f64, @floatFromInt(res.tokens.len)) / res.stats.t_decode_s else 0 });
         if (res.stats.offered > 0) std.debug.print("spec: {d}/{d} drafts accepted\n", .{ res.stats.accepted, res.stats.offered });
-        if (managed) std.debug.print("managed: rounds={d} verify_rows={d} draft_us={d} verify_us={d} commit_us={d}\n", .{ res.stats.managed.rounds, res.stats.managed.rows, res.stats.managed.draft_us, res.stats.managed.verify_us, res.stats.managed.commit_us });
+        if (managed) std.debug.print("managed: rounds={d} verify_rows={d} draft_us={d} verify_us={d} commit_us={d} drafted={d}\n", .{ res.stats.managed.rounds, res.stats.managed.rows, res.stats.managed.draft_us, res.stats.managed.verify_us, res.stats.managed.commit_us, res.stats.managed.drafted });
         if (res.stats.watch_events > 0) std.debug.print("watchdog: {d} events spec_disabled={}\n", .{ res.stats.watch_events, res.stats.spec_disabled });
         if (res.stats.stopped_early) std.debug.print("stopped early (deadline/abort)\n", .{});
         if (mc) |*m| {
