@@ -821,7 +821,7 @@ def native_commands(args, draft="", *, embedded_mtp=False, dflash2=""):
     """Only interchangeable local OpenAI servers. Explicit door contracts stay on LSP1."""
     if (getattr(args, "splice_only", False) or args.no_tokenizer or args.tokenizer_url
             or args.meta_trace or getattr(args, "tier2_shm", "") or getattr(args, "hot_experts", 0)
-            or args.metacontroller not in ("on", "online")):
+            or args.metacontroller not in ("on", "online", "adaptive")):
         return []
     base = ["--model", args.model, "--host", "127.0.0.1"]
     if args.model.endswith(".gguf"):
@@ -1318,12 +1318,12 @@ def serve(args) -> int:
     # Default-on per-box persistence: Neural Reflex bandit state and the
     # hardware component profile survive restarts under the state dir.
     # Explicit flags win; SPLICE_NO_PERSIST=1 / --no-persist-state opts out.
-    persist = (args.metacontroller == "online"
+    persist = (args.metacontroller in ("online", "adaptive")
                and not getattr(args, "no_persist_state", False)
                and not persist_state.persist_disabled())
     if persist:
         if not args.mc_state:
-            args.mc_state = str(persist_state.reflex_state_path(p, r, args))
+            args.mc_state = str(persist_state.reflex_state_path(p, r, args, policy=args.metacontroller))
         if not args.component_profile:
             cached = persist_state.hardware_profile_path(p, args)
             if cached.is_file():
@@ -1479,8 +1479,9 @@ def main(argv=None) -> int:
                     help="try this draft depth on dense models, including below the automatic threshold")
     sv.add_argument("--meta-max-k", type=int, choices=range(1, 13),
                     help="cap adaptive draft depth (one fewer than the target VERIFY width for one batch)")
-    sv.add_argument("--metacontroller", default=None, choices=["off", "on", "shadow", "online"],
-                    help="Neural Reflex host policy (default on; off with --draft-spec)")
+    sv.add_argument("--metacontroller", default=None, choices=["off", "on", "shadow", "online", "adaptive"],
+                    help="Neural Reflex host policy (default on; off with --draft-spec); adaptive learns "
+                         "the draft depth from measured acceptance and round costs, and keeps them per box")
     sv.add_argument("--draft-spec", default="",
                     help="managed decode: llama.cpp speculator types the target worker hosts in-process "
                          "(draft-mtp, draft-dflash2, draft-simple, ngram-simple, ...)")
@@ -1492,7 +1493,7 @@ def main(argv=None) -> int:
                     help="measured RAM/storage bandwidth + power mode for this box (default: probe once on first boot)")
     sv.add_argument("--hot-experts", type=int, default=0,
                     help="CPU MoE GGUF only: prefetch this many hot experts per layer (0 disables)")
-    sv.add_argument("--mc-state", default="", help="load/checkpoint online bandit state")
+    sv.add_argument("--mc-state", default="", help="load/checkpoint online or adaptive policy state")
     sv.add_argument("--router-state", default="",
                     help="load/checkpoint component-router bandit state")
     sv.add_argument("--no-persist-state", action="store_true",
@@ -1558,8 +1559,8 @@ def main(argv=None) -> int:
         if bad := check_tier2_args(args):
             ap.error(bad)
         if (args.mc_state or args.component_profile or args.router_state) \
-                and args.metacontroller != "online":
-            ap.error("--mc-state, --component-profile and --router-state require --metacontroller online")
+                and args.metacontroller not in ("online", "adaptive"):
+            ap.error("--mc-state, --component-profile and --router-state require --metacontroller online or adaptive")
         if args.alt_target and args.metacontroller == "off":
             ap.error("--alt-target requires a metacontroller")
         return serve(args)

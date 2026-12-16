@@ -24,6 +24,7 @@ const trace = @import("trace.zig");
 const tier2 = @import("tier2_bridge.zig");
 const expert_heat = @import("expert_heat.zig");
 const prefix_scheduler = @import("prefix_scheduler.zig");
+const adaptive_k = @import("adaptive_k.zig");
 
 const MetaFeatures = telemetry.MetaFeatures;
 const TelemetryTap = telemetry.TelemetryTap;
@@ -40,12 +41,15 @@ pub const Mode = enum(u8) {
     on = 1,
     shadow = 2,
     online = 3,
+    /// Learned draft depth: expected tokens per measured ms, persisted per box (adaptive_k.zig).
+    adaptive = 4,
 
     pub fn parse(s: []const u8) !Mode {
         if (std.mem.eql(u8, s, "off") or std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false")) return .off;
         if (std.mem.eql(u8, s, "on") or std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true")) return .on;
         if (std.mem.eql(u8, s, "shadow")) return .shadow;
         if (std.mem.eql(u8, s, "online")) return .online;
+        if (std.mem.eql(u8, s, "adaptive")) return .adaptive;
         return error.BadMetacontrollerMode;
     }
 
@@ -55,6 +59,7 @@ pub const Mode = enum(u8) {
             .on => "on",
             .shadow => "shadow",
             .online => "online",
+            .adaptive => "adaptive",
         };
     }
 };
@@ -90,6 +95,7 @@ pub const PolicySource = enum(u8) {
     splm_weights = 1,
     shadow_passthrough = 2,
     online_bandit = 3,
+    adaptive_k = 4,
 
     pub fn name(self: PolicySource) []const u8 {
         return switch (self) {
@@ -97,6 +103,7 @@ pub const PolicySource = enum(u8) {
             .splm_weights => "splm",
             .shadow_passthrough => "shadow",
             .online_bandit => "online",
+            .adaptive_k => "adaptive",
         };
     }
 };
@@ -557,6 +564,8 @@ pub const MetaController = struct {
     zero_match_run: u32 = 0,
     /// online adaptive policy state (mode == .online).
     bandit: OnlineBandit = .{},
+    /// learned draft-depth policy state (mode == .adaptive).
+    adaptive: adaptive_k.AdaptiveK = .{},
     base_samples: u8 = 0,
     base_hits: u8 = 0,
     shift_armed: bool = false, // hysteresis: one regimeShift per sustained drift episode
@@ -669,6 +678,7 @@ pub const MetaController = struct {
         self.base_samples = 0;
         self.base_hits = 0;
         self.shift_armed = false;
+        self.adaptive.beginRequest();
         if (self.cfg.tier2_bridge) |b| b.beginRequest(self.stats.steps + 1, prompt_len);
         self.cur_k = self.cfg.base_k;
         self.cur_route = if (self.cfg.base_k == 0)
@@ -796,6 +806,8 @@ pub const MetaController = struct {
 
         var policy_dec = if (self.cfg.mode == .online)
             self.decideOnline(&feat, prompt_match)
+        else if (self.cfg.mode == .adaptive)
+            self.decideAdaptive(&feat, prompt_match)
         else if (self.model) |*m|
             self.decideFromSplm(m, &feat, prompt_match)
         else
@@ -973,7 +985,7 @@ pub const MetaController = struct {
                     const budget = self.monolith_lat_ema_ms * @as(f32, @floatFromInt(emitted.len));
                     self.probe_interval = if (round_wall_ms <= budget) 8 else @min(64, self.probe_interval * 2);
                 }
-                if (ld.is_probe and ld.source != .online_bandit) {
+                if (ld.is_probe and ld.source != .online_bandit and ld.source != .adaptive_k) {
                     const eff_ms_per_tok = round_wall_ms / @as(f32, @floatFromInt(@max(@as(usize, 1), emitted.len)));
                     const mono_ref = self.estimatedMonolithMs();
                     if (accepted_m >= 1 and (mono_ref <= 1e-4 or eff_ms_per_tok <= mono_ref * 1.15)) {
@@ -1047,6 +1059,19 @@ pub const MetaController = struct {
                 self.bandit.regimeShift();
                 self.shift_armed = false;
             }
+        }
+        if (self.cfg.mode == .adaptive) {
+            self.adaptive.observe(.{
+                .route = switch (route_used) {
+                    .monolith_direct => .mono,
+                    .spec_model_draft => .model,
+                    .spec_ngram_draft => if (self.cfg.has_drafter) .copy else .model,
+                },
+                .offered = offered_k,
+                .matched = accepted_m,
+                .emitted = emitted.len,
+                .round_ms = round_wall_ms,
+            });
         }
 
         if (self.tracer) |tr| {
@@ -1580,6 +1605,33 @@ pub const MetaController = struct {
         return d;
     }
 
+    /// Learned draft depth (adaptive_k.zig): numerical anomalies and KV pressure park on
+    /// monolith, and every emitted token is a target argmax.
+    fn decideAdaptive(self: *MetaController, f: *const MetaFeatures, prompt_match: bool) MetaDecision {
+        const coherence_alert = f.token_loop_count >= 3.0 or f.ngram_repeat_score >= 0.80;
+        const kv_pressure_alert = f.vram_pressure >= 0.85 or f.kv_occupancy_ratio >= 0.90;
+        // Repetitive text is not a clamp here: it is where drafts are accepted, and the
+        // estimate parks the request when they are not.
+        const clamp = self.tap.symptoms.anomaly_score > 0.6 or kv_pressure_alert;
+        const c: adaptive_k.Choice = if (clamp) .{ .k = 0, .route = .mono } else self.adaptive.decide(.{
+            .max_k = self.cfg.max_k,
+            .base_k = self.cfg.base_k,
+            .copy_available = prompt_match and self.cfg.has_drafter and self.cfg.shared_gpu,
+            .mono_fallback_ms = self.estimatedMonolithMs(),
+        });
+        const act: usize = switch (c.route) {
+            .mono => 0,
+            .copy => 13,
+            .model => c.k,
+        };
+        // No drafter-confidence cut (price_descendants): on the RTX 5060 Ti calibration panel it
+        // dropped drafts the target would have accepted (receipts/2026-12-16-5060ti-adaptive-k-mixed).
+        var d = self.decodeAction(act, f, 0.8, coherence_alert, kv_pressure_alert);
+        d.source = .adaptive_k;
+        d.is_probe = c.probe;
+        return d;
+    }
+
     const State = struct {
         version: u8,
         rounds: u64,
@@ -1599,7 +1651,9 @@ pub const MetaController = struct {
         defer file.deinit(io);
         var buf: [2048]u8 = undefined;
         var writer = file.file.writer(io, &buf);
-        try std.json.Stringify.value(State{
+        if (self.cfg.mode == .adaptive) {
+            try std.json.Stringify.value(self.adaptive.state(), .{}, &writer.interface);
+        } else try std.json.Stringify.value(State{
             .version = 1,
             .rounds = self.bandit.rounds,
             .rew = self.bandit.rew,
@@ -1615,6 +1669,12 @@ pub const MetaController = struct {
         const io = self.cfg.io orelse return;
         const data = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(256 * 1024)) catch return;
         defer alloc.free(data);
+        if (self.cfg.mode == .adaptive) {
+            const learned = std.json.parseFromSlice(adaptive_k.State, alloc, data, .{}) catch return;
+            defer learned.deinit();
+            if (adaptive_k.AdaptiveK.fromState(learned.value)) |ak| self.adaptive = ak;
+            return;
+        }
         const parsed = std.json.parseFromSlice(State, alloc, data, .{}) catch return;
         defer parsed.deinit();
         const s = parsed.value;
@@ -2499,6 +2559,43 @@ test "--mc-state: a checkpoint this build cannot trust starts the bandit cold, a
     }
 }
 
+test "adaptive: a rejecting request parks on monolith, and a restart resumes the learned costs" {
+    const alloc = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const path = try std.fmt.allocPrint(alloc, "/tmp/mc-adaptive-{d}.json", .{std.c.getpid()});
+    defer alloc.free(path);
+    std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    const cfg = Config{ .mode = .adaptive, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3, .mc_state_path = path, .io = io };
+    var mono_rounds: usize = 0;
+    {
+        var mc = MetaController.init(alloc, cfg);
+        mc.resetSession(32);
+        for (0..64) |_| {
+            const d = mc.decide();
+            try std.testing.expectEqual(PolicySource.adaptive_k, d.source);
+            const mono = d.route_mode == .monolith_direct;
+            if (mono) mono_rounds += 1;
+            const emitted = [_]u32{7};
+            mc.tap.observeStageLatency(.verify, if (mono) 10 else 12); // as the driver does each round
+            mc.recordOutcome(&emitted, d.draft_k, 0, d.route_mode, false, false, if (mono) 10 else 21, true);
+        }
+        mc.deinit(); // checkpoints
+    }
+    // Static K=3 would pay 64 losing four-row rounds; the policy parks after the opening ones.
+    try std.testing.expect(mono_rounds >= 50);
+    var again = MetaController.init(alloc, cfg);
+    defer again.deinit();
+    try std.testing.expectApproxEqAbs(@as(f32, 10), again.adaptive.cost_ms[0], 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 21), again.adaptive.cost_ms[3], 1e-3);
+    // An online bandit file at the same path is another policy's state: start cold, never misread it.
+    var online = MetaController.init(alloc, .{ .mode = .online, .mc_state_path = path, .io = io });
+    defer online.deinit();
+    try std.testing.expectEqual(@as(u64, 0), online.bandit.rounds);
+}
+
 test "shared GPU tail prices are not a new prompt's opening exploration budget" {
     var mc = MetaController.init(std.testing.allocator, .{
         .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3,
@@ -2755,6 +2852,14 @@ test "coherence alerts still park a model drafter" {
     defer mc.deinit();
     mc.tap.features.ngram_repeat_score = 1;
     try std.testing.expectEqual(0, mc.decideWithCopy(false).draft_k);
+}
+
+test "adaptive keeps drafting through repetitive text: repeated structure is where drafts land" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .adaptive, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3 });
+    defer mc.deinit();
+    mc.resetSession(32);
+    mc.tap.features.ngram_repeat_score = 1;
+    try std.testing.expectEqual(3, mc.decideWithCopy(false).draft_k);
 }
 
 test "online without a draft model drafts only while lookup rounds pay, and probes while parked" {

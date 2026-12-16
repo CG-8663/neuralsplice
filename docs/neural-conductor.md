@@ -42,7 +42,7 @@ splice up MODEL.gguf --retune      # measure every arm again before serving
 
 ## What survives a restart
 
-Learned state is kept per machine and per model under `~/.local/state/neuralsplice` (or `$SPLICE_STATE_DIR`): the Neural Reflex bandit, the engine router's bandit, the host profile and the launch decision. Every file carries a schema version and is replaced whole, never edited in place; the two bandits are saved after every request. A bandit file from another version, a truncated one or one with impossible values is ignored: that controller starts cold and its next save replaces the file. A host profile the door cannot read leaves the host unprofiled. `--no-persist-state` or `SPLICE_NO_PERSIST=1` turns persistence off.
+Learned state is kept per machine and per model under `~/.local/state/neuralsplice` (or `$SPLICE_STATE_DIR`): the Neural Reflex policy (the `online` bandit, or the `adaptive` policy's round costs and acceptance, each in its own file), the engine router's bandit, the host profile and the launch decision. Every file carries a schema version and is replaced whole, never edited in place; the two bandits are saved after every request. A bandit file from another version, a truncated one or one with impossible values is ignored: that controller starts cold and its next save replaces the file. A host profile the door cannot read leaves the host unprofiled. `--no-persist-state` or `SPLICE_NO_PERSIST=1` turns persistence off.
 
 ## What it can and cannot do
 
@@ -57,6 +57,8 @@ splice serve --metacontroller online --meta-max-k 3 MODEL.gguf
 ```
 
 `--metacontroller online` lets the in-process controller choose how many tokens to draft each round, up to `--meta-max-k`. Add the advisory worker to let the Conductor steer from a separate process over a shared-memory channel; each leg reports `tier2_polls`, `tier2_overrides` and `tier2_stale` in the stats endpoint so you can see how much the advisor actually changed. An override count of zero means the advisor agreed with the default policy on every poll.
+
+`--metacontroller adaptive` chooses the depth from what it measures rather than from a bandit. Each round it compares the tokens a K-draft round should emit per measured millisecond, given this request's draft acceptance, with a plain single-token step. A request whose drafts keep failing switches to plain decoding and probes again at growing intervals; a continuation found in the prompt is drafted for free while it keeps being accepted. The round costs and the acceptance it learns are kept per machine and model, so a restarted door starts calibrated. The advisory worker needs `on` or `online`.
 
 Check it with:
 

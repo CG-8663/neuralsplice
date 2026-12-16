@@ -61,9 +61,9 @@ def fingerprint(*parts: object) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
-def reflex_state_path(p, route, args, env: dict | None = None) -> Path:
-    """Online-bandit checkpoint for Neural Reflex, keyed by box + model
-    + route so a draft/alt-target change starts a clean bandit."""
+def reflex_state_path(p, route, args, env: dict | None = None, policy: str = "online") -> Path:
+    """Neural Reflex policy checkpoint, keyed by box + model + route so a
+    draft/alt-target change starts clean. Each policy keeps its own file."""
     parts = [
         getattr(p, "arch", ""), getattr(p, "fmt", ""),
         round(getattr(p, "params_total", 0.0), 3),
@@ -76,7 +76,8 @@ def reflex_state_path(p, route, args, env: dict | None = None) -> Path:
         getattr(args, "alt_target", "") or "",
         getattr(args, "hot_experts", 0) or 0,
     ]
-    return state_root(env) / f"reflex-{fingerprint(*parts)}.json"
+    prefix = "reflex" if policy == "online" else f"reflex-{policy}"
+    return state_root(env) / f"{prefix}-{fingerprint(*parts)}.json"
 
 
 def hardware_profile_path(p, args, env: dict | None = None) -> Path:

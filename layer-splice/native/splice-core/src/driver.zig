@@ -1532,7 +1532,8 @@ pub fn runSteeredSpecPipeline(
         }
         // Without a drafter, shorter matches are mostly coincidences in code and prose: a replay of exact
         // RTX 5060 Ti panel streams keeps every prompt above plain decode at 5 tokens, not at 3 or 4.
-        const copy: []const u32 = if (!mc.pairedPolicy() and mc.cfg.mode != .online)
+        const learned = mc.cfg.mode == .online or mc.cfg.mode == .adaptive;
+        const copy: []const u32 = if (!mc.pairedPolicy() and !learned)
             &.{}
         else if (mc.pairedPolicy())
             historyContinuation(history.items, 3)
@@ -1721,7 +1722,7 @@ pub fn runSteeredSpecPipeline(
             try feed(active_in, &.{last}, hooks.pieceFlag(), false);
         } else {
             const heat: u32 = if (mc.cfg.hot_slots != 0 and mc.heat_prof != null) mailbox.lsp1.LSP1_WANT_EXPERTS else 0;
-            const stable: u32 = if (!mono and mc.cfg.shared_gpu and mc.cfg.max_k == 3 and mc.cfg.mode == .online)
+            const stable: u32 = if (!mono and mc.cfg.shared_gpu and mc.cfg.max_k == 3 and learned)
                 mailbox.lsp1.LSP1_VERIFY_STABLE
             else
                 0;

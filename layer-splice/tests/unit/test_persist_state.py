@@ -153,6 +153,16 @@ class ServePersistence(unittest.TestCase):
         self.assertNotIn("--mc-state", joined)
         self.assertNotIn("--router-state", joined)
 
+    def test_adaptive_persists_in_its_own_file(self):
+        online = _serve_door(_args())
+        adaptive = _serve_door(_args(metacontroller="adaptive"))
+        m_online = Path(online[online.index("--mc-state") + 1])
+        m_adaptive = Path(adaptive[adaptive.index("--mc-state") + 1])
+        self.assertEqual(m_adaptive.parent, self.state_dir)
+        # Same box, model and route: switching policies must never hand one the other's state.
+        self.assertNotEqual(m_online, m_adaptive)
+        self.assertIn("--metacontroller adaptive", " ".join(adaptive))
+
     def test_state_paths_are_per_route(self):
         d1 = _serve_door(_args())
         d2 = _serve_door(_args(alt_target="llamacpp-cpu"))

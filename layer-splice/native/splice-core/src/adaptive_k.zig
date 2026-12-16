@@ -1,0 +1,419 @@
+// adaptive_k.zig — the learned draft-depth policy behind `--metacontroller adaptive`.
+//
+// Each round picks K in 0..max_k by expected emitted tokens per measured millisecond.
+// A K-draft round emits (1 - a^(K+1)) / (1 - a) tokens when each draft is accepted with
+// probability a, and costs the measured wall time of a K-draft round; K=0 emits one token
+// per measured single-row step. `a` is this request's draft acceptance, decayed over about
+// five rounds and seeded from what this box has accepted before.
+//
+// Leaving speculation changes the VERIFY shape and leaves the drafter behind, so a request
+// parks on K=0 only when speculation loses even at one standard error above its acceptance.
+// A parked request re-measures with a probe of two full-depth rounds, at exponentially longer
+// intervals while probes find nothing: the first round pays the drafter catch-up and the shape
+// change, the second prices a steady round, so a cost measured under a passing load spike
+// cannot keep the request parked. A prompt continuation is drafted for free when its own
+// acceptance pays.
+//
+// Round costs and acceptance are kept per box and model (`--mc-state`), so a restart starts
+// calibrated. Every emitted token is still the target's argmax.
+const std = @import("std");
+
+pub const MAX_K: usize = 12;
+
+/// Per spec round of this request: about five rounds of memory.
+const FAST_DECAY: f32 = 0.8;
+/// Weight of the box's acceptance in a new request's estimate, in draft trials.
+const PRIOR_TRIALS: f32 = 2.0;
+/// Per observation: the box's acceptance tracks the last few hundred rounds.
+const POOL_DECAY: f32 = 0.995;
+/// Interference only ever adds wall time, so a faster round is stronger evidence than a slower one.
+const COST_EMA_UP: f32 = 0.2;
+const COST_EMA_DOWN: f32 = 0.5;
+/// Switching between one-row and multi-row VERIFY must pay this much more than staying.
+const SWITCH_MARGIN: f32 = 0.06;
+/// Within speculation, changing depth must pay this much.
+const DEPTH_MARGIN: f32 = 0.03;
+const PROBE_MIN: u32 = 16;
+const PROBE_MAX: u32 = 128;
+const MAX_ALPHA: f32 = 0.98;
+
+pub const Route = enum { mono, model, copy };
+
+pub const Input = struct {
+    max_k: u8,
+    base_k: u8,
+    copy_available: bool = false,
+    /// Single-row step estimate to use until one is measured (0 = unknown).
+    mono_fallback_ms: f32 = 0,
+};
+
+pub const Choice = struct {
+    k: u8,
+    route: Route,
+    probe: bool = false,
+};
+
+pub const Outcome = struct {
+    route: Route,
+    offered: usize,
+    matched: usize,
+    emitted: usize,
+    round_ms: f32,
+};
+
+/// Persisted calibration. A file of another kind or version is ignored whole.
+pub const State = struct {
+    kind: []const u8,
+    version: u8,
+    rounds: u64,
+    acc_hits: f32,
+    acc_trials: f32,
+    cost_ms: [MAX_K + 1]f32,
+    copy_cost_ms: [MAX_K + 1]f32,
+};
+pub const STATE_KIND = "adaptive-k";
+
+pub const AdaptiveK = struct {
+    // Learned on this box, persisted.
+    rounds: u64 = 0,
+    acc_hits: f32 = 0,
+    acc_trials: f32 = 0,
+    /// Wall ms of a round by executed depth; index 0 is a single-row step. 0 = unmeasured.
+    cost_ms: [MAX_K + 1]f32 = @splat(0),
+    copy_cost_ms: [MAX_K + 1]f32 = @splat(0),
+
+    // This request.
+    req_hits: f32 = 0,
+    req_trials: f32 = 0,
+    copy_hits: f32 = 0,
+    copy_trials: f32 = 0,
+    cur_k: u8 = 0,
+    started: bool = false,
+    parked: u32 = 0,
+    probe_interval: u32 = PROBE_MIN,
+    /// Probe rounds still to run, and the drafts they have had accepted so far.
+    probe_left: u8 = 0,
+    probe_hits: usize = 0,
+    /// Tokens emitted since the drafter last drafted. Past one, the next model round includes
+    /// a drafter catch-up (or, opening a request, the first multi-row VERIFY after prefill),
+    /// so its wall time is not the steady cost of its depth.
+    drafter_lag: usize = 0,
+    pending_probe: bool = false,
+
+    pub fn beginRequest(self: *AdaptiveK) void {
+        self.req_hits = PRIOR_TRIALS * self.pooledAlpha();
+        self.req_trials = PRIOR_TRIALS;
+        self.copy_hits = 0.6;
+        self.copy_trials = 1;
+        self.started = false;
+        self.parked = 0;
+        self.probe_interval = PROBE_MIN;
+        self.probe_left = 0;
+        self.drafter_lag = 2;
+        self.pending_probe = false;
+    }
+
+    /// This box's acceptance (Laplace-smoothed).
+    fn pooledAlpha(self: *const AdaptiveK) f32 {
+        return (self.acc_hits + 1) / (self.acc_trials + 2);
+    }
+
+    pub fn alpha(self: *const AdaptiveK) f32 {
+        return std.math.clamp(self.req_hits / self.req_trials, 0, MAX_ALPHA);
+    }
+
+    /// One standard error above this request's acceptance: the case for staying in speculation.
+    pub fn alphaUpper(self: *const AdaptiveK) f32 {
+        const a = self.alpha();
+        return std.math.clamp(a + @sqrt(a * (1 - a) / @max(1, self.req_trials)), 0, MAX_ALPHA);
+    }
+
+    pub fn expectedTokens(a: f32, k: usize) f32 {
+        if (a >= 0.9999) return @floatFromInt(k + 1);
+        return (1 - std.math.pow(f32, a, @floatFromInt(k + 1))) / (1 - a);
+    }
+
+    /// Measured round cost at depth k, else the nearest measured depth scaled by 10% a draft.
+    fn costOf(table: *const [MAX_K + 1]f32, k: usize, max_k: usize) f32 {
+        if (table[k] > 0) return table[k];
+        var d: usize = 1;
+        while (d <= max_k) : (d += 1) {
+            for ([_]usize{ k -| d, @min(k + d, max_k) }) |j| {
+                if (j != k and j > 0 and table[j] > 0) {
+                    const kf: f32 = @floatFromInt(k);
+                    const jf: f32 = @floatFromInt(j);
+                    return table[j] * (1 + 0.1 * (kf - jf));
+                }
+            }
+        }
+        return 0;
+    }
+
+    fn rate(self: *const AdaptiveK, a: f32, k: usize, max_k: usize) f32 {
+        const c = costOf(&self.cost_ms, k, max_k);
+        return if (c > 0) expectedTokens(a, k) / c else 0;
+    }
+
+    /// Best depth and its rate at acceptance a.
+    fn bestDepth(self: *const AdaptiveK, a: f32, max_k: usize) struct { k: usize, rate: f32 } {
+        var best: usize = 0;
+        var best_rate: f32 = 0;
+        for (1..max_k + 1) |k| {
+            const r = self.rate(a, k, max_k);
+            if (r > best_rate) {
+                best_rate = r;
+                best = k;
+            }
+        }
+        return .{ .k = best, .rate = best_rate };
+    }
+
+    pub fn decide(self: *AdaptiveK, in: Input) Choice {
+        const max_k: usize = @min(in.max_k, MAX_K);
+        const base_k: u8 = @intCast(@min(in.base_k, max_k));
+        self.pending_probe = false;
+        if (max_k == 0) return self.choose(.{ .k = 0, .route = .mono });
+        if (self.probe_left > 0) {
+            self.pending_probe = true;
+            return .{ .k = @intCast(max_k), .route = .model, .probe = true };
+        }
+        const mono_ms = if (self.cost_ms[0] > 0) self.cost_ms[0] else in.mono_fallback_ms;
+        // Nothing to compare yet: run the configured depth, as static speculation would.
+        if (!self.started or mono_ms <= 0 or costOf(&self.cost_ms, base_k, max_k) <= 0) {
+            self.started = true;
+            return self.choose(.{ .k = base_k, .route = if (base_k == 0) .mono else .model });
+        }
+        const mono_rate = 1 / mono_ms;
+        const upper = self.bestDepth(self.alphaUpper(), max_k).rate;
+        if (in.copy_available) {
+            const c = costOf(&self.copy_cost_ms, max_k, max_k);
+            const cc = if (c > 0) c else mono_ms * 1.15;
+            const ac = std.math.clamp(self.copy_hits / self.copy_trials, 0, MAX_ALPHA);
+            if (expectedTokens(ac, max_k) / cc > @max(mono_rate, upper)) {
+                return self.choose(.{ .k = @intCast(max_k), .route = .copy });
+            }
+        }
+        const speculate = if (self.cur_k == 0)
+            upper > mono_rate * (1 + SWITCH_MARGIN)
+        else
+            upper * (1 + SWITCH_MARGIN) >= mono_rate;
+        if (speculate) {
+            const a = self.alpha();
+            const depth = self.bestDepth(a, max_k);
+            const keep = self.cur_k > 0 and self.rate(a, self.cur_k, max_k) >= depth.rate * (1 - DEPTH_MARGIN);
+            const k = if (keep) self.cur_k else if (depth.k > 0) depth.k else base_k;
+            return self.choose(.{ .k = @intCast(k), .route = .model });
+        }
+        // Parked: K=0 earns nothing to learn from. Re-measure acceptance now and then.
+        self.parked += 1;
+        if (self.parked >= self.probe_interval) {
+            self.parked = 0;
+            self.probe_left = 2;
+            self.probe_hits = 0;
+            self.pending_probe = true;
+            return .{ .k = @intCast(max_k), .route = .model, .probe = true };
+        }
+        return self.choose(.{ .k = 0, .route = .mono });
+    }
+
+    fn choose(self: *AdaptiveK, c: Choice) Choice {
+        self.cur_k = c.k;
+        if (c.k > 0) self.parked = 0;
+        return c;
+    }
+
+    pub fn observe(self: *AdaptiveK, o: Outcome) void {
+        defer self.pending_probe = false;
+        if (o.emitted == 0 or !std.math.isFinite(o.round_ms) or o.round_ms <= 0) return;
+        const m = @min(o.matched, o.offered);
+        const hits: f32 = @floatFromInt(m);
+        const trials: f32 = hits + @as(f32, if (m < o.offered) 1 else 0);
+        self.rounds += 1;
+        switch (o.route) {
+            .mono => {
+                ema(&self.cost_ms[0], o.round_ms);
+                self.drafter_lag += o.emitted;
+                self.cur_k = 0; // a safety clamp may have overruled the chosen depth
+            },
+            .copy => {
+                if (o.offered > 0 and o.offered <= MAX_K) ema(&self.copy_cost_ms[o.offered], o.round_ms);
+                self.copy_hits = FAST_DECAY * self.copy_hits + hits;
+                self.copy_trials = FAST_DECAY * self.copy_trials + trials;
+                self.drafter_lag += o.emitted;
+            },
+            .model => {
+                if (o.offered > 0 and o.offered <= MAX_K and self.drafter_lag <= 1)
+                    ema(&self.cost_ms[o.offered], o.round_ms);
+                self.drafter_lag = 0;
+                if (o.offered > 0) {
+                    self.req_hits = FAST_DECAY * self.req_hits + hits;
+                    self.req_trials = FAST_DECAY * self.req_trials + trials;
+                    self.acc_hits = POOL_DECAY * self.acc_hits + hits;
+                    self.acc_trials = POOL_DECAY * self.acc_trials + trials;
+                }
+                if (self.pending_probe and self.probe_left > 0) {
+                    self.probe_left -= 1;
+                    self.probe_hits += m;
+                    if (self.probe_left == 0) {
+                        self.probe_interval = if (self.probe_hits == 0) @min(PROBE_MAX, self.probe_interval * 2) else PROBE_MIN;
+                        // The probe's verdict decides the next round, not the depth it probed at.
+                        self.cur_k = 0;
+                    }
+                }
+            },
+        }
+    }
+
+    fn ema(slot: *f32, v: f32) void {
+        slot.* = if (slot.* <= 0) v else slot.* + (if (v < slot.*) COST_EMA_DOWN else COST_EMA_UP) * (v - slot.*);
+    }
+
+    pub fn state(self: *const AdaptiveK) State {
+        return .{
+            .kind = STATE_KIND,
+            .version = 1,
+            .rounds = self.rounds,
+            .acc_hits = self.acc_hits,
+            .acc_trials = self.acc_trials,
+            .cost_ms = self.cost_ms,
+            .copy_cost_ms = self.copy_cost_ms,
+        };
+    }
+
+    /// A state this build cannot trust (other kind, version, impossible values) is refused whole.
+    pub fn fromState(s: State) ?AdaptiveK {
+        if (!std.mem.eql(u8, s.kind, STATE_KIND) or s.version != 1) return null;
+        if (!std.math.isFinite(s.acc_hits) or !std.math.isFinite(s.acc_trials) or
+            s.acc_hits < 0 or s.acc_trials < s.acc_hits) return null;
+        for (s.cost_ms, s.copy_cost_ms) |c, cc| {
+            if (!std.math.isFinite(c) or !std.math.isFinite(cc) or c < 0 or cc < 0) return null;
+        }
+        return .{
+            .rounds = s.rounds,
+            .acc_hits = s.acc_hits,
+            .acc_trials = s.acc_trials,
+            .cost_ms = s.cost_ms,
+            .copy_cost_ms = s.copy_cost_ms,
+        };
+    }
+};
+
+// The RTX 5060 Ti pair (Qwen3-4B Q4_K_M target, Qwen3-0.6B draft) as measured on the
+// calibration panel: a 7.3 ms single-row step against a 20.9 ms three-draft round, so
+// speculation pays there only above ~0.8 acceptance.
+fn calibrated() AdaptiveK {
+    var ak = AdaptiveK{};
+    ak.cost_ms[0] = 7.3;
+    ak.cost_ms[1] = 14.3;
+    ak.cost_ms[2] = 20.3;
+    ak.cost_ms[3] = 20.9;
+    ak.acc_hits = 210;
+    ak.acc_trials = 250;
+    return ak;
+}
+
+/// What rounds really cost on that pair, whatever the policy believes.
+const REAL_MS = [_]f32{ 7.3, 14.3, 20.3, 20.9 };
+
+/// Run `rounds` decisions, accepting min(pattern[i], k) drafts in round i.
+fn run(ak: *AdaptiveK, rounds: usize, pattern: []const usize) [MAX_K + 1]u32 {
+    var hist: [MAX_K + 1]u32 = @splat(0);
+    for (0..rounds) |i| {
+        const c = ak.decide(.{ .max_k = 3, .base_k = 3 });
+        hist[c.k] += 1;
+        const m = @min(pattern[i % pattern.len], c.k);
+        ak.observe(.{ .route = c.route, .offered = c.k, .matched = m, .emitted = m + 1, .round_ms = REAL_MS[c.k] });
+    }
+    return hist;
+}
+
+test "expected tokens: geometric acceptance, capped at a full batch" {
+    try std.testing.expectApproxEqAbs(@as(f32, 1), AdaptiveK.expectedTokens(0, 3), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.75), AdaptiveK.expectedTokens(0.5, 2), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 4), AdaptiveK.expectedTokens(1, 3), 1e-6);
+}
+
+test "a cold box runs the configured depth until both costs are measured" {
+    var ak = AdaptiveK{};
+    ak.beginRequest();
+    const c = ak.decide(.{ .max_k = 3, .base_k = 3 });
+    try std.testing.expectEqual(@as(u8, 3), c.k);
+    try std.testing.expectEqual(Route.model, c.route);
+}
+
+test "rejected drafts park the request on K=0 within a few rounds and probes back off" {
+    var ak = calibrated();
+    ak.beginRequest();
+    const hist = run(&ak, 256, &.{0});
+    // Static K=3 would run 256 losing rounds; the policy parks and probes 16, 32, 64, 128 steps apart.
+    try std.testing.expect(hist[0] >= 240);
+    try std.testing.expectEqual(PROBE_MAX, ak.probe_interval);
+}
+
+test "an accepting request keeps the full batch" {
+    var ak = calibrated();
+    ak.beginRequest();
+    const hist = run(&ak, 64, &.{3});
+    try std.testing.expectEqual(@as(u32, 64), hist[3]);
+}
+
+test "short runs of rejections do not park a request that speculation pays for" {
+    // 3.25 tokens a round on average: above the 2.86 a three-draft round needs here.
+    var ak = calibrated();
+    ak.beginRequest();
+    const hist = run(&ak, 64, &.{ 3, 3, 1, 3, 0, 3, 0, 0, 3, 3, 2, 3, 3, 3, 1, 3 });
+    try std.testing.expectEqual(@as(u32, 0), hist[0]);
+}
+
+test "a parked request resumes speculation when a probe finds acceptance again" {
+    var ak = calibrated();
+    ak.beginRequest();
+    _ = run(&ak, 40, &.{0});
+    try std.testing.expectEqual(@as(u8, 0), ak.cur_k);
+    const hist = run(&ak, 80, &.{3});
+    try std.testing.expect(hist[3] >= 60);
+}
+
+test "a round cost learned under a passing load spike cannot keep a productive request parked" {
+    // The restarted door loaded a 34 ms three-draft round; the card now does it in 20.9 ms.
+    var ak = calibrated();
+    ak.cost_ms[3] = 34;
+    ak.cost_ms[2] = 30;
+    ak.cost_ms[1] = 25;
+    ak.beginRequest();
+    const hist = run(&ak, 192, &.{3});
+    try std.testing.expect(ak.cost_ms[3] < 24);
+    try std.testing.expect(hist[3] >= 150);
+}
+
+test "a round after a drafter catch-up does not price its depth" {
+    var ak = calibrated();
+    ak.beginRequest();
+    ak.observe(.{ .route = .mono, .offered = 0, .matched = 0, .emitted = 1, .round_ms = 7.3 });
+    ak.observe(.{ .route = .mono, .offered = 0, .matched = 0, .emitted = 1, .round_ms = 7.3 });
+    ak.observe(.{ .route = .model, .offered = 3, .matched = 3, .emitted = 4, .round_ms = 90 });
+    try std.testing.expectApproxEqAbs(@as(f32, 20.9), ak.cost_ms[3], 1e-4);
+    ak.observe(.{ .route = .model, .offered = 3, .matched = 3, .emitted = 4, .round_ms = 25.9 });
+    try std.testing.expectApproxEqAbs(@as(f32, 21.9), ak.cost_ms[3], 1e-4);
+    ak.observe(.{ .route = .model, .offered = 3, .matched = 3, .emitted = 4, .round_ms = 19.9 });
+    try std.testing.expectApproxEqAbs(@as(f32, 20.9), ak.cost_ms[3], 1e-4);
+}
+
+test "state round-trips, and a state of another kind or with impossible values is refused" {
+    const ak = calibrated();
+    const back = AdaptiveK.fromState(ak.state()).?;
+    try std.testing.expectEqualSlices(f32, &ak.cost_ms, &back.cost_ms);
+    try std.testing.expectEqual(ak.acc_trials, back.acc_trials);
+    var s = ak.state();
+    s.kind = "online";
+    try std.testing.expect(AdaptiveK.fromState(s) == null);
+    s = ak.state();
+    s.acc_hits = 251; // more hits than trials
+    try std.testing.expect(AdaptiveK.fromState(s) == null);
+    s = ak.state();
+    s.cost_ms[2] = std.math.nan(f32);
+    try std.testing.expect(AdaptiveK.fromState(s) == null);
+    s = ak.state();
+    s.version = 2;
+    try std.testing.expect(AdaptiveK.fromState(s) == null);
+}
