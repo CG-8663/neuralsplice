@@ -1,0 +1,1 @@
+{"version":1,"type":"margin-veto-logreg","feats":["has_hist","ema_match","streak_rej","streak_acc","last_match_frac","last_gap_mean","last_gap_min","veto_run"],"w":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"b":-1000000000.0,"thr":0.0}

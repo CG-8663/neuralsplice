@@ -72,7 +72,10 @@ def summarize(rows):
 
 if __name__ == "__main__":
     out = sys.argv[1]
-    summary = summarize(load(out))
+    rows = load(out)
+    if not rows:
+        sys.exit(f"no run reports under {out}/abba-*")
+    summary = summarize(rows)
     path = f"{out}/summary.json"
     if "--check" in sys.argv:
         assert json.load(open(path)) == summary, "summary.json does not match the rows"

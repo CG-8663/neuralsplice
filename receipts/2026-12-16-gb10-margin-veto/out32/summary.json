@@ -1,0 +1,80 @@
+{
+  "runs": {
+    "g13c": 16,
+    "specsplit": 16,
+    "specveto": 16
+  },
+  "exact_runs": {
+    "g13c": 16,
+    "specsplit": 16,
+    "specveto": 16
+  },
+  "pooled_tok_s": {
+    "g13c": 10.19,
+    "specsplit": 18.704,
+    "specveto": 14.201
+  },
+  "veto_over_plain": 1.3936,
+  "static_over_plain": 1.8356,
+  "veto_over_static": 0.7592,
+  "per_prompt": {
+    "ev-code": {
+      "tok_s": {
+        "g13c": 10.441,
+        "specsplit": 20.945,
+        "specveto": 13.791
+      },
+      "veto_over_plain": 1.3209,
+      "static_over_plain": 2.006
+    },
+    "ev-edit": {
+      "tok_s": {
+        "g13c": 10.403,
+        "specsplit": 21.748,
+        "specveto": 20.096
+      },
+      "veto_over_plain": 1.9318,
+      "static_over_plain": 2.0905
+    },
+    "ev-reason": {
+      "tok_s": {
+        "g13c": 9.9,
+        "specsplit": 19.024,
+        "specveto": 10.773
+      },
+      "veto_over_plain": 1.0881,
+      "static_over_plain": 1.9215
+    },
+    "ev-sum": {
+      "tok_s": {
+        "g13c": 10.036,
+        "specsplit": 14.801,
+        "specveto": 15.021
+      },
+      "veto_over_plain": 1.4967,
+      "static_over_plain": 1.4748
+    }
+  },
+  "spec_counters": {
+    "specsplit": {
+      "offered": 1428,
+      "accepted": 1056,
+      "vetoed": 0,
+      "rounds": 476,
+      "tie_guarded": 100
+    },
+    "specveto": {
+      "offered": 984,
+      "accepted": 692,
+      "vetoed": 504,
+      "rounds": 832,
+      "tie_guarded": 68
+    }
+  },
+  "gates": {
+    "1_exact": true,
+    "3_win": true,
+    "4_veto": false,
+    "prompts_at_or_above_plain": "4/4"
+  }
+}

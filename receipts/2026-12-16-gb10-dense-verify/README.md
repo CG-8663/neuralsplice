@@ -37,12 +37,13 @@ Qwen4-35B-A3B Q4_K_M for the regression (the model of `receipts/2026-12-15-gb10-
 
 | Check | Before | After |
 |---|---|---|
-| Worker startup calibration, Qwen3-32B (prefixes 48, 255, 1023; widths 2 to 4) | 27 of 27 rows differ, `verify_limit=1` | change 1 alone: 9 differ, all at prefix 1023. With change 2: not run yet, see below |
+| Worker startup calibration, Qwen3-32B (prefixes 48, 255, 1023; widths 2 to 4) | 27 of 27 rows differ, `verify_limit=1` | change 1 alone: 9 differ, all at prefix 1023. With change 2: `calibration passed`, `verify_limit=4` on every logged start of the panel (24) |
 | Worker startup calibration, Qwen3-14B | 27 of 27 rows differ, `verify_limit=1` | 0 differ, `calibration passed`, `verify_limit=4` |
 | `test_cuda_verify`, Qwen3-14B (prefixes 48, 90, 128, 255) | not run | 36/36 rows bit-identical |
 | `test_cuda_verify`, Qwen3-32B | not run | 36/36 rows bit-identical |
 | `test_cuda_verify`, Qwen4-35B-A3B: plain, `--ngram8`, `--resident` | 36/36, 176/176, 176/176 + 16/16 rollbacks (the cited receipt) | 36/36, 176/176, 176/176 + 16/16 rollbacks |
-| Static K=3 speculation over plain, Qwen3-32B + 4B draft, one prompt | 3.39 vs 9.01 tok/s (0.38x) | not run yet |
+| Static K=3 speculation over plain, Qwen3-32B + 4B draft, one prompt | 3.39 vs 9.01 tok/s (0.38x) | 13.12 vs 10.55 tok/s (1.24x) |
+| Static K=3 speculation over plain, Qwen3-32B + 1.7B draft, held-out panel | not run | 18.70 vs 10.19 tok/s (1.84x), 16 of 16 runs token-identical ([panel](../2026-12-16-gb10-margin-veto/README.md)) |
 | Static K=3 speculation over plain, Qwen3-14B + 4B draft, one prompt | 9.96 vs 20.13 tok/s (0.49x) | 22.97 vs 24.53 tok/s (0.94x) |
 | Static K=3 speculation over plain, Qwen3-14B + 1.7B draft, held-out panel | not run | 34.06 vs 23.88 tok/s (1.43x), 16 of 16 runs token-identical ([panel](../2026-12-16-gb10-margin-veto/README.md)) |
 
@@ -52,14 +53,12 @@ host, a different worker build), so read the ratios, not the absolute speeds, ac
 Evidence: `before/calibration-qwen3-32b.log` and `before/calibration-qwen3-14b.log` (every FAIL line of the
 failing calibrations, from a worker built with the patch as on main), `before/probe-*.json` (the four ls_bench
 reports behind the 0.38x and 0.49x rows), `after.log` (the result lines of `exact.sh dense`, `exact.sh q4` and
-of the 14B worker's startup calibration).
+of the 14B worker's startup calibration). The 32B worker's admission lines are in the panel receipt
+(`admission-abba-b-32b.txt`), and `test_cuda_verify` does not probe the 1023 boundary; the worker's own
+calibration does.
 
 ## Not done
 
-- The 32B worker's startup calibration with change 2, and any 32B speed number with four-row VERIFY. A
-  24.8 GB server was started on the host during the run and left 25 GB of memory; the 32B target with a draft
-  needs about 23 GB and the run's gate is 30 GB. `test_cuda_verify` on the 32B passed (it does not probe the
-  1023 boundary).
 - Qwen4 at a deep pad boundary. Its calibration probes prefixes 48 and 255 only and was left as it is.
 - Other dense shapes. The worker still admits only qwen3 Q4_K_M with 8 KV heads and 128-wide keys and values.
 
