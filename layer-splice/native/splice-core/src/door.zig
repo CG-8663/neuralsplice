@@ -956,11 +956,14 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
                     return e;
                 }
             }
-            const retryable = !text.streamed;
-            if (!retryable or cfg.worker_cmd == null or attempt >= cfg.respawn_max) return e;
+            // A failed round may still be in flight, and its late reply would be read as the
+            // next request's: the worker restarts even when this request cannot be re-run.
+            // A request that ran out of time would only run out again (504 once, as documented).
+            const retryable = !text.streamed and e != error.Timeout and e != error.Deadline;
+            if (cfg.worker_cmd == null or attempt >= cfg.respawn_max) return e;
             // The worker is about to be killed: its own log will not say why.
             std.debug.print("door: request failed ({s}); restarting the worker\n", .{@errorName(e)});
-            text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat };
+            if (retryable) text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat, .hold = text.hold };
             while (attempt < cfg.respawn_max) {
                 attempt += 1;
                 const backoff_ns = @min(
@@ -979,6 +982,7 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
                 door.session.root_owner = null;
                 break;
             }
+            if (!retryable) return e;
             continue;
         };
     }
@@ -1717,6 +1721,88 @@ test "failed respawn leaves resident mailbox mappings usable" {
         try ch.consume(&data, &shape, &flags, 1);
         try std.testing.expectEqualStrings("test", &data);
     }
+}
+
+/// A door whose worker never answers: every request runs out of time. Each
+/// replacement worker logs one line to `spawns` and stays up past the test.
+const SilentWorker = struct {
+    session: Session,
+    cfg: Config,
+    door: Door,
+    client: std.http.Client,
+    /// The first worker's handle on the reply channel, as it was before any restart.
+    old_out: *Channel,
+    spawns: []const u8,
+
+    fn init(self: *SilentWorker, a: std.mem.Allocator) !void {
+        const name = try std.fmt.allocPrint(a, "silent-{d}-{d}", .{ std.c.getpid(), nowUs() });
+        var buf: [mailbox.lsp1.LSP1_PATH_MAX]u8 = undefined;
+        const dir = try a.dupe(u8, try mailbox.sessionDir(&buf, name));
+        const spec = "drv2a:u32:1x64;b2drv:u32:1x64";
+        try mailbox.createChannelsSpec(a, name, spec);
+        self.spawns = try std.fmt.allocPrint(a, "{s}/spawns", .{dir});
+        self.session = .{
+            .drv_in = try mailbox.attachNamed(a, name, "drv2a", 1),
+            .stage_out = try mailbox.attachNamed(a, name, "b2drv", 1),
+        };
+        self.old_out = try mailbox.attachNamed(a, name, "b2drv", 1);
+        self.cfg = .{
+            .session_name = name,
+            .worker_cmd = try std.fmt.allocPrint(a, "/bin/sh -c 'echo x >> {s} && touch {s}/ready && exec sleep 3' --chan-in drv2a --ready-file {s}/ready", .{ self.spawns, dir, dir }),
+            .chans = spec,
+            .respawn_wait_s = 5,
+            .timeout_s = 0.05,
+        };
+        self.client = .{ .allocator = a, .io = std.testing.io };
+        self.door = .{ .io = std.testing.io, .cfg = &self.cfg, .session = &self.session };
+    }
+
+    fn deinit(self: *SilentWorker) void {
+        self.old_out.close();
+        var buf: [mailbox.lsp1.LSP1_PATH_MAX]u8 = undefined;
+        const dir = mailbox.sessionDir(&buf, self.cfg.session_name) catch return;
+        std.Io.Dir.cwd().deleteTree(std.testing.io, dir) catch {};
+    }
+
+    fn request(self: *SilentWorker, a: std.mem.Allocator, streamed: bool) !void {
+        var sink = TextSink{ .alloc = a, .io = std.testing.io, .client = &self.client, .cfg = &self.cfg, .id = 1, .stops = &.{}, .streamed = streamed };
+        _ = try driveWithRecovery(&self.door, a, std.testing.io, &self.cfg, &.{ 1, 2, 3 }, 4, &sink, null, null);
+    }
+
+    fn spawnCount(self: *SilentWorker, a: std.mem.Allocator) !usize {
+        const text = std.Io.Dir.cwd().readFileAlloc(std.testing.io, self.spawns, a, .limited(4096)) catch |e|
+            return if (e == error.FileNotFound) 0 else e;
+        return std.mem.count(u8, text, "\n");
+    }
+};
+
+test "a reply that lands after a streamed request failed never reaches the next request" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: SilentWorker = undefined;
+    try w.init(a);
+    defer w.deinit();
+    // The client already has stream bytes, so the request cannot be re-run.
+    if (w.request(a, true)) |_| return error.TestUnexpectedResult else |_| {}
+    // The first worker finishes its round late and answers on the channel it was given.
+    _ = try w.old_out.produce(std.mem.asBytes(&@as(u32, 7)), .{ 1, 1, 1 }, 0, false);
+    // The next request must read a reply channel that reply cannot reach.
+    try std.testing.expectError(error.Timeout, w.session.stage_out.wait(0.02));
+    try std.testing.expectEqual(1, try w.spawnCount(a));
+}
+
+test "a buffered request that runs out of time is answered 504 once, not re-run" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: SilentWorker = undefined;
+    try w.init(a);
+    defer w.deinit();
+    const failed = if (w.request(a, false)) |_| return error.TestUnexpectedResult else |e| e;
+    try std.testing.expect(failed == error.Timeout or failed == error.Deadline);
+    // One restart drops the round still in flight; re-running it would only time out again.
+    try std.testing.expectEqual(1, try w.spawnCount(a));
 }
 
 test "Darwin worker matching excludes environment and sibling channels" {
