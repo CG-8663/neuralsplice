@@ -1,0 +1,48 @@
+# DFlash2 + managed split VERIFY on a 16 GB consumer card (RTX 5060 Ti, sm_120)
+
+Date: 2026-12-16. Host: jw16mbp1-linux (RTX 5060 Ti 16 GB, driver 580.x,
+CUDA_VISIBLE_DEVICES=0). Same proof shape as
+`receipts/2026-12-15-gb10-dflash2-managed-decode` (GB10), re-run against a
+consumer card.
+
+## Result
+
+132/132 legs token-identical to the stock greedy reference (lossless holds on
+sm_120). Speed: **managed = 71.22 tok/s vs plain = 99.83 tok/s vs stock = 101.56
+tok/s** -- a 0.71x managed speedup (the managed arm is *slower* than plain on
+this card).
+
+Why: the IQ2X-mix target decodes ~100 tok/s plain, so each verify round is
+cheap; the drafter's acceptance is what must pay for the draft+verify overhead,
+and at the default draft window (`--draft-n-max 4`) acceptance averaged only
+0.75 tokens/round (1.75 tokens committed/round incl. the verified base token).
+Draft 185-225 us + verify 2.2-2.8 ms per round is not recovered at 1.75x.
+On GB10 the same seam delivered 1.30x (96.3 -> 125.5 tok/s); the win there came
+from much slower absolute decode where speculative acceleration dominates.
+The drafter path itself is correct and lossless on sm_120 -- the negative is
+economic, not correctness.
+
+`zero_token_prompts`: `pedit-3` (stock emitted 0 tokens everywhere; excluded
+from timing, parity verified).
+
+## Environment diffs from the GB10 harness
+
+- `STOCK_MIB_MIN=2000`: the GB10 sanity check demanded >=15000 MiB GPU-resident;
+  the 13 GB IQ2X-mix legitimately holds ~7.3 GiB (embd table in host memory).
+- `EXPECT_DEVICE=5060 Ti`.
+- Target: `cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf`; drafter:
+  `Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf`, `--draft-n-max 4`, block-8 verify flags
+  as in the stock worker.
+- Live managed path verified end-to-end before the panel: 3 prompts x 128
+  tokens each identical to draft-free output (`draft_dflash2` admitted, in
+  llama/llamacpp). The `generate` stage later crashes in
+  `launch_mul_mat_q` type16 (Q5_K) batched path -- pre-existing on this
+  quant mix, unrelated to the drafter seam.
+- `test_cuda_verify` trio all bit-identical: plain 36/36 (widths 4-8 + tail),
+  ngram8 64/64, resident 64/64, prefetch subblock=8.
+
+## Files
+
+- `receipt.json`, `rows.json`, `runtime.sha256` (binary pins).
+- Harness: `receipts/2026-12-15-gb10-dflash2-managed-decode/` unmodified except
+  the three env knobs above (run on jw16 in `~/scratch/w86-ns-proof`).

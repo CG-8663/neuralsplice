@@ -1,0 +1,9 @@
+026267a4e635e1c871040cae84bdfdf1ed770299360cf5d3673e799f1d3435a5  ns/layer-splice/native/llama-cuda-verify.patch
+9f521b7560ada550b7307c12fd6db854450b278068d103c41fee5c2c8b5862a3  llama-v/build-ls/bin/libllama.so
+8f52ccd31db008b5a2de96801fc05c608f41b690e461f84a0c5c702516e28e66  llama-v/build-ls/bin/libllama-common.so
+414db9bd2068a6820de7182637844fa558254866fc091bb356bfd59cb4159f72  llama-v/build-ls/bin/libggml-cuda.so
+564a43dd4ad73be6e66cf8ce430a94da8cb0f7a96ff1b7aeab8fbb79edfcd71c  llama-v/build-ls/bin/llama-tokenize
+aad9f2582268d89d53068c1adf040ab658bc738a1dcaac143a4d4f6feaff1dfa  ns/layer-splice/native/ls-worker-llamacpp
+f6186cf5ddfcf25e04a012af07096191f72a3b450469ffabb554076ee4a93f38  ns/layer-splice/native/test_cuda_verify
+af3a22bc879e077bd75685c8044b2f535efa22005b9a749227d765f797c2e66d  ns/layer-splice/native/splice-core/zig-out/bin/splice-core
+c9f97b5414097c1d23a74288ff5eefbbcc7cf5e197adf61c00c90f5309592e1d  llama-s/build/bin/llama-server
