@@ -6,8 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PINS = {
     "layer-splice/layersplice/ls_bench.py": "dfb48e4af2b0e61617d1c6b760552fd71ed33cdbcfa119179c74badc8dfc60ee",
-    "layer-splice/native/ls_worker_llamacpp.cpp": "22d261c6952177abe4fd0510bd42fb97d810d2a5c9d278fcabbbdb39dfc76150",
-    "layer-splice/native/cuda_verify.h": "f21e2c06b324c2d1e83acbcedf21674b36154227229039efe7f74ad6bc27c48b",
+    "layer-splice/native/ls_worker_llamacpp.cpp": "5cda73ffa2dea99c1d6b66252901e6badac382079907c197fc38ca3c57af2221",
+    "layer-splice/native/cuda_verify.h": "6846f1ac35e4ff38e31e52dbda1ed14a1942ce19b4a199d018fb2f24a5d0d3ec",
     "layer-splice/native/llama-cuda-verify.patch": "0ef7a13c1a6cf8d3f0048dac963acf23bc51bd180bd8c2798f84c03c2abac2d0",
 }
 

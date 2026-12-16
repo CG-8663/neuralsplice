@@ -1,5 +1,6 @@
 #pragma once
 #include "llama.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -8,9 +9,18 @@
 
 static constexpr int CUDA_VERIFY_ROWS = 4;
 
+// llama.cpp pads the attention's KV length to 256 cells. The row that fills a pad block sees that block
+// alone but the next one too inside a batch that crosses the boundary, and GB10 flash attention splits its
+// work by that length. Of n rows at pos, this many share pos's pad block and may be one physical VERIFY.
+static constexpr int kv_block_rows(int pos, int n) { return std::min(n, 256 - pos % 256); }
+static_assert(kv_block_rows(1023, 4) == 1 && kv_block_rows(1021, 4) == 3 && kv_block_rows(1024, 4) == 4 &&
+              kv_block_rows(0, 2) == 2, "a physical VERIFY ends with the row that fills a pad block");
+
 // Compare teacher-forced rows, not just winners. Caller owns an empty context.
+// kv_blocks: submit as the dense worker does, never across a KV pad block.
 static int cuda_verify_failures(llama_context * ctx, llama_batch_ext * batch, int vocab,
-                                std::initializer_list<int> prefixes, int max_rows = CUDA_VERIFY_ROWS) {
+                                std::initializer_list<int> prefixes, int max_rows = CUDA_VERIFY_ROWS,
+                                bool kv_blocks = false) {
     if (max_rows < 2 || max_rows > 9) return -1;
     // Only the probed rows need logits. Requesting them on a deep prefix would
     // pin prefix*vocab floats on the host for a pass whose output is discarded.
@@ -32,10 +42,14 @@ static int cuda_verify_failures(llama_context * ctx, llama_batch_ext * batch, in
         for (int width = 1; width <= max_rows; ++width) {
             llama_memory_clear(llama_get_memory(ctx), true);
             if (!submit(0, prefix, false)) return -1;
-            if (width > 1 && !submit(prefix, width, true)) return -1;
-            for (int j = 0; j < (width == 1 ? max_rows : width); ++j) {
-                if (width == 1 && !submit(prefix + j, 1, true)) return -1;
-                const float * row = llama_get_logits_ith(ctx, width == 1 ? 0 : j);
+            const int rows = width == 1 ? max_rows : width;
+            for (int j = 0, base = 0, end = 0; j < rows; ++j) {
+                if (j == end) {
+                    base = end;
+                    end += width == 1 ? 1 : kv_blocks ? kv_block_rows(prefix + base, rows - base) : rows - base;
+                    if (!submit(prefix + base, end - base, true)) return -1;
+                }
+                const float * row = llama_get_logits_ith(ctx, j - base);
                 if (!row) return -1;
                 float * expected = ref.data() + j * vocab;
                 for (int k = 0; k < vocab; ++k) {

@@ -1,0 +1,31 @@
+  Device 0: NVIDIA GB10, compute capability 12.1, VMM: yes, VRAM: 124544 MiB
+ls-worker-llamacpp: model=~/models/spark-bench/qwen3-14b.Q4_K_M.gguf layers=0:40 n_layers=40 n_embd=5120 n_vocab=151936
+FAIL prefix=48 width=2 row=0 logit=0 0x1.3ec8dep+1 vs 0x1.3aaf34p+1
+FAIL prefix=48 width=2 row=1 logit=0 0x1.6f4d1p+1 vs 0x1.700a7cp+1
+FAIL prefix=48 width=3 row=0 logit=0 0x1.3ec8dep+1 vs 0x1.3aaf34p+1
+FAIL prefix=48 width=3 row=1 logit=0 0x1.6f4d1p+1 vs 0x1.700a7cp+1
+FAIL prefix=48 width=3 row=2 logit=0 0x1.228c7ap+1 vs 0x1.22d488p+1
+FAIL prefix=48 width=4 row=0 logit=0 0x1.3ec8dep+1 vs 0x1.3aaf34p+1
+FAIL prefix=48 width=4 row=1 logit=0 0x1.6f4d1p+1 vs 0x1.700a7cp+1
+FAIL prefix=48 width=4 row=2 logit=0 0x1.228c7ap+1 vs 0x1.22d488p+1
+FAIL prefix=48 width=4 row=3 logit=0 0x1.473704p+1 vs 0x1.45b82p+1
+FAIL prefix=255 width=2 row=0 logit=0 0x1.1fd98ep+1 vs 0x1.1f467cp+1
+FAIL prefix=255 width=2 row=1 logit=0 0x1.b616f8p+1 vs 0x1.b6aae6p+1
+FAIL prefix=255 width=3 row=0 logit=0 0x1.1fd98ep+1 vs 0x1.1f467cp+1
+FAIL prefix=255 width=3 row=1 logit=0 0x1.b616f8p+1 vs 0x1.b6aae6p+1
+FAIL prefix=255 width=3 row=2 logit=0 0x1.d1a548p+1 vs 0x1.d44e42p+1
+FAIL prefix=255 width=4 row=0 logit=0 0x1.1fd98ep+1 vs 0x1.1f467cp+1
+FAIL prefix=255 width=4 row=1 logit=0 0x1.b616f8p+1 vs 0x1.b6aae6p+1
+FAIL prefix=255 width=4 row=2 logit=0 0x1.d1a548p+1 vs 0x1.d44e42p+1
+FAIL prefix=255 width=4 row=3 logit=0 0x1.33fafcp+1 vs 0x1.30f1cp+1
+FAIL prefix=1023 width=2 row=0 logit=0 0x1.9a7b54p-1 vs 0x1.9a5e7cp-1
+FAIL prefix=1023 width=2 row=1 logit=0 0x1.b42868p-2 vs 0x1.d5c148p-2
+FAIL prefix=1023 width=3 row=0 logit=0 0x1.9a7b54p-1 vs 0x1.9a5e7cp-1
+FAIL prefix=1023 width=3 row=1 logit=0 0x1.b42868p-2 vs 0x1.d5c148p-2
+FAIL prefix=1023 width=3 row=2 logit=0 0x1.9d1066p+0 vs 0x1.936914p+0
+FAIL prefix=1023 width=4 row=0 logit=0 0x1.9a7b54p-1 vs 0x1.9a5e7cp-1
+FAIL prefix=1023 width=4 row=1 logit=0 0x1.b42868p-2 vs 0x1.d5c148p-2
+FAIL prefix=1023 width=4 row=2 logit=0 0x1.9d1066p+0 vs 0x1.936914p+0
+FAIL prefix=1023 width=4 row=3 logit=0 0x1.a181e6p-1 vs 0x1.baeeeep-1
+ls-worker-llamacpp: CUDA full-logit calibration failed
+ls-worker-llamacpp: verify_limit=1
