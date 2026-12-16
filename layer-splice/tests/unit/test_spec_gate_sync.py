@@ -128,3 +128,18 @@ def test_probe_steps_keep_the_drafter_on_the_committed_stream():
         want_gaps=True, probe_every=4)
     assert toks == _serial(n)
     assert spec["vetoed"] > 0 and spec["accepted"] == spec["offered"]
+
+
+def test_a_veto_is_never_decided_on_the_gate_s_own_vetoes():
+    # #100: 492 of 504 panel vetoes were decided while the gate's last action was a veto. A plain step brings no
+    # news about the drafter, so a gate that leaned on veto_run vetoed to the end of the request.
+    n = 60
+    always = ls_bench.MarginVeto([0.0] * len(ls_bench.MarginVeto.FEATS), 1.0, 0.0)
+    target, worker = _Target(), _DraftWorker()
+    toks, _tp, _td, _gaps, spec = ls_bench.run_spec_pipeline(
+        target, target, [PROMPT], PROMPT, n, n_draft=3, drafter=ls_bench.ModelDrafter(worker, worker, draft_op=True),
+        want_gaps=True, veto=always)
+    assert toks == _serial(n)
+    assert spec["vetoed"] > 0 and spec["offered"] > 0
+    # every vetoed step is followed by a speculative round, which refreshes the gate's evidence
+    assert spec["vetoed"] <= spec["rounds"] - spec["vetoed"] + 1, spec

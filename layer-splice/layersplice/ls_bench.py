@@ -404,7 +404,9 @@ def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
         t_r0 = time.perf_counter()
         probe = (probe_every and st["seen"] and
                  st["seen"] % probe_every == probe_every - 1)
-        if probe or (veto is not None and veto.decide(feats)):
+        # A veto is decided only after a speculative round: a plain step brings no news about the drafter, and a
+        # gate fed its own vetoes (veto_run, the frozen margins) can veto to the end of the request (#100: 61 %).
+        if probe or (veto is not None and st["veto_run"] == 0 and veto.decide(feats)):
             if pending is not None:
                 # prefetch KV holds the anchor row (== last committed
                 # token) plus the first len(pending[1]) - 1 proposal
