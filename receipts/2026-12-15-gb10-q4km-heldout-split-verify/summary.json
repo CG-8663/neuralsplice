@@ -10,7 +10,7 @@
   "ngram8": "176/176",
   "resident": "176/176 rows, 16/16 rollbacks"
  },
- "token_parity": "72/72 legs identical to the stock greedy reference",
+ "token_parity": "72/72 legs match the stock greedy reference: 36 exactly, 36 up to stock's trailing end-of-generation token 248046",
  "plain_tok_s": 67.204,
  "splice_tok_s": 66.923,
  "plain_flag_on_tok_s": 64.191,

@@ -1,6 +1,6 @@
 # Managed Qwen4 split VERIFY, held-out panel, Q4_K_M on DGX Spark GB10
 
-Result: **the default-on bar fails.** Every leg was token-identical to stock llama-server (72/72), and the exactness
+Result: **the default-on bar fails.** Every leg matched stock llama-server's greedy tokens (72/72; see Gates), and the exactness
 trio passed, but pooled held-out speed is **0.996x** plain (bar 1.05x) and three prompts are under 0.97x. Split VERIFY
 stays opt-in.
 
@@ -12,7 +12,8 @@ stays opt-in.
 - Code: neuralsplice main `c57d0b8`. Verify tree: clean llama.cpp `fb8774a7` + `layer-splice/native/llama-cuda-verify.patch`
   only (the AGENTS.md "Blackwell verification" recipe), CUDA arch 121. `ls-worker-llamacpp` and `test_cuda_verify` from
   `make`, splice-core `zig build -Doptimize=ReleaseFast` with zig 0.17.1. Reference: a separate clean `fb8774a7`
-  `llama-server`. Build: `build.sh` (+ `zig-fetch.sh`); hashes of every runtime binary: `runtime.sha256`.
+  `llama-server`. Build: `build.sh` (+ `zig-fetch.sh`); hashes of every runtime binary: `runtime.sha256` (`$R` is the
+  run directory).
 - Prompts: the held-out set of `receipts/2026-12-14-rtx5060ti-qwen4-split-verify/heldout-prompts.json`, unchanged.
   Greedy, chat template, up to 128 tokens, `--stop-on-eog`.
 - Arms, same worker and splice-core binaries: **A** `--metacontroller off`, flag unset (today's default; worker logs
@@ -29,11 +30,16 @@ stays opt-in.
 | Gate | Result |
 |---|---|
 | `test_cuda_verify` plain / `--ngram8` / `--resident` | 36/36, 176/176, 176/176 + 16/16 rollbacks (`exact*.log`) |
-| Every leg token-identical to stock | 72/72 (`heldout-rows.json` vs `heldout-reference.json`) |
+| Every leg matches the stock greedy reference | 72/72 (`heldout-rows.json` vs `heldout-reference.json`): 36 exactly; 36 equal up to stock's trailing end-of-generation token 248046, which stock returns and the driver stops before (hedit-1, hedit-2, hsum-1, hsum-2) |
 | Held-out pooled >= 1.05x | **0.996x** |
 | Every held-out prompt >= 0.97x | **fails**: hcode-1 0.953, hcode-2 0.936, hsum-2 0.889 |
 
 ## Numbers (`summary.json`)
+
+`summary.json` is written by `summarize.py` from `heldout-rows.json`, `heldout-reference.json`, `costs.log` and
+`model.sha256` (`python3 summarize.py --check` confirms it). The SUMMARY line `abba.py` prints at the end of a run is
+not used: `abba.py` is committed exactly as it ran, and its summary metadata strings were left over from the RTX 5060 Ti
+driver it was adapted from.
 
 Pairs (B/A): 1.039, 0.907, 1.022, 1.027. Plain 67.20 tok/s, split VERIFY 66.92 tok/s.
 
@@ -58,8 +64,9 @@ step here (2.3x on the RTX 5060 Ti), and the ring costs plain decode about 0.2% 
 ## Reading
 
 - This does not turn on noise. Pair 2 has two slow B legs (hcode-2 51.1 and hsum-2 42.1 tok/s against about 70 in
-  the other legs) and A legs also dip (57-61 tok/s), so the host was not quiet; but the three clean pairs alone
-  average about 1.03x, still under 1.05x, and hcode-1 loses in all four B legs.
+  the other legs) and A legs also dip (57-61 tok/s), so the host was not quiet. hcode-2 and hsum-2 miss the 0.97x bar
+  only because of those pair-2 legs; hcode-1 loses in all four B legs. Without pair 2 the panel is still under the
+  bar: pooled 1.029x, with hcode-1 0.956 and hreason-1 0.957 under 0.97x.
 - The limit is drafting, not the kernel: verify is cheap on GB10, but history lookup offers little on most held-out
   prompts (hreason-2 accepted 0 of 24; hcode-1 4 of 36). Only hedit-2, which repeats its input, wins big.
 - Replay cross-check with neuralsplice#77's `tools/verify_default_bar.py` and these costs (`--mono 13.67 --ver
@@ -76,8 +83,8 @@ free memory; an sglang container (`jev-latest`) and a reranker stayed up. Their 
 ## Reproduce
 
 `zig-fetch.sh`, `build.sh`, then `run.sh` (exactness, costs, panel) on a GB10 with at least 36 GB available;
-`panel-only.sh` reruns only the panel. Scripts expect the layout under `~/scratch/wFP-q4ho` and the model under
-`~/models/gguf`.
+`panel-only.sh` reruns only the panel; `summarize.py` rebuilds `summary.json`. Scripts expect the run directory at
+`$HOME/scratch/wFP-q4ho` and the model under `$HOME/models/gguf`.
 
 ## Not checked
 
