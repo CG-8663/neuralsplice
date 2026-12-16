@@ -64,7 +64,9 @@ jobs:
     needs: scope
     if: needs.scope.outputs.python == 'true'
     runs-on: [self-hosted]
-    timeout-minutes: 10
+    # 25, not 10: 9 of the last 10 green runs took 586-1021s (w71 on #129) — a 10-minute
+    # ceiling cancels nearly every PR. Revisit once a post-change p95 is measured.
+    timeout-minutes: 25
     outputs:
       fallback: ${{ steps.squeal_gate.outputs.fallback }}
     steps:
