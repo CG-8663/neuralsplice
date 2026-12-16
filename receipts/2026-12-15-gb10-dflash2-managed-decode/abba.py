@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -122,6 +123,37 @@ def stop(proc):
         proc.wait(timeout=10)
 
 
+def drm_mib(fdinfos):
+    """GPU memory of one process from its DRM fdinfo texts (any DRM driver; Apple has no nvidia-smi).
+    Each DRM client counts once, whichever fds share it."""
+    unit = {"": 1 / 2**20, "KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
+    clients = {}
+    for text in fdinfos:
+        client = re.search(r"^drm-client-id:\s*(\d+)", text, re.M)
+        total = re.search(r"^drm-total-\w+:\s*(\d+)\s*(\w*)", text, re.M)
+        if client and total:
+            clients[client[1]] = int(total[1]) * unit.get(total[2], 0)
+    return int(sum(clients.values()))
+
+
+assert drm_mib(["drm-driver:\taurora\ndrm-client-id:\t7\ndrm-total-system:\t2097152 KiB\n",
+                "drm-client-id:\t7\ndrm-total-system:\t2097152 KiB\n", "pos:\t0\n"]) == 2048
+
+
+def gpu_mib(pid):
+    if shutil.which("nvidia-smi"):
+        apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                              capture_output=True, text=True, check=True).stdout
+        return {int(a): int(b) for a, b in (line.split(",") for line in apps.strip().splitlines())}.get(pid, 0)
+    texts = []
+    for fd in Path(f"/proc/{pid}/fdinfo").iterdir():
+        try:
+            texts.append(fd.read_text(errors="replace"))
+        except OSError:
+            pass
+    return drm_mib(texts)
+
+
 def stock_leg(out, label, prompts, verbose):
     """One stock llama-server pass over the panel. verbose logs the loader's device lines (below the
     default verbosity in fb8774a7) and is not timed; a timed pass proves the GPU through nvidia-smi."""
@@ -147,12 +179,10 @@ def stock_leg(out, label, prompts, verbose):
         if verbose:
             require_device(log_path.read_text(errors="replace"), label)
         else:
-            apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
-                                  capture_output=True, text=True, check=True).stdout
-            mib = {int(a): int(b) for a, b in (line.split(",") for line in apps.strip().splitlines())}
             # The verbose pass logs "CUDA0 model buffer size = 20164 MiB" for this target; the rest is CUDA_Host.
-            if mib.get(proc.pid, 0) < STOCK_MIB_MIN:
-                raise AssertionError(f"{label}: stock server holds {mib.get(proc.pid, 0)} MiB on the GPU")
+            mib = gpu_mib(proc.pid)
+            if mib < STOCK_MIB_MIN:
+                raise AssertionError(f"{label}: stock server holds {mib} MiB on the GPU")
         rows = []
         for p in prompts:
             chat = post("/apply-template", {"messages": [{"role": "user", "content": p["text"]}]})["prompt"]

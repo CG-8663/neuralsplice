@@ -117,6 +117,11 @@ def test_external_patch_budget():
     # MMVQ split from the Qwen4 mode to dense verify on the GB10 table, where
     # dense Qwen3 rows otherwise fail the bit-identity calibration.
     # Measured total at this commit is 10963.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10963
+    # Budget 10963 -> 11256: llama-cuda-verify.patch +293 adds the Vulkan split
+    # VERIFY mode for Qwen4 (per-query flash attention, per-row ADD+RMS partials,
+    # MUL_MAT_ADD on verify rows, the conv token fold, one-column Q2_K/Q3_K) and
+    # regenerates the diff, which also corrects the stale ggml-cuda.cu index line.
+    # Measured total at this commit is 11256.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11256
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
