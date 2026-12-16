@@ -797,13 +797,17 @@ def _engines_recommend(args: argparse.Namespace) -> int:
     except (OSError, ValueError):
         present, family = [], getattr(args, "model_family", "")
     family = getattr(args, "model_family", "") or family or "*"
-    recs = recommend.recommendations(host, present, family)
+    model_path = getattr(args, "model_path", "") or None
+    recs = recommend.recommendations(host, present, family, model_path)
     hw = recommend.classify_host(host)
+    wf = recommend.detect_weight_format(model_path) if model_path else None
     _emit(
         {
             "hardware": {"class": hw.cls, "chip": hw.chip, "accel": hw.accel_note},
             "installed_engines": sorted(set(present)),
             "model_family": family,
+            "weight_format": ({"fmt": wf.fmt, "note": wf.note, "source": wf.source}
+                              if wf else None),
             "recommendations": [
                 {
                     "engine": r.engine,
@@ -1346,6 +1350,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     command.add_argument(
         "--model-family", default="", help="rank for this model family (default: what the healthy engines serve)"
+    )
+    command.add_argument(
+        "--model-path",
+        default="",
+        help="inspect this model file/dir's weight format (PTQ1_0, GGUF, safetensors, ...) "
+        "and lead with the engines that natively load it",
     )
     command.add_argument(
         "--state", type=Path, default=discovery.DEFAULT_STATE, help="topology snapshot naming the installed engines"
