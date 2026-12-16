@@ -57,4 +57,4 @@ build.
 
 - `receipt.json`, `rows.json`, `runtime.sha256` (binary pins).
 - Harness: `receipts/2026-12-15-gb10-dflash2-managed-decode/` unmodified except
-  the three env knobs above (run on jw16 in `~/scratch/w86-ns-proof`).
+  the three env knobs above (run on jw16 under a lane scratch dir).
