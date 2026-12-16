@@ -301,5 +301,100 @@
         "(qwen4exp, IQ2_XXS mix,"
       ]
     }
+  },
+  "ENGLLAMA3090": {
+    "note": "DFlash2 managed decode on RTX 3090, held-out K=2 panel: 1.06x plain, 88/88 legs token-exact (#119)",
+    "path": "receipts/2026-12-16-rtx3090-qwen4-dflash2-managed/heldout-k2/receipt.json",
+    "sha256": "e0a62f6ee82e82925e3146343431a3052a4cd1f4089797ae2e861f7317e08582"
+  },
+  "ENGADAPT5060": {
+    "note": "Adaptive draft-depth policy on RTX 5060 Ti, Qwen3-4B: 1.446x plain pooled, all 1,788 calls IDs equal plain (prose receipt)",
+    "path": "receipts/2026-12-16-5060ti-adaptive-k-mixed/README.md",
+    "sha256": "7d2e703d8a34c05f8ae2526e0e0e7cc123c772533ab68b4a0a9e8daff936c7f5",
+    "values": {
+      "adaptive-pooled": [
+        "165.97",
+        "| **adaptive** | **165.97** | **195.92** | 125.67 | 32/32 |"
+      ],
+      "plain-pooled": [
+        "114.77",
+        "| plain | 114.77 | 114.64 | 115.05 | 32/32 |"
+      ],
+      "static-k3-pooled": [
+        "131.54",
+        "| static K=3 | 131.54 | 162.83 | 93.76 | 32/32 |"
+      ],
+      "vs-plain": [
+        "1.446",
+        "Adaptive: 1.262x static K=3, 1.446x plain"
+      ],
+      "vs-static": [
+        "1.262",
+        "Adaptive: 1.262x static K=3"
+      ],
+      "ids": [
+        "32/32",
+        "| **adaptive** | **165.97** | **195.92** | 125.67 | 32/32 |"
+      ],
+      "calls": [
+        "1,788",
+        "all 1,788 calls in the 41 runs"
+      ]
+    }
+  },
+  "ENGVULKANM1": {
+    "note": "Vulkan split-VERIFY on Apple M1 Max: 0.84x plain measured loss, 84/84 legs token-exact of which 72 are independent decode legs and 12 are the stock-reference S0 legs (#124)",
+    "path": "receipts/2026-12-16-m1max-vulkan-split-verify/run/receipt.json",
+    "sha256": "468e8aa7bfea80656acaf2507766a3bde5c7c380edabb4b1af4b861831ce288b"
+  },
+  "ENGVULKANM1ROWS": {
+    "note": "Per-leg token IDs behind the Vulkan receipt's 84/84 parity claim; the table counts only the non-S0 independent legs",
+    "path": "receipts/2026-12-16-m1max-vulkan-split-verify/run/rows.json",
+    "sha256": "fefb3d95921df348ce053421e8a2e12125e3a5055a39515ad432c0e70892b577"
+  },
+  "ENGMLXCPU": {
+    "note": "Managed decode through mlx-lm and oMLX workers on CPU: 144/144 ids token-exact each; speed deliberately unmeasured",
+    "path": "receipts/2026-12-16-mlx-family-managed-door-cpu/summary.json",
+    "sha256": "8d4993ebb25bae534158eff857002b5960a28ab98dd622a597089f1eeaf8b238"
+  },
+  "ENGSTRATA": {
+    "note": "Strata layer-split greedy parity on GB10: 16/16 decode steps identical across full and 2-stage split",
+    "path": "layer-splice/receipts/strata-parity.json",
+    "sha256": "77e66a05195b4d4c43520c19eb6b0e3d130a497a009df23cdfa7ab6ab290fb0e"
+  },
+  "ENGPRISMML": {
+    "note": "PrismML PTQ1_0 managed decode on RTX 3090: 3 prompts x 64 IDs token-identical through LSP1_MANAGED rounds; draft offers on 1 of 3 prompts, single-row verify, no speedup claim yet (#125)",
+    "path": "receipts/2026-12-16-rtx3090-prismml-ptq10-managed/managed-live.log",
+    "sha256": "cd4efd247c29cc9b3c09635bb7e121ecea54753bc38e20c0780b22cdceda5a95",
+    "values": {
+      "p0": [
+        "64/64",
+        "prompt 0: 64/64 IDs identical, rounds=63 offered=0"
+      ],
+      "p1": [
+        "64/64",
+        "prompt 1: 64/64 IDs identical, rounds=37 offered=29 accepted=26"
+      ],
+      "p2": [
+        "64/64",
+        "prompt 2: 64/64 IDs identical, rounds=63 offered=0"
+      ],
+      "p0-offered": [
+        "offered=0",
+        "prompt 0: 64/64 IDs identical, rounds=63 offered=0"
+      ],
+      "p2-offered": [
+        "offered=0",
+        "prompt 2: 64/64 IDs identical, rounds=63 offered=0"
+      ],
+      "offered": [
+        "29",
+        "offered=29"
+      ],
+      "accepted": [
+        "26",
+        "accepted=26"
+      ]
+    }
   }
 }
