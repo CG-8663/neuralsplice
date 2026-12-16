@@ -189,8 +189,49 @@ def _engines(ok=("llamacpp", "llamacpp-cpu")):
          for k in ar.adapters.SPECS}
     for k in ok:
         e[k] = {"spawnable": True, "kind": "bin",
-                "verify": k.startswith("llamacpp")}
+                "verify": ar.adapters.SPECS[k].get("verify", False)}
     return e
+
+
+def test_verify_is_the_adapter_spec_fact():
+    """Every worker that answers VERIFY and rolls back on COMMIT is draftable; the rest never are."""
+    got = {e: i["verify"] for e, i in ar.probe_engines().items()}
+    for eng in ("llamacpp", "llamacpp-cpu", "omarchy-mlx", "mlx-lm", "mlx-serve", "omlx"):
+        assert got[eng], eng
+    for eng in ("phosphene", "mlxserve-native", "sushi", "mtplx"):
+        assert not got[eng], eng
+
+
+def test_decide_draft_verifies_on_an_mlx_engine(tmp_path):
+    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
+    r = ar.decide(ar.profile_model(d), _engines(("mlx-lm", "llamacpp-cpu")), draft_path="/draft")
+    # an HF target never routes to llama.cpp, and its draft runs on the same mlx engine
+    assert (r.mode, r.engine, r.draft_engine, r.verify) == ("specsplit", "mlx-lm", "mlx-lm", True)
+
+
+def test_decide_an_engine_without_verify_stays_monolith(tmp_path):
+    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
+    r = ar.decide(ar.profile_model(d), _engines(("phosphene",)), draft_path="/draft")
+    assert (r.mode, r.engine, r.verify) == ("monolith", "phosphene", False)
+    assert "lacks FLAG_VERIFY" in r.reasons[-1]
+
+
+def test_omlx_spawns_the_omlx_engine_worker(tmp_path, monkeypatch):
+    """The oMLX route runs oMLX's own BatchedEngine (worker_omlx.py), and only
+    where its interpreter imports oMLX from OMLX_SRC, on every platform."""
+    assert ar.adapters.SPECS["omlx"]["worker"].endswith("worker_omlx.py")
+    src = tmp_path / "omlx-src"
+    src.mkdir()
+    py = tmp_path / "py"
+    py.write_text(f'#!/bin/sh\ncase "$PYTHONPATH" in *{src}*) exit 0;; esac\nexit 1\n')
+    py.chmod(0o755)
+    monkeypatch.setenv("LS_OMLX_PY", str(py))
+    for platform in ("darwin", "linux"):
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.delenv("OMLX_SRC", raising=False)
+        assert not ar.probe_engines()["omlx"]["spawnable"], platform
+        monkeypatch.setenv("OMLX_SRC", str(src))
+        assert ar.probe_engines()["omlx"]["spawnable"], platform
 
 
 def test_decide_moe_monolith(tmp_path):
@@ -209,16 +250,27 @@ def test_decide_dense_small_monolith(tmp_path):
     assert r.mode == "monolith"
 
 
+def _big_gguf(tmp_path):
+    """A dense 32B GGUF: the llama.cpp workers load GGUF only."""
+    f = str(tmp_path / "Qwen3-32B-Q4_K_M.gguf")
+    _mk_gguf(f, "qwen3", n_layers=64, hidden=5120, heads=40, kv_heads=8, inter=25600)
+    return f
+
+
 def test_decide_dense_big_specsplit(tmp_path):
-    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
-    r = ar.decide(ar.profile_model(d), _engines(), draft_path="/draft")
+    r = ar.decide(ar.profile_model(_big_gguf(tmp_path)), _engines(), draft_path="/draft")
     assert r.mode == "specsplit" and r.spec_k == 4
     assert r.draft_engine == "llamacpp-cpu"
 
 
-def test_decide_dense_big_no_draft(tmp_path):
+def test_decide_an_hf_pack_never_routes_to_a_gguf_worker(tmp_path):
     d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
-    r = ar.decide(ar.profile_model(d), _engines())
+    r = ar.decide(ar.profile_model(d), _engines(), draft_path="/draft")
+    assert not r.engine and "loads GGUF only" in r.reasons[0]
+
+
+def test_decide_dense_big_no_draft(tmp_path):
+    r = ar.decide(ar.profile_model(_big_gguf(tmp_path)), _engines())
     assert r.mode == "monolith" and any("draft" in x for x in r.reasons)
 
 
@@ -234,8 +286,8 @@ def test_decide_no_engines(tmp_path):
 
 
 def test_decide_budget_forces_split(tmp_path):
-    d = _hf_dir(str(tmp_path), "big", DENSE_CFG)
-    p = ar.profile_model(d)
+    p = ar.profile_model(_big_gguf(tmp_path))
+    p.size_bytes = 18 * 10**9  # the stub file holds metadata, no tensors
     r = ar.decide(p, _engines(), draft_path="/draft", budget_gb=1.0)
     assert r.mode == "split" and r.cut == 32
 

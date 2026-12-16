@@ -375,12 +375,16 @@ def discover_draft(target: ModelProfile, roots: list, explicit: str = "") -> str
 _MLX_WORKER_NAMES = {"worker_mlx.py", "worker_phosphene.py"}
 
 
-def _py_imports(py: str, module: str) -> bool:
+def _py_imports(py: str, module: str, path: str = "", timeout: float = 30) -> bool:
+    env = None
+    if path:
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+            p for p in (path, os.environ.get("PYTHONPATH", "")) if p))
     try:
         return subprocess.run(
             [py, "-c", f"import {module}"], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=30).returncode == 0
+            env=env, timeout=timeout).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -388,10 +392,11 @@ def _py_imports(py: str, module: str) -> bool:
 def probe_engines() -> dict:
     """{engine: {'spawnable': bool, 'kind': 'bin'|'py', 'verify': bool}}.
     Spawnable = the binary (or python + worker script) actually exists here
-    or via its LS_* override. `verify` = the worker can run real draft/verify
-    duty: llamacpp family proves FLAG_VERIFY; the mlx workers refuse
-    draft/verify (manifest: absent) until a managed receipt lands (#12960),
-    so they must never be routed specsplit."""
+    or via its LS_* override. `verify` = the adapter spec's fact that the
+    worker answers FLAG_VERIFY with one argmax per row and rolls back on
+    COMMIT, so the door may draft against it (n-gram or a draft worker) and
+    every emitted token is still the target's argmax. It is not a manifest
+    draft_verify claim: that still needs a managed receipt (#12960)."""
     out = {}
     for eng, spec in adapters.SPECS.items():
         eu = eng.upper().replace("-", "_")
@@ -413,9 +418,14 @@ def probe_engines() -> dict:
         if (ok and sys.platform != "darwin" and worker
                 and os.path.basename(worker) in _MLX_WORKER_NAMES):
             ok = _py_imports(py, "mlx")
+        # An engine package (oMLX) is missing on any platform unless installed.
+        if ok and worker and spec.get("imports"):
+            # An engine package pulls in its whole stack: 46s on a loaded x86 box.
+            ok = _py_imports(py, spec["imports"],
+                             os.environ.get(spec.get("path_env", ""), ""), timeout=180)
         out[eng] = {"spawnable": ok and not spec.get("manifest_only", False),
                     "kind": "bin" if binp else "py",
-                    "verify": eng.startswith("llamacpp")}
+                    "verify": bool(spec.get("verify"))}
     return out
 
 
@@ -469,6 +479,7 @@ class Route:
     stages: list = field(default_factory=list)
     reasons: list = field(default_factory=list)
     serve: dict = field(default_factory=dict)
+    verify: bool = False            # the target worker can verify door drafts
 
 
 def _weight_gb(p: ModelProfile) -> float:
@@ -500,6 +511,9 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
                 f"{e} skipped: gguf packs need a native llamacpp-family "
                 f"worker, not an mlx python worker")
             continue
+        if p.fmt != "gguf" and spec.get("gguf"):
+            r.reasons.append(f"{e} skipped: its worker loads GGUF only, this pack is {p.fmt}")
+            continue
         keep.append(e)
     spawn = keep
     if not spawn:
@@ -518,6 +532,7 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
 
     eng = sorted(spawn, key=rank)[0]
     r.engine = eng
+    r.verify = engines[eng]["verify"]
     w_gb = _weight_gb(p)
 
     if budget_gb and w_gb > budget_gb:
@@ -560,7 +575,9 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
 
     r.mode = "specsplit"
     r.draft_model = draft_path
-    r.draft_engine = "llamacpp-cpu" if "llamacpp-cpu" in spawn else eng
+    # A GGUF draft runs on the CPU llama.cpp worker; any other draft shares the target's engine.
+    r.draft_engine = ("llamacpp-cpu" if eng.startswith("llamacpp") and "llamacpp-cpu" in spawn
+                      else eng)
     r.spec_k = spec_k or 4
     r.reasons.append(
         f"{'MoE' if p.is_moe else 'dense'} ~{p.params_total:.1f}B + draft "

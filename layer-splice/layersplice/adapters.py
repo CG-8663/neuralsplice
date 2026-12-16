@@ -15,6 +15,12 @@ harness never grows per-engine branches:
   {"bin": <name>}                   — native worker binary
   {"py": interpreter, "worker": script} — python worker
   "extra": [...], "env": {...}, "flag_overrides": {canonical: actual}
+  "verify": True                    — the worker answers FLAG_VERIFY with one
+                                      argmax per row and rolls back on COMMIT,
+                                      so the door may draft against it
+  "gguf": True                      — the worker loads GGUF packs only
+  "imports": module, "path_env": V  — spawnable only where its interpreter
+                                      imports module, with $V on PYTHONPATH
 
 Engines whose flag names differ map them through flag_overrides.
 
@@ -41,6 +47,7 @@ from .checkout import LS_ROOT
 HERE = os.path.dirname(os.path.abspath(__file__))
 NATIVE = str(LS_ROOT / "native")
 MLX_WORKER = os.path.join(HERE, "worker_mlx.py")
+OMLX_WORKER = os.path.join(HERE, "worker_omlx.py")
 PHOSPHENE_WORKER = os.path.join(HERE, "worker_phosphene.py")
 
 
@@ -60,24 +67,36 @@ SPECS = {
     # that mlx build installed).
     "omarchy-mlx": {
         "worker": MLX_WORKER,
+        "verify": True,
     },
     "mlx-lm": {  # upstream mlx/mlx-lm release build
         "worker": MLX_WORKER,
+        "verify": True,
     },
-    "omlx": {  # oMLX's pinned mlx/mlx-lm
-        "worker": MLX_WORKER,
+    "omlx": {
+        # oMLX's own BatchedEngine (worker_omlx.py) on oMLX's pinned mlx;
+        # the checkout comes from OMLX_SRC, as the worker's --omlx-src does.
+        "worker": OMLX_WORKER,
+        "imports": "omlx.engine.batched",
+        "path_env": "OMLX_SRC",
+        "verify": True,
     },
     "mlx-serve": {  # mlx_omarchy_serve packaged venv (distinct mlx build)
         "py": _xdg_venv_python("mlx-omarchy", "venv", "bin", "python"),
         "worker": MLX_WORKER,
+        "verify": True,
     },
     # --- foreign engines: LSP1 worker binaries built by native/Makefile ---
     "llamacpp": {
         "bin": "ls-worker-llamacpp",
         "extra": ["--n-ctx", "8192", "--n-gpu-layers", "99"],
+        "verify": True,
+        "gguf": True,
     },
     "llamacpp-cpu": {  # same worker, all layers on NEON CPU
         "bin": "ls-worker-llamacpp",
+        "verify": True,
+        "gguf": True,
         "extra": ["--n-ctx", "8192", "--n-gpu-layers", "0", "--threads", "8"],
         # keep ggml from initializing CUDA at all: some ops would otherwise
         # split onto the adapter-hung eGPU and dominate the critical path
@@ -95,6 +114,7 @@ SPECS = {
         # then rename/copy the output to ls-worker-sandrune.
         "bin": "ls-worker-sandrune",
         "extra": ["--n-ctx", "8192", "--n-gpu-layers", "99"],
+        "gguf": True,
     },
     "mlxserve-native": {
         # mlx-serve (Zig/Metal, ddalcu/mlx-serve): native
