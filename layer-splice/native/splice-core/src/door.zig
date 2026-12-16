@@ -407,7 +407,7 @@ fn armsHostReload(cfg: *const Config) bool {
 /// concurrent and never block behind an in-flight or wedged request.
 pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Session) !void {
     const addr = try std.Io.net.IpAddress.parseIp4(cfg.listen, cfg.port);
-    var server = try addr.listen(io, .{ .reuse_address = true });
+    var server = try @import("listen.zig").listenFree(io, &addr);
     var door = Door{ .io = io, .cfg = cfg, .session = session, .started_us = nowUs() };
     const persist = session.mc != null and session.mc.?.cfg.mc_state_path != null;
     if (persist) {
