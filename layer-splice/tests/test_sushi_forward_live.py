@@ -162,7 +162,10 @@ def test_patch_zig_sources_ast_clean(tmp_path):
         "fn __patch_probe(b: *std.Build, target: std.Build.ResolvedTarget,\n"
         "    optimize: std.builtin.OptimizeMode, strip: bool, macos_sdk: ?[]const u8,\n"
         "    macos_sdk_frameworks: ?[]const u8, build_options_mod: *std.Build.Module,\n"
-        "    exl3_mod: *std.Build.Module, attachEngineDeps: anytype) void {\n"
+        "    ship_engine_digest_mod: *std.Build.Module,\n"
+        "    version_options_mod: *std.Build.Module, stb_mod: *std.Build.Module,\n"
+        "    webp_mod: *std.Build.Module, device_mod: *std.Build.Module,\n"
+        "    attachEngineDeps: anytype) void {\n"
     )
     frag = _extract_hunk(tmp_path, "build.zig").read_text()
     wrapped = tmp_path / "build_zig_probe.zig"
