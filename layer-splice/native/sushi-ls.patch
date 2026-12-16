@@ -604,10 +604,10 @@ index 00000000..c7b3a7d6
 +#endif /* LSP1_H */
 diff --git a/src/ls_worker.zig b/src/ls_worker.zig
 new file mode 100644
-index 00000000..882448d1
+index 00000000..de16897e
 --- /dev/null
 +++ b/src/ls_worker.zig
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,169 @@
 +//! LayerSplice lsp1 worker for sushi (Engine Matrix row 18). Monolith
 +//! forward via kld.loadModel + forwardPrompt; greedy argmax out the lsp1
 +//! mailbox. macOS-only: sushi's build.zig returns early on non-macOS.
@@ -715,14 +715,17 @@ index 00000000..882448d1
 +
 +    if (args.capabilities) {
 +        const colon = std.mem.indexOfScalar(u8, args.layers, ':') orelse die("layers must be LO:HI", .{});
-+        std.debug.print(
++        var out_buf: [1024]u8 = undefined;
++        var out_w = std.Io.File.stdout().writerStreaming(init.io, &out_buf);
++        out_w.interface.print(
 +            \\{{"engine":"sushi","model_type":"{s}","layers":[{s},{s}],"capabilities":{{
 +            \\  "embed":true,"sample":"argmax","kv_export":false,"kv_import":false,
 +            \\  "draft":false,"verify":false,"trim":false,
 +            \\  "layer_range":false,"attn":false,"mlp":false,"norm":false,
 +            \\  "shared_expert":false,"routed_experts":false,"lm_head":false,"hop":false}}}}
 +            \\
-+        , .{ mt, args.layers[0..colon], args.layers[colon + 1 ..] });
++        , .{ mt, args.layers[0..colon], args.layers[colon + 1 ..] }) catch die("cannot write capabilities", .{});
++        out_w.interface.flush() catch die("cannot write capabilities", .{});
 +        return;
 +    }
 +    if (args.chan_in.len == 0 or args.chan_out.len == 0)

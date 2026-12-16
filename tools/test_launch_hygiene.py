@@ -95,6 +95,10 @@ def test_external_patch_budget():
     # dependOn(&...step) build-graph fix, and +9 re-syncing the vendored
     # src/ls/lsp1.h with main's LSP1_MANAGED op constants (#88). Measured
     # total at this commit is 10959.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10959
+    # Budget 10959 -> 10962: --capabilities writes its manifest to stdout
+    # through sushi's own writerStreaming idiom instead of std.debug.print,
+    # which went to stderr and failed the live test's stdout assert (wFP
+    # CHANGES on 870c619). Measured total at this commit is 10962.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10962
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
