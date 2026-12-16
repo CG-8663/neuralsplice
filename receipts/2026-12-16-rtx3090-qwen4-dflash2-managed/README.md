@@ -1,8 +1,10 @@
 # RTX 3090 (sm_86): Qwen4-35B-A3B split VERIFY admitted on Ampere, DFlash2 managed decode lossless, 1.06x plain on held-out prompts
 
 Date: 2026-12-16. Host: jarvis-ml, one NVIDIA GeForce RTX 3090 24 GB (cc 8.6), driver 595.112.07, CUDA 12.0 toolkit.
-The production `qmd` process (3 GB) shared the card; this lane stopped nothing. Every run required ≥ 18 GiB free at
-start. The card peaked at 19.5 GB used in total (`*/gpu.csv`, sampled every second).
+The production `qmd` process (about 3 GiB) shared the card in `exact`, `run-k4`, `run-k3` and `run-k2`. `heldout-k2`
+started on an empty card while `qmd` was reloading after the service restart described below; its baseline rose from
+12 to about 2.5 GiB during the run (`heldout-k2/gpu.csv`, `pre.txt` lists no compute app). This lane stopped nothing.
+Every run required ≥ 18 GiB free at start. The card peaked at 19544 MiB in total (`*/gpu.csv`, one sample a second).
 
 ## Result
 
@@ -76,16 +78,16 @@ row-invariant kernels, or a drafter that costs less than 2.5 ms per round, is wh
 ## Production event during `run-k2`
 
 `remnic.service` (whose in-process `qmd` holds the card) exited with status 1 at 15:58:46Z, during `run-k2`.
-systemd restarted it at 16:00:23Z, and `qmd` was back on the card at 16:01:25Z, before `heldout-k2` started (its
-first sample shows 12 MiB in use). The daemon logged no fatal line; the daily `qmd embed` batch had finished with exit
-code 0 at 15:58:42. The card stayed at or below 18.7 GB of 24 GB around the exit (`run-k2/gpu.csv`). Earlier restarts
-in that unit's journal are SIGKILLs. The cause is not determined, and this run is not excluded. It was reported to
-the host owner.
+systemd restarted it at 16:00:23Z. Its `qmd` process started at 16:01:25Z but held no GPU memory when `heldout-k2`
+began at 16:01:27Z; it loaded during that run. The daemon logged no fatal line; the daily `qmd embed` batch had
+finished with exit code 0 at 15:58:42. In the 30 s before the exit the card held at most 19476 MiB of 24576 MiB
+(`run-k2/gpu.csv`). Earlier restarts in that unit's journal are SIGKILLs. The cause is not determined, and this run
+is not excluded. It was reported to the host owner.
 
 ## Not checked
 
 - Sampling: every leg is greedy.
-- A card with nothing else resident: `qmd` held 3 GB, idle at the start of each window. `gpu.csv` samples the card
-  every second.
+- A quiet card for the K-selection panels: `qmd` (about 3 GiB) was resident and idle at their start. The held-out run
+  had a different co-tenant state (see above). Each ratio is measured within one run.
 - The base `UD-Q4_K_M` target of #106: its GPU-side weights (22 GiB) do not fit beside the resident production process.
 - #107's Strata worker on this card: Strata is not built here and there is no qwen4exp pack.

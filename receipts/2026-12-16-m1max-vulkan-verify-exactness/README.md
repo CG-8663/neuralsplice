@@ -14,7 +14,7 @@ choice today:
 
 | Probe (`test_cuda_verify`: every logit of batched rows vs serial single-row decode, prefixes 48/90/128/255, widths 2-4) | Rows bit-identical |
 |---|---:|
-| Qwen4-35B-A3B r13 IQ2X-mix (42/42 offloaded) | **0/36** (`logs/qwen4-exact-plain.log`) |
+| Qwen4-35B-A3B r13 IQ2X-mix (42/42 offloaded) | **0/36** (`logs/qwen4-exact-plain.log`; 0/36 with `GGML_VK_DISABLE_COOPMAT=1` too, `logs/qwen4-exact-nocoopmat.log`) |
 | Qwen3-0.6B Q8_0 (dense, no MoE, no GDN) | 0/36 (`logs/qwen3-exact-stock.log`) |
 | the same, `GGML_VK_DISABLE_COOPMAT=1` | 0/36 |
 | the same, flash attention off | 0/36 |
