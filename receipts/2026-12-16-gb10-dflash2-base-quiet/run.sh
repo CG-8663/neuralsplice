@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # GB10 DFlash2 managed decode on the matched base target, run half. Call it through window.sh.
-#   run.sh [exact] [live] [ref] [trace] [survey] [panel]     default: exact live panel
-# exact: test_cuda_verify trio on this target (the #94 run.sh step, unchanged)
-# live:  test_managed_live.py at the widest draft (K = 7, two chained VERIFY blocks)
-# ref:   stock greedy reference for the held-out tuning set
-# trace: per-round cost and acceptance on the held-out set. TRACE="N_MAX:K,K,..;N_MAX:K,.." (tuning only);
-#        DRAFT_SPEC picks the drafter types, TAG names the output (rounds-nN_MAX$TAG.json)
-# survey: survey.py, the drafter's accept length at every held-out position (tuning only)
-# panel: panel.py (stock llama-server vs plain worker vs managed worker, ABBA)
+#   run.sh [exact] [live] [ref] [trace] [survey] [check] [panel] [sweep]     default: exact live panel sweep
+# exact:  test_cuda_verify trio on this target (the #94 run.sh step, unchanged)
+# live:   test_managed_live.py at the widest draft (K = 7 with --draft-chain: two chained VERIFY blocks)
+# panel:  panel.py (stock llama-server vs plain worker vs managed worker, ABBA)
+# sweep:  fixed K = 3, 4, 6, 8 on the panel through rounds.py, after the panel run and against its reference
+# Tuning only, on SET=heldout (default) or SET=prose, never on the panel:
+# ref:    stock greedy reference for the set
+# trace:  per-round cost and acceptance at fixed K. TRACE="N_MAX:K,K,..;N_MAX:K,.."; DRAFT_SPEC picks the
+#         drafter types; TAG names the output (rounds-nN_MAX$TAG.json)
+# survey: survey.py, the drafter's accept length at every position
+# check:  the managed arm as shipped (the door chooses K), IDs against the set's reference
 set -u
 R=${R:-$HOME/scratch/fable-ns-proof2-v2}
 old=$R/ns/receipts/2026-12-15-gb10-dflash2-managed-decode
@@ -19,37 +22,57 @@ export DRAFT=${DRAFT:-$HOME/scratch/wAY-q4/dflash2-Q8_0.gguf}
 log=$R/logs
 dev=$R/dev
 mkdir -p "$dev"
-heldout=$R/ns/receipts/2026-12-14-rtx5060ti-qwen4-split-verify/heldout-prompts.json
+set_=${SET:-heldout}
+case $set_ in
+heldout) prompts=$R/ns/receipts/2026-12-14-rtx5060ti-qwen4-split-verify/heldout-prompts.json ;;
+prose) prompts=$here/tuning-prose.json ;;
+*) echo "unknown SET $set_"; exit 2 ;;
+esac
+ref=$dev/$set_-reference.json
 (cd "$R" && sha256sum -c logs/runtime.sha256 > /dev/null) || { echo RUNTIME_CHANGED; exit 1; }
-for step in ${*:-exact live panel}; do
+# trace_k REFERENCE OUT_STEM N_MAX "K K ..": rounds.py on one resident worker, every pass checked against REFERENCE
+trace_k() {
+    # shellcheck disable=SC2086  # $4 is a list of K values
+    WORKER_FLAGS="--draft-n-max $3 --draft-chain" python3 "$old/rounds.py" "$1" "$2.json" $4 > "$2.out" 2>&1 || return 1
+    python3 "$old/rounds.py" --stats "$2.json" > "$2.stats.json"
+}
+for step in ${*:-exact live panel sweep}; do
     case $step in
     exact)
         bash "$old/run.sh" exact || { echo STOPPED; exit 1; } ;;
     live)
         (cd "$native" && timeout 3000 python3 test_managed_live.py "$MODEL" --draft-spec draft-dflash2 --draft-model "$DRAFT" \
-            --n-gpu-layers 99 --n-ctx 4096 --k 7 --n 128 -- --draft-n-max 7) > "$log/managed-live.log" 2>&1; rc=$?
+            --n-gpu-layers 99 --n-ctx 4096 --k 7 --n 128 -- --draft-n-max 7 --draft-chain) > "$log/managed-live.log" 2>&1; rc=$?
         echo "LIVE rc=$rc"; grep -E '^prompt|^drive|^door|^PASS|Error|assert' "$log/managed-live.log" | tail -12
         [ $rc -eq 0 ] || { tail -30 "$log/managed-live.log"; echo STOPPED; exit 1; } ;;
     ref)
-        python3 "$here/panel.py" --reference "$heldout" "$dev/heldout-reference.json" || { echo STOPPED; exit 1; } ;;
+        python3 "$here/panel.py" --reference "$prompts" "$ref" || { echo STOPPED; exit 1; } ;;
     trace)
         for spec in $(echo "${TRACE:-7:7,6,5,4,3,2,1,0;4:3}" | tr ';' ' '); do
             n=${spec%%:*}
             f=$dev/rounds-n$n${TAG-}
-            WORKER_FLAGS="--draft-n-max $n" python3 "$old/rounds.py" "$dev/heldout-reference.json" "$f.json" \
-                $(echo "${spec#*:}" | tr ',' ' ') > "$f.out" 2>&1; rc=$?
-            echo "TRACE n_max=$n rc=$rc"; tail -3 "$f.out"
+            trace_k "$ref" "$f" "$n" "$(echo "${spec#*:}" | tr ',' ' ')"; rc=$?
+            echo "TRACE $set_ n_max=$n rc=$rc"; tail -3 "$f.out"
             [ $rc -eq 0 ] || { echo STOPPED; exit 1; }
-            python3 "$old/rounds.py" --stats "$f.json" > "$f.stats.json"
         done ;;
     survey)
-        WORKER_FLAGS="--draft-n-max ${SURVEY_N_MAX:-7}" python3 "$here/survey.py" "$dev/heldout-reference.json" "$dev/survey.json" \
-            > "$dev/survey.out" 2>&1; rc=$?
-        echo "SURVEY rc=$rc"; tail -9 "$dev/survey.out"
+        WORKER_FLAGS="--draft-n-max ${SURVEY_N_MAX:-7}" python3 "$here/survey.py" "$ref" "$dev/survey${TAG-}.json" \
+            > "$dev/survey${TAG-}.out" 2>&1; rc=$?
+        echo "SURVEY $set_ rc=$rc"; tail -9 "$dev/survey${TAG-}.out"
+        [ $rc -eq 0 ] || { echo STOPPED; exit 1; } ;;
+    check)
+        python3 "$here/panel.py" --check "$prompts" "$ref" "$dev/check-$set_" > "$dev/check-$set_.out" 2>&1; rc=$?
+        echo "CHECK $set_ rc=$rc"; tail -12 "$dev/check-$set_.out" | cut -c1-330
         [ $rc -eq 0 ] || { echo STOPPED; exit 1; } ;;
     panel)
-        python3 "$here/panel.py"; rc=$?
-        echo "PANEL rc=$rc"; [ $rc -eq 0 ] || { echo STOPPED; exit 1; } ;;
+        python3 "$here/panel.py" | tee "$log/panel.out"; rc=${PIPESTATUS[0]}
+        echo "PANEL rc=$rc"; [ "$rc" -eq 0 ] || { echo STOPPED; exit 1; } ;;
+    sweep)
+        # The newest panel directory is the run this window just made.
+        panel=$(ls -dt "$R"/panel-*/ | head -1)
+        trace_k "${panel}reference.json" "${panel}sweep" 7 "8 6 4 3 0"; rc=$?
+        echo "SWEEP ${panel} rc=$rc"; tail -4 "${panel}sweep.out"
+        [ $rc -eq 0 ] || { echo STOPPED; exit 1; } ;;
     *) echo "unknown step $step"; exit 2 ;;
     esac
 done

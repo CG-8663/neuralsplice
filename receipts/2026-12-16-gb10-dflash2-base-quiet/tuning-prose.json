@@ -1,0 +1,17 @@
+[
+ {
+  "id": "tprose-1",
+  "domain": "prose",
+  "text": "Write one paragraph of about 120 words describing a street market at dusk in early autumn."
+ },
+ {
+  "id": "tprose-2",
+  "domain": "prose",
+  "text": "Explain to a new cyclist, in plain language, why tire pressure matters and how often to check it."
+ },
+ {
+  "id": "tprose-3",
+  "domain": "prose",
+  "text": "Write a short, friendly note welcoming a new neighbor who has just moved in next door."
+ }
+]
