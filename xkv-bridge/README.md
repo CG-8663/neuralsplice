@@ -105,7 +105,7 @@ reports `tokens_equal` literally plus `first_difference`, `tie_flip`,
 margin is below 0.25 logits is a verified greedy tie flip — cross-engine
 numerics choosing between effectively equal logits — not a transport error;
 `xkv_disagg.py` records these fields per remote run and counts
-`{kind}_tie_flip_runs` in its summary. At 48K tokens on the jw16 same-host
+`{kind}_tie_flip_runs` in its summary. At 48K tokens on the same-host RTX 5060 Ti
 pair the remote path flipped once at an exact 0.0-margin tie and resynchronized
 on the next token ([receipt](receipts/2026-12-14-wb2-48k-parity-audit.md)).
 

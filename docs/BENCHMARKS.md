@@ -392,8 +392,8 @@ then the in-repo `zig-out` build.
 llama.cpp's native `--spec-type draft-dflash2` with the foobarbif Q8_0
 drafter measured a median 83.47 tok/s on Swift Qwen4-35B-A3B Q4_K_M vs the
 64.50 tok/s frozen5q4 natorig reference, not a paired arm (1.29x), and the
-31.39 tok/s door specsplit path (~2.7x). A second paired run on the wFP
-8-prompt panel (gufo Q4_K_M drafter) measured ~1.68x mean but is NOT
+31.39 tok/s door specsplit path (~2.7x). A second paired run on the
+8-prompt mixed panel (gufo Q4_K_M drafter) measured ~1.68x mean but is NOT
 token-identical on stock GB10 (content identical 5/8, reasoning diverges);
 the gated splice_q4 path is the exactness route. Harness:
 `tools/dflash2_bench.py`.
