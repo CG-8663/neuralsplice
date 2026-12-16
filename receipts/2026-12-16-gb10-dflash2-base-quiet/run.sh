@@ -4,7 +4,8 @@
 # exact: test_cuda_verify trio on this target (the #94 run.sh step, unchanged)
 # live:  test_managed_live.py at the widest draft (K = 7, two chained VERIFY blocks)
 # ref:   stock greedy reference for the held-out tuning set
-# trace: per-round cost and acceptance on the held-out set. TRACE="N_MAX:K,K,..;N_MAX:K,.." (tuning only)
+# trace: per-round cost and acceptance on the held-out set. TRACE="N_MAX:K,K,..;N_MAX:K,.." (tuning only);
+#        DRAFT_SPEC picks the drafter types, TAG names the output (rounds-nN_MAX$TAG.json)
 # survey: survey.py, the drafter's accept length at every held-out position (tuning only)
 # panel: panel.py (stock llama-server vs plain worker vs managed worker, ABBA)
 set -u
@@ -34,11 +35,12 @@ for step in ${*:-exact live panel}; do
     trace)
         for spec in $(echo "${TRACE:-7:7,6,5,4,3,2,1,0;4:3}" | tr ';' ' '); do
             n=${spec%%:*}
-            WORKER_FLAGS="--draft-n-max $n" python3 "$old/rounds.py" "$dev/heldout-reference.json" "$dev/rounds-n$n.json" \
-                $(echo "${spec#*:}" | tr ',' ' ') > "$dev/rounds-n$n.out" 2>&1; rc=$?
-            echo "TRACE n_max=$n rc=$rc"; tail -3 "$dev/rounds-n$n.out"
+            f=$dev/rounds-n$n${TAG-}
+            WORKER_FLAGS="--draft-n-max $n" python3 "$old/rounds.py" "$dev/heldout-reference.json" "$f.json" \
+                $(echo "${spec#*:}" | tr ',' ' ') > "$f.out" 2>&1; rc=$?
+            echo "TRACE n_max=$n rc=$rc"; tail -3 "$f.out"
             [ $rc -eq 0 ] || { echo STOPPED; exit 1; }
-            python3 "$old/rounds.py" --stats "$dev/rounds-n$n.json" > "$dev/rounds-n$n.stats.json"
+            python3 "$old/rounds.py" --stats "$f.json" > "$f.stats.json"
         done ;;
     survey)
         WORKER_FLAGS="--draft-n-max ${SURVEY_N_MAX:-7}" python3 "$here/survey.py" "$dev/heldout-reference.json" "$dev/survey.json" \

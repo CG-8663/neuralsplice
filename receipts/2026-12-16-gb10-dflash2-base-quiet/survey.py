@@ -34,7 +34,7 @@ def main():
             first, rows = w.start(ref["prompt_ids"]), []
             assert first == want[:1], f"{name}: first token differs from the stock reference"
             for t in range(len(want) - 1):
-                toks, stats = w.round(want[t], min(k, len(want) - t - 1))
+                toks, stats = w.round(want[t], min(k, len(want) - t - 2))  # the reference must hold the correction too
                 assert toks == want[t + 1:t + 1 + len(toks)], f"{name} t={t}: IDs differ from the stock reference"
                 rows.append(stats[:live.STATS])
                 if stats[1]:
