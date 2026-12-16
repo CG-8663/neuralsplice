@@ -1546,6 +1546,7 @@ pub fn runSteeredSpecPipeline(
         else
             &.{};
         mc.remaining_tokens = n_decode - tokens.items.len;
+        mc.copy_len = copy.len;
         const dec = mc.decideWithCopy(copy.len > 0);
         if (dec.checkpoint_seq > checkpoint_seq and hooks.watch != null and hooks.intervene and hooks.sink == null) {
             checkpoint_seq = dec.checkpoint_seq;

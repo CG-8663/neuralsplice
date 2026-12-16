@@ -568,6 +568,8 @@ pub const MetaController = struct {
     adaptive: adaptive_k.AdaptiveK = .{},
     /// Tokens the request still has to generate; the driver sets it before each decision.
     remaining_tokens: usize = std.math.maxInt(usize),
+    /// Tokens of prompt continuation the driver can copy this round (adaptive only).
+    copy_len: usize = std.math.maxInt(usize),
     base_samples: u8 = 0,
     base_hits: u8 = 0,
     shift_armed: bool = false, // hysteresis: one regimeShift per sustained drift episode
@@ -1618,7 +1620,7 @@ pub const MetaController = struct {
         const c: adaptive_k.Choice = if (clamp) .{ .k = 0, .route = .mono } else self.adaptive.decide(.{
             .max_k = self.cfg.max_k,
             .base_k = self.cfg.base_k,
-            .copy_available = prompt_match and self.cfg.has_drafter and self.cfg.shared_gpu,
+            .copy_len = if (prompt_match and self.cfg.has_drafter and self.cfg.shared_gpu) self.copy_len else 0,
             .mono_fallback_ms = self.estimatedMonolithMs(),
             .max_drafts = self.remaining_tokens -| 1,
         });
