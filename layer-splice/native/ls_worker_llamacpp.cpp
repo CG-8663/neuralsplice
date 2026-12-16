@@ -23,6 +23,7 @@
 #include "cuda_verify.h"
 #include "draft_pick.h"
 #include "ls_managed.h"
+#include "econ_gate.h"
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -734,6 +735,11 @@ int main(int argc, char ** argv) {
     fprintf(stderr, "ls-worker-llamacpp: verify_limit=%d\n", verify_limit);
     bool reported_stable = false;
 
+    // Managed-decode economics gate - the decision rules live in econ_gate.h.
+    // LS_ECON_OFF=1 leaves drafting always on (gate bypassed).
+    EconGate econ;
+    const bool econ_bypass = getenv("LS_ECON_OFF") != nullptr;
+
     std::unique_ptr<LsDrafter> drafter;
 #ifdef HAVE_LLAMA_COMMON
     if (!draft_spec.empty() || !draft_model.empty()) {
@@ -1011,6 +1017,7 @@ int main(int argc, char ** argv) {
             // (scalar rows, or ring-width blocks with --draft-chain): a rejection then trims inside
             // the rows the rollback ring holds and the drafter's accept() indexes.
             int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !chain ? verify_limit - 1 : K);
+            if (!econ_bypass && !econ.drafting()) cap = 0;   // losing or calibrating: anchor row only
             if (kv_blocks && !chain) cap = kv_block_rows(pos, cap + 1) - 1;   // one submit, so one ring block
             proposed.resize(cap);
             int n = drafter && cap ? drafter->propose((int32_t) anchor, pos, cap, (int32_t *) proposed.data()) : 0;
@@ -1299,6 +1306,19 @@ int main(int argc, char ** argv) {
                 stats[2] = (uint32_t) S;
                 stats[4] = us(t1 - _t0);
                 stats[5] = us(std::chrono::steady_clock::now() - t1);
+                if (!econ_bypass) {
+                    const bool was_off = econ.off;
+                    econ.observe(stats[2], stats[4], stats[3], stats[5], r.emit, stats[0]);
+                    if (!was_off && econ.off) {
+                        fprintf(stderr,
+                                "ls-worker-llamacpp: managed economics off - drafting loses over %llu rounds\n",
+                                (unsigned long long) econ.rounds);
+                    } else if (was_off && !econ.off) {
+                        fprintf(stderr,
+                                "ls-worker-llamacpp: managed economics on - probe won after %llu rounds\n",
+                                (unsigned long long) econ.rounds);
+                    }
+                }
                 // Only the emitted prefix can end the generation.
                 if ((eog >> LSP1_EOG_SHIFT) > r.emit) eog = 0;
                 send_argmax(out_now, vocab, vtoks.data(), r.emit,

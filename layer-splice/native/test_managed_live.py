@@ -235,6 +235,9 @@ def main():
             assert w.managed(p, args.n, 0)[0] == want and w.plain(p, args.n) == want, f"prompt {i}: plain IDs differ"
             assert w.managed(p, args.n, args.k, rollback=True)[0] == want, f"prompt {i}: IDs differ after a rollback"
         assert "in-worker drafter admitted" in w.text(), w.text()[-2000:]
+        for line in w.text().splitlines():
+            if "economics" in line:
+                print("gate:", line, flush=True)
     finally:
         w.close()
     assert accepted >= args.min_accepted and accepted <= offered, (accepted, offered)
