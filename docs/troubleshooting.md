@@ -28,7 +28,9 @@ curl -fsS http://127.0.0.1:18092/v1/models
 curl -fsS http://127.0.0.1:18092/v1/splice/stats
 ```
 
-`spec.offered` counts draft tokens offered to the target model. If it stays at zero: no compatible drafter was found for the model (check `splice engines recommend`), managed decode is not active (`splice up` prints `managed decode not started:` and the reason; `splice up MODEL.gguf` asks for it outright), or the metacontroller chose K=0 on every round — look at `spec.accepted` and the conductor counters in the same stats payload. Drafting never changes output: every proposal is verified by the target model before it is committed.
+`spec.offered` counts draft tokens offered to the target model. If it stays at zero: no compatible drafter was found for the model (check `splice engines recommend`), managed decode is not active (`splice up` prints `managed decode not started:` and the reason; `splice up MODEL.gguf` asks for it outright), the metacontroller chose K=0 on every round, or the requests asked for sampling — look at `spec.accepted`, `sampled.requests` and the conductor counters in the same stats payload. Drafting never changes output: every proposal is verified by the target model before it is committed.
+
+A request with `temperature` above 0 is sampled (with its `top_p` and `seed`) from the target model's own logits, one token per step, and offers no drafts; `sampled.requests` counts them. `temperature` 0 is greedy decode with drafting, whatever `top_p` says.
 
 ## Tokens differ from the plain engine
 

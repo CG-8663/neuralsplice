@@ -12,6 +12,7 @@ const coherence = @import("coherence.zig");
 const telemetry = @import("telemetry.zig");
 const metacontroller = @import("metacontroller.zig");
 const component_router = @import("component_router.zig");
+const sampling = @import("sampling.zig");
 const Channel = mailbox.Channel;
 const FLAG = mailbox;
 
@@ -69,6 +70,7 @@ pub const Stats = struct {
     ingest_ms: f64 = 0,
     stopped_early: bool = false,
     stopped: bool = false, // model EOG or matched user stop
+    sampled: bool = false, // drawn from the target's logits, no drafts offered
     terminal_id: ?u32 = null, // verified model EOG, never sent to the text sink
     spec_disabled: bool = false,
     watch_events: usize = 0,
@@ -933,6 +935,67 @@ fn runChunkPipe(alloc: std.mem.Allocator, pipe: *ChunkPipe, chunks: []const []co
     const exact = try alloc.dupe(u32, tokens.items);
     tokens.deinit(alloc);
     return .{ .tokens = exact, .stats = stats };
+}
+
+/// Plain target decode for a sampled (temperature > 0) request. Every step asks
+/// the target for its full logits row and the sampler draws the next token, so
+/// the worker's argmax and any pieces it sends are not the answer. No drafts:
+/// a draft is verified against the argmax, which a sampled step does not follow.
+pub fn runSampledPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *Channel, chunks: []const []const u32, n_decode: usize, req: sampling.Request, hooks: Hooks) !PipeResult {
+    if (hooks.chunk_pipe != null or hooks.suffix != null) return error.ProtocolViolation;
+    if (n_decode == 0) return error.InvalidLimit;
+    var tokens = std.ArrayList(u32).empty;
+    errdefer tokens.deinit(alloc);
+    var stats = Stats{ .sampled = true };
+    const t0 = nowUs();
+    var tok: u32 = 0;
+    for (chunks, 0..) |chunk, i| {
+        const last = i + 1 == chunks.len;
+        try feed(drv_in, chunk, if (last) FLAG.FLAG_SEND_LOGITS else 0, false);
+        if (last) tok = try sampleStep(stage_out, req.sampler, &hooks) else {
+            try waitFor(stage_out, &hooks);
+            stage_out.ack();
+        }
+    }
+    const t1 = nowUs();
+    while (true) {
+        if (req.isEog(tok)) {
+            stats.stopped = true;
+            stats.terminal_id = tok;
+            break;
+        }
+        try tokens.append(alloc, tok);
+        if (hooks.sink) |sink| {
+            if (!try sink.emit(sink.ctx, tok, null)) {
+                stats.stopped = true;
+                break;
+            }
+        }
+        if (tokens.items.len >= n_decode) break;
+        if (deadlineHit(&hooks)) return error.Deadline;
+        try feed(drv_in, &.{tok}, FLAG.FLAG_SEND_LOGITS, false);
+        tok = try sampleStep(stage_out, req.sampler, &hooks);
+    }
+    stats.t_prefill_s = @as(f64, @floatFromInt(t1 - t0)) / 1e6;
+    stats.t_decode_s = @as(f64, @floatFromInt(nowUs() - t1)) / 1e6;
+    const exact = try alloc.dupe(u32, tokens.items);
+    tokens.deinit(alloc);
+    return .{ .tokens = exact, .stats = stats };
+}
+
+/// Drain one SEND_LOGITS step: the argmax record, then the [1,1,V] fp16 row.
+fn sampleStep(ch: *Channel, sampler: *sampling.Sampler, hooks: *const Hooks) !u32 {
+    try waitFor(ch, hooks);
+    const head = ch.peek();
+    const asked = head.flags & FLAG.FLAG_SEND_LOGITS != 0 and head.flags & FLAG.FLAG_VERIFY == 0;
+    ch.ack();
+    if (!asked) return error.ProtocolViolation;
+    try waitFor(ch, hooks);
+    defer ch.ack();
+    const lg = ch.peek();
+    const n = sampler.weights.len;
+    if (lg.shape[0] != 1 or lg.shape[1] != 1 or lg.shape[2] != n or lg.nbytes < 2 * n) return error.ProtocolViolation;
+    return sampler.sample(@as([*]const u16, @ptrCast(@alignCast(lg.payload.ptr)))[0..n]);
 }
 
 /// ngram_draft port: longest prior occurrence of the tail pattern.
@@ -2457,6 +2520,93 @@ test "managed rounds emit the plain decode's tokens and report the worker's own 
     try std.testing.expectEqual(@as(usize, 0), lost.stats.accepted);
     try std.testing.expectEqual(@as(usize, 39), lost.stage.rounds);
     try std.testing.expectEqual(@as(usize, 13), lost.stage.plain_rounds);
+}
+
+/// A whole-model target whose logits row and argmax record disagree on purpose:
+/// the logits put all their mass on one token, the argmax record always says 5.
+/// After six context tokens the certain token is the end-of-generation id 0.
+const SampledStage = struct {
+    in_ch: *Channel,
+    out_ch: *Channel,
+    kv: [32]u32 = @splat(0),
+    kv_len: usize = 0,
+    failed: bool = false,
+
+    const n_vocab = 8;
+
+    fn loop(self: *SampledStage) void {
+        self.serve() catch {
+            self.failed = true;
+        };
+    }
+
+    fn serve(self: *SampledStage) !void {
+        var words: [16]u32 = undefined;
+        while (true) {
+            try self.in_ch.wait(8.0);
+            const rec = self.in_ch.peek();
+            const flags = rec.flags;
+            const n: usize = @intCast(rec.nbytes / 4);
+            if (n == 0 or n > words.len or self.kv_len + n > self.kv.len) return error.ProtocolViolation;
+            @memcpy(std.mem.sliceAsBytes(words[0..n]), rec.payload[0 .. n * 4]);
+            self.in_ch.ack();
+            if (flags & FLAG.FLAG_COMMIT != 0) {
+                if (flags & FLAG.FLAG_END != 0) return;
+                continue;
+            }
+            @memcpy(self.kv[self.kv_len..][0..n], words[0..n]);
+            self.kv_len += n;
+            const lie = [_]u32{5};
+            _ = try self.out_ch.produce(std.mem.sliceAsBytes(&lie), .{ 1, 1, 1 }, flags & ~FLAG.FLAG_END, false);
+            if (flags & FLAG.FLAG_SEND_LOGITS == 0) continue;
+            const last = self.kv[self.kv_len - 1];
+            const sure: u32 = if (self.kv_len >= 6) 0 else (last * 3 + 1) % 7 + 1;
+            var row: [n_vocab]u16 = @splat(@bitCast(@as(f16, -10)));
+            row[sure] = @bitCast(@as(f16, 10));
+            _ = try self.out_ch.produce(std.mem.sliceAsBytes(&row), .{ 1, 1, n_vocab }, 0, false);
+        }
+    }
+};
+
+test "a sampled request decodes from the logits row, feeds its own draws back, and stops on a sampled EOG" {
+    const alloc = std.testing.allocator;
+    var inn = try openLiveChan(alloc, "smp-in", "in");
+    defer {
+        inn.ch.close();
+        _ = std.c.unlink(inn.path);
+        alloc.free(inn.path);
+    }
+    var out = try openLiveChan(alloc, "smp-out", "out");
+    defer {
+        out.ch.close();
+        _ = std.c.unlink(out.path);
+        alloc.free(out.path);
+    }
+    var stage = SampledStage{ .in_ch = &inn.ch, .out_ch = &out.ch };
+    const thread = try std.Thread.spawn(.{}, SampledStage.loop, .{&stage});
+    var sampler = try sampling.Sampler.init(alloc, .{ .temperature = 1, .seed = 11 }, SampledStage.n_vocab);
+    defer sampler.deinit(alloc);
+    const chunks = [_][]const u32{&.{ 3, 5 }};
+    const hooks = Hooks{ .deadline_us = nowUs() + 8 * std.time.us_per_s };
+    const res = runSampledPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, .{ .sampler = &sampler, .eog = &.{0} }, hooks);
+    _ = try inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, FLAG.FLAG_COMMIT | FLAG.FLAG_END, true);
+    thread.join();
+    const got = try res;
+    defer alloc.free(got.tokens);
+    try std.testing.expect(!stage.failed);
+    try std.testing.expectEqualSlices(u32, &.{ 3, 4, 7, 2 }, got.tokens);
+    try std.testing.expect(got.stats.stopped);
+    try std.testing.expectEqual(@as(?u32, 0), got.stats.terminal_id);
+    try std.testing.expectEqual(@as(usize, 0), got.stats.offered);
+    // The worker's context is the prompt and the sampled tokens, never its argmax.
+    try std.testing.expectEqualSlices(u32, &.{ 3, 5, 3, 4, 7, 2 }, stage.kv[0..stage.kv_len]);
+
+    // A worker that answers without a logits row is refused, not trusted for its argmax.
+    var legacy = LiveStage{ .in_ch = &inn.ch, .out_ch = &out.ch, .hop = false };
+    const t2 = try std.Thread.spawn(.{}, liveStageLoop, .{&legacy});
+    try std.testing.expectError(error.ProtocolViolation, runSampledPipeline(alloc, &inn.ch, &out.ch, &chunks, 8, .{ .sampler = &sampler, .eog = &.{0} }, hooks));
+    _ = try inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, FLAG.FLAG_COMMIT | FLAG.FLAG_END, true);
+    t2.join();
 }
 
 test "a managed reply without the ack or with counts that contradict its tokens is refused" {

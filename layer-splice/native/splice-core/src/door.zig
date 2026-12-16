@@ -22,6 +22,7 @@ const driver = @import("driver.zig");
 const coherence = @import("coherence.zig");
 const metacontroller = @import("metacontroller.zig");
 const component_router = @import("component_router.zig");
+const sampling = @import("sampling.zig");
 const NativeFloor = @import("component_profiler.zig").NativeFloor;
 const Channel = mailbox.Channel;
 
@@ -78,6 +79,7 @@ const ChatReq = struct {
     stream: bool = false,
     temperature: f64 = 0,
     top_p: f64 = 1,
+    seed: ?u64 = null,
     n: usize = 1,
     stop: ?std.json.Value = null,
     // Managed root lease (xkv-bridge session contract): `session` names the
@@ -186,12 +188,46 @@ fn postJson(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, url:
     return body.written();
 }
 
+/// Tokenize prompt text as llama-server does for its own completions: the
+/// model's BOS is added when its vocabulary asks for one (Llama, Gemma,
+/// Mistral) and nothing is added when it does not (Qwen). The chat template
+/// service strips the BOS its template renders, so a chat prompt carries one.
 fn tokenize(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, text: []const u8) ![]u32 {
     const url = cfg.tokenize_url orelse return error.NoTokenizer;
-    const payload = try std.fmt.allocPrint(alloc, "{{\"content\":{f}}}", .{std.json.fmt(text, .{})});
+    const payload = try std.fmt.allocPrint(alloc, "{{\"content\":{f},\"add_special\":true,\"parse_special\":true}}", .{std.json.fmt(text, .{})});
     const body = try postJson(alloc, io, client, url, payload);
     const parsed = try std.json.parseFromSliceLeaky(struct { tokens: []const u32 }, alloc, body, .{ .ignore_unknown_fields = true });
     return @constCast(parsed.tokens);
+}
+
+/// What a sampled request needs from the vocabulary: the width every logits
+/// row must have, and the ids that end a generation (sorted).
+const Vocab = struct { n_vocab: usize, eog: []u32 };
+
+/// GET /vocab beside /tokenize on the tokenizer service (ls-tokenizer).
+fn fetchVocab(alloc: std.mem.Allocator, client: *std.http.Client, cfg: *const Config) !Vocab {
+    const tok = cfg.tokenize_url orelse return error.NoTokenizer;
+    const suffix = "/tokenize";
+    if (!std.mem.endsWith(u8, tok, suffix)) return error.NoVocab;
+    const url = try std.fmt.allocPrint(alloc, "{s}/vocab", .{tok[0 .. tok.len - suffix.len]});
+    var body = std.Io.Writer.Allocating.init(alloc);
+    const r = try client.fetch(.{ .location = .{ .url = url }, .response_writer = &body.writer });
+    if (@backingInt(r.status) >= 300) return error.HttpStatus;
+    const v = try std.json.parseFromSliceLeaky(Vocab, alloc, body.written(), .{ .ignore_unknown_fields = true });
+    if (v.n_vocab == 0) return error.NoVocab;
+    std.mem.sort(u32, v.eog, {}, std.sort.asc(u32));
+    return v;
+}
+
+/// Why this door cannot sample, or null when it can. A sampled step reads the
+/// target's own full logits row and detokenizes every drawn token itself.
+fn samplingRefusal(cfg: *const Config, session: *const Session, vocab: ?Vocab) ?[]const u8 {
+    if (session.comp_router) |r| if (r.armCount(.sampler) != 0)
+        return "temperature > 0 needs the target's own logits, and this door routes sampling to another engine: send temperature 0";
+    if (cfg.detokenize_url == null) return "temperature > 0 needs --detokenize-url: send temperature 0";
+    const v = vocab orelse return "temperature > 0 needs the tokenizer's GET /vocab (rebuild ls-tokenizer from this checkout): send temperature 0";
+    if (session.stage_out.capacity < 2 * v.n_vocab) return "temperature > 0 needs an output channel that holds a full logits row: send temperature 0";
+    return null;
 }
 
 fn applyTemplate(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, req: ChatReq) ![]const u8 {
@@ -355,6 +391,8 @@ const Door = struct {
     telem_arm_switches: u64 = 0,
     telem_parity_probes: u64 = 0,
     telem_parity_fails: u64 = 0,
+    /// Requests served by sampled plain decode (temperature > 0): no drafts offered.
+    telem_sampled: u64 = 0,
     telem_managed: driver.ManagedTotals = .{},
     lat_win: [LAT_WIN]u64 = @splat(0),
     lat_head: usize = 0,
@@ -377,6 +415,7 @@ const Door = struct {
     }
 
     fn recordRequest(self: *Door, n_prompt: usize, res: driver.PipeResult, wall_us: u64) void {
+        self.telem_sampled += @intFromBool(res.stats.sampled);
         if (self.session.mc) |mc| {
             mc.checkpoint();
             if (mc.tracer) |tr| tr.flushOnce() catch |err| {
@@ -809,6 +848,7 @@ fn runPipelineHooked(
     deadline_us: i128,
     root: ?RootReq,
     ev: ?*RootEvidence,
+    sampled: ?sampling.Request,
 ) !driver.PipeResult {
     var chunks = [_][]const u32{ids};
     const spec_k = if (cfg.spec_k > 0) cfg.spec_k else 4;
@@ -819,7 +859,9 @@ fn runPipelineHooked(
     if (session.disconnected.load(.acquire)) return error.NoHealthyEngine;
     var suffix: ?*component_router.ComponentRouter = null;
     var draft_arm: ?usize = null;
-    if (session.comp_router) |r| {
+    // A sampled request decodes on the target alone: no draft arm is picked for it.
+    const router = if (sampled == null) session.comp_router else null;
+    if (router) |r| {
         r.beginRequest();
         if (r.armCount(.sampler) != 0) suffix = r;
         // Draft KV stays on one arm until the next request's reset.
@@ -924,6 +966,7 @@ fn runPipelineHooked(
         if (session.alt_target) |at| try driver.resetWorkerKv(at.in_ch);
     }
     chunks[0] = feed_ids;
+    if (sampled) |s| return driver.runSampledPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, s, hooks);
     switch (pipePath(cfg, session)) {
         .managed => return driver.runManagedPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, spec_k, false, hooks),
         .steered => {
@@ -945,7 +988,7 @@ fn runPipelineHooked(
 /// the channel files so a zombie can't hold the shared memory), sleeps a
 /// bounded exponential backoff, and retries — up to cfg.respawn_max.
 /// Only retry before any stream bytes have been sent.
-fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, ids: []const u32, n_max: usize, text: *TextSink, root: ?RootReq, ev: ?*RootEvidence) !driver.PipeResult {
+fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, ids: []const u32, n_max: usize, text: *TextSink, root: ?RootReq, ev: ?*RootEvidence, sampled: ?sampling.Request) !driver.PipeResult {
     const sink = driver.StepSink{ .ctx = text, .emit = TextSink.emit };
     const use_sink = text.needsPieces();
     var attempt: usize = 0;
@@ -954,7 +997,7 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
         // model reload must not be charged against the failed attempt's
         // deadline
         const deadline = nowUs() + @as(i128, @intFromFloat(cfg.timeout_s * 1e6));
-        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, deadline, root, ev) catch |e| {
+        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, deadline, root, ev, sampled) catch |e| {
             // A disconnected session has no healthy channel to restart into: refuse at once.
             if (e == error.Stop or e == error.Detokenize or e == error.NoHealthyEngine) return e;
             // A late component reply cannot cross requests. Sink errors above consumed the reply.
@@ -1278,6 +1321,8 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
             ",\"parity\":{{\"probes\":{d},\"fails\":{d}}}",
             .{ door.telem_parity_probes, door.telem_parity_fails },
         );
+        // Requests with temperature > 0 decode on the target alone and offer no drafts.
+        try b.writer.print(",\"sampled\":{{\"requests\":{d}}}", .{door.telem_sampled});
         try b.writer.print(
             ",\"latency\":{{\"samples\":{d},\"p50_ms\":{d:.2},\"p95_ms\":{d:.2}}}",
             .{ door.lat_n, door.latPercentileMs(0.5), door.latPercentileMs(0.95) },
@@ -1338,8 +1383,9 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     const parsed = std.json.parseFromSliceLeaky(ChatReq, alloc, body, .{ .ignore_unknown_fields = true }) catch
         return writeJson(req, .bad_request, "{\"error\":\"bad json\"}");
 
-    if (parsed.temperature != 0 or parsed.top_p != 1 or parsed.n != 1)
-        return writeJson(req, .bad_request, "{\"error\":\"greedy only: temperature=0, top_p=1, n=1\"}");
+    if (parsed.n != 1) return writeJson(req, .bad_request, "{\"error\":\"n must be 1\"}");
+    if (!sampling.Params.valid(parsed.temperature, parsed.top_p))
+        return writeJson(req, .bad_request, "{\"error\":\"temperature must be in [0, 2] and top_p in (0, 1]\"}");
     const stops = parseStops(alloc, parsed.stop) catch
         return writeJson(req, .bad_request, "{\"error\":\"stop must be one to four non-empty strings\"}");
     const started = nowUs();
@@ -1365,15 +1411,31 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
             return writeJson(req, .bad_request, "{\"error\":\"bad session or root_prefix\"}");
         root = .{ .n = rn, .digest = rootDigest(ids[0..rn]), .epoch = parsed.root_epoch orelse 0, .owner = rootOwner(s) };
     }
+    // Temperature 0 is the greedy, exactness-gated path whatever top_p says: the
+    // argmax is in every nucleus. Above it the door samples on the target alone.
+    var sampler: sampling.Sampler = undefined;
+    var sampled: ?sampling.Request = null;
+    if (parsed.temperature > 0) {
+        const vocab = fetchVocab(alloc, client, cfg) catch null;
+        if (samplingRefusal(cfg, door.session, vocab)) |why| {
+            var b = std.Io.Writer.Allocating.init(alloc);
+            try b.writer.print("{{\"error\":{{\"message\":{f},\"type\":\"invalid_request_error\"}}}}", .{std.json.fmt(why, .{})});
+            return writeJson(req, .bad_request, b.written());
+        }
+        var seed: u64 = undefined;
+        if (parsed.seed) |s| seed = s else io.random(std.mem.asBytes(&seed));
+        sampler = try sampling.Sampler.init(alloc, .{ .temperature = parsed.temperature, .top_p = parsed.top_p, .seed = seed }, vocab.?.n_vocab);
+        sampled = .{ .sampler = &sampler, .eog = vocab.?.eog };
+    }
     var rev: RootEvidence = .{};
     const root_ev: ?*RootEvidence = if (root != null) &rev else null;
     var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat };
     const tools: ?ChatReq = if (is_chat and parsed.messages != null and offersTools(parsed)) parsed else null;
-    if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root, tools);
+    if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root, tools, sampled);
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
-    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, &sink, root, root_ev) catch |e| switch (e) {
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, &sink, root, root_ev, sampled) catch |e| switch (e) {
         error.Timeout, error.Deadline => return writeJson(req, .gateway_timeout, "{\"error\":\"deadline\"}"),
         error.Detokenize => return writeJson(req, .bad_gateway, "{\"error\":\"detokenize\"}"),
         else => return writeJson(req, .internal_server_error, "{\"error\":\"pipeline\"}"),
@@ -1411,7 +1473,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     door.checkFloor(started, res.tokens.len);
 }
 
-fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, sink: *TextSink, req: *std.http.Server.Request, ids: []const u32, n_max: usize, started: i128, root: ?RootReq, tools: ?ChatReq) !void {
+fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, sink: *TextSink, req: *std.http.Server.Request, ids: []const u32, n_max: usize, started: i128, root: ?RootReq, tools: ?ChatReq, sampled: ?sampling.Request) !void {
     var sbuf: [8 * 1024]u8 = undefined;
     var bw = req.respondStreaming(&sbuf, .{ .respond_options = .{
         .extra_headers = &.{
@@ -1428,7 +1490,7 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
-    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink, root, null) catch {
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink, root, null, sampled) catch {
         // mid-stream failure: terminal error frame, then DONE
         bw.writer.writeAll("data: {\"error\":{\"message\":\"pipeline\",\"type\":\"server_error\"}}\n\n") catch {};
         bw.writer.writeAll("data: [DONE]\n\n") catch {};
@@ -1849,7 +1911,7 @@ const SilentWorker = struct {
     /// produce fail with RecordTooBig before it waits, with no worker involved.
     fn requestPrompt(self: *SilentWorker, a: std.mem.Allocator, streamed: bool, ids: []const u32) !void {
         var sink = TextSink{ .alloc = a, .io = std.testing.io, .client = &self.client, .cfg = &self.cfg, .id = 1, .stops = &.{}, .streamed = streamed };
-        _ = try driveWithRecovery(&self.door, a, std.testing.io, &self.cfg, ids, 4, &sink, null, null);
+        _ = try driveWithRecovery(&self.door, a, std.testing.io, &self.cfg, ids, 4, &sink, null, null, null);
     }
 
     fn spawnCount(self: *SilentWorker, a: std.mem.Allocator) !usize {
