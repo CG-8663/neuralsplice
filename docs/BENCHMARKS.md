@@ -433,6 +433,22 @@ greedy attention partitions and RMS/RoPE reductions and avoids the
 four-row MMQ kernel switch. The finite checks do not establish identity
 on arbitrary weights, devices or prompts.
 
+### ALDRISE-inspired experiments on GB10
+
+Apply [`llama-aldrise.patch`](../layer-splice/native/llama-aldrise.patch) after
+the exact CUDA VERIFY patch above. Both options are off by default.
+
+- `LS_DROP_WEIGHT_PAGE_CACHE=1` requests Linux `POSIX_FADV_DONTNEED` on loaded
+  GGUF descriptors after a successful non-mmap load. For `llama-server`, pass
+  `--no-mmap`. The loader skips mmap and lazy tensors. The kernel can ignore
+  the advice; this does not unload weights or change global cache settings.
+- `LS_CUDA_SINGLETON_VERIFY=1` lets eligible GB10 Q4_K and Q6_K MoE operations
+  use one native vector dot per routed slot at 2 to 32 verify rows. It uses
+  the existing Qwen4 verify mode and leaves worker width admission unchanged.
+
+Run `make -C layer-splice/native test-aldrise-hooks LLAMA_SRC="$LLAMA_SRC"` for
+the host-side checks. GPU parity and speed need a separate GB10 run before use.
+
 Each lane's suite runs under its own rootdir (its `pyproject.toml` sets
 `pythonpath`; same-named test modules across lanes cannot share one run):
 

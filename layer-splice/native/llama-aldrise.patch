@@ -1,0 +1,169 @@
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -2334,6 +2334,10 @@
+         return true;
+     }
+
++    if (ggml_cuda_use_singleton_verify(src0, src1, dst->src[2], dst, cc)) {
++        return false;
++    }
++
+     if (dst->ne[2] <= MMVQ_MAX_BATCH_SIZE) {
+         if (ggml_is_quantized(src0->type)) {
+             if (dst->ne[2] <= get_mmvq_mmid_max_batch(src0->type, cc)) {
+@@ -2383,6 +2387,11 @@
+         fusion.prec_src1 = ggml_prec_get_src(dst, 1);
+     }
+
++    if (ggml_cuda_use_singleton_verify(src0, src1, ids, dst, cc)) {
++        ggml_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst);
++        return false;
++    }
++
+     // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
+     if ((src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16) && dst->type == GGML_TYPE_F32) {
+         // up to 24 tokens few-row MMQ is faster than MMQ, on DGX Spark also faster than MMVQ
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1,9 +1,11 @@
+ #include "mmvq.cuh"
+ #include "quantize.cuh"
++#include "splice-singleton.h"
+ #include "unary.cuh"
+ #include "vecdotq.cuh"
+
+ #include <cstdint>
++#include <cstdlib>
+ #include <type_traits>
+
+ // only enabled on DGX Spark, where it is a gain on every type below. On the higher-bandwidth parts the kernel
+@@ -1628,6 +1630,18 @@
+     }
+ }
+
++bool ggml_cuda_use_singleton_verify(const ggml_tensor * src0, const ggml_tensor * src1,
++        const ggml_tensor * ids, const ggml_tensor * dst, int cc) {
++    static const bool enabled = [] {
++        const char * value = std::getenv("LS_CUDA_SINGLETON_VERIFY");
++        return value && value[0] == '1' && value[1] == '\0';
++    }();
++    return splice_aldrise::singleton_rows(enabled && ggml_cuda_splice_q4(), cc == GGML_CUDA_CC_GB10, dst->ne[2],
++            ids && ids->ne[1] == dst->ne[2] && src1->ne[2] == dst->ne[2] &&
++            src0->ne[3] == 1 && src1->ne[3] == 1 && dst->ne[3] == 1 &&
++            (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q6_K));
++}
++
+ void ggml_cuda_mul_mat_vec_q(
+         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
+         const ggml_cuda_mm_fusion_args_host * fusion) {
+@@ -1648,7 +1662,9 @@
+     GGML_ASSERT(        nb0        == ts_dst);
+     GGML_ASSERT(!ids || ids->nb[0] == ggml_type_size(ids->type));
+
+-    GGML_ASSERT(!ids || ne12 <= MMVQ_MAX_BATCH_SIZE);
++    const bool singleton = ids && !fusion && ggml_cuda_use_singleton_verify(
++        src0, src1, ids, dst, ggml_cuda_info().devices[ctx.device].cc);
++    GGML_ASSERT(!ids || ne12 <= MMVQ_MAX_BATCH_SIZE || singleton);
+
+     const int32_t *  ids_d = ids ? (const int32_t *)  ids->data : nullptr;
+     float         *  dst_d =       (float         *)  dst->data;
+@@ -1755,8 +1771,8 @@
+     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
+
+     // The batched expert kernel reduces in a different order from greedy MMVQ.
+-    const bool verify_rows = ids && ncols_dst > 1 && ncols_dst <= 4 && ne03 == 1 && ne3 == 1 &&
+-                             ggml_cuda_splice_q4();
++    const bool verify_rows = singleton || (ids && ncols_dst > 1 && ncols_dst <= 4 && ne03 == 1 && ne3 == 1 &&
++                                          ggml_cuda_splice_q4());
+     mul_mat_vec_q_switch_type(
+         src0->data, src0->type, src1_q8_1.get(), ids_d, fusion_local, dst_d, ne00,
+         ne01, verify_rows ? 1 : ncols_dst, s01, stride_col_y, stride_col_dst,
+--- a/ggml/src/ggml-cuda/mmvq.cuh
++++ b/ggml/src/ggml-cuda/mmvq.cuh
+@@ -8,6 +8,9 @@
+ // based on the quantization type and GPU architecture (compute capability).
+ int get_mmvq_mmid_max_batch(ggml_type type, int cc);
+
++bool ggml_cuda_use_singleton_verify(const ggml_tensor * src0, const ggml_tensor * src1,
++    const ggml_tensor * ids, const ggml_tensor * dst, int cc);
++
+ void ggml_cuda_mul_mat_vec_q(ggml_backend_cuda_context & ctx,
+     const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst, const ggml_cuda_mm_fusion_args_host * fusion = nullptr);
+
+--- a/src/llama.cpp
++++ b/src/llama.cpp
+@@ -10,6 +10,7 @@
+ #include "llama-model-loader.h"
+ #include "llama-model-saver.h"
+ #include "llama-model.h"
++#include "splice-weight-cache.h"
+
+ #include "ggml.h"
+ #include "ggml-cpp.h"
+@@ -22,6 +23,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <ctime>
+ #include <stdexcept>
+@@ -369,6 +371,18 @@
+             return {-2, nullptr};
+         }
+
++#ifdef __linux__
++        const char * drop_weight_cache = std::getenv("LS_DROP_WEIGHT_PAGE_CACHE");
++        if (drop_weight_cache && std::strcmp(drop_weight_cache, "1") == 0 &&
++                !params.no_alloc && !ml.use_mmap && !ml.lazy.any() && !ml.files.empty()) {
++            size_t advised = 0;
++            for (const auto & weight : ml.files) {
++                advised += splice_aldrise::advise_weight_cache(weight->file_id());
++            }
++            LLAMA_LOG_INFO("%s: requested weight page cache release for %zu/%zu files\n",
++                __func__, advised, ml.files.size());
++        }
++#endif
+         return {0, model_ptr.release()};
+     } catch (const std::exception & err) {
+         LLAMA_LOG_ERROR("%s: error loading model: %s\n", __func__, err.what());
+diff --git a/ggml/src/ggml-cuda/splice-singleton.h b/ggml/src/ggml-cuda/splice-singleton.h
+new file mode 100644
+index 0000000..669ce3b
+--- /dev/null
++++ b/ggml/src/ggml-cuda/splice-singleton.h
+@@ -0,0 +1,11 @@
++#pragma once
++
++#include <cstdint>
++
++namespace splice_aldrise {
++
++constexpr bool singleton_rows(bool enabled, bool gb10, int64_t rows, bool supported_layout) {
++    return enabled && gb10 && supported_layout && rows >= 2 && rows <= 32;
++}
++
++} // namespace splice_aldrise
+diff --git a/src/splice-weight-cache.h b/src/splice-weight-cache.h
+new file mode 100644
+index 0000000..f303b90
+--- /dev/null
++++ b/src/splice-weight-cache.h
+@@ -0,0 +1,17 @@
++#pragma once
++
++#ifdef __linux__
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace splice_aldrise {
++
++inline bool advise_weight_cache(int fd) {
++    struct stat st;
++    return fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
++           posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0;
++}
++
++} // namespace splice_aldrise
++#endif
