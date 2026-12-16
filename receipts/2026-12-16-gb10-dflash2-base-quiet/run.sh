@@ -13,13 +13,13 @@
 # survey: survey.py, the drafter's accept length at every position
 # check:  the managed arm as shipped (the door chooses K), IDs against the set's reference
 set -u
-R=${R:-$HOME/scratch/fable-ns-proof2-v2}
+R=${R:?set R to the run directory (models/, llama-v/, llama-s/, ns/)}
 old=$R/ns/receipts/2026-12-15-gb10-dflash2-managed-decode
 here=$R/ns/receipts/2026-12-16-gb10-dflash2-base-quiet
 native=$R/ns/layer-splice/native
 export R CUDA_VISIBLE_DEVICES=0 LLAMA_BUILD=$R/llama-v/build-ls
 export MODEL=${MODEL:-$R/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf}
-export DRAFT=${DRAFT:-$HOME/scratch/wAY-q4/dflash2-Q8_0.gguf}
+export DRAFT=${DRAFT:?set DRAFT to dflash2-Q8_0.gguf}
 log=$R/logs
 dev=$R/dev
 mkdir -p "$dev"

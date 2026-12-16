@@ -123,8 +123,9 @@ stopped; nothing from it is used. Its exact and live steps passed (36/36, 176/17
 ## Reproduce
 
 On a GB10 with the two target shards and the drafter: zig 0.17.1, `../2026-12-15-gb10-dflash2-managed-decode/build.sh`
-with `R` set, then `window.sh 600 bash run.sh` (steps `exact live panel fixed sweep`). `panel.py --summarize DIR`
-rebuilds `receipt.json` from `rows.json`, `reference.json` and `meta.json`.
+with `R` set, then `R=<run dir> DRAFT=<dflash2-Q8_0.gguf> window.sh 600 bash run.sh` (steps `exact live panel fixed
+sweep`). `R=<run dir> panel.py --summarize DIR` rebuilds `receipt.json` from `rows.json`, `reference.json` and
+`meta.json`.
 
 ## Not checked
 

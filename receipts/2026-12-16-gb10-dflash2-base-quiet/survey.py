@@ -25,7 +25,7 @@ def main():
     sys.path.insert(0, str(rounds.NATIVE))
     import test_managed_live as live
     from layersplice import mailbox as mb
-    draft = os.environ.get("DRAFT", str(Path.home() / "scratch/wAY-q4/dflash2-Q8_0.gguf"))
+    draft = os.environ["DRAFT"]
     w = live.Worker(f"survey-{os.getpid()}", rounds.Args, ["--draft-spec", "draft-dflash2", "--draft-model", draft])
     survey = {}
     try:

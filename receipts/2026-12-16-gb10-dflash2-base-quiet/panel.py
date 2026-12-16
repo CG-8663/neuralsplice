@@ -19,8 +19,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 OLD = HERE.parent / "2026-12-15-gb10-dflash2-managed-decode"
-LANE = Path.home() / "scratch/fable-ns-proof2-v2"
-os.environ.setdefault("R", str(LANE))
+LANE = Path(os.environ["R"])    # the run directory: models/, the llama builds, ns/
 os.environ.setdefault("MODEL", str(LANE / "models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"))
 os.environ.setdefault("PANEL", str(OLD / "panel-prompts.json"))
 os.environ.setdefault("SPEC_K", "4")
