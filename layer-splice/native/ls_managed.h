@@ -1,0 +1,136 @@
+// Managed decode round (LSP1_MANAGED) and the in-worker drafter seam.
+#pragma once
+#include <cstdint>
+
+// The target's own argmax rows settle a round: a proposal counts only while every
+// proposal before it matched. The reply is emit = accepted + 1 target tokens.
+struct ManagedRound {
+    uint32_t accepted, emit, trim;
+    bool ok;
+};
+
+// argmax[i] follows row i of [anchor, draft...]. Fewer than offered + 1 rows is a
+// scalar prefix verify, which must have stopped on the mismatch itself.
+static inline ManagedRound managed_resolve(const uint32_t * draft, uint32_t offered,
+                                           const uint32_t * argmax, uint32_t rows) {
+    uint32_t m = 0;
+    while (m < offered && m < rows && draft[m] == argmax[m]) ++m;
+    const bool ok = rows > m && rows <= offered + 1 && (rows == offered + 1 || rows == m + 1);
+    return { m, m + 1, ok ? rows - m - 1 : 0, ok };
+}
+
+// Proposals only: nothing a drafter returns reaches a reply except through VERIFY.
+struct LsDrafter {
+    virtual ~LsDrafter() = default;
+    // The target just decoded n token rows from position pos0; batch index == row.
+    virtual void observe(const int32_t * ids, int n, int32_t pos0) = 0;
+    // A trim, restore or reset left the target sequence ending before pos.
+    virtual void rewind(int32_t pos) = 0;
+    // Up to k tokens to follow anchor, which the target decodes at pos.
+    virtual int propose(int32_t anchor, int32_t pos, int k, int32_t * out) = 0;
+    // n leading tokens of the last proposal matched the target.
+    virtual void accept(int n) = 0;
+};
+
+#ifdef HAVE_LLAMA_COMMON
+#include "common.h"
+#include "speculative.h"
+#undef die // common.h's macro would rewrite the worker's own die()
+
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+
+// llama.cpp's speculators behind the seam. draft-dflash2 reads the target's
+// hidden-state taps inside process(), so it has to run in the target's process.
+struct LsSpecDrafter final : LsDrafter {
+    common_params base;
+    common_speculative_init_result_ptr loaded; // draft model and context, ctx_other = target
+    common_speculative_ptr spec;
+    llama_context * dft = nullptr;
+    common_batch seen;
+    llama_tokens history, draft; // history: every row the target holds
+    int offered = 0;
+    // A drafter that missed a row keeps quiet until the next reset.
+    bool synced = true, begun = false;
+
+    // Throws when llama.cpp refuses the combination.
+    LsSpecDrafter(llama_model * model, llama_context * tgt, const std::string & types,
+                  const std::string & draft_model, int n_max, int n_gpu_layers) : seen(tgt) {
+        auto & sp = base.speculative;
+        sp.types = types.empty() ? common_speculative_types_from_gguf(draft_model)
+                                 : common_speculative_types_from_names(string_split<std::string>(types, ','));
+        sp.draft.mparams.path = draft_model;
+        sp.draft.n_max = n_max;
+        sp.draft.n_gpu_layers = n_gpu_layers;
+        base.n_ctx = (int32_t) llama_n_ctx(tgt);
+        base.n_batch = (int32_t) llama_n_batch(tgt);
+        base.n_ubatch = (int32_t) llama_n_ubatch(tgt);
+        base.n_parallel = 1;
+        base.cpuparams.n_threads = llama_n_threads(tgt);
+        base.cpuparams_batch.n_threads = llama_n_threads_batch(tgt);
+        auto params_dft = common_base_params_to_speculative(base);
+        loaded = common_speculative_init_from_params(params_dft, model, tgt);
+        dft = loaded->context();
+        if (!draft_model.empty() && !dft) throw std::runtime_error("draft model load failed");
+        // shortcut: no checkpointed draft contexts, add llama-server's snapshot path for a recurrent draft model.
+        if (dft && common_context_can_seq_rm(dft) != COMMON_CONTEXT_SEQ_RM_TYPE_PART)
+            throw std::runtime_error("draft context cannot trim positions");
+        sp.draft.ctx_tgt = tgt;
+        sp.draft.ctx_dft = dft;
+        spec.reset(common_speculative_init(sp, 1));
+        if (!spec) throw std::runtime_error("no speculative implementation matches --draft-spec");
+    }
+
+    void observe(const int32_t * ids, int n, int32_t pos0) override {
+        if ((size_t) pos0 > history.size()) synced = false;
+        if (!synced) return;
+        if ((size_t) pos0 < history.size()) rewind(pos0);
+        seen.clear();
+        for (int i = 0; i < n; ++i) seen.add(ids[i], pos0 + i, 0, false);
+        synced = common_speculative_process(spec.get(), seen);
+        history.insert(history.end(), ids, ids + n);
+    }
+
+    // shortcut: a snapshot-replay rollback does not restore speculator state (draft-mtp's
+    // pending hidden row), so the next draft may be weaker; save it with the snapshot via
+    // common_speculative_get_state if that shows up in acceptance.
+    void rewind(int32_t pos) override {
+        if (pos == 0) {
+            synced = true;
+            begun = false;
+        }
+        if ((size_t) pos > history.size()) synced = false;
+        if (!synced) return;
+        history.resize(pos);
+        if (dft && !llama_memory_seq_rm(llama_get_memory(dft), 0, pos, -1)) synced = false;
+    }
+
+    int propose(int32_t anchor, int32_t pos, int k, int32_t * out) override {
+        offered = 0;
+        if (!synced || (size_t) pos != history.size() || k <= 0) return 0;
+        if (!begun) common_speculative_begin(spec.get(), 0, history);
+        begun = true;
+        draft.clear();
+        auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+        dp.drafting = true;
+        dp.n_max = k;
+        dp.pos0 = pos;
+        dp.id_last = anchor;
+        dp.prompt = &history;
+        dp.result = &draft;
+        dp.result_q = nullptr;
+        common_speculative_draft(spec.get());
+        // As llama-server does: drop what the drafter decoded past the committed
+        // boundary. VERIFY feeds the same rows back through observe().
+        if (dft && !llama_memory_seq_rm(llama_get_memory(dft), 0, pos, -1)) synced = false;
+        offered = (int) std::min<size_t>(draft.size(), k);
+        std::copy_n(draft.begin(), offered, out);
+        return offered;
+    }
+
+    void accept(int n) override {
+        if (offered) common_speculative_accept(spec.get(), 0, (uint16_t) n);
+    }
+};
+#endif

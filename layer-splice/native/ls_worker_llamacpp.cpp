@@ -10,11 +10,16 @@
 //   --last    -> argmax id  [1,1]  u32; with SEND_LOGITS, an extra [1,1,V] fp16
 // END_OF_SESSION on the last input record ends the worker.
 //
+// --draft-spec TYPES / --draft-model GGUF attach an in-process drafter (ls_managed.h)
+// to a whole-model worker, which then serves LSP1_MANAGED rounds: draft, VERIFY and
+// COMMIT in one record. Every emitted token is still the target's own argmax.
+//
 // Requires the layersplice partial-decode patch (llama_ls_set_layer_range).
 
 #include "lsp1.h"
 #include "cuda_verify.h"
 #include "draft_pick.h"
+#include "ls_managed.h"
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -25,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 #if defined(__ARM_NEON)
@@ -116,6 +122,44 @@ static int cuda_verify_limit(ggml_backend_dev_t gpu, const llama_model * model,
     fprintf(stderr, "ls-worker-llamacpp: CUDA full-logit calibration %s\n", failures ? "failed" : "passed");
     return failures == 0 ? CUDA_VERIFY_ROWS : 1;
 }
+
+#ifdef HAVE_LLAMA_COMMON
+// A drafter may tap the target's graph (DFlash2 reads five hidden-state layers). Admit it
+// only if the target's logits stay bitwise identical with it attached: a prefill, one
+// VERIFY-width submit and a single row. Caller owns an empty context.
+static std::vector<float> drafter_probe(llama_context * ctx, llama_batch_ext * batch, int vocab,
+                                        int width, LsDrafter * drafter) {
+    std::vector<float> rows;
+    llama_pos pos = 0;
+    const int sizes[] = { 48, width, 1 };
+    for (int s = 0; s < 3; ++s) {
+        const int n = sizes[s];
+        const bool prefill = s == 0; // only its last row has logits
+        std::vector<int32_t> ids(n);
+        llama_batch_ext_clear(batch);
+        for (int i = 0; i < n; ++i) {
+            llama_pos p = pos + i;
+            ids[i] = (1000 + 13 * p) % vocab;
+            const int idx = llama_batch_ext_add_token(batch, 0, ids[i]);
+            if (idx < 0) return {};
+            llama_batch_ext_set_pos(batch, idx, &p);
+            llama_batch_ext_set_output_logits(batch, idx, !prefill || i == n - 1);
+        }
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) return {};
+        if (drafter) drafter->observe(ids.data(), n, pos);
+        for (int i = prefill ? n - 1 : 0; i < n; ++i) {
+            const float * row = llama_get_logits_ith(ctx, prefill ? -1 : i);
+            if (!row) return {};
+            rows.insert(rows.end(), row, row + vocab);
+        }
+        pos += n;
+    }
+    llama_memory_clear(llama_get_memory(ctx), true);
+    llama_batch_ext_clear(batch);
+    if (drafter) drafter->rewind(0);
+    return rows;
+}
+#endif
 
 // argmax over a fp32 logits row: strictly-greater compare, so ties keep
 // the lowest index — identical to the scalar loop this replaces. The
@@ -236,6 +280,8 @@ int main(int argc, char ** argv) {
     int  parts = 0; // 0=all, 1=attn only, 2=mlp only
     bool hop_mode = false; // per-record single-layer cursor (component ping-pong)
     std::string chan_tok, chan_out2, chan_kv, chan_kv_in, loaded_file;
+    std::string draft_spec, draft_model;
+    int draft_n_max = 4;
     int n_ctx = 16384, n_threads = 0, n_gpu_layers = -1, main_gpu = 0;
     bool expert_heat = false;
     ExpertHeat heat;
@@ -279,10 +325,18 @@ int main(int argc, char ** argv) {
         else if (a == "--threads")    n_threads = atoi(need("--threads"));
         else if (a == "--n-gpu-layers") n_gpu_layers = atoi(need("--n-gpu-layers"));
         else if (a == "--main-gpu") main_gpu = atoi(need("--main-gpu"));
+        else if (a == "--draft-spec") draft_spec = need("--draft-spec");
+        else if (a == "--draft-model") draft_model = need("--draft-model");
+        else if (a == "--draft-n-max") draft_n_max = atoi(need("--draft-n-max"));
         else die("unknown arg");
     }
     if (model_path.empty() || session.empty() || lo < 0)
         die("required: --model --session --layers lo:hi");
+#ifndef HAVE_LLAMA_COMMON
+    if (!draft_spec.empty() || !draft_model.empty())
+        die("--draft-spec/--draft-model need a build against llama-common");
+    (void) draft_n_max;
+#endif
 
     llama_backend_init();
     auto mparams = llama_model_default_params();
@@ -660,6 +714,27 @@ int main(int argc, char ** argv) {
     fprintf(stderr, "ls-worker-llamacpp: verify_limit=%d\n", verify_limit);
     bool reported_stable = false;
 
+    std::unique_ptr<LsDrafter> drafter;
+#ifdef HAVE_LLAMA_COMMON
+    if (!draft_spec.empty() || !draft_model.empty()) {
+        if (!first || !last || hop_mode || parts || kv_in || lo > 0 || (hi >= 0 && hi < n_layers))
+            die("an in-worker drafter requires a whole-model --first --last worker");
+        const int width = verify_limit ? verify_limit : draft_n_max + 1;
+        const auto before = drafter_probe(ctx, batch, n_vocab, width, nullptr);
+        try {
+            drafter = std::make_unique<LsSpecDrafter>(model, ctx, draft_spec, draft_model, draft_n_max, n_gpu_layers);
+        } catch (const std::exception & e) {
+            die(e.what());
+        }
+        const auto after = drafter_probe(ctx, batch, n_vocab, width, drafter.get());
+        if (before.empty() || before.size() != after.size() ||
+            memcmp(before.data(), after.data(), before.size() * sizeof(float)))
+            die("the drafter changes the target's logits: managed decode refused");
+        fprintf(stderr, "ls-worker-llamacpp: in-worker drafter admitted, %zu target logit rows bitwise unchanged\n",
+                before.size() / n_vocab);
+    }
+#endif
+
     if (!ready_file.empty()) {
         FILE * f = fopen(ready_file.c_str(), "w");
         if (f) {
@@ -672,6 +747,69 @@ int main(int argc, char ** argv) {
             fclose(f);
         }
     }
+
+    // One COMMIT for the wire op and for a managed round: drop the last n_trim rows.
+    auto commit_trim = [&](uint32_t n_trim) {
+        bool trimmed = false;
+#ifdef HAVE_LLAMA_STATE_SEQ
+        // The ring holds the rows of the last submit only; it refuses deeper trims without mutating.
+        if (q4_ring && n_trim && n_trim < CUDA_VERIFY_ROWS && n_trim <= history.size() &&
+            llama_memory_seq_rm(llama_get_memory(ctx), 0, pos - (llama_pos) n_trim, -1)) {
+            pos -= (llama_pos) n_trim;
+            history.resize(history.size() - n_trim);
+            trimmed = true;
+        } else if (q4_ring && n_trim) {
+            fprintf(stderr, "ls-worker-llamacpp: ring trim %u refused at pos %d, replaying history\n",
+                    n_trim, (int) pos);
+        }
+        if (!trimmed && snap_state && n_trim <= history.size()) {
+            const llama_pos goal = pos - (llama_pos) n_trim;
+            const size_t keep = history.size() - n_trim;
+            if (n_trim && snap_pos >= 0 && goal >= snap_pos) {
+                if (LS_SNAP_SET_DATA(ctx, snap_buf.data(), snap_len) == 0)
+                    die("commit state restore failed");
+                pos = snap_pos;
+            } else if (n_trim) {
+                if (history.size() != (size_t) pos) die("cannot replay imported prefix");
+                auto mem = llama_get_memory(ctx);
+                if (!llama_memory_seq_rm(mem, 0, 0, -1)) llama_memory_clear(mem, true);
+                pos = 0;
+            }
+            while (pos < goal) {
+                // Match prefill then single-token recurrence, not a different batched reduction.
+                const size_t rows = (size_t) pos < prompt_rows
+                    ? std::min(keep - pos, (size_t) prefill_rows(prompt_rows - pos)) : 1;
+                const size_t start = keep - (goal - pos);
+                llama_batch_ext_clear(batch);
+                for (size_t i = 0; i < rows; i++) {
+                    int idx = llama_batch_ext_add_token(batch, 0,
+                            (llama_token) history[start + i]);
+                    if (idx < 0) die("batch add failed");
+                    llama_pos p_i = pos + (llama_pos) i;
+                    llama_batch_ext_set_pos(batch, idx, &p_i);
+                }
+                if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
+                    die("commit replay failed");
+                if (drafter) drafter->observe((const int32_t *) history.data() + start, (int) rows, pos);
+                pos += (llama_pos) rows;
+            }
+            history.resize(keep);
+            snap_pos = -1; /* re-base at the resolved boundary */
+            trimmed = true;
+        }
+#endif
+        if (!trimmed) {
+            if (!llama_memory_seq_rm(llama_get_memory(ctx), 0,
+                                     pos - (llama_pos) n_trim, -1))
+                die("commit seq_rm failed");
+            pos -= (llama_pos) n_trim;
+#ifdef HAVE_LLAMA_STATE_SEQ
+            history.clear();
+            snap_pos = -1;
+#endif
+        }
+        if (drafter && n_trim) drafter->rewind(pos);
+    };
 
     std::vector<uint8_t> buf;
     std::vector<float> h_out;
@@ -754,6 +892,7 @@ int main(int argc, char ** argv) {
                         prompt_rows = root_prompt_rows;
                         history = root_history;
                         root_live = true;
+                        if (drafter) drafter->rewind(pos);
                         snap_pos = -1; /* a restore re-bases the COMMIT window */
                     }
                 }
@@ -796,6 +935,7 @@ int main(int argc, char ** argv) {
                     llama_memory_clear(mem, true);
                 pos = 0;
                 hop = 0;
+                if (drafter) drafter->rewind(0);
 #ifdef HAVE_LLAMA_STATE_SEQ
                 history.clear();
                 prompt_rows = 0;
@@ -811,63 +951,7 @@ int main(int argc, char ** argv) {
                 continue;
             }
             if (n_trim > (uint32_t) pos) die("commit trim underflow");
-            bool trimmed = false;
-#ifdef HAVE_LLAMA_STATE_SEQ
-            // The ring holds the rows of the last submit only; it refuses deeper trims without mutating.
-            if (q4_ring && n_trim && n_trim < CUDA_VERIFY_ROWS && n_trim <= history.size() &&
-                llama_memory_seq_rm(llama_get_memory(ctx), 0, pos - (llama_pos) n_trim, -1)) {
-                pos -= (llama_pos) n_trim;
-                history.resize(history.size() - n_trim);
-                trimmed = true;
-            } else if (q4_ring && n_trim) {
-                fprintf(stderr, "ls-worker-llamacpp: ring trim %u refused at pos %d, replaying history\n",
-                        n_trim, (int) pos);
-            }
-            if (!trimmed && snap_state && n_trim <= history.size()) {
-                const llama_pos goal = pos - (llama_pos) n_trim;
-                const size_t keep = history.size() - n_trim;
-                if (n_trim && snap_pos >= 0 && goal >= snap_pos) {
-                    if (LS_SNAP_SET_DATA(ctx, snap_buf.data(), snap_len) == 0)
-                        die("commit state restore failed");
-                    pos = snap_pos;
-                } else if (n_trim) {
-                    if (history.size() != (size_t) pos) die("cannot replay imported prefix");
-                    auto mem = llama_get_memory(ctx);
-                    if (!llama_memory_seq_rm(mem, 0, 0, -1)) llama_memory_clear(mem, true);
-                    pos = 0;
-                }
-                while (pos < goal) {
-                    // Match prefill then single-token recurrence, not a different batched reduction.
-                    const size_t rows = (size_t) pos < prompt_rows
-                        ? std::min(keep - pos, (size_t) prefill_rows(prompt_rows - pos)) : 1;
-                    const size_t start = keep - (goal - pos);
-                    llama_batch_ext_clear(batch);
-                    for (size_t i = 0; i < rows; i++) {
-                        int idx = llama_batch_ext_add_token(batch, 0,
-                                (llama_token) history[start + i]);
-                        if (idx < 0) die("batch add failed");
-                        llama_pos p_i = pos + (llama_pos) i;
-                        llama_batch_ext_set_pos(batch, idx, &p_i);
-                    }
-                    if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
-                        die("commit replay failed");
-                    pos += (llama_pos) rows;
-                }
-                history.resize(keep);
-                snap_pos = -1; /* re-base at the resolved boundary */
-                trimmed = true;
-            }
-#endif
-            if (!trimmed) {
-                if (!llama_memory_seq_rm(llama_get_memory(ctx), 0,
-                                         pos - (llama_pos) n_trim, -1))
-                    die("commit seq_rm failed");
-                pos -= (llama_pos) n_trim;
-#ifdef HAVE_LLAMA_STATE_SEQ
-                history.clear();
-                snap_pos = -1;
-#endif
-            }
+            commit_trim(n_trim);
             if (!last && !hop_mode && !lsp1_produce(out, buf.data(), 4, shape, flags, pending_end))
                 die("forward commit failed");
             if (dbg) fprintf(stderr, "hop %d COMMIT trim=%u pos=%d %.2fms\n",
@@ -880,6 +964,40 @@ int main(int argc, char ** argv) {
         /* Every frame past the control ops ingests or drafts tokens: the live
            seq leaves the parked image, so a later pos==root_pos is not proof. */
         root_live = false;
+        // A managed round is the VERIFY of [anchor, proposals] and its COMMIT, both run here
+        // by the code the wire ops use: the reply holds target argmaxes and nothing else.
+        const bool managed = flags & LSP1_MANAGED;
+        std::vector<uint32_t> proposed;
+        uint32_t stats[LSP1_MANAGED_STATS] = {};
+        if (managed) {
+            if (component || !first || !last) die("managed op requires non-component --first --last");
+            uint64_t nb = lsp1_channel_dtype_size(chan_now);
+            for (int i = 0; i < 3; i++)
+                if (shape[i]) nb *= shape[i];
+            if (nb != 8 || lsp1_channel_dtype_size(chan_now) != 4) die("bad managed payload");
+            const uint32_t anchor = ((const uint32_t *) buf.data())[0];
+            const uint32_t K = ((const uint32_t *) buf.data())[1];
+            if (K > 512 || anchor >= (uint32_t) n_vocab || pos + (llama_pos) K + 1 > n_ctx)
+                die("invalid managed token or position");
+            const auto t0 = std::chrono::steady_clock::now();
+            // One target submit per round, or a scalar prefix chain: a rejection then trims
+            // inside the rows the rollback ring holds and the drafter's accept() indexes.
+            const int cap = (int) std::min<uint32_t>(K, verify_limit > 1 ? verify_limit - 1 : K);
+            proposed.resize(cap);
+            int n = drafter && cap ? drafter->propose((int32_t) anchor, pos, cap, (int32_t *) proposed.data()) : 0;
+            n = std::clamp(n, 0, cap);
+            // A proposal outside the vocabulary ends the draft before it reaches the target.
+            for (int i = 0; i < n; i++)
+                if (proposed[i] >= (uint32_t) n_vocab) n = i;
+            proposed.resize(n);
+            stats[0] = (uint32_t) n;
+            stats[3] = (uint32_t) std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            if (buf.size() < (size_t) (n + 1) * 4) buf.resize((size_t) (n + 1) * 4);
+            std::copy(proposed.begin(), proposed.end(), (uint32_t *) buf.data() + 1);
+            shape[0] = 1; shape[1] = (uint32_t) n + 1; shape[2] = 0;
+            flags = (flags & LSP1_WANT_PIECES) | LSP1_VERIFY | LSP1_VERIFY_PREFIX;
+        }
 #ifdef HAVE_LLAMA_TOP2
         // Changing sampler bindings rebuilds the CUDA scheduler. Keep it across
         // greedy prefills/resets; raw-vocab operations make a one-way transition.
@@ -1071,6 +1189,7 @@ int main(int argc, char ** argv) {
             }
             if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
                 die("llama_process failed");
+            if (drafter && is_tok) drafter->observe((const int32_t *) ids + base, end - base, pos + base);
             if (prefill && end < S) continue;
             // Each submit replaces llama's output views. Gather before the next one.
             if (!is_last) {
@@ -1090,6 +1209,7 @@ int main(int argc, char ** argv) {
                         if (!llama_memory_seq_rm(llama_get_memory(ctx), 0, pos + base, -1) ||
                             llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
                             die("top-k replay failed");
+                        if (drafter && is_tok) drafter->observe((const int32_t *) ids + base, end - base, pos + base);
                         fprintf(stderr, "ls-worker-llamacpp: ambiguous top-k, using full logits\n");
                         break;
                     }
@@ -1131,7 +1251,27 @@ int main(int argc, char ** argv) {
 
         if (is_last) {
             lsp1_channel * out_now = (component && out2) ? out2 : out;
-            if (verify) {
+            if (managed) {
+                const auto t1 = std::chrono::steady_clock::now();
+                const auto r = managed_resolve(proposed.data(), (uint32_t) proposed.size(), vtoks.data(), (uint32_t) S);
+                if (!r.ok) die("managed verify left no correction row");
+                if (drafter) drafter->accept((int) r.accepted);
+                commit_trim(r.trim);
+                const auto us = [](auto d) {
+                    return (uint32_t) std::chrono::duration_cast<std::chrono::microseconds>(d).count();
+                };
+                stats[1] = r.accepted;
+                stats[2] = (uint32_t) S;
+                stats[4] = us(t1 - _t0);
+                stats[5] = us(std::chrono::steady_clock::now() - t1);
+                // Only the emitted prefix can end the generation.
+                if ((eog >> LSP1_EOG_SHIFT) > r.emit) eog = 0;
+                send_argmax(out_now, vocab, vtoks.data(), r.emit,
+                            eog | (flags & LSP1_WANT_PIECES) | LSP1_MANAGED_DONE, pending_end);
+                const uint32_t sshape[3] = { 1, LSP1_MANAGED_STATS, 1 };
+                if (!lsp1_produce(out_now, stats, sizeof(stats), sshape, 0, false))
+                    die("managed stats record does not fit the output channel");
+            } else if (verify) {
                 if (heat.collect) flags |= LSP1_HAS_EXPERTS;
                 send_argmax(out_now, vocab, vtoks.data(), S, eog | flags, pending_end);
                 if (flags & LSP1_SEND_LOGITS) {

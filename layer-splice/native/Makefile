@@ -37,10 +37,17 @@ lsp1.o: lsp1.c lsp1.h
 lsp1_echo: lsp1_echo.c lsp1.c lsp1.h
 	$(CC) $(CFLAGS) -o $@ lsp1_echo.c lsp1.c
 
-ls-worker-llamacpp: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h lsp1.o lsp1.h $(LLAMA_SRC)/include/llama.h
-	$(CXX) $(CXXFLAGS) $(call llama_flags,$(LLAMA_SRC)) -I$(LLAMA_SRC)/include -I$(LLAMA_SRC)/ggml/include -o $@ \
+# The in-worker drafter (ls_managed.h) drives llama.cpp's own speculators, so it
+# links llama-common when a shared build has it (cmake --build ... --target llama-common).
+# Without it the worker builds as before and refuses --draft-spec/--draft-model.
+LLAMA_COMMON := $(if $(wildcard $(LLAMA_SRC)/common/speculative.h),$(wildcard $(LLAMA_BUILD)/bin/libllama-common.so $(LLAMA_BUILD)/bin/libllama-common.dylib))
+LLAMA_COMMON_FLAGS := $(if $(LLAMA_COMMON),-DHAVE_LLAMA_COMMON -I$(LLAMA_SRC)/common)
+LLAMA_COMMON_LIBS := $(if $(LLAMA_COMMON),-lllama-common)
+
+ls-worker-llamacpp: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h ls_managed.h lsp1.o lsp1.h $(LLAMA_SRC)/include/llama.h
+	$(CXX) $(CXXFLAGS) $(call llama_flags,$(LLAMA_SRC)) $(LLAMA_COMMON_FLAGS) -I$(LLAMA_SRC)/include -I$(LLAMA_SRC)/ggml/include -o $@ \
 	    ls_worker_llamacpp.cpp lsp1.o \
-	    -L$(LLAMA_BUILD)/bin -lllama -lggml -lggml-base \
+	    -L$(LLAMA_BUILD)/bin $(LLAMA_COMMON_LIBS) -lllama -lggml -lggml-base \
 	    -Wl,-rpath,$(abspath $(LLAMA_BUILD)/bin)
 
 test_cuda_verify: test_cuda_verify.cpp cuda_verify.h $(LLAMA_SRC)/include/llama.h
@@ -167,7 +174,7 @@ ls-worker-ane: ls_worker_generic.o ls_ane.o lsp1.o ls_engine.h
 # symlinks them next to the worker so ggml_backend_load_all finds them.
 OLLAMA_BUILD ?= $(HOME)/src/ollama-ls/build/llama-server-cpu
 OLLAMA_SRC = $(OLLAMA_BUILD)/_deps/llama_cpp-src
-ls-worker-ollama: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h lsp1.o lsp1.h $(OLLAMA_SRC)/include/llama.h
+ls-worker-ollama: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h ls_managed.h lsp1.o lsp1.h $(OLLAMA_SRC)/include/llama.h
 	$(CXX) $(CXXFLAGS) $(call llama_flags,$(OLLAMA_SRC)) -I$(OLLAMA_SRC)/include \
 	    -I$(OLLAMA_SRC)/ggml/include -o $@ \
 	    ls_worker_llamacpp.cpp lsp1.o -L$(OLLAMA_BUILD)/bin -lllama -lggml -lggml-base \
@@ -229,12 +236,16 @@ test_draft_pick: test_draft_pick.cpp draft_pick.h
 test_reflex_price: test_reflex_price.cpp reflex_price.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
+test_managed: test_managed.cpp ls_managed.h
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
 test_strata_worker: test_strata_worker.cpp ls_strata_worker.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) -o $@ test_strata_worker.cpp lsp1.o -lpthread
 
-test: lsp1_echo test_draft_pick test_reflex_price test_strata_worker test_tqllm_worker test_tqllm_driver
+test: lsp1_echo test_draft_pick test_reflex_price test_managed test_strata_worker test_tqllm_worker test_tqllm_driver
 	./test_draft_pick
 	./test_reflex_price
+	./test_managed
 	./test_strata_worker
 	./test_tqllm_worker
 	./lsp1_echo selftest 1000 2560
@@ -247,7 +258,7 @@ ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
 
 clean:
 	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_aldrise_hooks \
-	    test_draft_pick test_reflex_price test_strata_worker test_tqllm_worker test_tqllm_fake_worker \
+	    test_draft_pick test_reflex_price test_managed test_strata_worker test_tqllm_worker test_tqllm_fake_worker \
 	    ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
 
 .PHONY: all test test-nano clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold ls-worker-tqllm test_tqllm_driver
