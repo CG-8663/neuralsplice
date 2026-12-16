@@ -8,24 +8,19 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).absolute().parents[1]
-CUDA = Path("layer-splice/receipts/2026-12-13-public-cuda-14b.json")
-X32 = Path("xkv-bridge/receipts/2026-12-13-public-32b-vulkan.json")
-X14 = Path("xkv-bridge/receipts/2026-12-13-public-14b-radv.json")
-FROZEN3 = Path("receipts/2026-12-14-gap1b-frozen3-5090/frozen3.json")
-GAP2C_DIR = Path("layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit")
-SAMEHOST = Path("xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json")
-HELDOUT = Path("layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json")
-MARGINVETO = Path("layer-splice/receipts/margin-veto-eval.json")
-SPLITVERIFY = Path("layer-splice/receipts/2026-12-14-qwen4-split-verify/results.json")
-SPLIT5060 = Path("receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json")
-PROOF2 = Path(
-    "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/panel3-summary.json"
+CUDA = "layer-splice/receipts/2026-12-13-public-cuda-14b.json"
+X32 = "xkv-bridge/receipts/2026-12-13-public-32b-vulkan.json"
+HQ3 = "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/hq3.json"
+TABLES = (
+    "cuda", "exact", "frozen3", "gap2c", "gaps", "gb10", "heldout", "panels",
+    "proof3", "summary", "tier2", "verifycost", "xkv", "xkvlan",
 )
-PROOF2HELDOUT = Path(
-    "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/heldout-summary.json"
+PAPER = (
+    "\\documentclass{article}\n\\input{receipts}\n\\begin{document}\n"
+    "Online lookup reaches \\rv{heldout.lookup} tok/s with $\\gamma=\\const{0.9}$.\n"
+    + "".join(f"\\rtab{{{name}}}\n" for name in TABLES)
+    + "\\end{document}\n"
 )
-PROOF3 = Path("receipts/2026-12-15-frozen4q3c-rows.jsonl")
-PAPER = "Before\n% BEGIN RECEIPT TABLES\nstale\n% END RECEIPT TABLES\nAfter\n"
 
 
 class PaperSyncTest(unittest.TestCase):
@@ -35,27 +30,17 @@ class PaperSyncTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.script = self.root / "scripts/sync_paper_tables.py"
         self.script.parent.mkdir()
-        source = ROOT / "scripts/sync_paper_tables.py"
-        if source.exists():
-            shutil.copyfile(source, self.script)
-        for receipt in (CUDA, X32, X14, FROZEN3, SAMEHOST, HELDOUT, MARGINVETO,
-                        SPLITVERIFY, SPLIT5060, PROOF2, PROOF2HELDOUT,
-                        PROOF3):
-            dest = self.root / receipt
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / receipt, dest)
-        for i in range(4):
-            src = ROOT / GAP2C_DIR / f"hq{i}.json"
-            dest = self.root / GAP2C_DIR / f"hq{i}.json"
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dest)
-        self.paper = self.root / "paper/neuralsplice.tex"
-        self.paper.parent.mkdir()
-        self.paper.write_text(PAPER)
+        shutil.copyfile(ROOT / "scripts/sync_paper_tables.py", self.script)
         self.pins = self.root / "paper/verified_receipts.json"
-        source_pins = ROOT / "paper/verified_receipts.json"
-        if source_pins.exists():
-            shutil.copyfile(source_pins, self.pins)
+        self.pins.parent.mkdir()
+        shutil.copyfile(ROOT / "paper/verified_receipts.json", self.pins)
+        for pin in json.loads(self.pins.read_text()).values():
+            dest = self.root / pin["path"]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / pin["path"], dest)
+        self.paper = self.root / "paper/neuralsplice.tex"
+        self.paper.write_text(PAPER)
+        self.generated = self.root / "paper/receipts.tex"
 
     def cli(self, *args):
         return subprocess.run(
@@ -66,61 +51,140 @@ class PaperSyncTest(unittest.TestCase):
             check=False,
         )
 
-    def test_regenerate_check_and_keep_gap_rows_pending(self):
+    def refused(self, message):
+        result = self.cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertFalse(self.generated.exists())
+        self.assertEqual(self.paper.read_text(), PAPER)
+
+    def test_generate_then_check_and_never_touch_the_manuscript(self):
         stale = self.cli("--check")
         self.assertNotEqual(stale.returncode, 0)
         self.assertIn("stale", stale.stderr)
-        self.assertEqual(self.paper.read_text(), PAPER)
+        self.assertFalse(self.generated.exists())
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
-        generated = self.paper.read_text()
-        self.assertTrue(generated.startswith("Before\n% BEGIN RECEIPT TABLES\n"))
-        self.assertTrue(generated.endswith("% END RECEIPT TABLES\nAfter\n"))
+        generated = self.generated.read_text()
+        for name in TABLES:
+            self.assertIn(f"\\@namedef{{rt@{name}}}", generated)
         self.assertIn("Online bandit & 68.36 & 6/6", generated)
         self.assertIn("Native draft-simple & -- & 4/6", generated)
         self.assertIn("X32 & 18.50 & 89.89 & 29.51 & 6/6", generated)
         self.assertIn("X14 & 31.66 & 29.44 & 36.71 & 6/6", generated)
-        self.assertLess(
-            generated.index(r"\label{tab:gaps}"), generated.index(r"\label{tab:cuda}")
-        )
         for gap in ("1", "2", "3A", "3B"):
             self.assertIn(
                 f"Gap {gap} & \\multicolumn{{3}}{{l}}{{\\texttt{{PENDING\\_RECEIPT}}}}",
                 generated,
             )
-        self.assertIn("16K & 10.26 & 45.23 & 4.4x & exact, 24/24", generated)
-        self.assertIn("48K & 41.60 & 251.13 & 6.0x & one tie-flip", generated)
-        self.assertIn("Online history & 164.42 & 20/20", generated)
-        self.assertIn("net bypass", generated)
-        self.assertIn("176/176 bit-identical", generated)
-        self.assertIn("5060 Ti & 1.117x (4/4 pairs)", generated)
-        self.assertIn("64K & 47.48 & 339.90 & 7.2x", generated)
-        self.assertIn(r"\label{tab:proof2}", generated)
-        self.assertIn(r"\label{tab:proof3}", generated)
+        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 8)
+        self.assertIn("16K & 10.26 & 45.23 & 4.41$\\times$ & 24/24 IDs", generated)
+        self.assertIn("48K & 41.61 & 251.13 & 6.04$\\times$ & 23/24 IDs", generated)
+        self.assertIn("64K & 47.48 & 339.90 & 7.16$\\times$ & 4/4 pairs", generated)
+        self.assertIn("48K & 110.52 & 8.12 & 0.07$\\times$ & 4/4 pairs", generated)
+        self.assertIn("hq3 & 30.88 & 5.99 & 0 & 59/272", generated)
+        self.assertIn("Door, bandit + history lookup & 164.42 & +22.4\\% & 20/20", generated)
+        self.assertIn("hedit-2 & 1.39 & 140/156", generated)
+        self.assertIn("pooled & 1.155 & 1.055 & 0.996", generated)
+        self.assertIn("Door, Tier 1 & 164.3 & +9.8\\%", generated)
+        self.assertIn("DFlash2 drafter & 209.0 & +8.6\\% & 48/48", generated)
+        self.assertIn("Lookup 8/8 & 184.9 & $-$3.9\\% & 48/48", generated)
+        self.assertIn(
+            "GB10, \\texttt{sm\\_121}, \\texttt{Q4\\_K\\_M} & 13.64 & 16.74 & 21.67 & 21.51 & 1.58",
+            generated,
+        )
+        for key, value in (
+            ("heldout.lookup", "164.42"),
+            ("gb10.pooled", "0.996"),
+            ("gb10.yield", "8.7"),
+            ("cost.gb10.c4", "1.58"),
+            ("xkv.64k.speedup", "7.16"),
+            ("xkv.48k.tie.index", "4"),
+            ("veto.net", "+23"),
+            ("proof3.groups.eog", "4"),
+        ):
+            self.assertIn(f"\\@namedef{{rv@{key}}}{{{value}}}", generated)
         self.assertEqual(self.cli("--check").returncode, 0)
         self.assertEqual(self.cli().returncode, 0)
-        self.assertEqual(self.paper.read_text(), generated)
-
-    def test_tampered_receipt_does_not_replace_the_paper(self):
-        with (self.root / CUDA).open("ab") as receipt:
-            receipt.write(b"\n")
-        result = self.cli()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("SHA-256 mismatch", result.stderr)
+        self.assertEqual(self.generated.read_text(), generated)
         self.assertEqual(self.paper.read_text(), PAPER)
 
-    def register_gap(self, rows, model="Qwen4-35B-A3B", key="GAP1"):
-        path = self.root / "receipts/verified-gap.json"
+    def test_tampered_receipt_writes_nothing(self):
+        with (self.root / CUDA).open("ab") as receipt:
+            receipt.write(b"\n")
+        self.refused("SHA-256 mismatch")
+
+    def test_every_gap2c_prompt_is_pinned(self):
+        # hq1-hq3 were once read from the pinned file's directory without a hash.
+        with (self.root / HQ3).open("ab") as receipt:
+            receipt.write(b"\n")
+        self.refused("SHA-256 mismatch")
+
+    def test_manuscript_cannot_state_a_measurement_by_hand(self):
+        for literal in ("164.42 tok/s", "72/72 legs", "+22.4\\%", "7$\\times$ faster"):
+            with self.subTest(literal=literal):
+                self.paper.write_text(PAPER.replace("Online lookup", literal + ". Online lookup"))
+                result = self.cli()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("by hand", result.stderr)
+                self.assertFalse(self.generated.exists())
+
+    def test_manuscript_cannot_quote_an_unknown_value_or_table(self):
+        self.paper.write_text(PAPER.replace("heldout.lookup", "heldout.imaginary"))
+        result = self.cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown \\rv keys: heldout.imaginary", result.stderr)
+        self.paper.write_text(PAPER.replace("\\rtab{gb10}\n", ""))
+        result = self.cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("never placed: gb10", result.stderr)
+
+    def test_preamble_and_extra_inputs_cannot_carry_numbers(self):
+        hidden = PAPER.replace("\\input{receipts}", "\\input{receipts}\n\\newcommand{\\fast}{7.16}")
+        self.paper.write_text(hidden)
+        result = self.cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("by hand", result.stderr)
+        self.paper.write_text(PAPER.replace("\\input{receipts}", "\\input{receipts}\n\\input{more}"))
+        result = self.cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("may only \\input{receipts}", result.stderr)
+        layout = PAPER.replace("\\input{receipts}", "\\input{receipts}\n\\setlength{\\columnsep}{0.25in} % layout")
+        self.paper.write_text(layout)
+        self.assertEqual(self.cli().returncode, 0)
+
+    def test_transcribed_value_must_occur_in_the_pinned_text(self):
+        pins = json.loads(self.pins.read_text())
+        pins["COST5060"]["values"]["cost.5060.ms.w4"] = [
+            "19.999", "VERIFY_COST width=4 ms_per_batch=19.999",
+        ]
+        self.pins.write_text(json.dumps(pins))
+        self.refused("transcribed value cost.5060.ms.w4 is not in the receipt")
+
+    def test_transcribed_value_must_stand_alone_in_its_anchor(self):
+        # 1.625 occurs inside 21.625; it is not a reading of that line.
+        pins = json.loads(self.pins.read_text())
+        pins["COST5060"]["values"]["cost.5060.ms.w4"] = [
+            "1.625", "VERIFY_COST width=4 ms_per_batch=21.625",
+        ]
+        self.pins.write_text(json.dumps(pins))
+        self.refused("transcribed value cost.5060.ms.w4 is not in the receipt")
+
+    def register(self, payload, key, name):
+        path = self.root / "receipts" / name
         path.parent.mkdir(exist_ok=True)
-        # This wrapper tests the schema in a temporary directory, not a Qwen4 measurement.
-        data = json.dumps({"model": model, "rows": rows}).encode()
+        if isinstance(payload, list):
+            data = ("\n".join(json.dumps(r) for r in payload) + "\n").encode()
+        else:
+            data = json.dumps(payload).encode()
         path.write_bytes(data)
         pins = json.loads(self.pins.read_text())
-        pins[key] = {
-            "path": "receipts/verified-gap.json",
-            "sha256": hashlib.sha256(data).hexdigest(),
-        }
+        pins[key] = {"path": f"receipts/{name}", "sha256": hashlib.sha256(data).hexdigest()}
         self.pins.write_text(json.dumps(pins))
+
+    def register_gap(self, rows, model="Qwen4-35B-A3B", key="GAP1"):
+        # This wrapper tests the schema in a temporary directory, not a Qwen4 measurement.
+        self.register({"model": model, "rows": rows}, key, "verified-gap.json")
 
     def matched_quartet(self):
         rows = json.loads((self.root / X32).read_text())["rows"]
@@ -134,45 +198,35 @@ class PaperSyncTest(unittest.TestCase):
         self.register_gap(self.matched_quartet())
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(
-            r"\shortstack[l]{Gap 1\\Qwen4-35B-A3B} & 6.92 & 4.34 & 4/4",
-            self.paper.read_text(),
-        )
-        self.assertIn("Gap 2 & \\multicolumn", self.paper.read_text())
+        generated = self.generated.read_text()
+        self.assertIn(r"\shortstack[l]{Gap 1\\Qwen4-35B-A3B} & 6.92 & 4.34 & 4/4", generated)
+        self.assertIn("Gap 2 & \\multicolumn", generated)
 
     def test_inkling_has_an_independent_headline_slot(self):
-        self.register_gap(
-            self.matched_quartet(), model="Inkling-2-Mini", key="GAP1_INKLING"
-        )
+        self.register_gap(self.matched_quartet(), model="Inkling-2-Mini", key="GAP1_INKLING")
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
-        paper = self.paper.read_text()
-        self.assertIn(
-            r"\shortstack[l]{Gap 1\\Inkling-2-Mini} & 6.92 & 4.34 & 4/4", paper
-        )
-        self.assertIn(r"Gap 1 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}}", paper)
+        generated = self.generated.read_text()
+        self.assertIn(r"\shortstack[l]{Gap 1\\Inkling-2-Mini} & 6.92 & 4.34 & 4/4", generated)
+        self.assertIn(r"Gap 1 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}}", generated)
         self.assertLess(
-            paper.index(r"\textit{Qwen4 family}"),
-            paper.index(r"\textit{Inkling-2-Mini}"),
+            generated.index(r"\textit{Qwen4 family}"),
+            generated.index(r"\textit{Inkling-2-Mini}"),
         )
 
     def test_review_pin_cannot_bypass_abba_or_full_sequence_checks(self):
         rows = self.matched_quartet()
         rows[0], rows[1] = rows[1], rows[0]
         self.register_gap(rows)
-        self.assertIn("ABBA order", self.cli().stderr)
-        self.assertEqual(self.paper.read_text(), PAPER)
+        self.refused("ABBA order")
         rows[0], rows[1] = rows[1], rows[0]
         rows[1]["ids"] = rows[1]["ids"][:-1]
         self.register_gap(rows)
-        self.assertIn("token count", self.cli().stderr)
-        self.assertEqual(self.paper.read_text(), PAPER)
-
+        self.refused("token count")
         rows = self.matched_quartet()
         rows[1]["ids"][0] += 1
         self.register_gap(rows)
-        self.assertIn("full-sequence token parity", self.cli().stderr)
-        self.assertEqual(self.paper.read_text(), PAPER)
+        self.refused("full-sequence token parity")
 
     def test_unmeasured_or_nonpositive_wall_time_refuses_to_write(self):
         for invalid in (0, -1, True, float("nan"), "estimated"):
@@ -180,139 +234,48 @@ class PaperSyncTest(unittest.TestCase):
                 rows = self.matched_quartet()
                 rows[1]["wall_s"] = invalid
                 self.register_gap(rows)
-                self.assertIn("positive, finite measured wall_s", self.cli().stderr)
-                self.assertEqual(self.paper.read_text(), PAPER)
-
-    def test_positive_subsecond_measurement_is_accepted(self):
-        rows = self.matched_quartet()
-        rows[1]["wall_s"] = 0.5  # Temporary validation fixture, not a paper result.
-        self.register_gap(rows)
-        result = self.cli()
-        self.assertEqual(result.returncode, 0, result.stderr)
+                self.refused("positive, finite measured wall_s")
 
     def test_older_model_cannot_fill_a_qwen4_headline_row(self):
         self.register_gap(self.matched_quartet(), model="Qwen3-32B")
-        result = self.cli()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Qwen4-family", result.stderr)
-        self.assertEqual(self.paper.read_text(), PAPER)
+        self.refused("Qwen4-family")
 
-    def register_pin(self, payload, key, name="verified-proof.json"):
-        path = self.root / "receipts" / name
-        path.parent.mkdir(exist_ok=True)
-        if isinstance(payload, list):
-            data = ("\n".join(json.dumps(r) for r in payload) + "\n").encode()
-        else:
-            data = json.dumps(payload).encode()
-        path.write_bytes(data)
-        pins = json.loads(self.pins.read_text())
-        pins[key] = {
-            "path": f"receipts/{name}",
-            "sha256": hashlib.sha256(data).hexdigest(),
-        }
-        self.pins.write_text(json.dumps(pins))
-
-    def test_proof_slots_pending_then_fill_from_pins(self):
-        result = self.cli()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        generated = self.paper.read_text()
-        self.assertIn(r"\label{tab:proof2}", generated)
-        self.assertIn(r"\label{tab:proof2heldout}", generated)
-        self.assertIn(r"\label{tab:proof3}", generated)
-        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 9)
-        self.assertIn("coding & 101.92 & 113.74 & 1.116$\\times$", generated)
-        self.assertIn("pooled & 101.77 & 117.51 & 1.155$\\times$", generated)
-        self.assertIn("plain + ring control & -- & 99.76", generated)
-        self.assertIn("7 measured prompts x 128 tokens", generated)
-        self.assertIn("sum-2 ends its turn after one token in stock",
-                      generated)
-        self.assertIn("The summarization row rests on one measured prompt",
-                      generated)
-        self.assertIn("coding & 102.83 & 101.67 & 0.989$\\times$", generated)
-        self.assertIn("pooled & 101.19 & 106.78 & 1.055$\\times$", generated)
-        self.assertIn("plain + ring control & -- & 99.31", generated)
-        # hedit-1/hedit-2 decode 79/83 tokens (stock stops early), so
-        # the cap must read "up to", not "x 128 tokens" (w71 nit).
-        self.assertIn("8 measured prompts x up to 128 tokens", generated)
-        self.assertIn("Coding, reasoning sit below plain decode, so the "
-                      "every-prompt gate fails", generated)
-        self.assertIn("native greedy & 149.7 & --", generated)
-        self.assertIn("door t1 & 164.3 & +9.8\\%", generated)
-        self.assertIn("door t2 + tier-2 & 160.8 & +7.5\\%", generated)
-        self.assertIn("20/24 (domain, rep) groups are token-identical",
-                      generated)
-        self.assertIn("fired 9 causal overrides", generated)
-        self.register_pin(
-            {
-                "panel": "4 prompts x 128 tokens",
-                "target": "test card, sm_120",
-                "plain_optout_tok_s": 100.0,
-                "splice_default_tok_s": 120.0,
-                "plain_default_tok_s": 98.0,
-                "plain_default_vs_optout": 0.98,
-                "speedup": 1.2,
-                "ring_refused": 0,
-                "token_parity": "8/8 legs stock-identical",
-                "pairs": [{"pair": 1, "speedup": 1.2}],
-                "domains": {
-                    "coding": {"plain_tok_s": 100.0, "splice_tok_s": 120.0,
-                               "speedup": 1.2},
-                    "prose": {"plain_tok_s": 50.0, "splice_tok_s": 60.0,
-                              "speedup": 1.2},
-                },
-                "per_prompt": {
-                    "code-1": {"plain_s": 1.0, "splice_s": 1.0,
-                               "tokens": 128},
-                    "prose-1": {"plain_s": 1.0, "splice_s": 1.0,
-                                "tokens": 128},
-                    "prose-2": {"plain_s": 1.0, "splice_s": 1.0,
-                                "tokens": 64},
-                    "prose-3": {"plain_s": 0.0, "splice_s": 0.0,
-                                "tokens": 0},
-                },
-            },
-            "PROOF2",
-            name="proof2.json",
+    def serving_rows(self, door_ids, first_leg_ids=None):
+        """Forward then reverse legs, as the real run: every arm appears twice."""
+        native = [3, 5, 7, 11, 2]
+        arms = (
+            ("natorig", 100.0, native),
+            ("spec", 90.0, native),
+            ("t1", 120.0, door_ids),
+            ("t2", 110.0, door_ids),
         )
-        ids = [3, 5, 7, 11]
         rows = [
-            {"leg": 0, "arm": "natorig", "dom": "d1", "rep": 0,
-             "wall": 1.0, "tps": 100.0, "ids": ids, "stats": {}},
-            {"leg": 0, "arm": "natorig", "dom": "d2", "rep": 0,
-             "wall": 1.0, "tps": 100.0, "ids": ids, "stats": {}},
-            {"leg": 1, "arm": "t1", "dom": "d1", "rep": 0,
-             "wall": 1.0, "tps": 120.0, "ids": ids,
-             "stats": {"metacontroller": {"tier2_overrides": 2}}},
-            {"leg": 1, "arm": "t1", "dom": "d2", "rep": 0,
-             "wall": 1.0, "tps": 120.0, "ids": ids, "stats": {}},
+            {"leg": leg, "arm": arm, "dom": "d1", "rep": 0, "tps": tps, "ids": ids,
+             "stats": {"metacontroller": {"tier2_overrides": leg if arm == "t2" else 0}}}
+            for leg, (arm, tps, ids) in enumerate(arms + arms[::-1])
         ]
-        self.register_pin(rows, "PROOF3", name="proof3.jsonl")
+        if first_leg_ids:
+            rows[2]["ids"] = first_leg_ids
+        return rows
+
+    def test_serving_run_accepts_only_a_terminal_id_difference(self):
+        self.register(self.serving_rows([3, 5, 7, 11]), "PROOF3", "serving.jsonl")
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
-        generated = self.paper.read_text()
-        self.assertIn("coding & 100.00 & 120.00 & 1.200$\\times$",
-                      generated)
-        self.assertIn("pooled & 100.00 & 120.00 & 1.200$\\times$",
-                      generated)
-        self.assertIn("plain + ring control & -- & 98.00", generated)
-        # "code" stems do not prefix "coding" -- prompt ownership must
-        # use the longest common prefix, not str.startswith (wFW).
-        self.assertIn("3 measured prompts x up to 128 tokens", generated)
-        self.assertIn("prose-3 produced no stock output and is "
-                      "excluded from every rate", generated)
-        self.assertIn("The coding row rests on one measured prompt",
-                      generated)
-        self.assertIn("native greedy & 100.0 & --", generated)
-        self.assertIn("door t1 & 120.0 & +20.0\\%", generated)
-        self.assertIn("2/2 (domain, rep) groups are token-identical",
-                      generated)
-        self.assertIn("fired 2 causal overrides", generated)
-        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 9)
+        generated = self.generated.read_text()
+        self.assertIn("Door, Tier 1 & 120.0 & +20.0\\%", generated)
+        self.assertIn("\\@namedef{rv@proof3.groups.eog}{1}", generated)
+        # Overrides restart with each server: legs 3 and 4 of the advisory arm sum.
+        self.assertIn("\\@namedef{rv@proof3.overrides}{7}", generated)
+        self.generated.unlink()
+        self.register(self.serving_rows([3, 5, 8, 11]), "PROOF3", "serving.jsonl")
+        self.refused("arms diverge")
+        # A divergence in the first leg of an arm must not hide behind its second leg.
+        self.register(
+            self.serving_rows([3, 5, 7, 11], first_leg_ids=[3, 5, 8, 11]), "PROOF3", "serving.jsonl"
+        )
+        self.refused("arms diverge")
 
-    def test_ambiguous_table_anchor_refuses_to_write(self):
-        invalid = PAPER + "% BEGIN RECEIPT TABLES\n"
-        self.paper.write_text(invalid)
-        result = self.cli()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("table markers", result.stderr)
-        self.assertEqual(self.paper.read_text(), invalid)
+
+if __name__ == "__main__":
+    unittest.main()

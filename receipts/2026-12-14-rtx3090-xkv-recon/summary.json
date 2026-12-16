@@ -1,0 +1,22 @@
+{
+ "host": "jarvis-ml",
+ "gpu": "RTX 3090 sm_86",
+ "date": "2026-12-14",
+ "extraction_unit": "qwen38-server.service (restored, :8091 415)",
+ "remnic_4318": "untouched (401 baseline, unchanged)",
+ "window_note": "first pause overran 20 min during toolchain bring-up; unit restarted and verified",
+ "abba_16k": {
+  "parity": "4/4 True",
+  "remote_mean_s": 10.79,
+  "local_mean_s": 2.84
+ },
+ "abba_48k": {
+  "parity": "4/4 True",
+  "remote_mean_s": 110.52,
+  "local_mean_s": 8.12
+ },
+ "split_verify_qwen4": "blocked: no Qwen4 weights on box",
+ "audit_unit_test": "6 passed",
+ "parser_fix": "version-tolerant n_rot peek, FETCH_OK on Qwen3-0.6B",
+ "window2": "23:40:12-23:48:09 (~8 min, within 12-min max); services verified"
+}
