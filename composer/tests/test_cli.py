@@ -518,6 +518,20 @@ def test_managed_model_never_asks_an_engine_on_another_host():
     assert _managed_model(route, "127.0.0.1") == (None, "the engine is on another host (spark.example)")
 
 
+@pytest.mark.parametrize("family", ["strata", "omlx", "mlx-serve", "engine"])
+def test_managed_model_names_the_engine_it_cannot_manage_and_the_command_that_can(family):
+    # A Strata or oMLX user gets the routing door; say which engine, and how to get managed decode.
+    from hccomposer.cli import _managed_model
+
+    for url in _llama_server(None):
+        port = url.rsplit(":", 1)[1]
+        model, why = _managed_model({"engines": {f"{family}-127.0.0.1-{port}": {"url": url, "model": "m"}}},
+                                    "127.0.0.1")
+    assert model is None
+    assert why == (f"{family} on :{port} does not report its model file (only llama.cpp's /props does): "
+                   "for managed decode, serve its weights with `splice up MODEL` instead")
+
+
 def test_managed_model_leaves_router_only_routes_alone():
     from hccomposer.cli import _managed_model
 

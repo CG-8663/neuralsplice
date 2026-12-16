@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import subprocess
@@ -675,19 +676,26 @@ def _managed_model(route: Any, bind: str) -> tuple[Path | None, str]:
     """
     if _splice_needs_router(route):
         return None, "the route needs the Router executor (stateful or xkv keys)"
-    served = [e for e in route["engines"].values() if e.get("model") and e.get("url")]
+    served = [(name, e) for name, e in route["engines"].items() if e.get("model") and e.get("url")]
     if len(served) != 1:
         return None, f"{len(served)} engines are served and the engine door routes between them"
-    host = urlparse(served[0]["url"]).hostname
+    (name, engine), = served
+    url = urlparse(engine["url"])
+    host = url.hostname
     if host not in ("127.0.0.1", "localhost", "::1"):
         return None, f"the engine is on another host ({host})"
     try:
-        path = discovery._get_json(f"{served[0]['url'].rstrip('/')}/props", discovery.HEALTH_TIMEOUT_S)["model_path"]
+        path = discovery._get_json(f"{engine['url'].rstrip('/')}/props", discovery.HEALTH_TIMEOUT_S)["model_path"]
     except (OSError, ValueError, KeyError):
         path = ""
     # llama-server echoes -m as given: a relative path is relative to its cwd, not ours.
     if not isinstance(path, str) or not os.path.isabs(path):
-        return None, "the engine does not report a model file (llama.cpp /props model_path)"
+        # service.engine_name keys are `<family>-<host>-<port>`; loopback hosts hold no '-'.
+        family = re.sub(r"-[^-]*-\d+$", "", name)
+        if family == "llamacpp":
+            return None, "the engine does not report a model file (llama.cpp /props model_path)"
+        return None, (f"{family} on :{url.port} does not report its model file (only llama.cpp's /props does): "
+                      "for managed decode, serve its weights with `splice up MODEL` instead")
     model = Path(path)
     if not model.is_file():
         return None, f"{model} is not a file on this host"

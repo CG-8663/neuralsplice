@@ -937,6 +937,29 @@ def splice_wins(native, candidate):
     return outputs(native) == outputs(candidate) and total(candidate) < total(native)
 
 
+def managed_arm(args, r, plan, dflash2):
+    """(args, plan) for managed decode with a discovered DFlash2 drafter, or None.
+
+    The same door `splice up MODEL --draft-spec draft-dflash2 --draft-model D`
+    starts: the drafter runs inside the one llama.cpp target worker, and the
+    host policies managed decode replaces are dropped from this arm only.
+    """
+    if not dflash2 or r.mode != "monolith" or r.engine not in LLAMA_TARGETS or args.alt_target or args.draft:
+        return None
+    arm = argparse.Namespace(**{**vars(args), "draft_spec": "draft-dflash2", "draft_model": dflash2,
+                                "metacontroller": "off", "mc_state": "", "router_state": "",
+                                "component_profile": "", "meta_trace": "", "meta_max_k": None})
+    arm_plan = json.loads(json.dumps(plan))
+    arm_plan["stages"][0]["argv"] += managed_flags(arm)
+    return arm, arm_plan
+
+
+def listen_on(door_cmd, port):
+    probe = door_cmd.copy()
+    probe[probe.index("--listen") + 1] = f"127.0.0.1:{port}"
+    return probe
+
+
 def exec_native(cmd, port):
     argv = [*cmd, "--port", str(port)]
     print(f"[splice] direct: {shlex.join(argv)}", file=sys.stderr, flush=True)
@@ -1094,11 +1117,31 @@ def serve(args) -> int:
         return 0
 
     winner = fastest_native(core, commands, args.ready_wait)
+    # Managed decode is only ever measured against a native baseline: no winner, no unmeasured default.
+    if winner and (arm := managed_arm(args, r, plan, dflash2)):
+        baseline, cmd = winner
+        arm_args, arm_plan = arm
+        try:
+            arm_cmd = build_door_cmd(core, arm_plan, r, arm_args, tok_port, p.params_total)
+        except ValueError as exc:
+            print(f"[splice] {exc}", file=sys.stderr)
+            return 2
+        port = probe_port()
+        measured = run_plan(arm_args, p, r, arm_plan, listen_on(arm_cmd, port), door_env,
+                            tok_port, tok_bin, tok_kind, port)
+        if splice_wins(baseline, measured):
+            print(f"[splice] managed decode (in-worker draft-dflash2 {os.path.basename(dflash2)}): "
+                  f"{measured['us_per_token']} vs native {baseline['us_per_token']} us/token, "
+                  "token-identical", file=sys.stderr)
+            arm_cmd += ["--native-us-per-token", str(baseline["us_per_token"])]
+            rc = run_plan(arm_args, p, r, arm_plan, arm_cmd, door_env, tok_port, tok_bin, tok_kind)
+            return exec_native(cmd, args.port) if rc == NATIVE_HANDOFF else rc
+        print("[splice] managed decode (draft-dflash2): not token-identical and faster than native; not used",
+              file=sys.stderr)
     if winner:
         baseline, cmd = winner
         port = probe_port()
-        probe = door_cmd.copy()
-        probe[probe.index("--listen") + 1] = f"127.0.0.1:{port}"
+        probe = listen_on(door_cmd, port)
         with tempfile.TemporaryDirectory() as tmp:
             # Admission traffic must not train the persisted production bandits.
             for flag, persisted in (("--mc-state", args.mc_state),
