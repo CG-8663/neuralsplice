@@ -1,0 +1,101 @@
+"""`splice-door serve --draft-spec/--draft-model`: the supervisor's side of
+managed decode. The worker hosts the drafter (ls_managed.h) and the door
+drives one MANAGED record per round (--managed-decode); this file pins the
+command lines the supervisor builds for both, and what it refuses."""
+import json
+import sys
+
+import pytest
+from test_auto_router import _mk_gguf
+
+from layersplice import splice_cli
+
+TOKENS = [("tokenizer.ggml.tokens", 9, (b"a", b"b", b"c"))]
+
+
+@pytest.fixture
+def target(tmp_path, monkeypatch):
+    """A dense 64-layer GGUF with a same-vocab draft beside it: without
+    --draft-spec this pair routes to the two-worker specsplit."""
+    model, draft = tmp_path / "target.gguf", tmp_path / "draft.gguf"
+    _mk_gguf(model, n_layers=64, hidden=5120, heads=40, inter=25600, vocab=3, extra=TOKENS)
+    _mk_gguf(draft, vocab=3, extra=TOKENS)
+    for key in ("SPLICE_CORE_BIN", "LS_LLAMACPP_BIN", "LS_LLAMA_SERVER_BIN"):
+        monkeypatch.setenv(key, sys.executable)
+    return model
+
+
+def _dry_run(capsys, *argv):
+    rc = splice_cli.main(["serve", *argv, "--dry-run"])
+    said = capsys.readouterr()
+    return rc, (json.loads(said.out) if rc == 0 else None), said.err
+
+
+def _flag(cmd, name):
+    return cmd[cmd.index(name) + 1]
+
+
+def test_draft_spec_starts_one_worker_with_the_drafter_and_a_managed_door(target, capsys):
+    rc, out, err = _dry_run(capsys, "--model", str(target), "--draft-spec", "ngram-simple,draft-mtp")
+    assert rc == 0
+    (stage,) = out["plan"]["stages"]  # the draft GGUF beside the target is not spawned as a second worker
+    assert _flag(stage["argv"], "--draft-spec") == "ngram-simple,draft-mtp"
+    assert "--draft-model" not in stage["argv"]
+    door = out["door"]
+    assert "--managed-decode" in door
+    assert _flag(door, "--metacontroller") == "off"
+    assert not {"--drafter", "--spec-k", "--alt-target", "--meta-weights", "--mc-state"} & set(door)
+    # The door respawns the worker from this line: the drafter must survive a respawn.
+    assert "--draft-spec ngram-simple,draft-mtp" in _flag(door, "--worker-cmd")
+    # An explicit door contract: no stock llama-server may take the port.
+    assert out["native_candidates"] == []
+    assert "managed decode" in err
+
+
+def test_draft_model_and_depth_reach_the_worker_and_the_door(target, capsys):
+    draft = target.with_name("draft.gguf")
+    rc, out, _ = _dry_run(capsys, "--model", str(target), "--draft-spec", "draft-simple",
+                          "--draft-model", str(draft), "--spec-k", "3")
+    assert rc == 0
+    argv = out["plan"]["stages"][0]["argv"]
+    assert (_flag(argv, "--draft-spec"), _flag(argv, "--draft-model")) == ("draft-simple", str(draft))
+    assert _flag(out["door"], "--spec-k") == "3"
+
+
+def test_without_draft_spec_nothing_changes(target, capsys):
+    rc, out, _ = _dry_run(capsys, "--model", str(target))
+    assert rc == 0
+    assert "--managed-decode" not in out["door"]
+    assert _flag(out["door"], "--metacontroller") == "on"
+    assert len(out["plan"]["stages"]) == 2  # specsplit with the discovered draft
+    assert not any("--draft-spec" in stage["argv"] for stage in out["plan"]["stages"])
+
+
+@pytest.mark.parametrize("extra", [
+    ["--metacontroller", "on"],
+    ["--metacontroller", "online"],
+    ["--draft", "draft.gguf"],
+    ["--meta-weights", "w.splm"],
+    ["--alt-target", "llamacpp-cpu"],
+    ["--hot-experts", "2"],
+    ["--tier2-shm", "/tmp/t2"],
+    ["--mc-state", "/tmp/mc.json"],
+])
+def test_draft_spec_refuses_what_the_managed_door_replaces(target, capsys, extra):
+    with pytest.raises(SystemExit) as stop:
+        splice_cli.main(["serve", "--model", str(target), "--draft-spec", "ngram-simple", *extra, "--dry-run"])
+    assert stop.value.code == 2
+    assert "--draft-spec" in capsys.readouterr().err
+
+
+def test_a_missing_draft_model_is_refused_before_anything_starts(target, capsys):
+    rc, _, err = _dry_run(capsys, "--model", str(target), "--draft-model", str(target.with_name("gone.gguf")))
+    assert rc == 2
+    assert "gone.gguf" in err
+
+
+def test_draft_spec_needs_the_whole_model_on_one_llamacpp_worker(target, capsys):
+    # A budget below the weights forces a layer-range split, which has no single worker to host the drafter.
+    rc, _, err = _dry_run(capsys, "--model", str(target), "--draft-spec", "ngram-simple", "--budget-gb", "0.00000001")
+    assert rc == 2
+    assert "one llama.cpp worker" in err

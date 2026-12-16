@@ -560,6 +560,11 @@ def _up_model(argv: Sequence[str]) -> int:
     parser.add_argument("--meta-weights", help="Neural Reflex SPLM weights instead of online adaptation")
     parser.add_argument("--tier2-shm", help="fresh advisory page for a separate Neural Conductor worker")
     parser.add_argument(
+        "--draft-spec",
+        help="managed decode: speculator types the target worker hosts in-process (draft-mtp, draft-dflash2, ...)",
+    )
+    parser.add_argument("--draft-model", help="managed decode: draft GGUF for --draft-spec types that need one")
+    parser.add_argument(
         "--no-persist-state",
         action="store_true",
         help="disable default per-box Neural Reflex/Conductor state persistence",
@@ -576,16 +581,18 @@ def _up_model(argv: Sequence[str]) -> int:
             file=sys.stderr,
         )
         return 1
-    cmd = [
-        binary,
-        "serve",
-        "--model",
-        str(args.weights.resolve()),
-        "--port",
-        str(args.port),
-        "--metacontroller",
-        "on" if args.meta_weights else "online",
-    ]
+    cmd = [binary, "serve", "--model", str(args.weights.resolve()), "--port", str(args.port)]
+    managed = []
+    if args.draft_spec:
+        managed += ["--draft-spec", args.draft_spec]
+    if args.draft_model:
+        managed += ["--draft-model", args.draft_model]
+    if managed:
+        if args.meta_weights or args.tier2_shm:
+            parser.error("--draft-spec/--draft-model start managed decode, which replaces Neural Reflex and Conductor")
+        cmd.extend(managed)
+    else:
+        cmd.extend(["--metacontroller", "on" if args.meta_weights else "online"])
     if args.meta_weights:
         cmd.extend(["--splice-only", "--meta-weights", args.meta_weights])
     if args.tier2_shm:
