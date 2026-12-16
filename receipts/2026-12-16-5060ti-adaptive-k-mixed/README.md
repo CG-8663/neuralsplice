@@ -16,10 +16,13 @@ door; each leg restarts the door, so every learned leg also starts from a restor
 ID mismatch. It exits 0: all 1,628 calls in the 38 runs, development and traced runs included,
 returned plain greedy decoding's IDs for their prompt.
 
-Runs 1-3 and checks 1-2 were built from this branch before its rebase on main: `3223fd7` is
-now `3efb7cc` (the policy) and `58d690f` is now `6a866c8` (uncapped depths, copy depth, the
-default); the files they changed are the same. Check 3 ran the branch rebased on `8630cfe`;
-the later rebase on `500bd18` brought in only Strata worker files.
+Runs 1-3 and checks 1-2 were built from this branch before it was rebased on main: `3223fd7`
+is the commit "conductor: an adaptive draft-depth policy that learns per box" and `58d690f`
+is "conductor: adaptive prices every depth and copy depth once; default with a draft model";
+check 3 ran them rebased on `8630cfe`, which brought in main's changes to `driver.zig`,
+`door.zig` and `build.zig`; the later rebases brought in only Strata and paper files.
+The review fixes after it ("adaptive re-prices stale depths ...") were checked by unit tests
+only: they re-run one depth in 256 speculative rounds and skip depths a reply cannot carry.
 
 Arms: `plain` (spec-k 0, no controller), `k3` (static K=3, no controller), `on` (the default
 policy before this change), `online` (the existing Neural Reflex bandit), `adaptive` (this
