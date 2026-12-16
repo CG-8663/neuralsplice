@@ -425,6 +425,14 @@ than the loop alone on both (0.76x and 0.96x of it) and stays opt-in. Before
 GB10 verified dense targets one row at a time, and a K=3 loop with a 4B draft
 ran 0.38x and 0.49x of plain. Other tenants were loaded on the host throughout.
 
+[The same 32B panel after the veto fixes](../receipts/2026-12-16-gb10-margin-veto-sync/README.md):
+plain steps no longer leave a hole in the drafter's context, the gate is
+consulted only after a speculative round, and the trainer keeps only a
+threshold that saves time out of fold. 48 of 48 runs token-identical; plain
+10.35, static K=3 19.74 (1.91x), behind the veto 20.04 (1.94x, 1.015x of
+static). The gate vetoed none of the 476 panel rounds, so the two arms ran the
+same rounds; the veto now matches static on this pair and stays opt-in.
+
 ## Verify
 
 **Exact CUDA VERIFY** is automatic on a patched backend (single Blackwell or GB10 GPU, dense

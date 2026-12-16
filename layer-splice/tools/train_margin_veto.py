@@ -9,8 +9,9 @@ monolith would have for the same emitted tokens:
     loss = t_round_ms > emitted * mono_ms
 
 The veto learns p(loss | features) via numpy-only logistic regression.
-The decision threshold is swept on the logit to maximize predicted net
-saving per round:
+The decision threshold is swept to maximize the net saving of the vetoed
+rounds, scored out of fold (each calibration prompt by a model fitted on
+the others), and no threshold ships unless it saves time:
 
     saving_i = vetoed_i * (t_round_i - emitted_i * mono_ms)
 
@@ -32,6 +33,35 @@ import numpy as np
 FEATS = ["has_hist", "ema_match", "streak_rej", "streak_acc",
          "last_match_frac", "last_gap_mean", "last_gap_min",
          "veto_run"]
+
+
+# A threshold no finite score reaches: the gate never vetoes. Finite, so MarginVeto.load accepts it.
+NEVER = sys.float_info.max
+
+
+def fit(X, y, iters, lr):
+    """Logistic regression by gradient descent on standardized features; weights folded back to raw features."""
+    mu, sd = X.mean(0), X.std(0) + 1e-9
+    Xs = (X - mu) / sd
+    w = np.zeros(Xs.shape[1])
+    b = float(np.log(y.mean() / (1 - y.mean() + 1e-9) + 1e-9))
+    for _ in range(iters):
+        p = 1 / (1 + np.exp(-(Xs @ w + b)))
+        g = p - y
+        w -= lr * (Xs.T @ g) / len(y)
+        b -= lr * g.mean()
+    # fold standardization back so runtime does a plain w.x + b
+    return w / sd, b - float((w * mu / sd).sum())
+
+
+def best_threshold(z, excess):
+    """(threshold, saved ms) with the largest saving; NEVER unless vetoing some rounds saves time."""
+    best = (NEVER, 0.0)
+    for thr in np.quantile(z, np.linspace(0.02, 0.98, 97)):
+        saved = float(excess[z >= thr].sum())
+        if saved > best[1]:
+            best = (float(thr), saved)
+    return best
 
 
 def load_rounds(paths, mono_ms):
@@ -118,31 +148,25 @@ def main():
         alpha = np.ones(len(rows))
         y = (t > e * mm).astype(np.float64)
 
-    mu, sd = X.mean(0), X.std(0) + 1e-9
-    Xs = (X - mu) / sd
-    w = np.zeros(Xs.shape[1])
-    b = float(np.log(y.mean() / (1 - y.mean() + 1e-9) + 1e-9))
-    for _ in range(args.iters):
-        p = 1 / (1 + np.exp(-(Xs @ w + b)))
-        g = p - y
-        w -= args.lr * (Xs.T @ g) / len(y)
-        b -= args.lr * g.mean()
-
-    # fold standardization back so runtime does a plain w.x + b
-    w_raw = w / sd
-    b_raw = b - float((w * mu / sd).sum())
-
-    # threshold sweep: maximize predicted net saving per round
-    z = X @ w_raw + b_raw
+    w_raw, b_raw = fit(X, y, args.iters, args.lr)
     excess = t - e * mm  # >0 on losing rounds (wall-clock ground truth)
-    cands = np.quantile(z, np.linspace(0.02, 0.98, 97))
-    best = None
-    for thr in cands:
-        pred = z >= thr
-        saved = float(excess[pred].sum())
-        if best is None or saved > best[1]:
-            best = (float(thr), saved, int(pred.sum()))
-    thr, saved_ms, n_veto = best
+    # The threshold is chosen on scores the deciding model never trained on: each calibration prompt is scored by a
+    # model fitted on the others, so a loss only one prompt shows cannot buy a veto on prompts it has not seen.
+    # shortcut: the out-of-fold threshold is applied to the model fitted on all prompts; nest the sweep if the fold
+    # models' scales ever drift apart.
+    files = np.array([r["_file"] for r in rows])
+    if len(set(files)) > 1:
+        z = np.empty(len(rows))
+        for f in set(files):
+            held = files == f
+            wf, bf = fit(X[~held], y[~held], args.iters, args.lr)
+            z[held] = X[held] @ wf + bf
+        threshold_from = "out-of-fold"
+    else:
+        z = X @ w_raw + b_raw
+        threshold_from = "in-sample"
+    thr, saved_ms = best_threshold(z, excess)
+    n_veto = int((z >= thr).sum())
 
     acc = ((z >= thr).astype(np.float64) == y).mean()
     tp = float(((z >= thr) & (y == 1)).sum())
@@ -164,6 +188,7 @@ def main():
             "mono_ms": sorted(set(float(m) for m in mm)),
             "pred_veto_rate": round(n_veto / len(rows), 4),
             "pred_saved_ms_per_prompt": round(saved_ms, 1),
+            "threshold_from": threshold_from,
             "acc": round(float(acc), 4),
             "prec": round(prec, 4),
             "rec": round(rec, 4),

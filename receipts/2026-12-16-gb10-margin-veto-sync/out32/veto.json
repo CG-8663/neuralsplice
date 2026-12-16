@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "type": "margin-veto-logreg",
+  "feats": [
+    "has_hist",
+    "ema_match",
+    "streak_rej",
+    "streak_acc",
+    "last_match_frac",
+    "last_gap_mean",
+    "last_gap_min",
+    "veto_run"
+  ],
+  "w": [
+    6.130144553879083,
+    1.8111949752463685,
+    1.3663061946224413,
+    0.3792325505214256,
+    -1.1234289822137928,
+    0.08233025408247181,
+    -0.20036780205362084,
+    2.596564923096161
+  ],
+  "b": -7.5926349668737885,
+  "thr": 0.16807501121763138,
+  "calib": {
+    "n_rounds": 128,
+    "lose_rate": 0.3047,
+    "label": "probe",
+    "alpha_verify_cost_mono_units": [
+      1.0
+    ],
+    "mono_ms": [
+      94.6165,
+      94.6705,
+      95.132,
+      95.386
+    ],
+    "pred_veto_rate": 0.0469,
+    "pred_saved_ms_per_prompt": 22.2,
+    "threshold_from": "out-of-fold",
+    "acc": 0.7109,
+    "prec": 0.6667,
+    "rec": 0.1026
+  }
+}
