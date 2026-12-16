@@ -697,7 +697,7 @@ def banner(args, p: auto_router.ModelProfile, r: auto_router.Route,
     else:
         w("  tokenizer:  none (prompt_token_ids only)\n")
     w(f"  control:    watchdog+intervene, metacontroller={args.metacontroller},"
-      f" respawn armed (max {2}x, settle {args.respawn_wait}s)\n")
+      f" respawn armed (max {2}x, ready within {args.respawn_wait:g}s)\n")
     if args.metacontroller != "off":
         mw = resolve_meta_weights(args, p.params_total)
         w(f"  splm:       {mw or 'none (deterministic policy)'}\n")
@@ -1153,8 +1153,8 @@ def main(argv=None) -> int:
     sv.add_argument("--meta-trace", default="",
                     help="write Neural Reflex trace episodes (JSONL) here")
     sv.add_argument("--timeout", type=float, default=300)
-    sv.add_argument("--respawn-wait", type=float, default=30,
-                    help="worker load settle / ready-file poll cap (s)")
+    sv.add_argument("--respawn-wait", type=float,
+                    help="max wait for a replacement worker's ready file (s); default --ready-wait")
     sv.add_argument("--ready-wait", type=float, default=120,
                     help="max wait for worker ready files before "
                     "declaring serving")
@@ -1181,6 +1181,9 @@ def main(argv=None) -> int:
             if replaced:
                 ap.error(f"--draft-spec/--draft-model start managed decode, which replaces {', '.join(replaced)}")
         args.metacontroller = args.metacontroller or ("off" if managed else "on")
+        # A replacement worker repeats the first worker's startup, so it gets the same budget.
+        if args.respawn_wait is None:
+            args.respawn_wait = args.ready_wait
         if args.tier2_shm:
             if args.metacontroller not in ("on", "online"):
                 ap.error("--tier2-shm requires --metacontroller on or online")

@@ -94,6 +94,21 @@ def test_a_missing_draft_model_is_refused_before_anything_starts(target, capsys)
     assert "gone.gguf" in err
 
 
+@pytest.mark.parametrize("flags, seconds", [
+    ([], 120),  # --ready-wait's default
+    (["--ready-wait", "300"], 300),
+    (["--ready-wait", "300", "--respawn-wait", "45"], 45),
+])
+@pytest.mark.parametrize("managed", [["--draft-spec", "ngram-simple"], []])
+def test_a_replacement_worker_gets_the_first_workers_ready_budget(target, capsys, managed, flags, seconds):
+    # A request that outruns --timeout makes the door kill and restart the worker. The restart
+    # reloads the model and, with a drafter, reruns its admission probe: on a loaded host the
+    # first worker took 34 s of its 120 s, and both replacements were killed at the old 30 s cap.
+    rc, out, _ = _dry_run(capsys, "--model", str(target), *managed, *flags)
+    assert rc == 0
+    assert float(_flag(out["door"], "--respawn-wait")) == seconds
+
+
 def test_draft_spec_needs_the_whole_model_on_one_llamacpp_worker(target, capsys):
     # A budget below the weights forces a layer-range split, which has no single worker to host the drafter.
     rc, _, err = _dry_run(capsys, "--model", str(target), "--draft-spec", "ngram-simple", "--budget-gb", "0.00000001")
