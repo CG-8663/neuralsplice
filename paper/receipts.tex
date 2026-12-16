@@ -188,7 +188,7 @@
 \@namedef{rv@proof3.groups.full}{20}
 \@namedef{rv@proof3.legs}{8}
 \@namedef{rv@proof3.natorig}{149.7}
-\@namedef{rv@proof3.overrides}{9}
+\@namedef{rv@proof3.overrides}{10}
 \@namedef{rv@proof3.per-arm}{48}
 \@namedef{rv@proof3.spec}{138.8}
 \@namedef{rv@proof3.spec.vs-native}{$-$7.2}
@@ -197,6 +197,7 @@
 \@namedef{rv@proof3.t1.vs-spec}{+18.3}
 \@namedef{rv@proof3.t2}{160.8}
 \@namedef{rv@proof3.t2.vs-t1}{$-$2.1}
+\@namedef{rv@quant.5060}{\texttt{IQ2\_XXS} mix}
 \@namedef{rv@tuned.below}{0}
 \@namedef{rv@tuned.coding}{1.12}
 \@namedef{rv@tuned.editing}{1.13}
@@ -284,7 +285,7 @@ Learned SPLM & 65.45 & 6/6 & 77.31 & 57.38 & 64.61 \\
 Device & Target & $W\le4$ & $W\le9$ & Resident & Rollbacks \\
 \midrule
 RTX 5090, \texttt{sm\_120} & \qwen{} \texttt{IQ3\_XXS} & -- & 176/176 & 176/176 & -- \\
-RTX 5060 Ti, \texttt{sm\_120} & \qwen{} \texttt{IQ3\_XXS} & 36/36 & 176/176 & 176/176 & 12/12 \\
+RTX 5060 Ti, \texttt{sm\_120} & \qwen{} \texttt{IQ2\_XXS} mix & 36/36 & 176/176 & 176/176 & 12/12 \\
 GB10, \texttt{sm\_121} & \qwen{} \texttt{Q4\_K\_M} & 36/36 & 176/176 & 176/176 & 16/16 \\
 \midrule%
 A100, \texttt{sm\_80} & Qwen3-4B \texttt{Q4\_K\_M} & 36/36 & -- & -- & -- \\
@@ -302,7 +303,7 @@ H200, \texttt{sm\_90} & Qwen3-4B \texttt{Q4\_K\_M} & 36/36 & -- & -- & -- \\
 \toprule
 Arm & tok/s & vs.\ ref. & Exact \\
 \midrule
-Stock server, verify off (ref.) & 192.3 & -- & 48/48 \\
+Same build, verify off (ref.) & 192.3 & -- & 48/48 \\
 Resident, forced plain & 185.3 & $-$3.7\% & 48/48 \\
 Door worker, $K=0$ & 191.0 & $-$0.7\% & 48/48 \\
 \midrule%
@@ -440,7 +441,7 @@ Door, Tier 1 & 164.3 & +9.8\% \\
 Door, Tier 1 + Tier 2 & 160.8 & +7.5\% \\
 \bottomrule
 \end{tabular}
-\caption{Serving run on one RTX 5090: Qwen3-14B with a 4B draft, 12 domains, two repetitions, 8 counterbalanced legs, context 2048, VERIFY width 4, 48 requests per arm. The Tier-2 advisory runs the same package on its CPU backend and fired 9 overrides. All 24 (domain, repetition) groups are token-identical across arms: 20 including the terminal ID, 4 up to it.}
+\caption{Serving run on one RTX 5090: Qwen3-14B with a 4B draft, 12 domains, two repetitions, 8 counterbalanced legs, context 2048, VERIFY width 4, 48 requests per arm. The Tier-2 advisory runs the same package on its CPU backend and fired 10 overrides. All 24 (domain, repetition) groups are token-identical across arms: 20 including the terminal ID, 4 up to it.}
 \label{tab:proof3}
 \end{table}}
 \@namedef{rt@summary}{%
@@ -452,8 +453,8 @@ Cell & Hardware & Target & Control & Result & Token parity \\
 \midrule
 Online policy with lookup & RTX 5090 & Qwen3-14B & plain serving & +22.4\% & 30{,}720 IDs \\
 Door serving loop & RTX 5090 & Qwen3-14B & native greedy & +9.8\% & 24/24 groups \\
-DFlash2 drafter & RTX 5090 & \qwen{} & stock server & +8.6\% & 48/48 replies \\
-Lookup drafter & RTX 5090 & \qwen{} & stock server & $-$3.9\% & 48/48 replies \\
+DFlash2 drafter & RTX 5090 & \qwen{} & verify-off build & +8.6\% & 48/48 replies \\
+Lookup drafter & RTX 5090 & \qwen{} & verify-off build & $-$3.9\% & 48/48 replies \\
 \midrule%
 Split VERIFY, tuned & RTX 5060 Ti & \qwen{} & plain worker & 1.155$\times$ & 72/72 legs \\
 Split VERIFY, held-out & RTX 5060 Ti & \qwen{} & plain worker & 1.055$\times$ & 72/72 legs \\
@@ -475,13 +476,13 @@ State bridge, LAN & GB10 $\rightarrow$ M2 Max & Qwen3-32B & source; receiver & 2
 \toprule
 Backend & Evidence \\
 \midrule
-Neural Engine, M1 Max & Inference p50 385.7\,$\mu$s over 300 runs; decisions equal the CPU fp32 reference on 120/120 held-out windows; zero GPU jobs \\
+Neural Engine, M1 Max & Inference p50 385.7\,$\mu$s over 300 runs; decisions equal the CPU fp32 reference on 120/120 windows; zero GPU jobs \\
 \addlinespace Neural Engine, M6 & Inference 402.7\,$\mu$s on one engine, 750.4\,$\mu$s split across two \\
-\addlinespace CPU, serving loop & 9 overrides in the run of Table~\ref{tab:proof3}; $-$2.1\% against Tier 1 alone \\
+\addlinespace CPU, serving loop & 10 overrides in the run of Table~\ref{tab:proof3}; $-$2.1\% against Tier 1 alone \\
 \addlinespace Offline, logged margins & Margin veto: 57 losing rounds avoided, 34 winners vetoed, net +23 of 281 held-out rounds \\
 \bottomrule
 \end{tabular}
-\caption{Tier-2 evidence by backend. The accelerator rows are inference on recorded telemetry windows; the serving row is the only one with the advisory in a live decode loop.}
+\caption{Tier-2 evidence by backend. The accelerator rows are inference on simulated and replayed telemetry windows; the serving row is the only one with the advisory in a live decode loop.}
 \label{tab:tier2}
 \end{table}}
 \@namedef{rt@verifycost}{%
@@ -491,7 +492,7 @@ Neural Engine, M1 Max & Inference p50 385.7\,$\mu$s over 300 runs; decisions equ
 \toprule
 Verifier & Plain & $W=2$ & $W=3$ & $W=4$ & $c_W$ & Break-even $\bar a$ \\
 \midrule
-RTX 5060 Ti, \texttt{sm\_120}, \texttt{IQ3\_XXS} & 9.21 & 13.67 & 17.03 & 21.63 & 2.35 & 1.35 of 3 \\
+RTX 5060 Ti, \texttt{sm\_120}, \texttt{IQ2\_XXS} mix & 9.21 & 13.67 & 17.03 & 21.63 & 2.35 & 1.35 of 3 \\
 GB10, \texttt{sm\_121}, \texttt{Q4\_K\_M} & 13.64 & 16.74 & 21.67 & 21.51 & 1.58 & 0.58 of 3 \\
 \midrule%
 M1 Ultra Metal, \texttt{Q4\_K\_M} & 31 & \multicolumn{3}{r}{105--120 at $W=5$} & 3.4--3.9 & 2.4--2.9 of 4 \\
@@ -510,7 +511,7 @@ Prompt & Bridge s & Local s & Local/bridge & Parity \\
 \midrule
 \multicolumn{5}{@{}l}{\textit{MLX decoder on M1 Max GPU, prefill on RTX 5060 Ti}} \\
 16K & 10.26 & 45.23 & 4.41$\times$ & 24/24 IDs \\
-48K & 41.60 & 251.13 & 6.04$\times$ & 23/24 IDs$^{\dagger}$ \\
+48K & 41.61 & 251.13 & 6.04$\times$ & 23/24 IDs$^{\dagger}$ \\
 64K & 47.48 & 339.90 & 7.16$\times$ & 4/4 pairs \\
 \midrule%
 \multicolumn{5}{@{}l}{\textit{llama.cpp CUDA on RTX 3090, both stages}} \\
@@ -518,7 +519,7 @@ Prompt & Bridge s & Local s & Local/bridge & Parity \\
 48K & 110.52 & 8.12 & 0.07$\times$ & 4/4 pairs \\
 \bottomrule
 \end{tabular}
-\caption{XKV state bridge on one host, Qwen3-0.6B, prompt plus 24 greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state exported over loopback, imported by the receiving decoder. Local: the receiving engine prefills and decodes alone. Top rows: an MLX decoder on an Apple M1 Max GPU fed by an RTX 5060 Ti in the same machine (f16 state; 64K is a counterbalanced R,L,L,R run). Bottom rows: llama.cpp CUDA on both sides of an RTX 3090 (\texttt{Q8\_0} state, R,L,L,R). $^{\dagger}$One ID differs at decode index 4, where the local run's top two logits are exactly tied.}
+\caption{XKV state bridge on one host, Qwen3-0.6B, prompt plus 24 greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state exported over loopback, imported by the receiving decoder. Local: the receiving engine prefills and decodes alone. Top rows: an MLX decoder on an Apple M1 Max GPU fed by an RTX 5060 Ti in the same machine (f16 state; 16K and 48K are single runs, 64K is a counterbalanced R,L,L,R run). Bottom rows: llama.cpp CUDA on both sides of an RTX 3090 (\texttt{Q8\_0} state, R,L,L,R). $^{\dagger}$One ID differs at decode index 4, where the local run's top two logits are exactly tied.}
 \label{tab:xkv}
 \end{table}}
 \@namedef{rt@xkvlan}{%

@@ -16,7 +16,7 @@ TABLES = (
     "proof3", "summary", "tier2", "verifycost", "xkv", "xkvlan",
 )
 PAPER = (
-    "\\documentclass{article}\n\\begin{document}\n"
+    "\\documentclass{article}\n\\input{receipts}\n\\begin{document}\n"
     "Online lookup reaches \\rv{heldout.lookup} tok/s with $\\gamma=\\const{0.9}$.\n"
     + "".join(f"\\rtab{{{name}}}\n" for name in TABLES)
     + "\\end{document}\n"
@@ -79,7 +79,7 @@ class PaperSyncTest(unittest.TestCase):
             )
         self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 8)
         self.assertIn("16K & 10.26 & 45.23 & 4.41$\\times$ & 24/24 IDs", generated)
-        self.assertIn("48K & 41.60 & 251.13 & 6.04$\\times$ & 23/24 IDs", generated)
+        self.assertIn("48K & 41.61 & 251.13 & 6.04$\\times$ & 23/24 IDs", generated)
         self.assertIn("64K & 47.48 & 339.90 & 7.16$\\times$ & 4/4 pairs", generated)
         self.assertIn("48K & 110.52 & 8.12 & 0.07$\\times$ & 4/4 pairs", generated)
         self.assertIn("hq3 & 30.88 & 5.99 & 0 & 59/272", generated)
@@ -139,10 +139,33 @@ class PaperSyncTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("never placed: gb10", result.stderr)
 
+    def test_preamble_and_extra_inputs_cannot_carry_numbers(self):
+        hidden = PAPER.replace("\\input{receipts}", "\\input{receipts}\n\\newcommand{\\fast}{7.16}")
+        self.paper.write_text(hidden)
+        result = self.cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("by hand", result.stderr)
+        self.paper.write_text(PAPER.replace("\\input{receipts}", "\\input{receipts}\n\\input{more}"))
+        result = self.cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("may only \\input{receipts}", result.stderr)
+        layout = PAPER.replace("\\input{receipts}", "\\input{receipts}\n\\setlength{\\columnsep}{0.25in} % layout")
+        self.paper.write_text(layout)
+        self.assertEqual(self.cli().returncode, 0)
+
     def test_transcribed_value_must_occur_in_the_pinned_text(self):
         pins = json.loads(self.pins.read_text())
         pins["COST5060"]["values"]["cost.5060.ms.w4"] = [
             "19.999", "VERIFY_COST width=4 ms_per_batch=19.999",
+        ]
+        self.pins.write_text(json.dumps(pins))
+        self.refused("transcribed value cost.5060.ms.w4 is not in the receipt")
+
+    def test_transcribed_value_must_stand_alone_in_its_anchor(self):
+        # 1.625 occurs inside 21.625; it is not a reading of that line.
+        pins = json.loads(self.pins.read_text())
+        pins["COST5060"]["values"]["cost.5060.ms.w4"] = [
+            "1.625", "VERIFY_COST width=4 ms_per_batch=21.625",
         ]
         self.pins.write_text(json.dumps(pins))
         self.refused("transcribed value cost.5060.ms.w4 is not in the receipt")
@@ -217,19 +240,23 @@ class PaperSyncTest(unittest.TestCase):
         self.register_gap(self.matched_quartet(), model="Qwen3-32B")
         self.refused("Qwen4-family")
 
-    def serving_rows(self, door_ids):
+    def serving_rows(self, door_ids, first_leg_ids=None):
+        """Forward then reverse legs, as the real run: every arm appears twice."""
         native = [3, 5, 7, 11, 2]
-        return [
-            {"leg": leg, "arm": arm, "dom": "d1", "rep": 0, "tps": tps, "ids": ids, "stats": {}}
-            for leg, (arm, tps, ids) in enumerate(
-                (
-                    ("natorig", 100.0, native),
-                    ("spec", 90.0, native),
-                    ("t1", 120.0, door_ids),
-                    ("t2", 110.0, door_ids),
-                )
-            )
+        arms = (
+            ("natorig", 100.0, native),
+            ("spec", 90.0, native),
+            ("t1", 120.0, door_ids),
+            ("t2", 110.0, door_ids),
+        )
+        rows = [
+            {"leg": leg, "arm": arm, "dom": "d1", "rep": 0, "tps": tps, "ids": ids,
+             "stats": {"metacontroller": {"tier2_overrides": leg if arm == "t2" else 0}}}
+            for leg, (arm, tps, ids) in enumerate(arms + arms[::-1])
         ]
+        if first_leg_ids:
+            rows[2]["ids"] = first_leg_ids
+        return rows
 
     def test_serving_run_accepts_only_a_terminal_id_difference(self):
         self.register(self.serving_rows([3, 5, 7, 11]), "PROOF3", "serving.jsonl")
@@ -238,8 +265,15 @@ class PaperSyncTest(unittest.TestCase):
         generated = self.generated.read_text()
         self.assertIn("Door, Tier 1 & 120.0 & +20.0\\%", generated)
         self.assertIn("\\@namedef{rv@proof3.groups.eog}{1}", generated)
+        # Overrides restart with each server: legs 3 and 4 of the advisory arm sum.
+        self.assertIn("\\@namedef{rv@proof3.overrides}{7}", generated)
         self.generated.unlink()
         self.register(self.serving_rows([3, 5, 8, 11]), "PROOF3", "serving.jsonl")
+        self.refused("arms diverge")
+        # A divergence in the first leg of an arm must not hide behind its second leg.
+        self.register(
+            self.serving_rows([3, 5, 7, 11], first_leg_ids=[3, 5, 8, 11]), "PROOF3", "serving.jsonl"
+        )
         self.refused("arms diverge")
 
 

@@ -49,7 +49,7 @@ REQUIRED = {
     "C14", "X32", "X14", "FROZEN3", "GAP2C", "GAP2C_HQ1", "GAP2C_HQ2",
     "GAP2C_HQ3", "GAP2CNOTE", "XKVSAMEHOST", "XKV64K", "XKV64KNOTE",
     "XKV3090_16K", "XKV3090_48K", "HELDOUT5090", "MARGINVETO", "SPLITVERIFY",
-    "SPLITVERIFY5060", "COST5060", "PROOF2", "PROOF2HELDOUT", "GB10HELDOUT",
+    "SPLITVERIFY5060", "COST5060", "PANEL5060", "PROOF2", "PROOF2HELDOUT", "GB10HELDOUT",
     "PROOF3", "PROOF3CTX8K", "GAP3CVERIFY", "CPUVERIFY", "DFLASH2GB10",
     "TIER2ANE", "M6LATENCY", "M6THERMAL",
 }
@@ -93,7 +93,9 @@ def verified(root, pin):
     if text_pin:
         text = raw.decode("utf-8")
         for key, (value, anchor) in pin["values"].items():
-            if value not in anchor or anchor not in text:
+            # The value must stand alone in the anchor: 1.625 is not a reading of 21.625.
+            alone = re.search(rf"(?<![\d.]){re.escape(value)}(?!\d|\.\d)", anchor)
+            if not alone or anchor not in text:
                 raise ValueError(f"{path}: transcribed value {key} is not in the receipt")
         return {key: value for key, (value, _) in pin["values"].items()}
     if resolved.suffix == ".jsonl":
@@ -270,7 +272,7 @@ def gap_row(root, pins, gap, prefix, suffix):
 
 
 FROZEN3_ARMS = (
-    ("natorig", "Stock server, verify off (ref.)", ""),
+    ("natorig", "Same build, verify off (ref.)", ""),
     ("fplain", "Resident, forced plain", ""),
     ("k0", "Door worker, $K=0$", ""),
     ("ngram8", "Lookup 8/8", RULE + "\n"),
@@ -310,6 +312,8 @@ def frozen3_table(receipt, out):
         out.put(f"frozen3.{arm}.vs-ref", pct(rate[arm], rate["natorig"]))
         cells.append(f"{rule}{label} & {rate[arm]:.1f} & {delta} & {s['exact']}/{s['n']}")
     exact = sum(s["exact"] for s in stats.values())
+    if exact != len(rows):
+        raise ValueError("FROZEN3: a reply differs from the reference; review the prose")
     out.put("frozen3.rows", len(rows))
     out.put("frozen3.exact", f"{exact}/{len(rows)}")
     out.put("frozen3.per-arm", f"{stats['dflash']['exact']}/{stats['dflash']['n']}")
@@ -387,6 +391,16 @@ def xkv_table(samehost, r64, note, r3090, out):
         raise ValueError("XKVSAMEHOST: the 48K tie record changed; review it")
     if int(tie[3]) != int(tie[1]) + 1:
         raise ValueError("XKVSAMEHOST: the 48K streams differ at more than one index")
+    # The table says MLX decodes on the Apple GPU. Two pinned statements carry that: the
+    # 64K setup (XKV64KNOTE) and this receipt's own note that the local MLX arm hit that
+    # GPU's buffer limit. Its `device` field still says "CUDA decode"; if the owning lane
+    # corrects or contests the label, the pin changes and this cell is reviewed again.
+    if (
+        "local MLX prefill" not in by_size[64]["parity_detail"]
+        or "xkv.64k.receiver" not in note
+        or "CUDA decode" not in samehost["device"]
+    ):
+        raise ValueError("XKVSAMEHOST: the decode-device evidence changed; review the table")
     n = by_size[48]["greedy_tokens"]
     out.put("xkv.48k.tie.index", tie[1])
     out.put("xkv.48k.tie.margin", tie[2])
@@ -410,7 +424,7 @@ def xkv_table(samehost, r64, note, r3090, out):
         out.put(f"xkv.{size}k.local", f"{local:.1f}")
         out.put(f"xkv.{size}k.speedup", f"{local / remote:.2f}")
         cells.append(
-            f"{size}K & {remote:.2f} & {local:.2f} & {local / remote:.2f}$\\times$ & {par}"
+            f"{size}K & {ms(remote)} & {ms(local)} & {local / remote:.2f}$\\times$ & {par}"
         )
     split = by_size[48]["remote_split_s"]
     out.put("xkv.48k.export", f"{split['export']:.1f}")
@@ -433,7 +447,7 @@ def xkv_table(samehost, r64, note, r3090, out):
         out.put(f"xkv3090.{size}k.speedup", f"{local / remote:.2f}")
         out.put(f"xkv3090.{size}k.pairs", f"{len(result['pairs'])}/{len(result['pairs'])}")
         cells.append(
-            f"{size}K & {remote:.2f} & {local:.2f} & "
+            f"{size}K & {ms(remote)} & {ms(local)} & "
             f"{local / remote:.2f}$\\times$ & {len(result['pairs'])}/{len(result['pairs'])} pairs"
         )
     out.put("xkv3090.pairs", f"{pairs}/{pairs}")
@@ -445,8 +459,9 @@ def xkv_table(samehost, r64, note, r3090, out):
         f"{n} greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state "
         "exported over loopback, imported by the receiving decoder. Local: the receiving "
         "engine prefills and decodes alone. Top rows: an MLX decoder on an Apple M1 Max GPU "
-        "fed by an RTX 5060 Ti in the same machine (f16 state; 64K is a counterbalanced "
-        "R,L,L,R run). Bottom rows: llama.cpp CUDA on both sides of an RTX 3090 (Q8\\_0 "
+        "fed by an RTX 5060 Ti in the same machine (f16 state; 16K and 48K are single "
+        "runs, 64K is a counterbalanced R,L,L,R run). Bottom rows: llama.cpp CUDA on both "
+        "sides of an RTX 3090 (Q8\\_0 "
         f"state, R,L,L,R). $^{{\\dagger}}$One ID differs at decode index {tie[1]}, where the "
         "local run's top two logits are exactly tied.",
         "tab:xkv",
@@ -706,7 +721,9 @@ def gb10_tables(receipt, gb, out):
         raise ValueError("GB10HELDOUT: the default-on verdict changed; review the prose")
     out.put("gb10.bar.pooled", f"{bar['pooled_min']:.2f}")
     out.put("gb10.bar.prompt", f"{bar['prompt_min']:.2f}")
-    out.put("gb10.bar.prompt-misses", len(bar["misses"]) - 1)
+    out.put(
+        "gb10.bar.prompt-misses", sum(not m.startswith("pooled") for m in bar["misses"])
+    )
     for key, text in receipt["exactness"].items():
         rows = re.match(r"(\d+)/(\d+)", text)
         if rows[1] != rows[2]:
@@ -743,7 +760,7 @@ def verifycost_table(gb10_cost, gb10_plain, c5060, metal, cpu, out):
 
     w5060 = {w: float(c5060[f"cost.5060.ms.w{w}"]) for w in (1, 2, 3, 4)}
     cells = [
-        row("5060", "RTX 5060 Ti, sm\\_120, IQ3\\_XXS", w5060[1], w5060),
+        row("5060", f"RTX 5060 Ti, sm\\_120, {c5060['quant.5060']}", w5060[1], w5060),
         row("gb10", "GB10, sm\\_121, Q4\\_K\\_M", gb10_plain,
             {w: gb10_cost[f"W{w}"] for w in (2, 3, 4)}),
     ]
@@ -796,7 +813,7 @@ def exact_table(sv5090, s5060, c5060, multi, out):
         f"{rows_ok(wide['resident']['result'], 'SPLITVERIFY')} & --"
     )
     cells.append(
-        f"RTX 5060 Ti, sm\\_120 & \\qwen{{}} IQ3\\_XXS & {c5060['exact.5060.w4']} & "
+        f"RTX 5060 Ti, sm\\_120 & \\qwen{{}} {c5060['quant.5060']} & {c5060['exact.5060.w4']} & "
         f"{c5060['exact.5060.w9']} & {c5060['exact.5060.w9']} & {c5060['exact.5060.rollbacks']}"
     )
     cells.append(
@@ -865,27 +882,28 @@ def proof3_table(receipt, ctx8k, out):
         delta = "--" if a == "natorig" else pct(medians[a], base) + r"\%"
         out.put(f"proof3.{a}", f"{medians[a]:.1f}")
         cells.append(f"{label} & {medians[a]:.1f} & {delta}")
-    groups = {}
+    groups, fired = {}, {}
     for r in receipt:
-        groups.setdefault((r["dom"], r["rep"]), {})[r["arm"]] = r["ids"]
+        # Every leg of every arm is audited: an arm runs once per direction.
+        groups.setdefault((r["dom"], r["rep"]), []).append((r["arm"], r["ids"]))
+        count = (r.get("stats") or {}).get("metacontroller", {}).get("tier2_overrides", 0)
+        fired[r["arm"], r["leg"]] = max(fired.get((r["arm"], r["leg"]), 0), count)
     identical, terminal = 0, set()
     for key, g in groups.items():
-        outs = list(g.values())
+        outs = [ids for _, ids in g]
         n = min(map(len, outs))
         if any(v[:n] != outs[0][:n] for v in outs) or max(map(len, outs)) - n > 1:
             raise ValueError(f"PROOF3: arms diverge in {key!r}")
         if len({len(v) for v in outs}) == 1:
             identical += 1
             continue
-        if {a for a, v in g.items() if len(v) == n} != {"t1", "t2"}:
+        if {(a in ("t1", "t2"), len(v) == n) for a, v in g} != {(True, True), (False, False)}:
             raise ValueError(f"PROOF3: unexpected short arm in {key!r}")
         terminal.update(v[-1] for v in outs if len(v) > n)
     if len(terminal) > 1:
         raise ValueError("PROOF3: the extra terminal ID is not one end-of-generation ID")
-    overrides = max(
-        (r.get("stats") or {}).get("metacontroller", {}).get("tier2_overrides", 0)
-        for r in receipt
-    )
+    # The counter restarts with each server, so the run's total is the sum over legs.
+    overrides = sum(fired.values())
     out.put("proof3.t1.vs-native", pct(medians["t1"], base))
     out.put("proof3.t1.vs-spec", pct(medians["t1"], medians["spec"]))
     out.put("proof3.spec.vs-native", pct(medians["spec"], base))
@@ -955,7 +973,7 @@ def tier2_table(ane, m6, thermal, veto, out):
     cells = [
         rf"Neural Engine, M1 Max & Inference p50 {v['ane.p50']}\,$\mu$s over "
         rf"{v['ane.iters']} runs; decisions equal the CPU fp32 reference on "
-        rf"{v['ane.windows']}/{v['ane.windows']} held-out windows; zero GPU jobs",
+        rf"{v['ane.windows']}/{v['ane.windows']} windows; zero GPU jobs",
         rf"\addlinespace Neural Engine, M6 & Inference {v['m6.single']}\,$\mu$s on one engine, "
         rf"{v['m6.dual']}\,$\mu$s split across two",
         rf"\addlinespace CPU, serving loop & {v['proof3.overrides']} overrides in the run of "
@@ -969,8 +987,8 @@ def tier2_table(ane, m6, thermal, veto, out):
         ">{\\raggedright\\arraybackslash}p{0.64\\columnwidth}",
         "Backend & Evidence",
         cells,
-        "Tier-2 evidence by backend. The accelerator rows are inference on recorded "
-        "telemetry windows; the serving row is the only one with the advisory in a live "
+        "Tier-2 evidence by backend. The accelerator rows are inference on simulated and "
+        "replayed telemetry windows; the serving row is the only one with the advisory in a live "
         "decode loop.",
         "tab:tier2",
     )
@@ -983,9 +1001,9 @@ def summary_table(out):
         rf"{v['heldout.lookup.vs-plain']}\% & {v['heldout.managed.ids']} IDs",
         rf"Door serving loop & RTX 5090 & Qwen3-14B & native greedy & "
         rf"{v['proof3.t1.vs-native']}\% & {v['proof3.groups']}/{v['proof3.groups']} groups",
-        rf"DFlash2 drafter & RTX 5090 & \qwen{{}} & stock server & "
+        rf"DFlash2 drafter & RTX 5090 & \qwen{{}} & verify-off build & "
         rf"{v['frozen3.dflash.vs-ref']}\% & {v['frozen3.per-arm']} replies",
-        rf"Lookup drafter & RTX 5090 & \qwen{{}} & stock server & "
+        rf"Lookup drafter & RTX 5090 & \qwen{{}} & verify-off build & "
         rf"{v['frozen3.ngram8.vs-ref']}\% & {v['frozen3.per-arm']} replies",
         RULE,
         rf"Split VERIFY, tuned & RTX 5060 Ti & \qwen{{}} & plain worker & "
@@ -1073,6 +1091,8 @@ def render(root, pins):
     out.tables["panels"] = panels_table(tuned, held, gb, out)
     cost, plain = gb10_tables(gb10, gb, out)
     c5060 = get("COST5060")
+    c5060["quant.5060"] = get("PANEL5060")["quant.5060"].replace("_", "\\_")
+    out.put("quant.5060", IDENTIFIER.sub(r"\\texttt{\1}", c5060["quant.5060"]))
     out.tables["verifycost"] = verifycost_table(cost, plain, c5060, metal, get("CPUVERIFY"), out)
     s5060 = get("SPLITVERIFY5060")
     out.tables["exact"] = exact_table(
@@ -1112,17 +1132,25 @@ def generate(out):
 # Decimals, ratios, percentages and multipliers are measurements unless wrapped in \const.
 MEASUREMENT = re.compile(r"\d+\.\d+|\d+/\d+|\d\s*\\%|\d\s*\$?\\times")
 IGNORED = re.compile(
-    r"\\(?:rv|rtab|const|cite[pt]?|ref|label|path|input|bibliography|includegraphics"
-    r"(?:\[[^\]]*\])?)\{[^{}]*\}|\d*\.\d+\\(?:columnwidth|textwidth)"
+    r"\\(?:rv|rtab|const|cite[pt]?|ref|label)\{[^{}]*\}"
+    r"|\d*\.\d+\\(?:columnwidth|textwidth)"
 )
 
 
 def lint(text, out):
-    """Refuse a manuscript that quotes a number the registry does not carry."""
-    _, begin, body = text.partition(r"\begin{document}")
-    if not begin:
+    """Refuse a manuscript that quotes a number the registry does not carry.
+
+    Guards against accidents and drift, not against an author who hides a number
+    (\\const, a fraction macro, a split literal). Bare integers are not caught.
+    """
+    if r"\begin{document}" not in text:
         raise ValueError("manuscript has no \\begin{document}")
+    # The whole file is read, preamble included; a layout dimension says so on its line.
+    body = "\n".join(l for l in text.splitlines() if not l.rstrip().endswith("% layout"))
     body = re.sub(r"(?<!\\)%.*", "", body)
+    inputs = re.findall(r"\\(?:input|include)\{([^{}]*)\}", body)
+    if inputs != ["receipts"]:
+        raise ValueError("manuscript may only \\input{receipts}; found: " + ", ".join(inputs))
     body = re.sub(r"\\begin\{(tikzpicture|verbatim)\}.*?\\end\{\1\}", "", body, flags=re.S)
     for macro, known in (("rv", out.values), ("rtab", out.tables)):
         missing = sorted(set(re.findall(rf"\\{macro}\{{([^{{}}]*)\}}", body)) - known.keys())

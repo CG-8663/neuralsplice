@@ -40,7 +40,7 @@
     "sha256": "8fb7fc23a6a631cde5cf9ee9a58950281584dee933c3aee6af207ebb533d880d"
   },
   "XKVSAMEHOST": {
-    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from w7Z ABBA (7.16x, exact, zero ties)",
+    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from w7Z ABBA (7.16x, exact, zero ties); its device field says 'CUDA decode' while its 64K row and the 64K setup receipt (XKV64KNOTE) place the MLX decoder on the Apple GPU. The paper follows the latter; the label needs a correction or a counter-receipt from the owning lane",
     "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
     "sha256": "c4e5491aa425145fef9fbd75b660d6e497e29970bfa1ad885681e693de373502"
   },
@@ -239,5 +239,16 @@
     "path": "receipts/2026-12-13-m6-dual-ane-conductor/t2-thermal-route.json",
     "sha256": "be4dbe402ca4b5914ba5b0f24d78bad35dbab2d047d193f80587a1a6475833e9",
     "note": "M6 six-round thermal duty cycle"
+  },
+  "PANEL5060": {
+    "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/README.md",
+    "sha256": "cf04ebff5f703cf7df9a4b66a921078509b8921f69026cce7ed1d68fd8905337",
+    "note": "RTX 5060 Ti panel setup: the checkpoint's quantization",
+    "values": {
+      "quant.5060": [
+        "IQ2_XXS mix",
+        "(qwen4exp, IQ2_XXS mix,"
+      ]
+    }
   }
 }

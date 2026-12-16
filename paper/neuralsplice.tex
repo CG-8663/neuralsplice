@@ -1,5 +1,5 @@
 \documentclass[10pt,twocolumn,letterpaper]{article}
-\usepackage[margin=0.75in]{geometry}
+\usepackage[margin=0.75in]{geometry} % layout
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
 \usepackage{amsmath,amssymb,booktabs,microtype,tabularx,graphicx,array}
@@ -7,15 +7,15 @@
 \usetikzlibrary{arrows.meta,positioning,fit,patterns}
 \usepackage[numbers,sort&compress]{natbib}
 \usepackage[hidelinks]{hyperref}
-\setlength{\columnsep}{0.25in}
+\setlength{\columnsep}{0.25in} % layout
 \setlength{\emergencystretch}{2em}
 \raggedbottom
 % Keep floats beside the text that cites them.
-\renewcommand{\topfraction}{0.9}
-\renewcommand{\dbltopfraction}{0.9}
-\renewcommand{\textfraction}{0.08}
-\renewcommand{\floatpagefraction}{0.8}
-\renewcommand{\dblfloatpagefraction}{0.8}
+\renewcommand{\topfraction}{0.9} % layout
+\renewcommand{\dbltopfraction}{0.9} % layout
+\renewcommand{\textfraction}{0.08} % layout
+\renewcommand{\floatpagefraction}{0.8} % layout
+\renewcommand{\dblfloatpagefraction}{0.8} % layout
 \setcounter{topnumber}{3}
 \setcounter{dbltopnumber}{3}
 \setcounter{totalnumber}{5}
@@ -26,14 +26,14 @@
 \newcommand{\sys}{NeuralSplice}
 \newcommand{\qwen}{Qwen4-35B-A3B}
 \newcommand{\inkling}{Inkling-2-Mini}
-% Model names carry decimals; naming them here keeps the receipt lint simple.
-\newcommand{\qsmall}{Qwen3-0.6B}
-\newcommand{\qdraft}{Qwen3.5-0.8B}
+% Model names carry decimals, which are not measurements.
+\newcommand{\qsmall}{Qwen3-\const{0.6}B}
+\newcommand{\qdraft}{Qwen\const{3.5}-\const{0.8}B}
 % A constant that is not a measurement (a parameter, a version, a threshold).
 \newcommand{\const}[1]{#1}
 \newcommand{\pre}{\preceq}
 % Row separation for tables whose cells wrap.
-\newcommand{\roomy}{\renewcommand{\arraystretch}{1.2}}
+\newcommand{\roomy}{\renewcommand{\arraystretch}{1.2}} % layout
 \newcommand{\cat}{\mathbin{+\!\!+}}
 % Receipt values \rv{key} and tables \rtab{name}; generated, never edited by hand.
 \input{receipts}
@@ -343,8 +343,8 @@ route. It carries no token authority.
 The interface is backend-neutral and the evidence is not. The worker
 binds one of two backends behind the same shared-memory ABI: a CPU
 reference, and an Apple Neural Engine build of the same model compiled
-for that accelerator. The Neural Engine backend is verified as an
-inference target on recorded telemetry; the serving loop in this paper
+for that accelerator. The Neural Engine backend is verified as an inference
+target on simulated and replayed telemetry; the serving loop in this paper
 ran the CPU backend (Section~\ref{sec:tier2}). No other accelerator has
 been run, and no serving number here depends on the Neural Engine.
 
@@ -548,7 +548,8 @@ algebra of the XKV rotation; its floating-point error stays empirical.
 Every comparison holds hardware, model bytes, prompt token IDs,
 generation budget and stop policy fixed across arms, warms each arm
 before timing, and alternates arms in forward then reverse order within
-one operating regime. Rates are emitted tokens over summed wall time
+one operating regime; a table says so where a row is a single run. Rates
+are emitted tokens over summed wall time
 unless a table says median. Controls are the strongest native routes
 available on the same build: plain serving, the engine's own speculative
 modes, and fixed depths. Calibration inputs select controls and tuned
@@ -604,11 +605,10 @@ are nearly serial, and a round would have to accept almost three of
 four drafts before proposal cost. On a CPU-only host parity limits
 VERIFY to three rows, because wider batches change the matrix kernel
 and its numerics, and those three rows with commit cost
-\rv{cpu.alpha.lo} to \rv{cpu.alpha.hi} plain steps. A round can emit at
-most three tokens, so Equation~\ref{eq:round} has no solution, and
-\rv{cpu.rounds.lose} measured rounds lose. On that host the learned
-Tier-2 gate converges to constant abstention, which is the correct
-policy.
+\rv{cpu.alpha.lo} to \rv{cpu.alpha.hi} plain steps. A round can emit at most three tokens, so Equation~\ref{eq:round} has no solution at
+that cost, and the run labels \rv{cpu.rounds.lose} rounds as losing. On
+that host the learned Tier-2 gate converges to constant abstention,
+which is the correct policy.
 
 \begin{figure*}[t]
 \centering
@@ -650,13 +650,15 @@ learned). The engine's own draft mode is exact on
 \rtab{frozen3}
 Table~\ref{tab:frozen3} holds the target, the verify build and the
 prompts fixed and varies only where drafts come from. All
-\rv{frozen3.exact} replies equal the unmanaged reference. Two effects
-separate cleanly. Forcing plain decode with both proposers resident and the verify path
-enabled costs \rv{frozen3.fplain.vs-ref}\%. Against that, history lookup
-does not
-recover its overhead (\rv{frozen3.ngram8.vs-ref}\%), while a DFlash2
+\rv{frozen3.exact} replies equal the reference, which is the same build
+with the verify path off. Two effects separate cleanly. Forcing plain
+decode with both proposers resident and the verify path enabled costs
+\rv{frozen3.fplain.vs-ref}\%. History lookup does not recover that
+overhead: \rv{frozen3.ngram8.vs-ref}\% alone and
+\rv{frozen3.f1res.vs-ref}\% with both proposers resident. A DFlash2
 drafter behind the same exact verify path gains
-\rv{frozen3.dflash.vs-ref}\%. The learned route selects the drafter on
+\rv{frozen3.dflash.vs-ref}\% in either arrangement. The learned route
+selects the drafter on
 most requests and matches it. On this target a neural drafter is the
 first proposer whose yield clears the verify cost.
 
@@ -665,7 +667,8 @@ first proposer whose yield clears the verify cost.
 \rtab{panels}
 Table~\ref{tab:panels} runs managed split VERIFY at width four with
 history lookup against plain decode of the same worker, on a 16\,GB RTX
-5060 Ti and on a DGX Spark GB10. Every leg in all three panels equals
+5060 Ti (an \rv{quant.5060} checkpoint) and on a DGX Spark GB10
+(\texttt{Q4\_K\_M}). Every leg in all three panels equals
 stock \texttt{llama-server}; on GB10, \rv{gb10.legs.full} legs match
 including the terminal ID and \rv{gb10.legs.eog} match up to it.
 
@@ -704,7 +707,8 @@ gain at any verify cost.
 The same accounting says what would help. A drafter that offers every
 round raises $A/N$ directly, and at $c_4=\rv{cost.gb10.c4}$ it needs an
 accepted fraction above \rv{cost.gb10.min-frac}. A stock DFlash2
-drafter on this target and host accepts a fraction between
+drafter on another \texttt{Q4\_K\_M} build of this model, on the same
+host and the tuning-panel prompts, accepts a fraction between
 \rv{dflash2.gb10.acc.lo} and \rv{dflash2.gb10.acc.hi} of its drafts by
 prompt. That run is evidence about yield only: the stock engine's
 batched verify returned identical content on
@@ -729,10 +733,9 @@ VERIFY to one row, loses \rv{ctx8k.t1.vs-native}\% to native greedy
 
 \rtab{tier2}
 Table~\ref{tab:tier2} separates the Tier-2 evidence by backend. On an
-Apple Neural Engine (M1 Max) the compiled advisory model runs at a p50
-of \rv{ane.p50}\,$\mu$s, with every discrete decision equal to the CPU
-fp32 reference on \rv{ane.windows} held-out telemetry windows (largest
-logit difference \rv{ane.max-logit-diff}) and no GPU jobs issued. On an
+Apple Neural Engine (M1 Max) the compiled advisory model runs at a p50 of \rv{ane.p50}\,$\mu$s, with every
+discrete decision equal to the CPU fp32 reference on \rv{ane.windows}
+simulated and replayed telemetry windows (largest logit difference \rv{ane.max-logit-diff}) and no GPU jobs issued. On an
 M6 host one engine takes \rv{m6.single}\,$\mu$s and a two-engine split
 \rv{m6.dual}\,$\mu$s, so splitting this model costs time; six
 back-to-back rounds raised the hottest zone from \rv{m6.thermal.idle} to
@@ -771,7 +774,8 @@ local MLX prefill on this GPU grows faster than linearly
 (\rv{xkv.16k.local-prefill}\,s at 16K, \rv{xkv.48k.local-prefill}\,s at
 48K), while the bridge's largest cost is state export
 (\rv{xkv.48k.export}\,s at 48K, against \rv{xkv.48k.wire}\,s on the
-wire).
+wire). The 16K and 48K rows are single runs from the qualification
+session; the 64K row is counterbalanced.
 
 The comparison is against the receiving engine, which is the weaker
 control under Section~\ref{sec:problem}. No standalone run of the CUDA
@@ -787,9 +791,9 @@ engine's two largest logits are exactly equal over the same five
 candidates, the bridged run separates them by
 \rv{xkv.48k.tie.margin} logits, and the two streams select different
 IDs there and the same IDs afterwards. Under
-Section~\ref{sec:problem} this is a tie: the transfer is CRC-checked
-and lossless, the model does not determine that token, and the cell is
-reported as \rv{xkv.48k.match}, not as exact.
+Section~\ref{sec:problem} this is a tie: an instrumented rerun found
+the transferred state lossless, the model does not determine that
+token, and the cell is reported as \rv{xkv.48k.match}, not as exact.
 
 The RTX 3090 rows are the other side of the phase-cut inequality. With
 llama.cpp CUDA on both sides, local prefill is already fast, the bridge
@@ -821,27 +825,6 @@ per five-row VERIFY, no measured acceptance rate clears break-even, and
 doubling the draft depth lowers acceptance to
 \rv{gap2c.k8.acceptance}\%. Speculation on this pairing needs a verifier
 whose batched forward is close to flat in $W$.
-
-\section{Scope and validity}
-\label{sec:limits}
-The equality claim covers returned token IDs on the audited workloads
-under the pinned configuration. Differently quantized weights, a
-verifier that changes reduction order, or missing recurrent state change
-real output, so every cell runs the parity check on its own pairing.
-Counterbalanced order controls for ordering drift; GPU load, thermal
-state and shared-host activity remain confounds, bounded by matching
-regimes and by reporting pair ranges. Several cells rest on few prompts
-or a single session, and the tables state the counts. The GB10 host was
-shared during its run. The formal models cover protocol invariants over
-abstract transitions and one bounded instance; numerics, weak memory and
-process recovery sit outside them. Sampled decoding, model quality and
-fleet capacity are outside this paper.
-
-\section{Related work}
-\label{sec:related}
-Table~\ref{tab:related-work} places \sys{} against systems by where
-they intervene. It compares interfaces and guarantees; hardware and
-workload differences make a ranking of raw rates meaningless.
 
 \begin{table*}[t]
 \centering\small\roomy
@@ -894,6 +877,27 @@ Megakernel studies~\cite{qiang2026megakernels,chatterjee2026megakernelcuts}
 \caption{Related systems by point of intervention.}
 \label{tab:related-work}
 \end{table*}
+
+\section{Scope and validity}
+\label{sec:limits}
+The equality claim covers returned token IDs on the audited workloads
+under the pinned configuration. Differently quantized weights, a
+verifier that changes reduction order, or missing recurrent state change
+real output, so every cell runs the parity check on its own pairing.
+Counterbalanced order controls for ordering drift; GPU load, thermal
+state and shared-host activity remain confounds, bounded by matching
+regimes and by reporting pair ranges. Several cells rest on few prompts
+or a single session, and the tables state the counts. The GB10 host was
+shared during its run. The formal models cover protocol invariants over
+abstract transitions and one bounded instance; numerics, weak memory and
+process recovery sit outside them. Sampled decoding, model quality and
+fleet capacity are outside this paper.
+
+\section{Related work}
+\label{sec:related}
+Table~\ref{tab:related-work} places \sys{} against systems by where
+they intervene. It compares interfaces and guarantees; hardware and
+workload differences make a ranking of raw rates meaningless.
 
 \paragraph{Speculation control.}
 Speculative decoding separates proposal from target
