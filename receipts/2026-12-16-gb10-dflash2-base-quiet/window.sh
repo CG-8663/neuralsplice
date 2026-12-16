@@ -15,7 +15,7 @@ SGLANG=${SGLANG:-sglang-decision}
 HEALTH=${HEALTH:-http://127.0.0.1:30000/health}
 MIN_GB=${MIN_GB:-45}
 max=${1:?seconds}; shift
-[ "$(hostname)" = gn100-7f30 ] || { echo "wrong host"; exit 1; }
+nvidia-smi --query-gpu=name --format=csv,noheader | grep -q GB10 || { echo "not a GB10 host"; exit 1; }
 now() { date -u +%FT%TZ; }
 avail_gb() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
 # Residents that stay loaded: SGLang and the ~/llama.cpp servers. Anything else on the card, a panel driver

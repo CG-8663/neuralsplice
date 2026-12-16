@@ -7,7 +7,7 @@
 # Starts the container only when MemAvailable minus the pages under writeback covers NEED_GB. If docker then has
 # to restart it (an out-of-memory kill), it is stopped at once, NEED_GB goes up by 5 and the start is retried.
 set -u
-[ "$(hostname)" = gn100-7f30 ] || { echo "wrong host"; exit 1; }
+nvidia-smi --query-gpu=name --format=csv,noheader | grep -q GB10 || { echo "not a GB10 host"; exit 1; }
 c=${SGLANG:-sglang-decision}
 health=${HEALTH:-http://127.0.0.1:30000/health}
 need=${NEED_GB:-78}
