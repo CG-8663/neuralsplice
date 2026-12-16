@@ -458,7 +458,11 @@ def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
         # commit record: trim count = rejected speculative KV rows.
         # FLAG_COMMIT is explicit for the llamacpp verify worker; worker_mlx
         # consumes this frame inside its VERIFY handling either way.
-        drv_in.produce(np.array([[s - 1 - m_eff]], dtype=np.uint32),
+        # The KV keeps every emitted token except tokens[-1], which the next
+        # step feeds. A guarded round emits only m_eff rows, so batch row
+        # m_eff (now tokens[-1], re-fed by the serial decode) goes too.
+        n_trim = s - m_eff if tie_j is not None else s - 1 - m_eff
+        drv_in.produce(np.array([[n_trim]], dtype=np.uint32),
                        flags=mb.FLAG_COMMIT, end=done)
         if drafter:
             if pref is None:
