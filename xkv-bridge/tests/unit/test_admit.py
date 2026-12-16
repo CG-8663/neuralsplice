@@ -3,10 +3,15 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from xkv.admit import AdmissionError, binds, refusal
+
+# the CLI subprocess must run from any cwd (splice_verify_pr drives pytest
+# from the repo root); resolve the script off this file's location
+ADMIT_CLI = str(Path(__file__).resolve().parents[2] / "xkv" / "admit.py")
 
 HASH = "246826bfa93e7216843331994fa40d5b2ff28c7fb9baef84a2df8603720e0643"
 
@@ -195,7 +200,7 @@ def test_weight_labels_do_not_bind_a_different_hash():
 
 
 def test_cli_refuses_an_unverified_pair_and_admits_a_winning_one():
-    cli = sys.executable, "xkv/admit.py", "check"
+    cli = sys.executable, ADMIT_CLI, "check"
     denied = subprocess.run(cli, input=json.dumps({"proof": None, "prompt_tokens": 4}),
                             capture_output=True, text=True, check=False)
     assert denied.returncode == 1
