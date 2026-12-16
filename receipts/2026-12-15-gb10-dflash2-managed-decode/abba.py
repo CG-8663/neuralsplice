@@ -123,35 +123,38 @@ def stop(proc):
         proc.wait(timeout=10)
 
 
-def drm_mib(fdinfos):
-    """GPU memory of one process from its DRM fdinfo texts (any DRM driver; Apple has no nvidia-smi).
-    Each DRM client counts once, whichever fds share it."""
-    unit = {"": 1 / 2**20, "KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
+def drm_compute_ns(fdinfos):
+    """GPU compute time of one process from its DRM fdinfo texts (Apple has no nvidia-smi, and its driver
+    reports no buffer memory there). Each DRM client counts once, whichever fds share it."""
     clients = {}
     for text in fdinfos:
         client = re.search(r"^drm-client-id:\s*(\d+)", text, re.M)
-        total = re.search(r"^drm-total-\w+:\s*(\d+)\s*(\w*)", text, re.M)
-        if client and total:
-            clients[client[1]] = int(total[1]) * unit.get(total[2], 0)
-    return int(sum(clients.values()))
+        if client:
+            clients[client[1]] = sum(int(ns) for ns in re.findall(r"^drm-engine-compute:\s*(\d+)\s*ns", text, re.M))
+    return sum(clients.values())
 
 
-assert drm_mib(["drm-driver:\taurora\ndrm-client-id:\t7\ndrm-total-system:\t2097152 KiB\n",
-                "drm-client-id:\t7\ndrm-total-system:\t2097152 KiB\n", "pos:\t0\n"]) == 2048
+assert drm_compute_ns(["drm-driver:\taurora\ndrm-client-id:\t7\ndrm-engine-compute:\t1500 ns\ndrm-total-system:\t0\n",
+                       "drm-client-id:\t7\ndrm-engine-compute:\t1500 ns\n", "pos:\t0\n"]) == 1500
 
 
-def gpu_mib(pid):
+def require_gpu(pid, label):
+    """The timed stock pass must run on the GPU: its resident MiB (nvidia-smi), else its DRM compute time."""
     if shutil.which("nvidia-smi"):
         apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
                               capture_output=True, text=True, check=True).stdout
-        return {int(a): int(b) for a, b in (line.split(",") for line in apps.strip().splitlines())}.get(pid, 0)
+        mib = {int(a): int(b) for a, b in (line.split(",") for line in apps.strip().splitlines())}.get(pid, 0)
+        if mib < STOCK_MIB_MIN:
+            raise AssertionError(f"{label}: stock server holds {mib} MiB on the GPU")
+        return
     texts = []
     for fd in Path(f"/proc/{pid}/fdinfo").iterdir():
         try:
             texts.append(fd.read_text(errors="replace"))
         except OSError:
             pass
-    return drm_mib(texts)
+    if drm_compute_ns(texts) <= 0:
+        raise AssertionError(f"{label}: stock server ran no GPU compute (DRM fdinfo)")
 
 
 def stock_leg(out, label, prompts, verbose):
@@ -180,9 +183,7 @@ def stock_leg(out, label, prompts, verbose):
             require_device(log_path.read_text(errors="replace"), label)
         else:
             # The verbose pass logs "CUDA0 model buffer size = 20164 MiB" for this target; the rest is CUDA_Host.
-            mib = gpu_mib(proc.pid)
-            if mib < STOCK_MIB_MIN:
-                raise AssertionError(f"{label}: stock server holds {mib} MiB on the GPU")
+            require_gpu(proc.pid, label)
         rows = []
         for p in prompts:
             chat = post("/apply-template", {"messages": [{"role": "user", "content": p["text"]}]})["prompt"]
