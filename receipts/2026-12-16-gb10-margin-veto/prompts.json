@@ -1,0 +1,14 @@
+{
+  "calibration": {
+    "cal-code": "Write a Python function `merge_intervals(intervals)` that merges overlapping closed intervals given as a list of (start, end) tuples and returns them sorted. Include a short docstring and two example calls.",
+    "cal-reason": "A bakery sells muffins in boxes of 6 and boxes of 10. A customer wants exactly 46 muffins and as few boxes as possible. Work out which boxes to buy and explain each step.",
+    "cal-edit": "Rewrite the following note so it is polite and clear, and keep every fact: 'meeting moved. now thursday 3pm not wednesday. room 4b. bring the q3 numbers and the vendor list. dont be late, last time half of you were.'",
+    "cal-sum": "Summarize in three sentences: The city council voted 5 to 2 on Tuesday to replace the downtown bus loop with a two-way protected bike lane and a single bus lane. Supporters said the change would cut travel time for the two busiest routes by about four minutes. Opponents, mostly shop owners on Mill Street, said the loss of 38 parking spaces would hurt weekend trade. Construction starts in March and is expected to take seven months, with the east side finished first."
+  },
+  "eval": {
+    "ev-code": "Write a JavaScript function `groupBy(items, keyFn)` that groups an array into an object of arrays keyed by keyFn(item). Then show how to use it to group a list of orders by customer id.",
+    "ev-reason": "Three friends split a restaurant bill. Ana pays 40 percent, Ben pays 35 percent and Chloe pays the rest, which comes to 18.75 dollars. What was the total bill and how much did Ana and Ben each pay? Show the arithmetic.",
+    "ev-edit": "Fix the grammar and spelling in this paragraph without changing its meaning: 'Their going to announce the winners tommorow, but me and Sara allready knows who it is becuase the list were left on the printer. We was not suppose to see it, and neither of us have told nobody.'",
+    "ev-sum": "Summarize in three sentences: The library will extend its weekday hours from 9am-6pm to 8am-9pm starting in September, funded by a two-year state grant of 410,000 dollars. The grant also pays for twelve new study rooms on the second floor and a quiet reading area where the periodicals used to be. Sunday hours stay the same. The director said the change answers a survey in which 71 percent of students asked for evening access, and that staff hiring for the late shift begins next month."
+  }
+}

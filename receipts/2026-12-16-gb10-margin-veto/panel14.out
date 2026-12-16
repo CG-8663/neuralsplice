@@ -1,0 +1,224 @@
+WINDOW_START 2026-12-16T07:19:55Z waited=20s
+NVIDIA GB10, 0 %
+PROBE g13c rc=0 wall=12s
+PROBE specsplit rc=0 wall=13s
+      2 llama_model_loader: - kv  39:                   quantize.imatrix.dataset str              = unsloth_calibration_Qwen3-4B-Instruct...
+      1 load_tensors: offloaded 26/26 layers to GPU
+      2 load_tensors: offloaded 37/37 layers to GPU
+      4 load_tensors: offloaded 41/41 layers to GPU
+      2 load_tensors: offloaded 42/42 layers to GPU
+      2 ls-worker-llamacpp: CUDA full-logit calibration failed
+      2 ls-worker-llamacpp: CUDA full-logit calibration passed
+      7 ls-worker-llamacpp: verify_limit=1
+      2 ls-worker-llamacpp: verify_limit=4
+g13c {'decode_tok_s': 24.53, 'decode_s': 3.872, 'prefill_s': 0.223} n_tokens 96 identical_to_first True
+specsplit {'decode_tok_s': 22.97, 'decode_s': 4.136, 'prefill_s': 0.319, 'spec': {'offered': 105, 'accepted': 60, 'vetoed': 0, 'rounds': 35, 'tie_guarded': 8, 'draft_model': 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf', 'draft_ingest_ms_avg': 52.94, 'draft_ingest_ms_total': 2805.8}} n_tokens 96 identical_to_first True
+NVIDIA GB10, 0 %
+PROBE17 g13c rc=0 wall=14s
+PROBE17 specsplit rc=0 wall=12s
+      1 load_tensors: offloaded 29/29 layers to GPU
+      2 load_tensors: offloaded 41/41 layers to GPU
+      2 ls-worker-llamacpp: CUDA full-logit calibration passed
+      1 ls-worker-llamacpp: verify_limit=1
+      2 ls-worker-llamacpp: verify_limit=4
+g13c {'decode_tok_s': 24.66, 'decode_s': 3.852, 'prefill_s': 0.222} n_tokens 96 identical_to_first True
+specsplit {'decode_tok_s': 30.16, 'decode_s': 3.149, 'prefill_s': 0.275, 'spec': {'offered': 93, 'accepted': 66, 'vetoed': 0, 'rounds': 31, 'tie_guarded': 8, 'draft_model': 'Qwen3-1.7B-Q4_K_M.gguf', 'draft_ingest_ms_avg': 39.33, 'draft_ingest_ms_total': 1730.7}} n_tokens 96 identical_to_first True
+DRAFT_PICK 17 [22.97, 30.16]
+NVIDIA GB10, 0 %
+CALIB cal-code rc=0 rounds=41
+CALIB cal-reason rc=0 rounds=39
+CALIB cal-edit rc=0 rounds=38
+CALIB cal-sum rc=0 rounds=29
+probe mono_ms per file: {'rounds-cal-edit.jsonl': 41.8, 'rounds-cal-reason.jsonl': 41.8, 'rounds-cal-sum.jsonl': 43.7, 'rounds-cal-code.jsonl': 41.8}
+{
+  "n_rounds": 131,
+  "lose_rate": 0.3435,
+  "label": "probe",
+  "alpha_verify_cost_mono_units": [
+    1.0
+  ],
+  "mono_ms": [
+    41.753,
+    41.804,
+    41.810500000000005,
+    43.684
+  ],
+  "pred_veto_rate": 0.1298,
+  "pred_saved_ms_per_prompt": 370.4,
+  "acc": 0.7252,
+  "prec": 0.7647,
+  "rec": 0.2889
+}
+TRAIN rc=0
+287f88ce5ada4530f5d2bb65222540e2b7acd3a7dde79086dbd7279a88d2ecae  $R/out14/veto.json
+NVIDIA GB10, 0 %
+[abba] rep0 ev-code g13c
+[abba] rep0 ev-code specsplit
+[abba] rep0 ev-code specveto
+[abba] rep0 ev-reason g13c
+[abba] rep0 ev-reason specsplit
+[abba] rep0 ev-reason specveto
+[abba] rep0 ev-edit g13c
+[abba] rep0 ev-edit specsplit
+[abba] rep0 ev-edit specveto
+[abba] rep0 ev-sum g13c
+[abba] rep0 ev-sum specsplit
+[abba] rep0 ev-sum specveto
+[abba] rep1 ev-code specveto
+[abba] rep1 ev-code specsplit
+[abba] rep1 ev-code g13c
+[abba] rep1 ev-reason specveto
+[abba] rep1 ev-reason specsplit
+[abba] rep1 ev-reason g13c
+[abba] rep1 ev-edit specveto
+[abba] rep1 ev-edit specsplit
+[abba] rep1 ev-edit g13c
+[abba] rep1 ev-sum specveto
+[abba] rep1 ev-sum specsplit
+[abba] rep1 ev-sum g13c
+{
+  "arms": [
+    "g13c",
+    "specsplit",
+    "specveto"
+  ],
+  "reps": 2,
+  "n_tokens": 96,
+  "parity_0diff_all": true,
+  "specveto_exact_all": true,
+  "specveto_speedup_vs": {
+    "g13c": 1.408,
+    "specsplit": 0.987
+  }
+}
+ev-code parity: True {'g13c': 21.61, 'specsplit': 35.55, 'specveto': 35.21}
+ev-reason parity: True {'g13c': 24.43, 'specsplit': 32.1, 'specveto': 33.7}
+ev-edit parity: True {'g13c': 24.31, 'specsplit': 30.75, 'specveto': 26.3}
+ev-sum parity: True {'g13c': 24.28, 'specsplit': 39.04, 'specveto': 41.36}
+ABBA rc=0
+NVIDIA GB10, 0 %
+[abba] rep0 ev-code g13c
+[abba] rep0 ev-code specsplit
+[abba] rep0 ev-code specveto
+[abba] rep0 ev-reason g13c
+[abba] rep0 ev-reason specsplit
+[abba] rep0 ev-reason specveto
+[abba] rep0 ev-edit g13c
+[abba] rep0 ev-edit specsplit
+[abba] rep0 ev-edit specveto
+[abba] rep0 ev-sum g13c
+[abba] rep0 ev-sum specsplit
+[abba] rep0 ev-sum specveto
+[abba] rep1 ev-code specveto
+[abba] rep1 ev-code specsplit
+[abba] rep1 ev-code g13c
+[abba] rep1 ev-reason specveto
+[abba] rep1 ev-reason specsplit
+[abba] rep1 ev-reason g13c
+[abba] rep1 ev-edit specveto
+[abba] rep1 ev-edit specsplit
+[abba] rep1 ev-edit g13c
+[abba] rep1 ev-sum specveto
+[abba] rep1 ev-sum specsplit
+[abba] rep1 ev-sum g13c
+{
+  "arms": [
+    "g13c",
+    "specsplit",
+    "specveto"
+  ],
+  "reps": 2,
+  "n_tokens": 96,
+  "parity_0diff_all": true,
+  "specveto_exact_all": true,
+  "specveto_speedup_vs": {
+    "g13c": 1.41,
+    "specsplit": 0.991
+  }
+}
+ev-code parity: True {'g13c': 24.29, 'specsplit': 35.43, 'specveto': 31.7}
+ev-reason parity: True {'g13c': 24.06, 'specsplit': 31.88, 'specveto': 33.84}
+ev-edit parity: True {'g13c': 24.39, 'specsplit': 30.74, 'specveto': 26.13}
+ev-sum parity: True {'g13c': 24.3, 'specsplit': 39.41, 'specveto': 41.37}
+ABBA rc=0
+{
+  "runs": {
+    "g13c": 16,
+    "specsplit": 16,
+    "specveto": 16
+  },
+  "exact_runs": {
+    "g13c": 16,
+    "specsplit": 16,
+    "specveto": 16
+  },
+  "pooled_tok_s": {
+    "g13c": 23.883,
+    "specsplit": 34.057,
+    "specveto": 32.753
+  },
+  "veto_over_plain": 1.3714,
+  "static_over_plain": 1.426,
+  "veto_over_static": 0.9617,
+  "per_prompt": {
+    "ev-code": {
+      "tok_s": {
+        "g13c": 22.726,
+        "specsplit": 35.494,
+        "specveto": 33.136
+      },
+      "veto_over_plain": 1.4581,
+      "static_over_plain": 1.5618
+    },
+    "ev-edit": {
+      "tok_s": {
+        "g13c": 24.353,
+        "specsplit": 30.749,
+        "specveto": 26.212
+      },
+      "veto_over_plain": 1.0764,
+      "static_over_plain": 1.2627
+    },
+    "ev-reason": {
+      "tok_s": {
+        "g13c": 24.247,
+        "specsplit": 31.989,
+        "specveto": 33.763
+      },
+      "veto_over_plain": 1.3924,
+      "static_over_plain": 1.3193
+    },
+    "ev-sum": {
+      "tok_s": {
+        "g13c": 24.287,
+        "specsplit": 39.224,
+        "specveto": 41.358
+      },
+      "veto_over_plain": 1.7029,
+      "static_over_plain": 1.615
+    }
+  },
+  "spec_counters": {
+    "specsplit": {
+      "offered": 1572,
+      "accepted": 1008,
+      "vetoed": 0,
+      "rounds": 524,
+      "tie_guarded": 88
+    },
+    "specveto": {
+      "offered": 1548,
+      "accepted": 976,
+      "vetoed": 48,
+      "rounds": 564,
+      "tie_guarded": 88
+    }
+  },
+  "gates": {
+    "1_exact": true,
+    "3_win": true,
+    "4_veto": false,
+    "prompts_at_or_above_plain": "4/4"
+  }
+}
+WINDOW_END 2026-12-16T07:31:13Z rc=0 lock=manual-drain

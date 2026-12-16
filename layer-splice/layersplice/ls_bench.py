@@ -890,7 +890,8 @@ def main():
                              "--ready-file", rd,
                              "--report", f"/tmp/ls-d-{sid}.json"]
                     dlog = open(f"/tmp/ls-draft-{dsid}.log", "w")
-                    denv = dict(os.environ, CUDA_VISIBLE_DEVICES="")
+                    # The draft shares the target's card only when asked to.
+                    denv = dict(os.environ) if args.draft_gpu_layers else dict(os.environ, CUDA_VISIBLE_DEVICES="")
                     pd = subprocess.Popen(d_cmd, env=denv,
                                           stdout=dlog, stderr=dlog)
                 else:

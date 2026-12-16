@@ -1,0 +1,26 @@
+== logs/exact-qwen3-14b.log
+  Device 0: NVIDIA GB10, compute capability 12.1, VMM: yes, VRAM: 124544 MiB
+print_info: file type   = Q4_K - Medium
+36/36 rows bit-identical (151936 logits/row)
+== logs/exact-qwen3-32b.log
+  Device 0: NVIDIA GB10, compute capability 12.1, VMM: yes, VRAM: 124544 MiB
+print_info: file type   = Q4_K - Medium
+36/36 rows bit-identical (151936 logits/row)
+== logs/exact-q4.log
+  Device 0: NVIDIA GB10, compute capability 12.1, VMM: yes, VRAM: 124544 MiB
+print_info: file type   = Q4_K - Medium
+36/36 rows bit-identical (248320 logits/row)
+== logs/exact-q4--ngram8.log
+  Device 0: NVIDIA GB10, compute capability 12.1, VMM: yes, VRAM: 124544 MiB
+print_info: file type   = Q4_K - Medium
+176/176 rows bit-identical (248320 logits/row)
+== logs/exact-q4--resident.log
+  Device 0: NVIDIA GB10, compute capability 12.1, VMM: yes, VRAM: 124544 MiB
+print_info: file type   = Q4_K - Medium
+16/16 rollbacks bit-identical
+176/176 rows bit-identical (248320 logits/row)
+== worker startup, qwen3-14b, after both changes (calib-check, 07:17Z)
+  Device 0: NVIDIA GB10, compute capability 12.1, VMM: yes, VRAM: 124544 MiB
+ls-worker-llamacpp: model=~/models/spark-bench/qwen3-14b.Q4_K_M.gguf layers=0:40 n_layers=40 n_embd=5120 n_vocab=151936
+ls-worker-llamacpp: CUDA full-logit calibration passed
+ls-worker-llamacpp: verify_limit=4
