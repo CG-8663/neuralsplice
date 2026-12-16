@@ -1,7 +1,10 @@
 // Compare every logit. --ngram8 also tests all logical widths through eight proposals plus a bonus.
+// --kv-blocks submits as the Vulkan worker does: never across a 256-cell KV pad block, so its ring probes stop at 252.
 #include "cuda_verify.h"
 
 int main(int argc, char ** argv) {
+    const bool kv_blocks = argc >= 3 && !strcmp(argv[argc - 1], "--kv-blocks");
+    if (kv_blocks) --argc;
     const bool resident = argc == 3 && !strcmp(argv[2], "--resident");
     if (argc != 2 && !(argc == 3 && !strcmp(argv[2], "--ngram8")) && !resident) return 2;
     const int max_rows = argc == 3 ? 9 : CUDA_VERIFY_ROWS;
@@ -24,9 +27,10 @@ int main(int argc, char ** argv) {
     auto * batch = llama_batch_ext_init(ctx);
     const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
     const auto prefixes = {48, 90, 128, 255};
-    const int failures = cuda_verify_failures(ctx, batch, vocab, prefixes, max_rows);
+    const int failures = cuda_verify_failures(ctx, batch, vocab, prefixes, max_rows, kv_blocks);
     // The ring must also roll a full-width VERIFY back to exactly the serial state.
-    const int rollback = resident ? cuda_rollback_failures(ctx, batch, vocab, prefixes) : 0;
+    const int rollback = !resident ? 0 : kv_blocks ? cuda_rollback_failures(ctx, batch, vocab, {48, 90, 128, 252})
+                                                   : cuda_rollback_failures(ctx, batch, vocab, prefixes);
     const int rolled = int(prefixes.size()) * CUDA_VERIFY_ROWS;
     if (resident && rollback >= 0) std::printf("%d/%d rollbacks bit-identical\n", rolled - rollback, rolled);
     llama_batch_ext_free(batch);
