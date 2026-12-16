@@ -64,15 +64,21 @@ def test_declared_caps_are_wired():
 
 
 def test_absent_caps_not_wired():
-    """Every hook-backed cap is declared supported or absent, and an absent
-    one is not wired: the weak fallback would make it a silent no-op."""
+    """Every hook-backed cap is declared supported, absent, or stub. An absent
+    one is not wired (weak fallback = silent no-op); a stub one may stay wired
+    but must not advertise support and must name its managed receipt gate
+    (#12960: no silent advertised no-ops)."""
     src = _backend()
     manifest = src.split("ls_engine_capabilities", 1)[1]
     for cap, hook in CAP_TO_HOOK.items():
-        declared = re.findall(rf"cap={cap} (supported|absent)", manifest)
-        assert declared, f"cap={cap} is neither declared supported nor absent"
+        declared = re.findall(rf"cap={cap} (supported|absent|stub)", manifest)
+        assert declared, f"cap={cap} is neither supported, absent, nor stub"
         if "absent" in declared:
             assert f"export fn {hook}(" not in src, f"manifest declares {cap} absent but {hook} is exported"
+        if "stub" in declared:
+            note = re.search(rf"cap={cap} stub \(([^)]*)\)", manifest)
+            assert note and "receipt" in note.group(1), (
+                f"cap={cap} stub must name its managed receipt gate")
 
 
 def test_kv_desc_mirrors_c_header():

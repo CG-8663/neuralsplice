@@ -1069,9 +1069,13 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
             try b.writer.print("{{\"ready\":true,\"model\":{f}}}", .{std.json.fmt(cfg.model_name, .{})});
             return writeJson(req, .ok, b.written());
         }
-        // Joshua #12960: this door drives decode with draft/verify active,
-        // so it labels itself managed-decode on health as well as stats.
-        try b.writer.print("{{\"status\":\"ok\",\"mode\":\"managed-decode\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+        // Joshua #12956/#12960: label by what actually runs — with spec_k=0
+        // the door does engine-native plain decode, no Splice acceleration.
+        if (cfg.spec_k > 0) {
+            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"managed-decode\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+        } else {
+            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"managed-plain\",\"spec_decode_active\":false,\"warning\":\"spec_k=0: plain engine-native decode, no managed spec acceleration\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+        }
         return writeJson(req, .ok, b.written());
     }
     if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/models")) {
@@ -1097,11 +1101,12 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
                 @as(f64, @floatFromInt(door.telem_offered))
         else
             0.0;
-        // Joshua #12956: state the serve mode; this door drives decode with
-        // draft/verify active, so its spec counters are real.
+        // Joshua #12956/#12960: state what actually runs. Spec counters are
+        // real either way; the acceleration claim is only true with spec on.
+        const spec_active = cfg.spec_k > 0;
         try b.writer.print(
-            "{{\"mode\":\"managed-decode\",\"spec_decode_active\":true,\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
-            .{ up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
+            "{{\"mode\":\"{s}\",\"spec_decode_active\":{},\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
+            .{ modeLabel(cfg.spec_k), spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
         );
         // Per-engine lossless savings + active engine (Joshua #12286).
         try b.writer.writeAll(",\"engines\":[");
@@ -1458,6 +1463,16 @@ test "buffered and streamed usage.completion_tokens count the same ids" {
     try std.testing.expectEqual(buffered.completion_tokens, streamed.completion_tokens);
     try std.testing.expectEqual(@as(usize, 4), buffered.completion_tokens);
     try std.testing.expectEqual(@as(usize, 9), buffered.total_tokens);
+}
+
+fn modeLabel(spec_k: usize) []const u8 {
+    // #12960: the acceleration label is only honest when spec decode runs.
+    return if (spec_k > 0) "managed-decode" else "managed-plain";
+}
+
+test "serve mode label follows spec_k (#12956/#12960)" {
+    try std.testing.expectEqualStrings("managed-decode", modeLabel(4));
+    try std.testing.expectEqualStrings("managed-plain", modeLabel(0));
 }
 
 test "splitWorkerCmd parses argv and ready file" {
