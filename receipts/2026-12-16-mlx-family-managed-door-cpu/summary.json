@@ -1,0 +1,24 @@
+{
+  "gate": "layer-splice/tests/test_managed_engines_live.py",
+  "host": "omp-studio-local, x86_64 AMD EPYC 7443P, Linux, CPU only (load average ~200 from other lanes)",
+  "stack": {"mlx": "0.32.5 (upstream wheel, cpu)", "mlx-lm": "0.32.2", "mlx-vlm": "0.8.5", "transformers": "5.27.1",
+            "omlx": "jundot/omlx 7b4b044faf479d4206658399c001d1980df6f55d (OMLX_SRC)",
+            "splice-core": "this branch, zig 0.17.1 ReleaseFast"},
+  "packs": {
+    "target": {"path": "tiny-qwen3", "make": "make_tiny.py OUT TOK 0.6",
+               "model.safetensors_sha256": "2a3e4ae4b992d4552f3b50be915d6ae0f64eb8e6cfeee895166cbdddb6bb66df"},
+    "draft": {"path": "tiny-qwen3-draft", "make": "make_tiny.py OUT TOK 0.45",
+              "model.safetensors_sha256": "6e840614f3928b5fa4ca1de0da18b678b319bd4df9eb8f14cbf49ab7e207d8ca"},
+    "note": "random-weight Qwen3 (4 layers, hidden 128, fp32), tokenizer files from mlx-community/Qwen3-4B-Instruct-2507-4bit; the draft is the target with o_proj scaled 0.75x, so some drafts miss"
+  },
+  "route": "splice-door serve --model TARGET --draft DRAFT --spec-k 4 --metacontroller online --no-persist-state: specsplit, target and draft on the same engine, door --engine <engine> --spec-k 4 --drafter d2w:w2d",
+  "reference": "mlx_lm.generate.generate_step greedy in a separate process",
+  "prompts": "3 prompts, each [P, greedy(P, 24), P]; 48 new tokens each",
+  "engines": {
+    "omlx": {"worker": "worker_omlx.py (oMLX BatchedEngine)", "token_exact": "3/3 prompts, 144/144 ids",
+             "mode": "managed-decode", "offered": 148, "accepted": 104},
+    "mlx-lm": {"worker": "worker_mlx.py", "token_exact": "3/3 prompts, 144/144 ids",
+               "mode": "managed-decode", "offered": 109, "accepted": 70}
+  },
+  "not_measured": "speed: a 4-layer random model on a loaded CPU says nothing about tokens/s; no draft_verify manifest claim is made from this run (#12960)"
+}
