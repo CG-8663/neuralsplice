@@ -126,7 +126,8 @@
    "tokens_per_round": 2.768,
    "stock_tok_s": 69.11,
    "tokens": 192,
-   "median_leg_speedup": 1.4365
+   "median_leg_speedup": 1.4365,
+   "fastest_leg_speedup": 1.4365
   },
   "hcode-2": {
    "plain_tok_s": 71.24,
@@ -139,7 +140,8 @@
    "tokens_per_round": 2.122,
    "stock_tok_s": 69.83,
    "tokens": 192,
-   "median_leg_speedup": 1.1127
+   "median_leg_speedup": 1.1127,
+   "fastest_leg_speedup": 1.1127
   },
   "hreason-1": {
    "plain_tok_s": 71.46,
@@ -152,7 +154,8 @@
    "tokens_per_round": 2.851,
    "stock_tok_s": 50.11,
    "tokens": 192,
-   "median_leg_speedup": 1.4739
+   "median_leg_speedup": 1.4739,
+   "fastest_leg_speedup": 1.4739
   },
   "hreason-2": {
    "plain_tok_s": 71.24,
@@ -165,7 +168,8 @@
    "tokens_per_round": 2.513,
    "stock_tok_s": 70.29,
    "tokens": 192,
-   "median_leg_speedup": 1.2901
+   "median_leg_speedup": 1.2901,
+   "fastest_leg_speedup": 1.2901
   },
   "hedit-1": {
    "plain_tok_s": 68.75,
@@ -178,7 +182,8 @@
    "tokens_per_round": 2.406,
    "stock_tok_s": 70.61,
    "tokens": 77,
-   "median_leg_speedup": 1.2598
+   "median_leg_speedup": 1.2598,
+   "fastest_leg_speedup": 1.2598
   },
   "hedit-2": {
    "plain_tok_s": 70.03,
@@ -191,7 +196,8 @@
    "tokens_per_round": 3.308,
    "stock_tok_s": 70.16,
    "tokens": 86,
-   "median_leg_speedup": 1.6243
+   "median_leg_speedup": 1.6243,
+   "fastest_leg_speedup": 1.6243
   },
   "hsum-1": {
    "plain_tok_s": 69.93,
@@ -204,7 +210,8 @@
    "tokens_per_round": 2.5,
    "stock_tok_s": 70.52,
    "tokens": 90,
-   "median_leg_speedup": 1.2781
+   "median_leg_speedup": 1.2781,
+   "fastest_leg_speedup": 1.2781
   },
   "hsum-2": {
    "plain_tok_s": 69.54,
@@ -217,10 +224,18 @@
    "tokens_per_round": 2.077,
    "stock_tok_s": 70.38,
    "tokens": 108,
-   "median_leg_speedup": 1.0777
+   "median_leg_speedup": 1.0777,
+   "fastest_leg_speedup": 1.0777
   }
  },
  "min_prompt_speedup": 1.0777,
+ "fastest_leg": {
+  "stock_tok_s": 70.39,
+  "plain_tok_s": 70.61,
+  "managed_tok_s": 91.61,
+  "speedup": 1.2975,
+  "speedup_vs_stock": 1.3015
+ },
  "legs_tok_s": {
   "S0": 55.02,
   "S1": 61.95,

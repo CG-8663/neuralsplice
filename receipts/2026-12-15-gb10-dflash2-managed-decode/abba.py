@@ -201,6 +201,15 @@ def seconds(sel):
     return sum(r["decode_s"] for r in sel)
 
 
+def fastest(sel):
+    """Each prompt's fastest leg. A co-tenant only ever slows a leg, so this is the least disturbed one."""
+    best = {}
+    for r in sel:
+        if r["prompt"] not in best or r["decode_s"] / r["n_decode"] < best[r["prompt"]]["decode_s"] / best[r["prompt"]]["n_decode"]:
+            best[r["prompt"]] = r
+    return list(best.values())
+
+
 def arm_stats(a, b):
     """Plain vs managed over one selection of rows. speedup is plain seconds over managed seconds."""
     rounds = sum(r["rounds"] for r in b)
@@ -230,6 +239,8 @@ def summarize(out):
         # Secondary: the median leg of each arm, which one contended leg cannot move.
         mid = {arm: statistics.median(r["n_decode"] / r["decode_s"] for r in sel if r["prompt"] == p) for arm, sel in (("A", a), ("B", b))}
         per_prompt[p]["median_leg_speedup"] = round(mid["B"] / mid["A"], 4)
+        per_prompt[p]["fastest_leg_speedup"] = round(pooled(fastest([r for r in b if r["prompt"] == p])) /
+                                                     pooled(fastest([r for r in a if r["prompt"] == p])), 4)
     domains = sorted({r["domain"] for r in rows})
     b_us = {k: sum(r[k] for r in b) for k in ("draft_us", "verify_us", "commit_us")}
     receipt = dict(meta, **{
@@ -245,6 +256,11 @@ def summarize(out):
         "domains": {d: arm_stats([r for r in a if r["domain"] == d], [r for r in b if r["domain"] == d]) for d in domains},
         "per_prompt": per_prompt,
         "min_prompt_speedup": min(v["speedup"] for v in per_prompt.values()),
+        # Secondary, added after the runs: the same pooled figures over each prompt's fastest leg per arm.
+        "fastest_leg": {"stock_tok_s": round(pooled(fastest(s)), 2), "plain_tok_s": round(pooled(fastest(a)), 2),
+                        "managed_tok_s": round(pooled(fastest(b)), 2),
+                        "speedup": round(pooled(fastest(b)) / pooled(fastest(a)), 4),
+                        "speedup_vs_stock": round(pooled(fastest(b)) / pooled(fastest(s)), 4)},
         "legs_tok_s": {label: round(pooled([r for r in rows if r["label"] == label]), 2)
                        for label in dict.fromkeys(r["label"] for r in rows)},
     })
