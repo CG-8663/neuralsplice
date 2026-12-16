@@ -233,6 +233,8 @@ class ModelDrafter:
         self.ingest_ms = 0.0
         self.n_ingest = 0
         self.draft_op = draft_op
+        # committed tokens the target took in plain steps that this KV has not seen yet
+        self.behind = []
 
     def prefill_send(self, ch):
         # unflagged ingest: worker emits one argmax per record
@@ -249,7 +251,19 @@ class ModelDrafter:
         self.n_ingest += 1
         return int(arr.reshape(-1)[-1])
 
+    def skip(self, tok):
+        """The target took a plain step on tok; the drafter ingests it before its next draft."""
+        self.behind.append(tok)
+
+    def _catch_up(self):
+        # Deferred so a run of plain steps costs the drafter one forward per record, not one per step.
+        while self.behind:
+            width = self.inp.ep.info.capacity // 4
+            self._ingest(self.behind[:width])
+            del self.behind[:width]
+
     def draft(self, t_last, k):
+        self._catch_up()
         if self.draft_op:
             # FLAG_DRAFT: one {anchor, K} record -> worker autoregresses
             # internally, emits (1,1,K); KV lands at anchor + first K-1
@@ -390,7 +404,9 @@ def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
         t_r0 = time.perf_counter()
         probe = (probe_every and st["seen"] and
                  st["seen"] % probe_every == probe_every - 1)
-        if probe or (veto is not None and veto.decide(feats)):
+        # A veto is decided only after a speculative round: a plain step brings no news about the drafter, and a
+        # gate fed its own vetoes (veto_run, the frozen margins) can veto to the end of the request (#100: 61 %).
+        if probe or (veto is not None and st["veto_run"] == 0 and veto.decide(feats)):
             if pending is not None:
                 # prefetch KV holds the anchor row (== last committed
                 # token) plus the first len(pending[1]) - 1 proposal
@@ -401,6 +417,9 @@ def run_spec_pipeline(drv_in, stage_out, chunks, prompt_ids, n_decode,
                 pending = None
             elif len(tokens) + 1 >= n_decode and drafter:
                 drafter._commit(0, True)
+            elif drafter:
+                # without this the drafter's KV has a hole at tokens[-1] for the rest of the request
+                drafter.skip(tokens[-1])
             drv_in.produce(np.array([[tokens[-1]]], dtype=np.uint32))
             arr, _ = stage_out.consume(600.0)
             tok = int(arr.reshape(-1)[0])

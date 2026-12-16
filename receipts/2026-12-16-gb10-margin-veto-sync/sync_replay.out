@@ -1,0 +1,8 @@
+== before: main 8e9b56f ls_bench.py
+static {"offered": 81, "accepted": 69, "vetoed": 0, "rounds": 27, "tie_guarded": 0} accept=0.852
+probe8 {"offered": 81, "accepted": 66, "vetoed": 3, "rounds": 30, "tie_guarded": 0} accept=0.815
+SM {"offered": 78, "accepted": 45, "vetoed": 25, "rounds": 51, "tie_guarded": 0} accept=0.577
+== after: 5867fbe
+static {"offered": 81, "accepted": 69, "vetoed": 0, "rounds": 27, "tie_guarded": 0} accept=0.852
+probe8 {"offered": 81, "accepted": 66, "vetoed": 3, "rounds": 30, "tie_guarded": 0} accept=0.815
+SM {"offered": 78, "accepted": 57, "vetoed": 13, "rounds": 39, "tie_guarded": 0} accept=0.731

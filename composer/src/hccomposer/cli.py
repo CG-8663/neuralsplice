@@ -39,7 +39,8 @@ def _emit(value: Any) -> None:
 
 
 def _probe_host(args: argparse.Namespace) -> int:
-    _emit(asdict(probe_host()))
+    inventory = probe_host()
+    _emit({**asdict(inventory), "hardware_signature": hardware.hardware_signature(inventory)})
     return 0
 
 
@@ -155,6 +156,8 @@ def _tune(args: argparse.Namespace) -> int:
     cmd = [binary, "tune"]
     if args.host_profile:
         cmd += ["--host-profile", args.host_profile]
+    if args.model:
+        cmd += ["--model", str(Path(args.model).resolve())]
     try:
         os.execv(binary, cmd)
     except OSError as error:
@@ -625,6 +628,11 @@ def _up_model(argv: Sequence[str]) -> int:
         action="store_true",
         help="disable default per-box Neural Reflex/Conductor state persistence",
     )
+    parser.add_argument(
+        "--retune",
+        action="store_true",
+        help="measure every serving arm again instead of replaying the Neural Conductor's recorded decision",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if not (args.weights.is_file() or args.weights.is_dir()):
@@ -657,6 +665,8 @@ def _up_model(argv: Sequence[str]) -> int:
         cmd.extend(["--n-ctx", str(args.n_ctx)])
     if args.no_persist_state:
         cmd.append("--no-persist-state")
+    if args.retune:
+        cmd.append("--retune")
     if args.dry_run:
         cmd.append("--dry-run")
     try:
@@ -1002,6 +1012,11 @@ def _parser() -> argparse.ArgumentParser:
         "to the running doors",
     )
     command.add_argument("--host-profile", default="", help="profile to refresh (default: this box's persisted one)")
+    command.add_argument(
+        "--model",
+        default="",
+        help="also measure every serving arm for this model and record the fastest lossless one for the Conductor",
+    )
     command.set_defaults(run=_tune)
 
     command = commands.add_parser("profile-host", help="measure this machine's RAM, storage and power mode")

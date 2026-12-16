@@ -8,10 +8,10 @@ The Neural Conductor is the optional third tier of control: an advisor that watc
 
 On the first `splice serve`, before the model loads, NeuralSplice profiles the host:
 
-- the chip and the accelerators it has,
-- sustained RAM read bandwidth,
+- the chip (Apple M1 to M6 and its tier) and the accelerators it has, with each GPU's memory, CUDA compute capability or core count, and the Neural Engine,
+- the RAM size and sustained RAM read bandwidth,
 - storage sequential and random read speed,
-- the live power mode.
+- the live power mode and whether the OS is throttling it for heat.
 
 Those numbers set where the KV cache spills from RAM to SSD: a fast SSD admits the spill earlier, a slow one is held back until pressure forces it, and on battery the spill is deferred because the I/O costs energy. The profile is cached and re-read in place when the power mode changes during serving.
 
@@ -25,11 +25,24 @@ The host is profiled once, on first serve. After a hardware change (a new disk, 
 splice tune
 ```
 
-It probes the GPU and NPU inventory, RAM read bandwidth, storage read speed and the power mode, replaces this machine's profile, and tells every running door to re-read it in place. No restart, and no request is dropped. A quantity it cannot measure is printed as unmeasured with the reason.
+It probes the GPU and NPU inventory, RAM read bandwidth, storage read speed, the power mode and the thermal state, replaces this machine's profile, and tells every running door to re-read it in place. No restart, and no request is dropped. A quantity it cannot measure is printed as unmeasured with the reason.
+
+The profile carries a hardware signature: the CPU, the RAM size and every accelerator with its memory, compute capability and core count. Power, thermal state and measured bandwidth are left out, because they change from run to run on the same machine. `splice tune` names any launch decision (below) that was measured on other hardware.
+
+## The launch decision it keeps
+
+`splice serve MODEL` measures every way it can serve the model before it serves: each native llama-server arm, the routing door and, where a drafter is on disk, managed decode. It starts the fastest arm that is token-identical to the native greedy reference, and falls back to native otherwise. When every arm was measured, the Conductor records that decision for this machine and model: the arm, the native reference token IDs and the measured speeds.
+
+On the next start only the recorded native reference and the recorded arm are measured. The arm serves when both still reproduce the recorded token IDs exactly, a door or managed arm still beats native as measured now, and the arm is no more than 10% slower than recorded. Anything else rolls the decision back: the record keeps it in its history with the reason, and every arm is measured again. Each start reads the hardware inventory, so a decision is never replayed on other hardware, even when `splice tune` was not run, and never after the model, the door or any engine binary changed.
+
+```sh
+splice tune --model MODEL.gguf     # measure every arm for `splice up MODEL.gguf` now and record the winner
+splice up MODEL.gguf --retune      # measure every arm again before serving
+```
 
 ## What survives a restart
 
-Learned state is kept per machine and per model under `~/.local/state/neuralsplice` (or `$SPLICE_STATE_DIR`): the Neural Reflex bandit, the engine router's bandit, and the host profile. Every file carries a schema version and is replaced whole, never edited in place; the two bandits are saved after every request. A bandit file from another version, a truncated one or one with impossible values is ignored: that controller starts cold and its next save replaces the file. A host profile the door cannot read leaves the host unprofiled. `--no-persist-state` or `SPLICE_NO_PERSIST=1` turns persistence off.
+Learned state is kept per machine and per model under `~/.local/state/neuralsplice` (or `$SPLICE_STATE_DIR`): the Neural Reflex bandit, the engine router's bandit, the host profile and the launch decision. Every file carries a schema version and is replaced whole, never edited in place; the two bandits are saved after every request. A bandit file from another version, a truncated one or one with impossible values is ignored: that controller starts cold and its next save replaces the file. A host profile the door cannot read leaves the host unprofiled. `--no-persist-state` or `SPLICE_NO_PERSIST=1` turns persistence off.
 
 ## What it can and cannot do
 

@@ -33,7 +33,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
-from hccomposer.hardware import Accelerator, HostInventory, probe_host
+from hccomposer.hardware import Accelerator, HostInventory, accelerator_facts, hardware_signature, probe_host
 from hccomposer.system import CommandRunner, run_command
 
 VERSION = 1
@@ -79,12 +79,26 @@ class PowerMode(StrEnum):
     low_power = "low_power"
 
 
+class ThermalState(StrEnum):
+    """Whether the OS is throttling this machine for heat right now.
+
+    A measurement taken while throttled is not what the machine serves at
+    nominal temperature, so the Conductor records the state next to every
+    decision it measures. Unknown when the OS gives no answer.
+    """
+
+    unknown = "unknown"
+    nominal = "nominal"
+    throttled = "throttled"
+
+
 @dataclass(frozen=True)
 class HostProfile:
     chip_family: str | None
     chip_tier: Tier | None
     power: PowerMode
     power_source: str = "none"
+    thermal: ThermalState = ThermalState.unknown
     ram_read_Bps: float = 0
     ssd_seq_read_Bps: float = 0
     ssd_random_read_Bps: float = 0
@@ -176,6 +190,38 @@ def power_mode(system: str | None = None, *, run: CommandRunner = run_command, r
     except (OSError, subprocess.SubprocessError):
         pass
     return PowerMode.unknown
+
+
+NVIDIA_THERMAL = (
+    "--query-gpu=clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown",
+    "--format=csv,noheader,nounits",
+)
+
+
+def thermal_state(system: str | None = None, *, run: CommandRunner = run_command) -> ThermalState:
+    """Thermal throttling by the OS's own answer.
+
+    macOS: `pmset -g therm` prints `CPU_Speed_Limit = N` once the OS has limited
+    the CPU; below 100 is throttled, and "No CPU power status has been recorded"
+    means it never has. Linux: an NVIDIA GPU reports hardware and software
+    thermal slowdown as Active or Not Active. Anything else is unknown.
+    """
+    system = system or platform.system().lower()
+    try:
+        if system == "darwin":
+            text = run(("pmset", "-g", "therm"))
+            limit = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", text)
+            if limit:
+                return ThermalState.throttled if int(limit[1]) < 100 else ThermalState.nominal
+            if "No CPU power status has been recorded" in text:
+                return ThermalState.nominal
+        elif system == "linux":
+            fields = [f.strip() for line in run(("nvidia-smi", *NVIDIA_THERMAL)).splitlines() for f in line.split(",")]
+            if fields and all(f in ("Active", "Not Active") for f in fields):
+                return ThermalState.throttled if "Active" in fields else ThermalState.nominal
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ThermalState.unknown
 
 
 def _measure(sample: Callable[[], int], budget_s: float, clock: Callable[[], float] = time.monotonic) -> float:
@@ -345,6 +391,7 @@ def profile_host(
         chip_family=family,
         chip_tier=tier,
         power=power_mode(system=system, run=run, root=root),
+        thermal=thermal_state(system=system, run=run),
         ram_read_Bps=ram,
         ssd_seq_read_Bps=seq,
         ssd_random_read_Bps=rnd,
@@ -374,20 +421,25 @@ def measure_host(*, scratch_dir: Path | None = None, **kwargs: object) -> HostPr
 
 
 def to_json(profile: HostProfile) -> dict:
-    """The on-disk form. Accelerators are summarised to their kind and vendor: the
-    conductor routes between classes, and a name is not a capability."""
+    """The on-disk form. `accelerators` summarises each to its kind and vendor, the
+    classes the conductor routes between; `cpu_model`, `ram_bytes` and
+    `accelerator_detail` are what `hardware_signature` is computed over."""
+    inventory = profile.inventory
     return {
         "version": VERSION,
         "chip": {"family": profile.chip_family, "tier": profile.chip_tier},
+        "cpu_model": inventory.cpu_model if inventory else None,
         "power": profile.power.value,
         "power_source": profile.power_source,
+        "thermal": profile.thermal.value,
+        "ram_bytes": inventory.ram_bytes if inventory else None,
         "ram_read_Bps": profile.ram_read_Bps,
         "ssd_seq_read_Bps": profile.ssd_seq_read_Bps,
         "ssd_random_read_Bps": profile.ssd_random_read_Bps,
         "nax": profile.nax,
-        "accelerators": sorted({f"{a.kind}:{a.vendor}" for a in profile.inventory.accelerators})
-        if profile.inventory
-        else [],
+        "accelerators": sorted({f"{a.kind}:{a.vendor}" for a in inventory.accelerators}) if inventory else [],
+        "accelerator_detail": [accelerator_facts(a) for a in inventory.accelerators] if inventory else [],
+        "hardware_signature": hardware_signature(inventory) if inventory else "",
         "notes": list(profile.notes),
     }
 
@@ -404,19 +456,36 @@ def load(path: Path) -> HostProfile:
     if data.get("version") != VERSION:
         raise UnsupportedProfile(f"host profile version {data.get('version')!r} is not {VERSION}")
     power = PowerMode(data["power"])
-    accelerators = [
-        Accelerator(kind=kind, vendor=vendor, name="", driver="")
-        for entry in data.get("accelerators", [])
-        for kind, vendor in (entry.split(":", 1),)
-    ]
+    detail = data.get("accelerator_detail")
+    accelerators = (
+        [
+            Accelerator(
+                kind=d["kind"],
+                vendor=d["vendor"],
+                name=d["name"],
+                driver="",
+                dedicated_memory_bytes=d["memory_bytes"],
+                unified_memory=d["unified_memory"],
+                compute_capability=d["compute_capability"],
+                cores=d["cores"],
+            )
+            for d in detail
+        ]
+        if detail is not None
+        else [
+            Accelerator(kind=kind, vendor=vendor, name="", driver="")
+            for entry in data.get("accelerators", [])
+            for kind, vendor in (entry.split(":", 1),)
+        ]
+    )
     inventory = HostInventory(
         hostname="",
         os="",
         os_release="",
         machine="",
-        cpu_model=None,
+        cpu_model=data.get("cpu_model"),
         cpu_count=0,
-        ram_bytes=None,
+        ram_bytes=data.get("ram_bytes"),
         accelerators=tuple(accelerators),
         notes=(),
         probed_at="",
@@ -426,6 +495,7 @@ def load(path: Path) -> HostProfile:
         chip_tier=data["chip"]["tier"],
         power=power,
         power_source=data.get("power_source", "file"),
+        thermal=ThermalState(data.get("thermal", "unknown")),
         nax=data.get("nax", "undetectable"),
         ram_read_Bps=data["ram_read_Bps"],
         ssd_seq_read_Bps=data["ssd_seq_read_Bps"],
