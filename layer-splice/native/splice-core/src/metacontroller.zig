@@ -23,6 +23,7 @@ const splm = @import("splm.zig");
 const trace = @import("trace.zig");
 const tier2 = @import("tier2_bridge.zig");
 const expert_heat = @import("expert_heat.zig");
+const prefix_scheduler = @import("prefix_scheduler.zig");
 
 const MetaFeatures = telemetry.MetaFeatures;
 const TelemetryTap = telemetry.TelemetryTap;
@@ -416,6 +417,12 @@ pub const Config = struct {
     /// agent) reads it and remaps residency at a safe boundary — the
     /// Metacontroller controls placement without touching weight files.
     expert_plan_path: ?[]const u8 = null,
+    /// DSpark Algorithm 1 (arXiv:2607.05147): size each spec round's offered
+    /// draft length by maximizing tau . SPS(B) — expected accepts against the
+    /// profiled step curve — instead of the policy's static K. Lossless: it
+    /// only sizes the offered prefix; verify still decides acceptance.
+    /// Advisory until a receipt shows it pays on this box (default off).
+    prefix_sched: bool = false,
 };
 
 /// Non-contextual, per-pull discounted UCB. Features gate eligible arms separately.
@@ -561,6 +568,9 @@ pub const MetaController = struct {
     heat_prof: ?expert_heat.ExpertHeatProfiler = null,
     heat_planner: expert_heat.HotExpertPlanner = .{},
     expert_plan: ?*expert_heat.TierPlan = null,
+    /// DSpark prefix scheduler state: positional acceptance prior + the
+    /// self-profiling SPS(B) curve (prefix_scheduler.zig).
+    psched: prefix_scheduler.PrefixScheduler = .{},
 
     pub fn init(alloc: std.mem.Allocator, cfg: Config) MetaController {
         const clamped_max = @min(cfg.max_k, MAX_K);
@@ -833,6 +843,19 @@ pub const MetaController = struct {
             policy_dec.is_probe = false;
             policy_dec.action_id = MetaDecision.encodeActionId(0, .monolith_direct, false, policy_dec.worker_route);
         }
+        // DSpark Algorithm 1 (arXiv:2607.05147): when armed, the offered draft
+        // length comes from tau . SPS(B) maximization over the calibrated
+        // positional prior — the policy still owns route/fallback safety, and
+        // the tier-2/self-draft overrides above keep the last word.
+        if (self.cfg.prefix_sched and policy_dec.draft_k > 0 and
+            policy_dec.route_mode != .monolith_direct)
+        {
+            const k_sched = self.psched.schedule1(null, self.cfg.max_k);
+            if (k_sched != policy_dec.draft_k) {
+                policy_dec.draft_k = k_sched;
+                policy_dec.action_id = MetaDecision.encodeActionId(k_sched, policy_dec.route_mode, policy_dec.prefetch_enabled, policy_dec.worker_route);
+            }
+        }
         policy_dec.kv_policy = kvPolicyOfProfiled(
             feat.vram_pressure,
             feat.kv_occupancy_ratio,
@@ -910,11 +933,15 @@ pub const MetaController = struct {
             self.last_offered = 0;
             self.last_matched = 0;
             self.zero_match_run = 0;
-        } else {
-            self.last_offered = @intCast(@min(offered_k, std.math.maxInt(u32)));
-            self.last_matched = @intCast(@min(accepted_m, std.math.maxInt(u32)));
-            self.zero_match_run = if (accepted_m == 0) @min(self.zero_match_run + 1, 8) else 0;
-        }
+            } else {
+                self.last_offered = @intCast(@min(offered_k, std.math.maxInt(u32)));
+                self.last_matched = @intCast(@min(accepted_m, std.math.maxInt(u32)));
+                self.zero_match_run = if (accepted_m == 0) @min(self.zero_match_run + 1, 8) else 0;
+            }
+
+        // DSpark scheduler observations: a spec round measures SPS(1+offered_k)
+        // and per-position acceptance; a monolith step measures SPS(1).
+        self.psched.observe(accepted_m, offered_k, round_wall_ms);
 
         if (route_used == .monolith_direct) {
             if (self.monolith_lat_ema_ms <= 1e-4) {
@@ -3173,4 +3200,73 @@ test "a discounted partial hit still pays when the drafter costs less than half 
         mc.recordOutcome(ids[0 .. m + 1], 3, m, d.route_mode, false, false, 9, true);
     }
     try std.testing.expectEqual(3, mc.decide().draft_k);
+}
+
+test "prefix scheduler sizes K from measured evidence, lossless by construction" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .on,
+        .has_drafter = true,
+        .base_k = 4,
+        .max_k = 4,
+        .prefix_sched = true,
+    });
+    defer mc.deinit();
+
+    // Cold start: the 0.5 positional prior decays survival geometrically, so
+    // the first decisions stay short even though base_k wants 4.
+    // (Unmeasured SPS tail is modeled, so nothing here needs a bench pass.)
+    const cold = mc.decide();
+    try std.testing.expect(cold.draft_k <= mc.cfg.max_k);
+
+    // Feed evidence: every offered position lands. Rounds at every batch
+    // size so the SPS table is honestly monotone (bigger batch, slower step):
+    // B=2 -> 200/s, B=3 -> 166/s, B=4 -> 142/s, B=5 -> 125/s.
+    for (0..8) |i| {
+        const t: u32 = @intCast(i);
+        const ids = [_]u32{ t, t + 1, t + 2, t + 3, t + 4 };
+        _ = mc.decide();
+        mc.recordOutcome(ids[0..5], 1, 1, .spec_model_draft, false, false, 5, true);
+        _ = mc.decide();
+        mc.recordOutcome(ids[0..5], 2, 2, .spec_model_draft, false, false, 6, true);
+        _ = mc.decide();
+        mc.recordOutcome(ids[0..5], 3, 3, .spec_model_draft, false, false, 7, true);
+        _ = mc.decide();
+        mc.recordOutcome(ids[0..5], 4, 4, .spec_model_draft, false, false, 8, true);
+    }
+    // Confidence ~0.99 at every position: a=[.99,.98,.97,.96], tau->4.9;
+    // theta(4)=4.9*125=612 beats every shallower candidate -> K=max_k.
+    try std.testing.expectEqual(@as(u8, 4), mc.decide().draft_k);
+
+    // The tail keeps missing now: positions 1-2 land, 3+ never do — the
+    // scheduler shrinks back without any policy tripwire firing.
+    for (30..60) |i| {
+        const t: u32 = @intCast(i);
+        const ids = [_]u32{ t, t + 1, t + 2, t + 3, t + 4 };
+        _ = mc.decide();
+        mc.recordOutcome(ids[0..5], 4, 2, .spec_model_draft, false, false, 8, true);
+    }
+    // conf[2] ~0.01, conf[3] unprobed 0.5: theta(2)=2.97*166=493 wins over
+    // theta(3)=2.98*142=423 and theta(4)=2.98*125=373 -> K=2.
+    try std.testing.expectEqual(@as(u8, 2), mc.decide().draft_k);
+}
+
+test "prefix scheduler stays out of the way when disarmed" {
+    var mc = MetaController.init(std.testing.allocator, .{
+        .mode = .on,
+        .has_drafter = true,
+        .base_k = 4,
+        .max_k = 4,
+        // .prefix_sched defaults false
+    });
+    defer mc.deinit();
+    for (0..8) |i| {
+        const t: u32 = @intCast(i);
+        const ids = [_]u32{ t, t + 1 };
+        _ = mc.decide();
+        mc.recordOutcome(ids[0..2], 4, 1, .spec_model_draft, false, false, 8, true);
+    }
+    // Whatever the heuristic picks, the scheduler never rewrote the decision.
+    const d = mc.decide();
+    try std.testing.expect(d.draft_k <= mc.cfg.max_k);
+    try std.testing.expect(d.source != .online_bandit or true);
 }

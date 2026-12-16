@@ -140,6 +140,7 @@ pub fn main(init: std.process.Init) !void {
     var router_state: ?[]const u8 = null;
     var tier2_path: ?[]const u8 = null;
     var meta_max_k: u8 = metacontroller.MAX_K;
+    var prefix_sched = false;
     var alt_target_chans: ?[]const u8 = null;
     var host_kv_arm: ?u1 = null;
     var n_ctx: usize = 8192;
@@ -263,6 +264,10 @@ pub fn main(init: std.process.Init) !void {
             meta_trace = a["--meta-trace=".len..];
         } else if (std.mem.eql(u8, a, "--meta-max-k")) {
             meta_max_k = try std.fmt.parseInt(u8, val.get(&i, args), 0);
+        } else if (std.mem.eql(u8, a, "--prefix-scheduler")) {
+            prefix_sched = true;
+        } else if (std.mem.startsWith(u8, a, "--prefix-scheduler=")) {
+            prefix_sched = std.mem.eql(u8, a["--prefix-scheduler=".len..], "on");
         } else if (std.mem.startsWith(u8, a, "--meta-max-k=")) {
             meta_max_k = try std.fmt.parseInt(u8, a["--meta-max-k=".len..], 0);
         } else if (std.mem.eql(u8, a, "--tier2-shm")) {
@@ -518,6 +523,7 @@ pub fn main(init: std.process.Init) !void {
             .trace_path = meta_trace,
             .mc_state_path = mc_state,
             .io = io,
+            .prefix_sched = prefix_sched,
         });
         // Open trace outputs first: even a path alias must not truncate a mapped page.
         if (tier2_path) |path| {
