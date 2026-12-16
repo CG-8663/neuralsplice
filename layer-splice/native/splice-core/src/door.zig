@@ -32,6 +32,8 @@ pub const Config = struct {
     template_url: ?[]const u8 = null, // POST {"messages":[..]} -> {"prompt":str}
     detokenize_url: ?[]const u8 = null, // POST {"tokens":[..]} -> {"content":str}
     spec_k: usize = 0, // 0 = plain decode
+    /// One LSP1_MANAGED record per round: the worker drafts in process.
+    managed: bool = false,
     want_logits: bool = false,
     max_tokens_default: usize = 256,
     model_name: []const u8 = "splice",
@@ -280,6 +282,7 @@ const Door = struct {
     telem_arm_switches: u64 = 0,
     telem_parity_probes: u64 = 0,
     telem_parity_fails: u64 = 0,
+    telem_managed: driver.ManagedTotals = .{},
     lat_win: [LAT_WIN]u64 = @splat(0),
     lat_head: usize = 0,
     lat_n: usize = 0,
@@ -332,6 +335,7 @@ const Door = struct {
         self.telem_arm_switches += st.arm_switches;
         self.telem_parity_probes += st.parity_probes;
         self.telem_parity_fails += st.parity_fails;
+        self.telem_managed.add(st.managed);
         if (wall_us > 0) {
             self.lat_win[self.lat_head] = wall_us;
             self.lat_head = (self.lat_head + 1) % LAT_WIN;
@@ -817,6 +821,7 @@ fn runPipelineHooked(
         if (session.alt_target) |at| try driver.resetWorkerKv(at.in_ch);
     }
     chunks[0] = feed_ids;
+    if (cfg.managed) return driver.runManagedPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, spec_k, false, hooks);
     if (session.mc != null and session.mc.?.cfg.mode != .off) {
         const result = try driver.runSteeredSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, session.drafter, session.alt_target, session.comp_router, session.mc.?, false, hooks);
         if (draft_arm) |ix| {
@@ -1135,6 +1140,13 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
             ",\"latency\":{{\"samples\":{d},\"p50_ms\":{d:.2},\"p95_ms\":{d:.2}}}",
             .{ door.lat_n, door.latPercentileMs(0.5), door.latPercentileMs(0.95) },
         );
+        if (cfg.managed) {
+            const m = door.telem_managed;
+            try b.writer.print(
+                ",\"managed\":{{\"rounds\":{d},\"verify_rows\":{d},\"draft_us\":{d},\"verify_us\":{d},\"commit_us\":{d}}}",
+                .{ m.rounds, m.rows, m.draft_us, m.verify_us, m.commit_us },
+            );
+        }
         const saved_us = native_equiv_us -| door.telem_decode_us;
         const savings_pct = if (native_equiv_us > 0)
             @as(f64, @floatFromInt(saved_us)) / @as(f64, @floatFromInt(native_equiv_us)) * 100.0

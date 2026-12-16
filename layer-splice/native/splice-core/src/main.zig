@@ -2,6 +2,8 @@
 //
 //   splice-core drive  --session S --prompt-ids "1,2,3" --n-decode 32
 //                      [--spec-k 4] [--drafter d2w:w2d] [--draft-op]
+//                      [--managed-decode]  one LSP1_MANAGED record per round;
+//                                          the worker drafts in process
 //                      [--chans "drv2a:u32:1x128;b2drv:u32:1x1;..."]
 //   splice-core serve  --session S --chans ... --listen :8000
 //                      [--tokenize-url U] [--detokenize-url U]
@@ -102,6 +104,7 @@ pub fn main(init: std.process.Init) !void {
     var spec_k: usize = 0;
     var drafter_chans: ?[]const u8 = null;
     var draft_op = false;
+    var managed = false;
     var shared_gpu = false;
     var listen: []const u8 = "127.0.0.1:8000";
     var tok_url: ?[]const u8 = null;
@@ -175,6 +178,8 @@ pub fn main(init: std.process.Init) !void {
             drafter_chans = val.get(&i, args);
         } else if (std.mem.eql(u8, a, "--draft-op")) {
             draft_op = true;
+        } else if (std.mem.eql(u8, a, "--managed-decode")) {
+            managed = true;
         } else if (std.mem.eql(u8, a, "--expert-heat")) {
             var dims = std.mem.splitScalar(u8, val.get(&i, args), ':');
             moe_layers = try std.fmt.parseInt(usize, dims.next() orelse return error.BadMoeDims, 10);
@@ -408,6 +413,9 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    // In managed decode the worker owns the drafter and every round's K.
+    if (managed and (drafter_chans != null or arms.items.len != 0 or meta_mode != .off or alt_target_chans != null))
+        die("--managed-decode replaces --drafter, --component-arm, --metacontroller and --alt-target", .{});
     var drafter: ?driver.Drafter = null;
     var din: []const u8 = "d2w";
     var dout: []const u8 = "w2d";
@@ -559,6 +567,7 @@ pub fn main(init: std.process.Init) !void {
         };
         var cfg = door.Config{ .tokenize_url = tok_url, .detokenize_url = detok_url, .template_url = tmpl_url, .spec_k = spec_k, .want_logits = want_logits, .timeout_s = timeout_s, .watchdog = watchdog, .intervene = intervene, .model_name = model_name, .session_name = session, .chans = chans, .worker_cmd = worker_cmd, .respawn_wait_s = respawn_wait, .respawn_max = respawn_max };
         cfg.native_us_per_token = native_us;
+        cfg.managed = managed;
         // The door re-reads the host profile on USR1. This is the door's own
         // setting, so it is set whenever --host-profile is given, including
         // with --metacontroller off (where there is no controller to hold it).
@@ -581,7 +590,9 @@ pub fn main(init: std.process.Init) !void {
         // re-base KV itself (RESET|COMMIT 0xFFFFFFFF) before the next leg.
         const end_last = std.c.getenv("LS_DRIVE_NO_END") == null;
         var res: driver.PipeResult = undefined;
-        if (mc) |*m| {
+        if (managed) {
+            res = try driver.runManagedPipeline(gpa, drv_in, out_ch, &chunks, n_decode, if (spec_k > 0) spec_k else 4, end_last, hooks);
+        } else if (mc) |*m| {
             res = try driver.runSteeredSpecPipeline(gpa, drv_in, out_ch, &chunks, ids, n_decode, if (drafter) |*d| d else null, alt_target, router_ptr, m, end_last, hooks);
         } else if (spec_k > 0) {
             res = try driver.runSpecPipeline(gpa, drv_in, out_ch, &chunks, ids, n_decode, spec_k, if (drafter) |*d| d else null, want_logits, end_last, hooks);
@@ -592,6 +603,7 @@ pub fn main(init: std.process.Init) !void {
         for (res.tokens) |t| std.debug.print(" {d}", .{t});
         std.debug.print("\nprefill {d:.3}s  decode {d:.3}s ({d:.1} tok/s)\n", .{ res.stats.t_prefill_s, res.stats.t_decode_s, if (res.stats.t_decode_s > 0) @as(f64, @floatFromInt(res.tokens.len)) / res.stats.t_decode_s else 0 });
         if (res.stats.offered > 0) std.debug.print("spec: {d}/{d} drafts accepted\n", .{ res.stats.accepted, res.stats.offered });
+        if (managed) std.debug.print("managed: rounds={d} verify_rows={d} draft_us={d} verify_us={d} commit_us={d}\n", .{ res.stats.managed.rounds, res.stats.managed.rows, res.stats.managed.draft_us, res.stats.managed.verify_us, res.stats.managed.commit_us });
         if (res.stats.watch_events > 0) std.debug.print("watchdog: {d} events spec_disabled={}\n", .{ res.stats.watch_events, res.stats.spec_disabled });
         if (res.stats.stopped_early) std.debug.print("stopped early (deadline/abort)\n", .{});
         if (mc) |*m| {
