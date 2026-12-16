@@ -344,6 +344,10 @@ int main(int argc, char ** argv) {
         mparams.n_gpu_layers = n_gpu_layers;
     mparams.main_gpu = main_gpu;
     mparams.split_mode = LLAMA_SPLIT_MODE_NONE; // single device only
+#ifdef HAVE_LLAMA_COMMON
+    // The target's own NextN head stays unloaded unless a drafter is going to run on it.
+    mparams.load_mtp = draft_spec.find("draft-mtp") != std::string::npos;
+#endif
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!model) die("model load failed");
 
@@ -719,6 +723,8 @@ int main(int argc, char ** argv) {
     if (!draft_spec.empty() || !draft_model.empty()) {
         if (!first || !last || hop_mode || parts || kv_in || lo > 0 || (hi >= 0 && hi < n_layers))
             die("an in-worker drafter requires a whole-model --first --last worker");
+        if (mparams.load_mtp && draft_model.empty() && llama_model_n_layer_nextn(model) <= 0)
+            die("draft-mtp needs a target with a NextN head, or a --draft-model");
         const int width = verify_limit ? verify_limit : draft_n_max + 1;
         const auto before = drafter_probe(ctx, batch, n_vocab, width, nullptr);
         try {
