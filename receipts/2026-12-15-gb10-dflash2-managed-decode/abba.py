@@ -92,6 +92,17 @@ assert matches([1, 2], [1, 2, 9], 8) and matches([1, 2], [1, 2], 2) and not matc
 assert not matches([1, 3], [1, 2, 9], 8)
 
 
+def lines(data):
+    """JSON with one row (list) or one prompt (dict) per line: token IDs stay off the diff's line count."""
+    if isinstance(data, list):
+        return "[\n" + ",\n".join(json.dumps(r) for r in data) + "\n]\n"
+    return "{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(v)}" for k, v in data.items()) + "\n}\n"
+
+
+assert json.loads(lines([{"a": [1, 2]}, {"b": 3}])) == [{"a": [1, 2]}, {"b": 3}] and lines([{"a": 1}, {"b": 2}]).count("\n") == 4
+assert json.loads(lines({"p": {"ids": [1]}, "q": {}})) == {"p": {"ids": [1]}, "q": {}}
+
+
 def post(path, body):
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
@@ -302,7 +313,7 @@ def main():
     s0 = stock_leg(out, "S0", prompts, verbose=True)
     refs = {r["prompt"]: {"prompt_ids": r["prompt_ids"], "ids": r["ids"], "text": r["text"]} for r in s0}
     rows = []
-    (out / "reference.json").write_text(json.dumps(refs, indent=1))
+    (out / "reference.json").write_text(lines(refs))
     print("REFERENCE " + " ".join(f"{k}:{len(v['ids'])}" for k, v in refs.items()), flush=True)
 
     def save(new):
@@ -310,11 +321,11 @@ def main():
             r.pop("prompt_ids", None)
             r.pop("text", None)
             if not (r["ids"] == refs[r["prompt"]]["ids"] if r["arm"] == "S" else matches(r["ids"], refs[r["prompt"]]["ids"], N_DECODE)):
-                (out / "rows.json").write_text(json.dumps(rows + [r], indent=1))
+                (out / "rows.json").write_text(lines(rows + [r]))
                 raise AssertionError(f"{r['label']} {r['prompt']}: token IDs differ from the stock greedy reference")
             rows.append(r)
             print(json.dumps({k: v for k, v in r.items() if k != "ids"}), flush=True)
-        (out / "rows.json").write_text(json.dumps(rows, indent=1))
+        (out / "rows.json").write_text(lines(rows))
 
     save(s0)  # the verbose pass: reference only, its timing is not used
     save(stock_leg(out, "S1", prompts, verbose=False))

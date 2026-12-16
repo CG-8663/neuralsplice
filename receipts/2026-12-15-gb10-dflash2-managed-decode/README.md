@@ -170,6 +170,7 @@ On a GB10 with the two GGUFs and 42 GB available: zig 0.17.1 (`../2026-12-15-gb1
 with its `R` edited), `build.sh`, then `run.sh` with no `LS_*` variable set. `abba.py --summarize DIR` rebuilds
 `receipt.json` from `rows.json`, `reference.json` and `meta.json`. The receipts here were rebuilt at the PR head,
 which added `median_leg_speedup`, `fastest_leg_speedup`, `fastest_leg` and `legs_tok_s` and changed no other field.
+`rows.json` and `reference.json` were rewritten one row per line; the data is the same.
 
 ## Not checked
 
