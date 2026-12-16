@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import struct
 import zlib
+from collections import abc
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -191,7 +192,7 @@ class Sequence:
 class _Prefix:
     layout: tuple
     tokens: bytes
-    layers: list[tuple[EncodedTensor, EncodedTensor]]
+    layers: abc.Sequence[tuple[EncodedTensor, EncodedTensor]]  # in memory, or ssd_kv.SpilledLayers
 
 
 def _prefix_layout(d: Descriptor) -> tuple:
@@ -279,8 +280,13 @@ class Reader:
         if self._prefix_cache is not None and desc.prefix_hash and desc.tail_offset_tokens:
             self._cache_key = (desc.model_id, desc.prefix_hash)
             self._prefix = self._prefix_cache.get(self._cache_key)
-            if self._prefix is not None and self._prefix.layout != _prefix_layout(desc):
-                raise ValueError("XKV prefix layout changed")
+            if self._prefix is not None:
+                if self._prefix.layout != _prefix_layout(desc):
+                    raise ValueError("XKV prefix layout changed")
+                # A prefix on disk (ssd_kv) streams in while the tail crosses the network.
+                prefetch = getattr(self._prefix.layers, "prefetch", None)
+                if prefetch is not None:
+                    prefetch()
         h, n = desc.n_head_kv, desc.n_tokens
         # Uniform descriptors need one bound; mixed streams need the largest effective layer.
         self._max_payload = max(
@@ -366,6 +372,7 @@ class Reader:
     def _complete(self, layer: int) -> int:
         desc = self.require_desc()
         slots = {K: self._slots.pop((layer, K)), V: self._slots.pop((layer, V))}
+        cached = self._prefix.layers[layer] if self._prefix is not None else None
         for which, s in slots.items():
             if self._prefix is not None:
                 tail = desc.tail_offset_tokens
@@ -373,8 +380,8 @@ class Reader:
                     raise ValueError(f"XKV prefix-hit stream must start chunks at token {tail}")
                 s.spans.append((0, tail))
             _check_tiling(s.spans, desc.n_tokens)
-            if self._prefix is not None:
-                _restore_prefix(s.tensor, self._prefix.layers[layer][which])
+            if cached is not None:
+                _restore_prefix(s.tensor, cached[which])
         self.layers[layer] = (slots[K].tensor, slots[V].tensor)
         return layer
 

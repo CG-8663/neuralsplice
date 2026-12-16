@@ -41,6 +41,7 @@ Milestone 10 keeps a shared prefix resident on the decode node (delta-only hando
 | `xkv/costmodel.py` | exact stream bytes, link wire ceilings, virtual-clock prefill/transfer overlap |
 | `xkv/node.py` | prefill node and its client over TCP, and remote/local run timing on the decode node |
 | `xkv/service.py` | decode-node HTTP service: `POST /v1/decode`, `GET /v1/health` (contract below) |
+| `xkv/ssd_kv.py` | the resident prefix on NVMe: aligned O_DIRECT pages, CRC-32 per layer, read-ahead on a hit |
 | `xkv/engines/ggml_state.py` | `llama_state_seq_get_data` bytes ↔ `EncodedTensor`, and a gated delta-net's recurrent state |
 | `xkv/engines/mlx_cache.py` | mlx-lm `KVCache` / `QuantizedKVCache` ↔ `EncodedTensor`; `ArraysCache` from a hybrid's state |
 | `xkv/engines/vllm_paged.py` | vLLM FlashAttention/FlashInfer paged layer ↔ `EncodedTensor` through a block table |
@@ -96,6 +97,12 @@ service retains one snapshot in memory; use only for a trusted, single-tenant se
 The sender still prefills and hashes the prefix layout, IDs and encoded KV. Only an exact
 digest match skips KV transfer. Tokens, recurrent state and the tail always cross the wire.
 `kv_bytes` counts the response stream including frame headers, not the request or cache size.
+
+`--prefix-spill DIR` keeps that snapshot on disk instead: an unnamed O_DIRECT file in DIR,
+one CRC-checked record per layer. A hit reads the layers ahead while the tail arrives, and
+the digest check above covers the restored bytes. On a GB10 host's ext4 NVMe, a 448 MiB
+prefix restored byte-identically in 0.55 s with read-ahead (0.32 s from memory) and left
+0 pages in the page cache ([receipt](receipts/2026-12-16-pocketkv-ssd-tier/README.md)).
 
 `margins[i]` is the top-1 minus top-2 logit behind `tokens[i]` (`null` for the prefill node's token). Errors: 400 bad request, 502 prefill node unreachable or its reply cut short, 500 engine failure, each with `{"error"}`. `GET /v1/health` returns the engine and model.
 

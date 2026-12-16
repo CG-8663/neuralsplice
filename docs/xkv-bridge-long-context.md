@@ -105,6 +105,9 @@ For `q8_0` handoffs into MLX, a measured margin of 0.125 logits or less triggers
 Agent traffic repeats itself: one long conversation prefix, a new turn per request. With `prefix_tokens` set on a request, the decode service keeps one read-only snapshot of the prefix. On an exact digest match the sender skips the cached KV and streams only the tail. Tokens, recurrent state and the tail always cross the wire.
 
 The service holds one snapshot in memory. Use it on a trusted, single-tenant service.
+To free that memory, start the service with `--prefix-spill DIR`. The snapshot then lives in an
+unnamed `O_DIRECT` file in `DIR`, and a hit reads it back while the tail arrives. The digest check
+covers the restored bytes, so the decode sees the same KV as before.
 
 Sparse prefix eviction is a separate, opt-in adapter hook. It can change model output, it ships no checkpoint, and no existing serving path enables it.
 
