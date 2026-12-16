@@ -195,6 +195,12 @@ pub const StepSink = struct {
     emit: *const fn (ctx: *anyopaque, tok: u32, piece: ?[]const u8) anyerror!bool,
 };
 
+/// Whether whoever asked for this generation still wants it (the door: has the client hung up?).
+pub const Cancel = struct {
+    ctx: *anyopaque,
+    gone: *const fn (ctx: *anyopaque) bool,
+};
+
 /// Optional pipeline behavior knobs. Zero-valued = current behavior.
 pub const Hooks = struct {
     suffix: ?*component_router.ComponentRouter = null,
@@ -210,6 +216,8 @@ pub const Hooks = struct {
     chunk_pipe: ?*ChunkPipe = null,
     /// Optional stamps for the channel interleave. Null keeps the hot path quiet.
     live_trace: ?*LiveTrace = null,
+    /// Asked between rounds, when no record is in flight: true ends the request with error.ClientGone.
+    cancel: ?Cancel = null,
 
     fn pieceFlag(self: *const Hooks) u32 {
         return if (self.sink != null) mailbox.lsp1.LSP1_WANT_PIECES else 0;
@@ -521,6 +529,11 @@ pub fn rootSeed(alloc: std.mem.Allocator, scratch: *std.ArrayList(u32), drv_in: 
 fn deadlineHit(hooks: *const Hooks) bool {
     if (hooks.deadline_us) |dl| return nowUs() > dl;
     return false;
+}
+
+/// Only at a round boundary: a reply still in flight would be read as the next request's.
+fn checkCancel(hooks: *const Hooks) !void {
+    if (hooks.cancel) |c| if (c.gone(c.ctx)) return error.ClientGone;
 }
 
 /// Pipe-clock visit. Not a wall-clock measurement.
@@ -968,6 +981,7 @@ pub fn runPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *Chann
             stats.stopped_early = true;
             break;
         }
+        try checkCancel(&hooks);
         const last = tokens.items[tokens.items.len - 1];
         const send_lg = want_logits and fitsLogits(stage_out);
         const step: u32 = @intCast(tokens.items.len);
@@ -997,6 +1011,7 @@ fn runChunkPipe(alloc: std.mem.Allocator, pipe: *ChunkPipe, chunks: []const []co
             stats.stopped_early = true;
             break;
         }
+        try checkCancel(hooks);
         const next = try pipe.decodeStep(tokens.items[tokens.items.len - 1]);
         try tokens.append(alloc, next);
     }
@@ -1041,6 +1056,7 @@ pub fn runSampledPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
         }
         if (tokens.items.len >= n_decode) break;
         if (deadlineHit(&hooks)) return error.Deadline;
+        try checkCancel(&hooks);
         try feed(drv_in, &.{tok}, FLAG.FLAG_SEND_LOGITS, false);
         tok = try sampleStep(stage_out, req.sampler, &hooks);
     }
@@ -1259,6 +1275,7 @@ pub fn runSpecPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *C
             stats.stopped_early = true;
             break;
         }
+        try checkCancel(&hooks);
         if (stats.spec_disabled) {
             // Watchdog killed the shortcut: plain single-token decode.
             const nxt = [_]u32{last};
@@ -1394,6 +1411,7 @@ pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
             stats.stopped_early = true;
             break;
         }
+        try checkCancel(&hooks);
         // Every round adds one target token past the accepted proposals. K = 0 is a plain step.
         const rem = n_decode - tokens.items.len;
         const ceiling = @min(n_draft, rem - 1);
@@ -1526,6 +1544,7 @@ pub fn runSteeredSpecPipeline(
                 break;
             }
         }
+        try checkCancel(&hooks);
         const round_t0 = nowUs();
         if (mc.cfg.tier2_bridge) |b| {
             b.prefix = if (hooks.watch) |w| w.prefix() else .{};
@@ -2601,6 +2620,54 @@ test "managed rounds emit the plain decode's tokens and report the worker's own 
     try std.testing.expectEqual(@as(u64, 10), lost.stats.managed.drafted);
 }
 
+test "a client that hung up ends the decode between rounds, with nothing left in flight" {
+    const alloc = std.testing.allocator;
+    for ([_]?usize{ null, 3 }) |k| {
+        var sbuf: [48]u8 = undefined;
+        const session = try std.fmt.bufPrint(&sbuf, "gone{d}k{d}", .{ std.c.getpid(), k orelse 0 });
+        var inn = try openLiveChan(alloc, session, "in");
+        defer {
+            inn.ch.close();
+            _ = std.c.unlink(inn.path);
+            alloc.free(inn.path);
+        }
+        var out = try openLiveChan(alloc, session, "out");
+        defer {
+            out.ch.close();
+            _ = std.c.unlink(out.path);
+            alloc.free(out.path);
+        }
+        var stage = ManagedStage{ .in_ch = &inn.ch, .out_ch = &out.ch };
+        const thread = try std.Thread.spawn(.{}, ManagedStage.loop, .{&stage});
+        // The client hangs up after three rounds of a 40-token reply.
+        const Hangup = struct {
+            asked: usize = 0,
+            fn gone(ctx: *anyopaque) bool {
+                const self: *@This() = @ptrCast(@alignCast(ctx));
+                self.asked += 1;
+                return self.asked > 3;
+            }
+        };
+        var hangup = Hangup{};
+        const chunks = [_][]const u32{&.{ 3, 5, 7, 9 }};
+        const hooks = Hooks{ .deadline_us = nowUs() + 8 * std.time.us_per_s, .cancel = .{ .ctx = &hangup, .gone = Hangup.gone } };
+        const res = if (k) |n_draft|
+            runManagedPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, n_draft, false, hooks)
+        else
+            runPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, false, false, hooks);
+        _ = try inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, mailbox.FLAG_COMMIT, true);
+        thread.join();
+        if (res) |r| {
+            alloc.free(r.tokens);
+            return error.TestUnexpectedResult;
+        } else |e| try std.testing.expectEqual(error.ClientGone, e);
+        try std.testing.expect(!stage.failed);
+        // Stopped at a round boundary: no reply waits for the next request to read as its own.
+        try std.testing.expectError(error.Timeout, out.ch.wait(0.02));
+        try std.testing.expectEqual(@as(usize, 4), hangup.asked);
+    }
+}
+
 /// One round as the GB10 worker prices it: 18.3 ms plain, 4.2 ms draft, 3.2 ms a proposal row.
 /// The drafter lands `accept` proposals if it is asked for that many.
 fn reflexRound(r: *ManagedReflex, ceiling: usize, accept: usize) usize {
@@ -2731,6 +2798,45 @@ test "a sampled request decodes from the logits row, feeds its own draws back, a
     try std.testing.expectError(error.ProtocolViolation, runSampledPipeline(alloc, &inn.ch, &out.ch, &chunks, 8, .{ .sampler = &sampler, .eog = &.{0} }, hooks));
     _ = try inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, FLAG.FLAG_COMMIT | FLAG.FLAG_END, true);
     t2.join();
+}
+
+test "a sampled request stops between draws when the client hangs up" {
+    const alloc = std.testing.allocator;
+    var inn = try openLiveChan(alloc, "smpg-in", "in");
+    defer {
+        inn.ch.close();
+        _ = std.c.unlink(inn.path);
+        alloc.free(inn.path);
+    }
+    var out = try openLiveChan(alloc, "smpg-out", "out");
+    defer {
+        out.ch.close();
+        _ = std.c.unlink(out.path);
+        alloc.free(out.path);
+    }
+    var stage = SampledStage{ .in_ch = &inn.ch, .out_ch = &out.ch };
+    const thread = try std.Thread.spawn(.{}, SampledStage.loop, .{&stage});
+    var sampler = try sampling.Sampler.init(alloc, .{ .temperature = 1, .seed = 11 }, SampledStage.n_vocab);
+    defer sampler.deinit(alloc);
+    const Hangup = struct {
+        fn gone(_: *anyopaque) bool {
+            return true;
+        }
+    };
+    var ctx: u8 = 0;
+    const chunks = [_][]const u32{&.{ 3, 5 }};
+    const hooks = Hooks{ .deadline_us = nowUs() + 8 * std.time.us_per_s, .cancel = .{ .ctx = &ctx, .gone = Hangup.gone } };
+    const res = runSampledPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, .{ .sampler = &sampler, .eog = &.{0} }, hooks);
+    _ = try inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, FLAG.FLAG_COMMIT | FLAG.FLAG_END, true);
+    thread.join();
+    if (res) |r| {
+        alloc.free(r.tokens);
+        return error.TestUnexpectedResult;
+    } else |e| try std.testing.expectEqual(error.ClientGone, e);
+    try std.testing.expect(!stage.failed);
+    try std.testing.expectError(error.Timeout, out.ch.wait(0.02));
+    // The first draw came from the prompt's row; nothing more went to the worker.
+    try std.testing.expectEqualSlices(u32, &.{ 3, 5 }, stage.kv[0..stage.kv_len]);
 }
 
 test "a managed reply without the ack or with counts that contradict its tokens is refused" {

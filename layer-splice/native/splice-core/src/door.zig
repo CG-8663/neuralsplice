@@ -36,7 +36,6 @@ pub const Config = struct {
     /// One LSP1_MANAGED record per round: the worker drafts in process.
     managed: bool = false,
     want_logits: bool = false,
-    max_tokens_default: usize = 256,
     model_name: []const u8 = "splice",
     /// The engine whose worker the door drives (adapters.SPECS key, e.g. mlx-lm);
     /// stats and health name it so each engine's mode and counters are attributable.
@@ -115,6 +114,12 @@ fn templatePayload(alloc: std.mem.Allocator, req: ChatReq, reply: ?[]const u8) !
     if (reply) |text| try b.writer.print(",\"content\":{f}", .{std.json.fmt(text, .{})});
     try b.writer.writeAll("}");
     return b.written();
+}
+
+/// What the client asked to generate. Unset means until the model stops or the
+/// context is full, as OpenAI and llama-server read it: admit() caps it.
+fn asked(req: ChatReq) usize {
+    return req.max_completion_tokens orelse req.max_tokens orelse std.math.maxInt(usize);
 }
 
 /// Tokens this request may generate, or null when the prompt leaves no room.
@@ -371,6 +376,15 @@ const EngineTelem = struct {
 /// exact over the last LAT_WIN requests).
 const LAT_WIN = 512;
 
+/// What /v1/splice/stats reports of the metacontroller: a copy taken after each
+/// request, because the live controller belongs to the decode in flight.
+const MetaSnap = struct {
+    stats: metacontroller.ControllerStats = .{},
+    last_action_id: ?u16 = null,
+    tier2_polls: u64 = 0,
+    tier2_stale: u64 = 0,
+};
+
 /// Shared door state across connection threads. `mu` serializes the
 /// SPSC mailbox (one decode at a time on the resident worker); health
 /// and /v1/models never take it, so they answer even while a
@@ -397,6 +411,10 @@ const Door = struct {
     /// Requests served by sampled plain decode (temperature > 0): no drafts offered.
     telem_sampled: u64 = 0,
     telem_managed: driver.ManagedTotals = .{},
+    /// Guards the telem_* counters, the latency window and `meta`; recordRequest
+    /// writes them under mu as well, so stats never wait for a decode.
+    telem_mu: std.Io.Mutex = std.Io.Mutex.init,
+    meta: MetaSnap = .{},
     lat_win: [LAT_WIN]u64 = @splat(0),
     lat_head: usize = 0,
     lat_n: usize = 0,
@@ -418,7 +436,6 @@ const Door = struct {
     }
 
     fn recordRequest(self: *Door, n_prompt: usize, res: driver.PipeResult, wall_us: u64) void {
-        self.telem_sampled += @intFromBool(res.stats.sampled);
         if (self.session.mc) |mc| {
             mc.checkpoint();
             if (mc.tracer) |tr| tr.flushOnce() catch |err| {
@@ -430,6 +447,10 @@ const Door = struct {
             if (self.session.comp_router) |r| r.saveState(self.io, p) catch |err|
                 std.debug.print("router-state: checkpoint '{s}' failed: {s}\n", .{ p, @errorName(err) });
         }
+        self.telem_mu.lockUncancelable(self.io);
+        defer self.telem_mu.unlock(self.io);
+        self.snapMeta();
+        self.telem_sampled += @intFromBool(res.stats.sampled);
         self.telem_requests += 1;
         self.telem_prompt_toks += n_prompt;
         self.telem_completion_toks += res.tokens.len;
@@ -458,8 +479,20 @@ const Door = struct {
         }
     }
 
+    /// The controller as it stood after the last request. Callers hold mu (or
+    /// run before serving), so no decode is moving it.
+    fn snapMeta(self: *Door) void {
+        const mc = self.session.mc orelse return;
+        self.meta = .{
+            .stats = mc.stats,
+            .last_action_id = if (mc.last_decision) |d| d.action_id else null,
+            .tier2_polls = if (mc.cfg.tier2_bridge) |b| b.local_polls else 0,
+            .tier2_stale = if (mc.cfg.tier2_bridge) |b| b.local_stale else 0,
+        };
+    }
+
     /// Nearest-rank percentile over the last LAT_WIN request wall times,
-    /// in milliseconds. Callers hold mu.
+    /// in milliseconds. Callers hold telem_mu.
     fn latPercentileMs(self: *const Door, p: f64) f64 {
         if (self.lat_n == 0) return 0;
         var buf: [LAT_WIN]u64 = undefined;
@@ -524,6 +557,7 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
     const addr = try std.Io.net.IpAddress.parseIp4(cfg.listen, cfg.port);
     var server = try @import("listen.zig").listenFree(io, &addr);
     var door = Door{ .io = io, .cfg = cfg, .session = session, .started_us = nowUs() };
+    door.snapMeta();
     const persist = session.mc != null and session.mc.?.cfg.mc_state_path != null;
     if (persist) {
         try session.mc.?.saveOnlineState(session.mc.?.cfg.mc_state_path.?);
@@ -645,7 +679,7 @@ fn handleConn(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *D
         // Reuse tokenizer connections during this generation, not across idle clients.
         var client: std.http.Client = .{ .io = io, .allocator = alloc };
         defer client.deinit();
-        route(a, io, cfg, door, &client, @constCast(&req)) catch return;
+        route(a, io, cfg, door, &client, @constCast(&req), stream.socket.handle) catch return;
         _ = arena.reset(.free_all);
         if (!req.head.keep_alive) return;
     }
@@ -660,6 +694,22 @@ fn contextError(alloc: std.mem.Allocator, n_prompt: usize, n_ctx: usize) ![]cons
         "{{\"error\":{{\"message\":\"the prompt is {d} tokens and the context is {d}: shorten it, or serve with `splice up MODEL --n-ctx N`\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}}}",
         .{ n_prompt, n_ctx },
     );
+}
+
+/// True once the client closed its end. Pipelined bytes mean it is still there. A
+/// half-closed client counts as gone, as llama-server's is_socket_alive reads it.
+fn peerGone(fd: std.posix.socket_t) bool {
+    var fds = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
+    if ((std.posix.poll(&fds, 0) catch return false) == 0) return false;
+    if (fds[0].revents & (std.posix.POLL.ERR | std.posix.POLL.NVAL) != 0) return true;
+    var byte: [1]u8 = undefined;
+    const n = std.c.recv(fd, &byte, 1, std.c.MSG.PEEK | std.c.MSG.DONTWAIT);
+    return n == 0 or (n < 0 and std.c.errno(n) != .AGAIN and std.c.errno(n) != .INTR);
+}
+
+/// The operator's log says why a request ended without an answer.
+fn clientGone() void {
+    std.debug.print("door: the client closed the connection; decoding stopped\n", .{});
 }
 
 fn writeJson(req: *std.http.Server.Request, status: std.http.Status, body: []const u8) !void {
@@ -739,6 +789,13 @@ const TextSink = struct {
     /// Keep the text back from the stream: a reply that may be a tool call is
     /// sent once, parsed, when it is complete.
     hold: bool = false,
+    /// The client's connection: a reply nobody waits for stops decoding.
+    peer: ?std.posix.socket_t = null,
+
+    fn gone(ctx: *anyopaque) bool {
+        const self: *TextSink = @ptrCast(@alignCast(ctx));
+        return peerGone(self.peer.?);
+    }
 
     fn needsPieces(self: *const TextSink) bool {
         return self.bw != null or self.stops.len != 0 or self.cfg.detokenize_url == null;
@@ -849,11 +906,14 @@ fn runPipelineHooked(
     ids: []const u32,
     n_max: usize,
     sink: ?*const driver.StepSink,
+    cancel: ?driver.Cancel,
     deadline_us: i128,
     root: ?RootReq,
     ev: ?*RootEvidence,
     sampled: ?sampling.Request,
 ) !driver.PipeResult {
+    // A client that left while queued behind another request costs no decode at all.
+    if (cancel) |c| if (c.gone(c.ctx)) return error.ClientGone;
     var chunks = [_][]const u32{ids};
     const spec_k = if (cfg.spec_k > 0) cfg.spec_k else 4;
     var wd: ?coherence.Watchdog = null;
@@ -888,6 +948,7 @@ fn runPipelineHooked(
         .watch = if (wd) |*w| w else null,
         .intervene = cfg.intervene,
         .deadline_us = if (cfg.timeout_s > 0) deadline_us else null,
+        .cancel = cancel,
     };
     // Bound every produce on this attempt's deadline: a dead consumer
     // leaves the slot un-acked, and an unbounded produce would park
@@ -995,15 +1056,17 @@ fn runPipelineHooked(
 fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, ids: []const u32, n_max: usize, text: *TextSink, root: ?RootReq, ev: ?*RootEvidence, sampled: ?sampling.Request) !driver.PipeResult {
     const sink = driver.StepSink{ .ctx = text, .emit = TextSink.emit };
     const use_sink = text.needsPieces();
+    const cancel: ?driver.Cancel = if (text.peer != null) .{ .ctx = text, .gone = TextSink.gone } else null;
     var attempt: usize = 0;
     while (true) {
         // each attempt gets the full request budget: a respawned worker's
         // model reload must not be charged against the failed attempt's
         // deadline
         const deadline = nowUs() + @as(i128, @intFromFloat(cfg.timeout_s * 1e6));
-        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, deadline, root, ev, sampled) catch |e| {
+        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, cancel, deadline, root, ev, sampled) catch |e| {
             // A disconnected session has no healthy channel to restart into: refuse at once.
-            if (e == error.Stop or e == error.Detokenize or e == error.NoHealthyEngine) return e;
+            // A client that hung up stopped the decode between rounds: the worker is idle and sound.
+            if (e == error.Stop or e == error.Detokenize or e == error.NoHealthyEngine or e == error.ClientGone) return e;
             // A late component reply cannot cross requests. Sink errors above consumed the reply.
             if (door.session.comp_router) |r| {
                 if (r.armCount(.sampler) != 0 or r.armCount(.draft) != 0) {
@@ -1025,7 +1088,7 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
             }
             // The worker is about to be killed: its own log will not say why.
             std.debug.print("door: request failed ({s}); restarting the worker\n", .{@errorName(e)});
-            if (retryable) text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat, .hold = text.hold };
+            if (retryable) text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat, .hold = text.hold, .peer = text.peer };
             while (attempt < cfg.respawn_max) {
                 attempt += 1;
                 const backoff_ns = @min(
@@ -1245,7 +1308,99 @@ fn respawnWorker(door: *Door, alloc: std.mem.Allocator, io: std.Io) !void {
     session.stage_out.* = output.*;
 }
 
-fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, client: *std.http.Client, req: *std.http.Server.Request) !void {
+/// The /v1/splice/stats body.
+fn statsJson(door: *Door, alloc: std.mem.Allocator) ![]const u8 {
+    const cfg = door.cfg;
+    const io = door.io;
+    var b = std.Io.Writer.Allocating.init(alloc);
+    // Never mu: a generation holds it until its last token, and stats must answer meanwhile.
+    door.telem_mu.lockUncancelable(io);
+    defer door.telem_mu.unlock(io);
+    const up_s = @as(f64, @floatFromInt(nowUs() - door.started_us)) / 1e6;
+    const decode_tok_s = if (door.telem_decode_us > 0)
+        @as(f64, @floatFromInt(door.telem_completion_toks)) /
+            (@as(f64, @floatFromInt(door.telem_decode_us)) / 1e6)
+    else
+        0.0;
+    const accept_rate = if (door.telem_offered > 0)
+        @as(f64, @floatFromInt(door.telem_accepted)) /
+            @as(f64, @floatFromInt(door.telem_offered))
+    else
+        0.0;
+    // Joshua #12956/#12960: state what actually runs — same predicate as
+    // the steering. Spec counters are real either way; the acceleration
+    // claim is only true when the steered/fixed-k spec path is taken.
+    const serve_path = pipePath(cfg, door.session);
+    const spec_active = serve_path != .plain;
+    try b.writer.print(
+        "{{\"mode\":\"{s}\",\"engine\":{f},\"spec_decode_active\":{},\"acceleration\":{},\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
+        .{ modeLabel(serve_path), std.json.fmt(cfg.engine_name, .{}), spec_active, spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
+    );
+    // Per-engine lossless savings + active engine (Joshua #12286).
+    try b.writer.writeAll(",\"engines\":[");
+    var native_equiv_us: u64 = 0;
+    for (door.telem_engines, 0..) |e, i| {
+        native_equiv_us += e.native_equiv_us;
+        if (i != 0) try b.writer.writeAll(",");
+        try b.writer.print(
+            "{{\"arm\":{d},\"role\":\"{s}\",\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"accept_rate\":{d:.4},\"native_equiv_us\":{d},\"saved_us\":{d}}}",
+            .{ i, if (i == 0) "primary" else "alternate", e.requests, e.prompt_toks, e.completion_toks, e.decodeTokS(), e.acceptRate(), e.native_equiv_us, e.native_equiv_us -| e.decode_us },
+        );
+    }
+    try b.writer.print(
+        "],\"active_engine\":{{\"arm\":{d},\"role\":\"{s}\"}},\"engine_switches\":{d}",
+        .{ door.telem_active_arm, if (door.telem_active_arm == 0) "primary" else "alternate", door.telem_arm_switches },
+    );
+    try b.writer.print(
+        ",\"parity\":{{\"probes\":{d},\"fails\":{d}}}",
+        .{ door.telem_parity_probes, door.telem_parity_fails },
+    );
+    // Requests with temperature > 0 decode on the target alone and offer no drafts.
+    try b.writer.print(",\"sampled\":{{\"requests\":{d}}}", .{door.telem_sampled});
+    try b.writer.print(
+        ",\"latency\":{{\"samples\":{d},\"p50_ms\":{d:.2},\"p95_ms\":{d:.2}}}",
+        .{ door.lat_n, door.latPercentileMs(0.5), door.latPercentileMs(0.95) },
+    );
+    if (cfg.managed) {
+        const m = door.telem_managed;
+        try b.writer.print(
+            ",\"managed\":{{\"rounds\":{d},\"drafted\":{d},\"verify_rows\":{d},\"draft_us\":{d},\"verify_us\":{d},\"commit_us\":{d}}}",
+            .{ m.rounds, m.drafted, m.rows, m.draft_us, m.verify_us, m.commit_us },
+        );
+    }
+    const saved_us = native_equiv_us -| door.telem_decode_us;
+    const savings_pct = if (native_equiv_us > 0)
+        @as(f64, @floatFromInt(saved_us)) / @as(f64, @floatFromInt(native_equiv_us)) * 100.0
+    else
+        0.0;
+    try b.writer.print(
+        ",\"savings\":{{\"native_equiv_us\":{d},\"splice_decode_us\":{d},\"saved_us\":{d},\"savings_pct\":{d:.2}}}",
+        .{ native_equiv_us, door.telem_decode_us, saved_us, savings_pct },
+    );
+    if (door.session.mc) |mc| {
+        const st = &door.meta.stats;
+        try b.writer.print(
+            ",\"metacontroller\":{{\"mode\":\"{s}\",\"steps\":{d},\"mean_k\":{d:.2},\"k_range\":[{d},{d}],\"mean_decide_us\":{d:.1},\"monolith_steps\":{d},\"route_switches\":{d}",
+            .{ mc.cfg.mode.name(), st.steps, st.meanK(), st.k_min, st.k_max, st.meanDecideUs(), st.monolith_steps, st.route_switches },
+        );
+        try b.writer.print(",\"probes_issued\":{d}", .{st.probes_issued});
+        try b.writer.print(",\"kv_host_steps\":{d},\"kv_evictions\":{d}", .{ st.kv_host_steps, st.kv_evictions });
+        if (mc.cfg.hot_slots != 0) try b.writer.print(
+            ",\"heat_updates\":{d},\"heat_plans\":{d},\"expert_prefetches\":{d},\"hot_hit_ema\":{d:.4}",
+            .{ st.heat_updates, st.heat_plans_emitted, st.expert_prefetches, st.hot_hit_ema },
+        );
+        if (door.meta.last_action_id) |id| try b.writer.print(",\"last_action_id\":{d}", .{id});
+        if (mc.cfg.tier2_bridge != null) try b.writer.print(
+            ",\"tier2_polls\":{d},\"tier2_stale\":{d},\"tier2_overrides\":{d}",
+            .{ door.meta.tier2_polls, door.meta.tier2_stale, st.tier2_overrides },
+        );
+        try b.writer.writeAll("}");
+    }
+    try b.writer.print(",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+    return b.written();
+}
+
+fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, client: *std.http.Client, req: *std.http.Server.Request, peer: std.posix.socket_t) !void {
     const path = req.head.target;
     const ready = std.mem.eql(u8, path, "/v1/splice/ready");
     if (req.head.method == .GET and (ready or std.mem.eql(u8, path, "/health"))) {
@@ -1283,91 +1438,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         return writeJson(req, .ok, b.written());
     }
     if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/splice/stats")) {
-        var b = std.Io.Writer.Allocating.init(alloc);
-        door.mu.lockUncancelable(io);
-        defer door.mu.unlock(io);
-        const up_s = @as(f64, @floatFromInt(nowUs() - door.started_us)) / 1e6;
-        const decode_tok_s = if (door.telem_decode_us > 0)
-            @as(f64, @floatFromInt(door.telem_completion_toks)) /
-                (@as(f64, @floatFromInt(door.telem_decode_us)) / 1e6)
-        else
-            0.0;
-        const accept_rate = if (door.telem_offered > 0)
-            @as(f64, @floatFromInt(door.telem_accepted)) /
-                @as(f64, @floatFromInt(door.telem_offered))
-        else
-            0.0;
-        // Joshua #12956/#12960: state what actually runs — same predicate as
-        // the steering. Spec counters are real either way; the acceleration
-        // claim is only true when the steered/fixed-k spec path is taken.
-        const serve_path = pipePath(cfg, door.session);
-        const spec_active = serve_path != .plain;
-        try b.writer.print(
-            "{{\"mode\":\"{s}\",\"engine\":{f},\"spec_decode_active\":{},\"acceleration\":{},\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
-            .{ modeLabel(serve_path), std.json.fmt(cfg.engine_name, .{}), spec_active, spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
-        );
-        // Per-engine lossless savings + active engine (Joshua #12286).
-        try b.writer.writeAll(",\"engines\":[");
-        var native_equiv_us: u64 = 0;
-        for (door.telem_engines, 0..) |e, i| {
-            native_equiv_us += e.native_equiv_us;
-            if (i != 0) try b.writer.writeAll(",");
-            try b.writer.print(
-                "{{\"arm\":{d},\"role\":\"{s}\",\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"accept_rate\":{d:.4},\"native_equiv_us\":{d},\"saved_us\":{d}}}",
-                .{ i, if (i == 0) "primary" else "alternate", e.requests, e.prompt_toks, e.completion_toks, e.decodeTokS(), e.acceptRate(), e.native_equiv_us, e.native_equiv_us -| e.decode_us },
-            );
-        }
-        try b.writer.print(
-            "],\"active_engine\":{{\"arm\":{d},\"role\":\"{s}\"}},\"engine_switches\":{d}",
-            .{ door.telem_active_arm, if (door.telem_active_arm == 0) "primary" else "alternate", door.telem_arm_switches },
-        );
-        try b.writer.print(
-            ",\"parity\":{{\"probes\":{d},\"fails\":{d}}}",
-            .{ door.telem_parity_probes, door.telem_parity_fails },
-        );
-        // Requests with temperature > 0 decode on the target alone and offer no drafts.
-        try b.writer.print(",\"sampled\":{{\"requests\":{d}}}", .{door.telem_sampled});
-        try b.writer.print(
-            ",\"latency\":{{\"samples\":{d},\"p50_ms\":{d:.2},\"p95_ms\":{d:.2}}}",
-            .{ door.lat_n, door.latPercentileMs(0.5), door.latPercentileMs(0.95) },
-        );
-        if (cfg.managed) {
-            const m = door.telem_managed;
-            try b.writer.print(
-                ",\"managed\":{{\"rounds\":{d},\"drafted\":{d},\"verify_rows\":{d},\"draft_us\":{d},\"verify_us\":{d},\"commit_us\":{d}}}",
-                .{ m.rounds, m.drafted, m.rows, m.draft_us, m.verify_us, m.commit_us },
-            );
-        }
-        const saved_us = native_equiv_us -| door.telem_decode_us;
-        const savings_pct = if (native_equiv_us > 0)
-            @as(f64, @floatFromInt(saved_us)) / @as(f64, @floatFromInt(native_equiv_us)) * 100.0
-        else
-            0.0;
-        try b.writer.print(
-            ",\"savings\":{{\"native_equiv_us\":{d},\"splice_decode_us\":{d},\"saved_us\":{d},\"savings_pct\":{d:.2}}}",
-            .{ native_equiv_us, door.telem_decode_us, saved_us, savings_pct },
-        );
-        if (door.session.mc) |mc| {
-            const st = &mc.stats;
-            try b.writer.print(
-                ",\"metacontroller\":{{\"mode\":\"{s}\",\"steps\":{d},\"mean_k\":{d:.2},\"k_range\":[{d},{d}],\"mean_decide_us\":{d:.1},\"monolith_steps\":{d},\"route_switches\":{d}",
-                .{ mc.cfg.mode.name(), st.steps, st.meanK(), st.k_min, st.k_max, st.meanDecideUs(), st.monolith_steps, st.route_switches },
-            );
-            try b.writer.print(",\"probes_issued\":{d}", .{st.probes_issued});
-            try b.writer.print(",\"kv_host_steps\":{d},\"kv_evictions\":{d}", .{ st.kv_host_steps, st.kv_evictions });
-            if (mc.cfg.hot_slots != 0) try b.writer.print(
-                ",\"heat_updates\":{d},\"heat_plans\":{d},\"expert_prefetches\":{d},\"hot_hit_ema\":{d:.4}",
-                .{ st.heat_updates, st.heat_plans_emitted, st.expert_prefetches, st.hot_hit_ema },
-            );
-            if (mc.last_decision) |d| try b.writer.print(",\"last_action_id\":{d}", .{d.action_id});
-            if (mc.cfg.tier2_bridge) |bridge| try b.writer.print(
-                ",\"tier2_polls\":{d},\"tier2_stale\":{d},\"tier2_overrides\":{d}",
-                .{ bridge.local_polls, bridge.local_stale, st.tier2_overrides },
-            );
-            try b.writer.writeAll("}");
-        }
-        try b.writer.print(",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
-        return writeJson(req, .ok, b.written());
+        return writeJson(req, .ok, try statsJson(door, alloc));
     }
     const is_chat = std.mem.eql(u8, path, "/v1/chat/completions");
     const is_comp = std.mem.eql(u8, path, "/v1/completions");
@@ -1395,7 +1466,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     const started = nowUs();
     const ids = chatIds(alloc, io, client, cfg, parsed) catch
         return writeJson(req, .bad_request, "{\"error\":\"cannot resolve prompt to token ids (send prompt_token_ids or configure --tokenize-url)\"}");
-    const n_asked = parsed.max_completion_tokens orelse parsed.max_tokens orelse cfg.max_tokens_default;
+    const n_asked = asked(parsed);
     const req_id = epochSec();
 
     if (n_asked == 0 or ids.len == 0)
@@ -1433,13 +1504,14 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     }
     var rev: RootEvidence = .{};
     const root_ev: ?*RootEvidence = if (root != null) &rev else null;
-    var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat };
+    var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat, .peer = peer };
     const tools: ?ChatReq = if (is_chat and parsed.messages != null and offersTools(parsed)) parsed else null;
     if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root, tools, sampled);
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
     const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, &sink, root, root_ev, sampled) catch |e| switch (e) {
+        error.ClientGone => return clientGone(),
         error.Timeout, error.Deadline => return writeJson(req, .gateway_timeout, "{\"error\":\"deadline\"}"),
         error.Detokenize => return writeJson(req, .bad_gateway, "{\"error\":\"detokenize\"}"),
         else => return writeJson(req, .internal_server_error, "{\"error\":\"pipeline\"}"),
@@ -1494,7 +1566,8 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
-    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink, root, null, sampled) catch {
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink, root, null, sampled) catch |e| {
+        if (e == error.ClientGone) return clientGone();
         // mid-stream failure: terminal error frame, then DONE
         bw.writer.writeAll("data: {\"error\":{\"message\":\"pipeline\",\"type\":\"server_error\"}}\n\n") catch {};
         bw.writer.writeAll("data: [DONE]\n\n") catch {};
@@ -1941,6 +2014,44 @@ test "a reply that lands after a streamed request failed never reaches the next 
     try std.testing.expectEqual(1, try w.spawnCount(a));
 }
 
+/// A connected socket pair: the door's end and the client's.
+fn clientPair() ![2]std.c.fd_t {
+    var fds: [2]std.c.fd_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return error.SocketPair;
+    return fds;
+}
+
+test "a client is gone once it closed its end, not while it waits or sends" {
+    const fds = try clientPair();
+    defer _ = std.c.close(fds[0]);
+    try std.testing.expect(!peerGone(fds[0]));
+    // A keep-alive client may already have sent its next request.
+    try std.testing.expectEqual(@as(isize, 3), std.c.write(fds[1], "GET", 3));
+    try std.testing.expect(!peerGone(fds[0]));
+    var got: [3]u8 = undefined;
+    try std.testing.expectEqual(@as(isize, 3), std.c.read(fds[0], &got, 3));
+    _ = std.c.close(fds[1]);
+    try std.testing.expect(peerGone(fds[0]));
+}
+
+test "a client that hung up is not decoded for, and the worker is not restarted" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: SilentWorker = undefined;
+    try w.init(a);
+    defer w.deinit();
+    // The client gave up while its request waited behind another one.
+    const fds = try clientPair();
+    defer _ = std.c.close(fds[0]);
+    _ = std.c.close(fds[1]);
+    var sink = TextSink{ .alloc = a, .io = std.testing.io, .client = &w.client, .cfg = &w.cfg, .id = 1, .stops = &.{}, .peer = fds[0] };
+    try std.testing.expectError(error.ClientGone, driveWithRecovery(&w.door, a, std.testing.io, &w.cfg, &.{ 1, 2, 3 }, 4, &sink, null, null, null));
+    // No record went to the worker, so there is no round in flight and nothing to restart.
+    try std.testing.expectEqual(0, try w.spawnCount(a));
+    try std.testing.expectError(error.Timeout, w.session.drv_in.wait(0.02));
+}
+
 test "a buffered request that runs out of time is answered 504 once, not re-run" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2059,6 +2170,33 @@ test "per-engine telemetry attributes rounds to the serving arm and tracks parit
     try std.testing.expectEqual(@as(usize, 1), door.lat_n);
 }
 
+test "stats answer while a generation holds the decode lock" {
+    var ch: Channel = undefined;
+    var session = Session{ .drv_in = &ch, .stage_out = &ch };
+    var door = Door{ .io = std.testing.io, .cfg = &.{}, .session = &session };
+    var toks = [_]u32{ 1, 2, 3 };
+    door.recordRequest(8, .{ .tokens = &toks, .stats = .{} }, 1000);
+    // A decode in flight holds mu for the whole generation, often minutes.
+    door.mu.lockUncancelable(std.testing.io);
+    const Probe = struct {
+        answered: std.atomic.Value(bool) = .init(false),
+        fn run(self: *@This(), d: *Door) void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            const body = statsJson(d, arena.allocator()) catch return;
+            if (std.mem.indexOf(u8, body, "\"completion_tokens\":3") != null) self.answered.store(true, .release);
+        }
+    };
+    var probe = Probe{};
+    const t = try std.Thread.spawn(.{}, Probe.run, .{ &probe, &door });
+    var waited: usize = 0;
+    while (!probe.answered.load(.acquire) and waited < 200) : (waited += 1) sleepNs(10 * std.time.ns_per_ms);
+    const answered = probe.answered.load(.acquire);
+    door.mu.unlock(std.testing.io);
+    t.join();
+    try std.testing.expect(answered);
+}
+
 test "latency percentiles are nearest-rank over the rolling window" {
     const cfg = Config{};
     var input: Channel = undefined;
@@ -2147,6 +2285,12 @@ test "a prompt is admitted only with room to generate, and never past the contex
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
+    // No max_tokens is OpenAI's and llama-server's "until the model stops or the context is full";
+    // the door used to cut every such reply at 256 tokens with finish_reason "length".
+    try std.testing.expectEqual(@as(?usize, 504), admit(8, asked(try chatReq(arena.allocator(), "{\"prompt\":\"hi\"}")), 512));
+    try std.testing.expectEqual(@as(?usize, 40), admit(8, asked(try chatReq(arena.allocator(), "{\"max_tokens\":40}")), 512));
+    try std.testing.expectEqual(@as(?usize, 7), admit(8, asked(try chatReq(arena.allocator(), "{\"max_tokens\":40,\"max_completion_tokens\":7}")), 512));
+
     const said = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), try contextError(arena.allocator(), 20000, 8192), .{});
     const err = said.object.get("error").?.object;
     try std.testing.expectEqualStrings("context_length_exceeded", err.get("code").?.string);
