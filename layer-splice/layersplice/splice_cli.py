@@ -924,7 +924,7 @@ def probe_native(core, cmd, timeout):
         kids.stop_all()
 
 
-def fastest_native(core, commands, timeout):
+def fastest_native(core, commands, timeout, failed=None):
     # Sequential probes: never co-reside competing models or charge one for the other's load.
     # No LS_Q4_SPLIT_VERIFY set here: the worker defaults split VERIFY on
     # whenever a drafter flag is attached (#94), and pre-setting the env
@@ -937,6 +937,8 @@ def fastest_native(core, commands, timeout):
             continue
         result = probe_native(core, cmd, timeout)
         if result is None:
+            if failed is not None:
+                failed.append(cmd)
             continue
         if not spec:
             controls[cmd[0]] = result
@@ -1040,11 +1042,16 @@ class Launch:
 
 
 def admit(launch, commands):
-    """Measure every arm; the decision is the fastest one token-identical to native."""
-    winner = fastest_native(launch.core, commands, launch.args.ready_wait)
+    """Measure every arm; the decision is the fastest one token-identical to native.
+
+    `complete` is False when any arm could not be measured: a decision made
+    without it is served but never recorded, so a one-off failure cannot pin it.
+    """
+    failed = []
+    winner = fastest_native(launch.core, commands, launch.args.ready_wait, failed)
     if not winner:
         # No native reference: the door serves unmeasured, and nothing is recorded.
-        return {"choice": "door", "native": None}
+        return {"choice": "door", "native": None, "complete": False}
     baseline, cmd = winner
     decided = {"native": baseline, "native_cmd": cmd}
     if arm := launch.managed():
@@ -1053,30 +1060,40 @@ def admit(launch, commands):
             print(f"[splice] managed decode (in-worker draft-dflash2 {os.path.basename(launch.dflash2)}): "
                   f"{measured['us_per_token']} vs native {baseline['us_per_token']} us/token, "
                   "token-identical", file=sys.stderr)
-            return {**decided, "choice": "managed", "winner": measured, "dflash2": launch.dflash2}
+            return {**decided, "choice": "managed", "winner": measured, "dflash2": launch.dflash2,
+                    "complete": not failed}
         print("[splice] managed decode (draft-dflash2): not token-identical and faster than native; not used",
               file=sys.stderr)
+        if not isinstance(measured, dict):
+            failed.append("managed decode")
     measured = launch.probe_door()
+    if not isinstance(measured, dict):
+        failed.append("the door")
     if splice_wins(baseline, measured):
-        return {**decided, "choice": "door", "winner": measured}
-    return {**decided, "choice": "native", "winner": baseline}
+        return {**decided, "choice": "door", "winner": measured, "complete": not failed}
+    return {**decided, "choice": "native", "winner": baseline, "complete": not failed}
 
 
 def replay(launch, record, commands):
     """(decision, '') when the recorded arm still holds, measured now; else (None, why not).
 
-    Only the recorded arm is measured. It must reproduce the recorded native
-    reference token for token, a door or managed arm must still beat the
-    recorded native speed, and no arm may be slower than its record by more
-    than the regression tolerance.
+    The recorded native reference and the recorded arm are measured, nothing
+    else. Both must reproduce the recorded token IDs exactly, a door or managed
+    arm must beat the native reference measured now, and the arm may not be
+    slower than its record by more than the regression tolerance.
     """
-    cmd, choice, native = record["native_cmd"], record["choice"], record["native"]
+    cmd, choice, recorded = record["native_cmd"], record["choice"], record["native"]
     if cmd not in commands:
         return None, "its native reference is no longer offered"
+    native = probe_native(launch.core, cmd, launch.args.ready_wait)
+    if not isinstance(native, dict):
+        return None, "its native reference could not be measured"
+    if not admission.same_tokens(recorded, native):
+        return None, "its native reference no longer answers with the recorded tokens"
     if choice == "native":
-        measured = probe_native(launch.core, cmd, launch.args.ready_wait)
+        measured = native
     elif choice == "managed":
-        arm = launch.managed() if record.get("dflash2") == launch.dflash2 else None
+        arm = launch.managed() if record["dflash2"] == launch.dflash2 else None
         if arm is None:
             return None, "its managed arm is no longer available"
         measured = launch.probe_managed(arm)
@@ -1084,7 +1101,7 @@ def replay(launch, record, commands):
         measured = launch.probe_door()
     if not isinstance(measured, dict):
         return None, "it could not be measured"
-    if not admission.same_tokens(native, measured):
+    if not admission.same_tokens(recorded, measured):
         return None, "it lost 100% token parity with the recorded native reference"
     if choice != "native" and not splice_wins(native, measured):
         return None, "it is no longer faster than native"
@@ -1092,33 +1109,68 @@ def replay(launch, record, commands):
         return None, (f"it regressed: {measured['us_per_token']} us/token against "
                       f"{record['winner']['us_per_token']} recorded")
     return {"choice": choice, "native": native, "native_cmd": cmd, "winner": measured,
-            "dflash2": record.get("dflash2", "")}, ""
+            "dflash2": record["dflash2"]}, ""
 
 
-def conduct(launch, commands, record_file, host, files):
+def live_signature() -> str:
+    """This machine's hardware signature, read now; '' when it cannot be read.
+
+    Read on every start rather than from the cached host profile, so a GPU
+    added or swapped without `splice tune` still discards the decisions
+    measured before. The inventory probe is in the composer package, which
+    this one may not import, so it runs `splice probe-host`: GPU and NPU
+    inventory only, no bandwidth measurement.
+    """
+    try:
+        result = subprocess.run(["splice", "probe-host"], capture_output=True, text=True, timeout=30)
+        signature = json.loads(result.stdout).get("hardware_signature") if result.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return ""
+    return signature if isinstance(signature, str) else ""
+
+
+def _keep(write, *args, **kwargs) -> bool:
+    """A record that cannot be written costs the next start a full measurement, never this serve."""
+    try:
+        write(*args, **kwargs)
+    except OSError as exc:
+        print(f"[splice] Neural Conductor: decision not recorded ({exc})", file=sys.stderr)
+        return False
+    return True
+
+
+def conduct(launch, commands, record_file, files):
     """The launch decision: replayed from this machine's record when it still holds,
     else measured across every arm and recorded."""
     args = launch.args
+    signature = live_signature() if record_file else ""
     if record_file and not getattr(args, "retune", False):
-        record, why = admission.load(record_file, signature=host["hardware_signature"], files=files)
+        record, why = admission.load(record_file, signature=signature, files=files)
         if record:
             decision, why = replay(launch, record, commands)
             if decision:
                 print(f"[splice] Neural Conductor: {decision['choice']} arm measured {record['measured_at']} "
-                      f"still holds: {decision['winner']['us_per_token']} us/token, token-identical to the "
-                      f"native reference ({len(record['native']['ids'])} IDs)", file=sys.stderr)
+                      f"still holds: {decision['winner']['us_per_token']} us/token against native "
+                      f"{decision['native']['us_per_token']} now, token-identical to the recorded reference "
+                      f"({len(record['native']['ids'])} IDs)", file=sys.stderr)
                 return decision
-            admission.retire(record_file, why)
+            _keep(admission.retire, record_file, why)
             print(f"[splice] Neural Conductor: rolled back the recorded {record['choice']} arm ({why}); "
                   "measuring every arm again", file=sys.stderr)
         elif why != "no decision recorded":
             print(f"[splice] Neural Conductor: recorded decision not used ({why}); measuring every arm",
                   file=sys.stderr)
     decision = admit(launch, commands)
-    if record_file and decision["native"]:
-        admission.save(record_file, decision, host=host, files=files)
-        print(f"[splice] Neural Conductor: recorded the {decision['choice']} arm for this machine "
-              f"({record_file})", file=sys.stderr)
+    if record_file and decision["complete"] and signature:
+        state = admission.run_state(getattr(args, "host_profile", "") or str(persist_state.host_profile_path()))
+        if _keep(admission.save, record_file, decision, signature=signature, state=state, files=files):
+            print(f"[splice] Neural Conductor: recorded the {decision['choice']} arm for this machine "
+                  f"({record_file})", file=sys.stderr)
+    elif record_file and decision["native"]:
+        print("[splice] Neural Conductor: not recorded: "
+              + ("this machine's hardware could not be read" if not signature
+                 else "an arm could not be measured, so every arm is measured again next start"),
+              file=sys.stderr)
     return decision
 
 
@@ -1304,18 +1356,16 @@ def serve(args) -> int:
 
     launch = Launch(core, args, p, r, plan, door_cmd, door_env, (tok_port, tok_bin, tok_kind), dflash2)
     # The Neural Conductor keeps the measured launch decision per machine and
-    # model, keyed on the hardware signature `splice tune` measures and on every
-    # binary the arms run, so a restart replays it instead of re-measuring.
-    record_file, host, files = None, {}, {}
+    # model, bound to this machine's hardware and to every binary the arms run,
+    # so a restart replays it instead of re-measuring every arm.
+    record_file, files = None, {}
     if commands and not getattr(args, "no_persist_state", False) and not persist_state.persist_disabled():
         record_file = persist_state.admission_path(p, r, args)
-        host = admission.host_facts(_resolve_host_profile(
-            args, dry_run=False, report=lambda line: print(line, file=sys.stderr)))
         stages = [st["argv"][0] for st in plan["stages"] if st.get("argv")]
         files = admission.identity([core, args.model, draft, dflash2, getattr(args, "draft_model", ""),
                                     *stages, *(cmd[0] for cmd in commands)])
     try:
-        decision = conduct(launch, commands, record_file, host, files)
+        decision = conduct(launch, commands, record_file, files)
     except ValueError as exc:
         print(f"[splice] {exc}", file=sys.stderr)
         return 2

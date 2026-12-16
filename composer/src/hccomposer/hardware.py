@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -304,6 +305,36 @@ def _macos_accelerators(run: CommandRunner, notes: list[str]) -> list[Accelerato
             )
         )
     return accelerators
+
+
+def accelerator_facts(accelerator: Accelerator) -> dict:
+    """What an accelerator is: the facts that do not change while it is plugged in."""
+    return {
+        "kind": accelerator.kind,
+        "vendor": accelerator.vendor,
+        "name": accelerator.name,
+        "memory_bytes": accelerator.dedicated_memory_bytes,
+        "unified_memory": accelerator.unified_memory,
+        "compute_capability": accelerator.compute_capability,
+        "cores": accelerator.cores,
+    }
+
+
+def hardware_signature(inventory: HostInventory) -> str:
+    """What this machine is, as opposed to how it is running: the CPU, the RAM size
+    and every accelerator with its memory, compute capability and core count.
+
+    The Neural Conductor replays a launch decision only on the hardware it was
+    measured on, so it reads this on every start: an eGPU plugged in, a GPU swapped
+    or a new machine all change it. Power, thermal state and bandwidth are left out:
+    they vary run to run on the same hardware.
+    """
+    identity = {
+        "cpu": inventory.cpu_model,
+        "ram_bytes": inventory.ram_bytes,
+        "accelerators": sorted((accelerator_facts(a) for a in inventory.accelerators), key=json.dumps),
+    }
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def free_model_memory(

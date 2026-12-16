@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from hccomposer import host_profile
-from hccomposer.hardware import Accelerator, HostInventory
+from hccomposer.hardware import Accelerator, HostInventory, hardware_signature
 from hccomposer.host_profile import PowerMode, ThermalState, chip_tier, profile_host
 
 
@@ -245,14 +245,14 @@ def _with(*accelerators, ram=64 * 2**30):
 def test_the_hardware_signature_changes_with_the_hardware_and_not_with_the_run():
     gpu = Accelerator("gpu", "nvidia", "NVIDIA GeForce RTX 3090", "nvidia", dedicated_memory_bytes=24 * 2**30,
                       compute_capability="8.6")
-    base = host_profile.hardware_signature(_with(gpu))
+    base = hardware_signature(_with(gpu).inventory)
     egpu = Accelerator("gpu", "nvidia", "NVIDIA GeForce RTX 5060 Ti", "nvidia", dedicated_memory_bytes=16 * 2**30,
                        compute_capability="12.0")
-    assert host_profile.hardware_signature(_with(gpu, egpu)) != base
-    assert host_profile.hardware_signature(_with(gpu, ram=128 * 2**30)) != base
+    assert hardware_signature(_with(gpu, egpu).inventory) != base
+    assert hardware_signature(_with(gpu, ram=128 * 2**30).inventory) != base
     # Measured bandwidth, power and thermal state vary run to run on the same machine.
     busy = replace(_with(gpu), ram_read_Bps=20e9, power=PowerMode.low_power, thermal=ThermalState.throttled)
-    assert host_profile.hardware_signature(busy) == base
+    assert hardware_signature(busy.inventory) == base
 
 
 def test_a_saved_profile_keeps_the_signature_and_every_accelerator_fact(tmp_path):
@@ -265,7 +265,7 @@ def test_a_saved_profile_keeps_the_signature_and_every_accelerator_fact(tmp_path
                                            "memory_bytes": None, "unified_memory": None,
                                            "compute_capability": "12.1", "cores": None}]
     assert data["thermal"] == "unknown" and data["ram_bytes"] == 64 * 2**30
-    assert data["hardware_signature"] == host_profile.hardware_signature(profile)
+    assert data["hardware_signature"] == hardware_signature(profile.inventory)
     # Read back and written again, the machine is still the same machine.
     assert host_profile.to_json(host_profile.load(path))["hardware_signature"] == data["hardware_signature"]
 

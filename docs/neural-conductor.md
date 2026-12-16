@@ -27,13 +27,13 @@ splice tune
 
 It probes the GPU and NPU inventory, RAM read bandwidth, storage read speed, the power mode and the thermal state, replaces this machine's profile, and tells every running door to re-read it in place. No restart, and no request is dropped. A quantity it cannot measure is printed as unmeasured with the reason.
 
-The profile carries a hardware signature: the chip, the RAM size and every accelerator with its memory, compute capability and core count. Power, thermal state and measured bandwidth are left out, because they change from run to run on the same machine. `splice tune` names any launch decision (below) that was measured on other hardware.
+The profile carries a hardware signature: the CPU, the RAM size and every accelerator with its memory, compute capability and core count. Power, thermal state and measured bandwidth are left out, because they change from run to run on the same machine. `splice tune` names any launch decision (below) that was measured on other hardware.
 
 ## The launch decision it keeps
 
-`splice serve MODEL` measures every way it can serve the model before it serves: each native llama-server arm, the routing door and, where a drafter is on disk, managed decode. It starts the fastest arm that is token-identical to the native greedy reference, and falls back to native otherwise. The Conductor records that decision for this machine and model: the arm, the native reference token IDs and the measured speeds.
+`splice serve MODEL` measures every way it can serve the model before it serves: each native llama-server arm, the routing door and, where a drafter is on disk, managed decode. It starts the fastest arm that is token-identical to the native greedy reference, and falls back to native otherwise. When every arm was measured, the Conductor records that decision for this machine and model: the arm, the native reference token IDs and the measured speeds.
 
-On the next start only the recorded arm is measured. It serves when it still reproduces the recorded reference token for token, a door or managed arm still beats the recorded native speed, and it is no more than 10% slower than recorded. Anything else rolls the decision back: the record keeps it in its history with the reason, and every arm is measured again. A decision is never replayed on other hardware or after the model, the door or any engine binary changed; each of those measures every arm again.
+On the next start only the recorded native reference and the recorded arm are measured. The arm serves when both still reproduce the recorded token IDs exactly, a door or managed arm still beats native as measured now, and the arm is no more than 10% slower than recorded. Anything else rolls the decision back: the record keeps it in its history with the reason, and every arm is measured again. Each start reads the hardware inventory, so a decision is never replayed on other hardware, even when `splice tune` was not run, and never after the model, the door or any engine binary changed.
 
 ```sh
 splice tune --model MODEL.gguf     # measure every arm for `splice up MODEL.gguf` now and record the winner

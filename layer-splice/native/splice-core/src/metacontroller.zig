@@ -1853,7 +1853,7 @@ test "host profile: a file loads the fields a decision reads and refuses other v
     // The exact shape `hccomposer.host_profile.save` writes.
     const text =
         \\{"version": 1,
-        \\ "chip": {"family": "M3", "tier": "max"},
+        \\ "chip": {"family": "M3", "tier": "max"}, "cpu_model": "Apple M3 Max",
         \\ "power": "low_power", "power_source": "pmset", "thermal": "nominal",
         \\ "ram_bytes": 34359738368,
         \\ "ram_read_Bps": 80000000000.0,

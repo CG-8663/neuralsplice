@@ -39,7 +39,8 @@ def _emit(value: Any) -> None:
 
 
 def _probe_host(args: argparse.Namespace) -> int:
-    _emit(asdict(probe_host()))
+    inventory = probe_host()
+    _emit({**asdict(inventory), "hardware_signature": hardware.hardware_signature(inventory)})
     return 0
 
 

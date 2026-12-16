@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import ctypes
 import errno
-import hashlib
 import json
 import os
 import platform
@@ -34,7 +33,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
-from hccomposer.hardware import Accelerator, HostInventory, probe_host
+from hccomposer.hardware import Accelerator, HostInventory, accelerator_facts, hardware_signature, probe_host
 from hccomposer.system import CommandRunner, run_command
 
 VERSION = 1
@@ -421,44 +420,15 @@ def measure_host(*, scratch_dir: Path | None = None, **kwargs: object) -> HostPr
     )
 
 
-def _detail(accelerator: Accelerator) -> dict:
-    return {
-        "kind": accelerator.kind,
-        "vendor": accelerator.vendor,
-        "name": accelerator.name,
-        "memory_bytes": accelerator.dedicated_memory_bytes,
-        "unified_memory": accelerator.unified_memory,
-        "compute_capability": accelerator.compute_capability,
-        "cores": accelerator.cores,
-    }
-
-
-def hardware_signature(profile: HostProfile) -> str:
-    """What this machine is, as opposed to how it is running: chip, RAM size and
-    every accelerator with its memory, compute capability and core count.
-
-    The Conductor keys every decision it measured on this value, so a decision is
-    only replayed on the hardware it was measured on: an eGPU plugged in, a GPU
-    swapped or a new machine all change it. Live state (power, thermal) and
-    measured bandwidth are left out: they vary run to run on the same hardware.
-    """
-    inventory = profile.inventory
-    identity = {
-        "chip": [profile.chip_family, profile.chip_tier],
-        "ram_bytes": inventory.ram_bytes if inventory else None,
-        "accelerators": sorted((_detail(a) for a in inventory.accelerators), key=json.dumps) if inventory else [],
-    }
-    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
-
-
 def to_json(profile: HostProfile) -> dict:
     """The on-disk form. `accelerators` summarises each to its kind and vendor, the
-    classes the conductor routes between; `accelerator_detail` keeps the memory,
-    compute capability and core count `hardware_signature` is computed over."""
+    classes the conductor routes between; `cpu_model`, `ram_bytes` and
+    `accelerator_detail` are what `hardware_signature` is computed over."""
     inventory = profile.inventory
     return {
         "version": VERSION,
         "chip": {"family": profile.chip_family, "tier": profile.chip_tier},
+        "cpu_model": inventory.cpu_model if inventory else None,
         "power": profile.power.value,
         "power_source": profile.power_source,
         "thermal": profile.thermal.value,
@@ -468,8 +438,8 @@ def to_json(profile: HostProfile) -> dict:
         "ssd_random_read_Bps": profile.ssd_random_read_Bps,
         "nax": profile.nax,
         "accelerators": sorted({f"{a.kind}:{a.vendor}" for a in inventory.accelerators}) if inventory else [],
-        "accelerator_detail": [_detail(a) for a in inventory.accelerators] if inventory else [],
-        "hardware_signature": hardware_signature(profile),
+        "accelerator_detail": [accelerator_facts(a) for a in inventory.accelerators] if inventory else [],
+        "hardware_signature": hardware_signature(inventory) if inventory else "",
         "notes": list(profile.notes),
     }
 
@@ -513,7 +483,7 @@ def load(path: Path) -> HostProfile:
         os="",
         os_release="",
         machine="",
-        cpu_model=None,
+        cpu_model=data.get("cpu_model"),
         cpu_count=0,
         ram_bytes=data.get("ram_bytes"),
         accelerators=tuple(accelerators),
