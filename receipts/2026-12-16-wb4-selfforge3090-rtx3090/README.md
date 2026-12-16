@@ -14,8 +14,8 @@ same settings (n_ctx 4096, f16 KV, fa on, ngl 99, batch 512, threads 8, greedy).
   `a031a1a9f8d3f484c6a1b892fcf526e01e4b98f09b13b2a9322df23468207f3e`.
 
 ## Service safety (Remnic)
-- Failover verified live **HTTP 200** at `http://192.168.3.200:4318/engram/v1/recall`
-  (and local 200) **before** pausing; `remnic.service` stopped for the clean window
+- Failover verified live **HTTP 200** at the Remnic failover host's
+  `/engram/v1/recall` endpoint (and local 200) **before** pausing; `remnic.service` stopped for the clean window
   (GPU freed to 12 MiB) and restored by an EXIT trap; post-run local and failover
   both 200, unit active.
 
@@ -27,6 +27,9 @@ same-statistic speed ratio** and are reported side by side, not as a win/loss:
 |---|---|---|---|
 | A stock llama-server direct | llama-server `predicted_per_second` (10.2 ms/tok, through the HTTP slot loop) | 97.47, 98.12 tok/s | **97.8 tok/s** |
 | B xkv-bridge managed (import decode) | 47 tokens / sum of per-step `step_ms` (includes the one-time step-0) | 91.92, 92.54 tok/s | **92.2 tok/s** |
+
+Note: `result.json`'s legacy `managed_vs_stock_ratio` field is superseded by the
+side-by-side boundary table above.
 
 Arm B step breakdown (per leg): step 0 is a one-time **102.8 ms / 89.0 ms**; excluding
 step 0 the same legs give **112.6 / 109.8 tok/s**; median step **8.75 ms = 114 tok/s**;
@@ -51,4 +54,4 @@ round-trip) is untimed in this receipt.
 ## Cleanup
 - Staged model scratch `/mnt/qnap-cold/wB4-selfforge-3090` and `/tmp/wb4-sf3090`
   removed after this receipt was committed; jarvis-ml services verified restored
-  (remnic :4318 local 200, failover 192.168.3.200 :4318 200, qmd GPU resident).
+  (remnic local 200, Remnic failover host 200, qmd GPU resident).
