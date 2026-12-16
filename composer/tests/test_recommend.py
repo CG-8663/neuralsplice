@@ -453,3 +453,104 @@ def test_empty_reprofile_leaves_identities_intact(tmp_path, monkeypatch):
     assert main(argv) == 1
     assert state.read_bytes() == before and ident.read_bytes() == b'{}'
     assert not (out / 'route.json').exists()
+
+
+# --------------------------------------------------------- weight format ---
+
+def _ptq_dir(tmp_path, name="model"):
+    d = tmp_path / name
+    d.mkdir()
+    (d / "weights.PTQ1_0").write_bytes(b"ptq")
+    (d / "config.json").write_text('{"model_type":"qwen3","quantization":"ternary"}')
+    return d
+
+
+def test_detect_ptq1_ternary_by_filename(tmp_path):
+    f = recommend.detect_weight_format(_ptq_dir(tmp_path))
+    assert f.fmt == "ptq1-ternary"
+    assert "PTQ1_0" in f.note
+
+
+def test_detect_ptq1_ternary_by_config(tmp_path):
+    d = tmp_path / "plain-dir"
+    d.mkdir()
+    (d / "config.json").write_text('{"model_type":"qwen3","quantization":"ternary","bonsai":true}')
+    f = recommend.detect_weight_format(d)
+    assert f.fmt == "ptq1-ternary"
+
+
+def test_detect_gguf(tmp_path):
+    f = tmp_path / "m.gguf"
+    f.write_bytes(b"GGUF")
+    assert recommend.detect_weight_format(f).fmt == "gguf"
+
+
+def test_detect_safetensors(tmp_path):
+    d = tmp_path / "hf"
+    d.mkdir()
+    (d / "model.safetensors").write_bytes(b"{}")
+    f = recommend.detect_weight_format(d)
+    assert f.fmt == "safetensors"
+
+
+def test_detect_strata_checkpoint(tmp_path):
+    d = tmp_path / "ckpt"
+    d.mkdir()
+    (d / "checkpoint.strata").write_bytes(b"{}")
+    assert recommend.detect_weight_format(d).fmt == "strata"
+
+
+def test_detect_unknown_and_missing(tmp_path):
+    assert recommend.detect_weight_format(None).fmt == "unknown"
+    assert recommend.detect_weight_format(tmp_path / "nope").fmt == "unknown"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert recommend.detect_weight_format(empty).fmt == "unknown"
+
+
+def nvidia_host():
+    return host(os="linux", machine="x86_64", cpu="x86",
+                accels=(gpu("nvidia", "NVIDIA GeForce RTX 3090"),))
+
+
+def test_ptq1_ternary_leads_prism_not_generic_engines(tmp_path):
+    """Wiktor's case: a PTQ1_0 ternary pack must surface the PrismML
+    llama.cpp fork — stock llama.cpp/vLLM/SGLang cannot decode 1.58-bit."""
+    recs = recommend.recommendations(
+        nvidia_host(), [], "*", model_path=_ptq_dir(tmp_path))
+    assert recs, "expected a recommendation for a loadable ternary engine"
+    assert recs[0].engine == "prism"
+    assert "PrismML" in recs[0].title
+    assert "PTQ1_0" in recs[0].reason
+    # generic engines that cannot load the file are dropped
+    assert "vllm" not in {r.engine for r in recs}
+    assert "llamacpp" not in {r.engine for r in recs}
+
+
+def test_gguf_leads_llamacpp_and_explains_format(tmp_path):
+    m = tmp_path / "m.gguf"
+    m.write_bytes(b"GGUF")
+    recs = recommend.recommendations(nvidia_host(), [], "*", model_path=m)
+    assert recs[0].engine == "llamacpp"
+    assert "GGUF" in recs[0].reason
+
+
+def test_strata_checkpoint_leads_strata(tmp_path):
+    d = tmp_path / "ckpt"
+    d.mkdir()
+    (d / "checkpoint.strata").write_bytes(b"{}")
+    recs = recommend.recommendations(nvidia_host(), [], "qwen4exp", model_path=d)
+    assert recs[0].engine == "strata"
+
+
+def test_unknown_format_falls_back_to_matrix(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    recs = recommend.recommendations(nvidia_host(), [], "*", model_path=empty)
+    # matrix order preserved: vllm first on nvidia-cuda
+    assert recs[0].engine == "vllm"
+
+
+def test_no_model_path_is_unchanged():
+    recs = recommend.recommendations(nvidia_host(), [], "*")
+    assert recs[0].engine == "vllm"

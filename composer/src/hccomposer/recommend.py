@@ -25,6 +25,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 from hccomposer.hardware import HostInventory
@@ -87,6 +88,143 @@ class HwClass:
     chip: str           # human label: "Apple M4 Pro", "NVIDIA GB10 (sm_121)"
     accel_note: str = ""
     gen: str = ""       # gpu generation key into the rank matrix: blackwell, ampere, ...
+
+
+@dataclass(frozen=True)
+class WeightFormat:
+    """The weight format the target model actually ships on disk — the
+    recommender reads this so a model's engine match is explained by its
+    format, never guessed from the model id alone."""
+    fmt: str            # ptq1-ternary, strata, mlx, gguf, safetensors, unknown
+    note: str           # what was inspected, e.g. 'ptq1_0 tensor magic in weights.ptq1'
+    source: str = ""    # the file/dir the verdict came from
+
+
+@dataclass(frozen=True)
+class FormatFit:
+    """An engine that natively runs one weight format — outranks the
+    generic matrix because the others cannot load the file at all."""
+    family: str
+    reason: str
+    evidence: Evidence
+
+
+# --------------------------------------------------------- weight format ---
+# Order matters: check the exotic formats before the container formats a
+# pack may also carry (a PTQ1_0 dir can hold a stray .safetensors config).
+
+def detect_weight_format(path: str | Path | None) -> WeightFormat:
+    """Classify a model file/dir by the weight format it actually stores.
+
+    Reads filenames and — for safetensors — the header metadata; never
+    guesses from the model id. Returns fmt="unknown" when nothing on disk
+    pins a format, so callers fall back to the model-family matrix."""
+    if not path:
+        return WeightFormat("unknown", "no model path given")
+    p = Path(path)
+    if not p.exists():
+        return WeightFormat("unknown", f"model path not found: {p}")
+
+    names = [f.name.lower() for f in p.iterdir()] if p.is_dir() else [p.name.lower()]
+
+    # PrismML PTQ1_0 ternary / Bonsai: a .ptq1* weight or a bonsai/ptq
+    # marker inside config.json — only the PrismML fork decodes it.
+    if any("ptq1" in n or "ptq_1" in n for n in names):
+        return WeightFormat("ptq1-ternary", "PTQ1_0 ternary weight file on disk",
+                            str(p))
+    cfg = p / "config.json" if p.is_dir() else (p if p.name == "config.json" else None)
+    if cfg is not None and cfg.is_file():
+        try:
+            head = cfg.read_text(errors="replace")[:1 << 16].lower()
+        except OSError:
+            head = ""
+        if "ptq1" in head or "bonsai" in head or '"quantization": "ternary"' in head:
+            return WeightFormat("ptq1-ternary",
+                                "PTQ1_0/Bonsai marker in config.json", str(cfg))
+        if '"model_type": "strata"' in head or "strata_checkpoint" in head:
+            return WeightFormat("strata", "Strata checkpoint manifest in config.json",
+                                str(cfg))
+
+    if any(n == "strata.json" or n == "checkpoint.strata" or n.endswith(".strata") for n in names):
+        return WeightFormat("strata", "Strata checkpoint file on disk", str(p))
+
+    if any(n.endswith(".gguf") for n in names):
+        return WeightFormat("gguf", "GGUF container on disk", str(p))
+
+    if any(n.endswith(".safetensors") for n in names):
+        # An MLX community pack ships weights + a model.safetensors.index
+        # under an mlx-style dir; config.json names quant_method 'mlx'.
+        if cfg is not None and cfg.is_file():
+            try:
+                head = cfg.read_text(errors="replace")[:1 << 16].lower()
+            except OSError:
+                head = ""
+            if '"quant_method": "mlx"' in head or "mlx-" in (p.name.lower()):
+                return WeightFormat("mlx", "safetensors with MLX pack markers", str(p))
+        return WeightFormat("safetensors", "safetensors weights on disk", str(p))
+
+    if p.is_dir() and (p / "weights.safetensors").exists():
+        return WeightFormat("safetensors", "safetensors weights on disk", str(p))
+    return WeightFormat("unknown", f"no recognizable weight format under {p}")
+
+
+# A format the generic engines cannot load names its native runtime
+# first — the match is explained by the format, not the model family.
+_FORMAT_RANK: dict[str, tuple[FormatFit, ...]] = {
+    "ptq1-ternary": (
+        FormatFit(
+            "prism",
+            "PTQ1_0 ternary weights need the PrismML llama.cpp fork — stock "
+            "llama.cpp/vLLM/SGLang cannot decode the 1.58-bit format; the fork "
+            "also ships the built-in MTP the pack expects",
+            "upstream",
+        ),
+        FormatFit(
+            "tqllm",
+            "C++ engine with TurboQuant/FITQ ternary decode on CUDA+Metal",
+            "upstream",
+        ),
+    ),
+    "strata": (
+        FormatFit(
+            "strata",
+            "a Strata checkpoint runs only on the Strata launcher — its "
+            "manifest + layer sharding is not a GGUF/safetensors layout",
+            "tier1",
+        ),
+    ),
+    "mlx": (
+        FormatFit(
+            "mlx-serve",
+            "MLX-pack safetensors run natively on the Metal mlx-serve family plugins",
+            "tier1",
+        ),
+        FormatFit(
+            "omlx",
+            "oMLX continuous-batches MLX packs on Apple Silicon Metal",
+            "upstream",
+        ),
+    ),
+    "gguf": (
+        FormatFit(
+            "llamacpp",
+            "GGUF is llama.cpp's native container — zero-copy load, every backend",
+            "tier1",
+        ),
+    ),
+    "safetensors": (
+        FormatFit(
+            "vllm",
+            "safetensors is vLLM's native HF layout — paged serving on CUDA",
+            "upstream",
+        ),
+        FormatFit(
+            "sglang",
+            "SGLang serves safetensors HF dirs with radix-cached batching",
+            "tier1",
+        ),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -252,6 +390,21 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         ("qwen3", "qwen4"),
         note="self-evolving bare-metal + /dev/kfd engine for RDNA4 gfx1201 and Strix Halo gfx1151; "
              "PLL hot-swaps profiled kernels in <1 ms; upstream reports 462 tok/s EXL3-INT8 on R9700",
+    ),
+    "prism": EngineInfo(
+        "prism", "PrismML llama.cpp", "MIT", "PrismML/llama.cpp",
+        InstallSpec(
+            kind="manual",
+            manual_steps=(
+                "build the PrismML llama.cpp fork (prism-b12368+): "
+                "git clone https://github.com/PrismML/llama.cpp && cmake -B build && cmake --build build -j",
+                "serve: llama-server -m MODEL.PTQ1_0 --port 8080",
+            ),
+            verify_port=8080,
+        ),
+        ("*",),
+        note="llama.cpp fork that executes PTQ1_0 ternary (Bonsai) weights + built-in MTP; "
+             "stock llama.cpp cannot decode the 1.58-bit weight format",
     ),
 }
 
@@ -467,13 +620,17 @@ def recommendations(
     host: HostInventory,
     present_families: Sequence[str],
     model_family: str = "*",
+    model_path: str | Path | None = None,
 ) -> list[Recommendation]:
     """Ranked install candidates: engines absent from `present_families`
-    that the matrix ranks above the best one already installed.
+    that can load the target model and rank above the best one installed.
 
-    An engine must both rank in the matrix AND be present upstream for
-    this hardware class; catalog entries without an install spec or a
-    manual spec still recommend — `install` prints their steps."""
+    When `model_path` resolves to a recognizable weight format, engines
+    that natively run that format lead the list — the generic matrix only
+    fills in behind them, so a PTQ1_0 ternary pack surfaces the PrismML
+    fork, a Strata checkpoint surfaces Strata, an MLX pack surfaces the
+    Metal plugins, GGUF surfaces llama.cpp and safetensors vLLM/SGLang.
+    """
     hw = classify_host(host)
     rows = _MATRIX.get(hw.cls, _MATRIX["cpu"])
     ranked = rows.get(model_family) or rows.get("*", ())
@@ -483,6 +640,25 @@ def recommendations(
         if not any(r.family in {f.lower() for f in present_families} for r in gen_ranked[:1]):
             ranked = gen_ranked
     present = {f.lower() for f in present_families}
+
+    # The weight format names its native engines first — the match is the
+    # file on disk, not the model id. A format the generic engines cannot
+    # decode drops them entirely.
+    fmt = detect_weight_format(model_path)
+    fits = _FORMAT_RANK.get(fmt.fmt, ())
+    fmt_ranked = [
+        RankedEngine(f.family, f"{f.reason} [{fmt.note}]", f.evidence)
+        for f in fits
+    ]
+    fmt_families = {f.family for f in fits}
+    if fmt.fmt != "unknown":
+        # Non-native engines cannot load the file; keep only the natives.
+        merged = fmt_ranked + [r for r in ranked if r.family in fmt_families
+                               and r.family not in {f.family for f in fmt_ranked}]
+        ranked = tuple(merged)
+    else:
+        ranked = tuple(fmt_ranked) + tuple(ranked)
+
     best_present = next((i for i, r in enumerate(ranked) if r.family in present), len(ranked))
     out: list[Recommendation] = []
     for i, r in enumerate(ranked):
