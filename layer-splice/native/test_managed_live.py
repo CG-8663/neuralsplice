@@ -44,6 +44,12 @@ STATS = 6  # LSP1_MANAGED_STATS: offered, accepted, rows, draft_us, verify_us, c
 RESET = [0xFFFFFFFF]
 
 
+def worker_argv(args, session, chan_in, chan_out, extra):
+    return ["./ls-worker-llamacpp", "--model", args.target, "--layers", "0:-1", "--first", "--last",
+            "--session", session, "--chan-in", chan_in, "--chan-out", chan_out, "--n-ctx", str(args.n_ctx),
+            "--n-gpu-layers", str(args.n_gpu_layers), *extra, *args.worker]
+
+
 class Worker:
     def __init__(self, session, args, extra):
         self.session = session
@@ -51,11 +57,8 @@ class Worker:
         mb.ChannelWriter.create(session, "out", (1, 1, 262144), "u32").close()
         self.r = mb.ChannelReader.open(session, "out", timeout_s=5)
         self.log = tempfile.TemporaryFile()
-        self.proc = subprocess.Popen(
-            ["./ls-worker-llamacpp", "--model", args.target, "--layers", "0:-1", "--first", "--last",
-             "--session", session, "--chan-in", "in", "--chan-out", "out", "--n-ctx", str(args.n_ctx),
-             "--n-gpu-layers", str(args.n_gpu_layers), *extra, *args.worker],
-            stderr=self.log, env=dict(os.environ, LS_WORKER_RESIDENT="1"))
+        self.proc = subprocess.Popen(worker_argv(args, session, "in", "out", extra), stderr=self.log,
+                                     env=dict(os.environ, LS_WORKER_RESIDENT="1"))
 
     def text(self):
         return os.pread(self.log.fileno(), self.log.tell(), 0).decode(errors="replace")
@@ -139,10 +142,7 @@ def drive(args, extra, prompt):
         [core, "drive", "--session", session, "--prompt-ids", ",".join(map(str, prompt)),
          "--n-decode", str(args.n), "--timeout", "1800", "--managed-decode", "--spec-k", str(args.k),
          "--chans", "drv2a:u32:1x2048;b2drv:u32:1x262144"], stderr=subprocess.PIPE, text=True)
-    worker = subprocess.Popen(
-        ["./ls-worker-llamacpp", "--model", args.target, "--layers", "0:-1", "--first", "--last",
-         "--session", session, "--chan-in", "drv2a", "--chan-out", "b2drv", "--n-ctx", str(args.n_ctx),
-         "--n-gpu-layers", str(args.n_gpu_layers), *extra, *args.worker], stderr=subprocess.DEVNULL)
+    worker = subprocess.Popen(worker_argv(args, session, "drv2a", "b2drv", extra), stderr=subprocess.DEVNULL)
     try:
         err = drv.communicate(timeout=1800)[1]
         assert drv.returncode == 0, err
@@ -167,9 +167,7 @@ def serve(args, extra, prompts, expected):
              "--in", "drv2a", "--out", "b2drv", "--timeout", "1800", "--managed-decode", "--spec-k", str(args.k),
              "--chans", "drv2a:u32:1x2048;b2drv:u32:1x262144"], stderr=subprocess.DEVNULL)
         worker = subprocess.Popen(
-            ["./ls-worker-llamacpp", "--model", args.target, "--layers", "0:-1", "--first", "--last",
-             "--session", session, "--chan-in", "drv2a", "--chan-out", "b2drv", "--n-ctx", str(args.n_ctx),
-             "--n-gpu-layers", str(args.n_gpu_layers), "--ready-file", f"{tmp}/ready", *extra, *args.worker],
+            worker_argv(args, session, "drv2a", "b2drv", ["--ready-file", f"{tmp}/ready", *extra]),
             stderr=subprocess.DEVNULL)
         try:
             while not Path(tmp, "ready").exists():
