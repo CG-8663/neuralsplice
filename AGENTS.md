@@ -116,5 +116,5 @@ PR. Applies to splice-core, layer-splice native backends and LS workers. No
 
 ```sh
 coreglass xray <receipt>          # cuda-xray / metal-xray / cpu-xray / shaderstats
-coreglass hawkeye show <cell>     # a chip x strategy cell's config + guide
+coreglass hawkeye show <chip> <strategy>   # one cell's config + guide
 ```
