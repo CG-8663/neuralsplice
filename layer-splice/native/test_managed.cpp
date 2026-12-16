@@ -38,5 +38,10 @@ int main() {
         const uint32_t wide[] = { 5, 6, 7, 8, 9 };
         assert(!managed_resolve(draft, 3, wide, 5).ok);
     }
+    {   // Split VERIFY: on by default exactly when a drafter is attached; the flag overrides both ways.
+        assert(q4_split_wanted(nullptr, true) && !q4_split_wanted(nullptr, false));
+        assert(q4_split_wanted("1", false) && q4_split_wanted("1", true));
+        assert(!q4_split_wanted("0", true) && !q4_split_wanted("0", false) && !q4_split_wanted("", true));
+    }
     std::puts("PASS managed round resolution");
 }

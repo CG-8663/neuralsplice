@@ -359,19 +359,20 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_TOP2
     cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
 #endif
-    // Opt-in Qwen4 split VERIFY (LS_Q4_SPLIT_VERIFY=1; llama-cuda-verify.patch, sm_120): batched rows are
-    // bit-exact, and a COMMIT inside the last VERIFY rolls back through a 3-row ring instead of snapshot
-    // replay. Not default: on held-out prompts (RTX 5060 Ti) coding and reasoning ran 0.98-0.99x plain, and
-    // plain decode without drafting pays ~2% for the ring. Admission also needs a passing calibration.
+    // Qwen4 split VERIFY (llama-cuda-verify.patch, sm_120): batched rows are bit-exact, and a COMMIT inside
+    // the last VERIFY rolls back through a 3-row ring instead of snapshot replay. Default with an in-worker
+    // drafter (q4_split_wanted; receipts/2026-12-15-gb10-dflash2-managed-decode). Opt-in without one
+    // (LS_Q4_SPLIT_VERIFY=1): with history lookup, held-out coding and reasoning ran 0.98-0.99x plain
+    // (RTX 5060 Ti), and plain decode pays ~2% for the ring. Admission also needs a passing calibration.
     bool q4_ring = false;
 #ifdef HAVE_LLAMA_RS_SEQ
     {
-        const char * flag = getenv("LS_Q4_SPLIT_VERIFY");
+        const bool want = q4_split_wanted(getenv("LS_Q4_SPLIT_VERIFY"), !draft_spec.empty() || !draft_model.empty());
         char arch[32] = {};
         llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
         auto reg = ggml_backend_reg_by_name("CUDA");
         const int n_layer = llama_model_n_layer(model);
-        q4_ring = flag && !strcmp(flag, "1") && !strcmp(arch, "qwen4exp") && reg &&
+        q4_ring = want && !strcmp(arch, "qwen4exp") && reg &&
                   ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1") &&
                   first && last && !hop_mode && !parts && lo <= 0 && (hi < 0 || hi == n_layer) &&
                   n_gpu_layers > n_layer && main_gpu == 0 && chan_kv_in.empty() && n_ctx >= 259;

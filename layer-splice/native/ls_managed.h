@@ -19,6 +19,13 @@ static inline ManagedRound managed_resolve(const uint32_t * draft, uint32_t offe
     return { m, m + 1, ok ? rows - m - 1 : 0, ok };
 }
 
+// Qwen4 split VERIFY is asked for by default exactly when a drafter is attached: without the
+// 4-row submit a managed round verifies one row per decode and can only lose to plain decode.
+// LS_Q4_SPLIT_VERIFY overrides both ways (1 on, anything else off). Calibration still decides.
+static inline bool q4_split_wanted(const char * flag, bool drafter) {
+    return flag ? flag[0] == '1' && !flag[1] : drafter;
+}
+
 // Proposals only: nothing a drafter returns reaches a reply except through VERIFY.
 struct LsDrafter {
     virtual ~LsDrafter() = default;
