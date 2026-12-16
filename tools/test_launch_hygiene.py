@@ -89,6 +89,12 @@ def test_external_patch_budget():
     # (+169) adds the opt-in GB10 singleton verify route (ggml_cuda_use_singleton_verify)
     # and the LS_DROP_WEIGHT_PAGE_CACHE posix_fadvise advice in the llama.cpp
     # loader (#83). Measured total at this commit is 10868.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10868
+    # Budget 10868 -> 10959: #7's sushi monolith forward grows sushi-ls.patch
+    # from 685 to 776 lines (+91): +56 for the arena-leak, mailbox and
+    # QSA/GDN rollback hunks, +26 for the worker-local exl3 module and the
+    # dependOn(&...step) build-graph fix, and +9 re-syncing the vendored
+    # src/ls/lsp1.h with main's LSP1_MANAGED op constants (#88). Measured
+    # total at this commit is 10959.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 10959
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

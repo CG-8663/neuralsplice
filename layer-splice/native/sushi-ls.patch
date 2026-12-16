@@ -449,10 +449,10 @@ index 00000000..3bbec095
 +}
 diff --git a/src/ls/lsp1.h b/src/ls/lsp1.h
 new file mode 100644
-index 00000000..bfe11530
+index 00000000..c7b3a7d6
 --- /dev/null
 +++ b/src/ls/lsp1.h
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,149 @@
 +/* LSP1 - LayerSplice ABI v1 SPSC shared-memory mailbox.
 + *
 + * Header-clean C99: linkable from C, C++, Zig (@cImport) with no deps beyond
@@ -525,6 +525,15 @@ index 00000000..bfe11530
 +#define LSP1_ROOT_SNAP     0x20000u
 +#define LSP1_ROOT_RESTORE  0x40000u
 +#define LSP1_ROOT_DROP     0x80000u
++/* Managed decode round: one request, one reply. The u32 payload is
++ * {anchor, K}; the worker proposes up to K tokens with a drafter it runs in
++ * process, verifies [anchor, proposals] as a VERIFY and trims the rejected
++ * rows as a COMMIT. Only MANAGED_DONE on the reply signals support. A u32
++ * [1,LSP1_MANAGED_STATS,1] record follows: offered, accepted, verified rows,
++ * then draft, verify and commit microseconds. */
++#define LSP1_MANAGED       0x100000u
++#define LSP1_MANAGED_DONE  (LSP1_DRAFT | LSP1_VERIFY | LSP1_COMMIT)
++#define LSP1_MANAGED_STATS 6u
 +/* Request-only hints. Argmax responders replace the entire upper halfword. */
 +#define LSP1_VERIFY_PREFIX  0x20000000u
 +#define LSP1_VERIFY_STABLE  0x40000000u
@@ -595,7 +604,7 @@ index 00000000..bfe11530
 +#endif /* LSP1_H */
 diff --git a/src/ls_worker.zig b/src/ls_worker.zig
 new file mode 100644
-index 00000000..08051ae9
+index 00000000..882448d1
 --- /dev/null
 +++ b/src/ls_worker.zig
 @@ -0,0 +1,166 @@
@@ -619,16 +628,16 @@ index 00000000..08051ae9
 +extern fn lsp1_channel_open(path: [*:0]const u8, skip_existing: bool, timeout_s: f64) ?*anyopaque;
 +extern fn lsp1_channel_close(ch: ?*anyopaque) void;
 +extern fn lsp1_wait(ch: ?*anyopaque, timeout_s: f64) c_int;
-+extern fn lsp1_peek(ch: ?*anyopaque, shape: [*]u32, flags: *u32, nbytes: *u64) ?[*]const void;
++extern fn lsp1_peek(ch: ?*anyopaque, shape: [*]u32, flags: *u32, nbytes: *u64) ?*const anyopaque;
 +extern fn lsp1_ack(ch: ?*anyopaque) void;
-+extern fn lsp1_produce(ch: ?*anyopaque, payload: ?[*]const void, nbytes: u64, shape: [*]const u32, flags: u32, end: bool) u32;
++extern fn lsp1_produce(ch: ?*anyopaque, payload: ?*const anyopaque, nbytes: u64, shape: [*]const u32, flags: u32, end: bool) u32;
 +extern fn lsp1_session_dir(buf: [*]u8, session_id: [*:0]const u8) ?[*:0]const u8;
 +extern fn lsp1_channel_path(buf: [*]u8, session_id: [*:0]const u8, name: [*:0]const u8) ?[*:0]const u8;
 +const Allocator = std.mem.Allocator;
 +const SERVED_TYPES = [_][]const u8{ "qwen4_exp", "qwen4_moe", "deepseek_v41", "glm5_next", "hy_v4_flash" };
 +const Args = struct {
-+    model: []const u8 = "", layers: []const u8 = "0:0", session: []const u8 = "",
-+    chan_in: []const u8 = "", chan_out: []const u8 = "", parts: []const u8 = "all",
++    model: []const u8 = "", layers: []const u8 = "0:0", session: [:0]const u8 = "",
++    chan_in: [:0]const u8 = "", chan_out: [:0]const u8 = "", parts: []const u8 = "all",
 +    first: bool = false, last: bool = false, capabilities: bool = false,
 +};
 +fn die(comptime fmt: []const u8, args: anytype) noreturn {
@@ -644,7 +653,7 @@ index 00000000..08051ae9
 +    defer it.deinit();
 +    _ = it.next(); // argv0
 +    var r: Args = .{};
-+    const need = struct { fn f(i: *std.process.Args.Iterator) []const u8 { return i.next() orelse usage(); } }.f;
++    const need = struct { fn f(i: *std.process.Args.Iterator) [:0]const u8 { return i.next() orelse usage(); } }.f;
 +    while (it.next()) |t| {
 +        if (std.mem.eql(u8, t, "--model")) r.model = need(&it)
 +        else if (std.mem.eql(u8, t, "--layers")) r.layers = need(&it)
@@ -755,7 +764,7 @@ index 00000000..08051ae9
 +        const S = @as(usize, shape[1]);
 +        if (shape[0] != 1 or nbytes != S * 4) { lsp1_ack(cin); continue; }
 +        if (flags & LSP1_RESET != 0) ctx = l.xfm.defaultCtx();
-+        const ids = @as([*]const u32, view);
++        const ids: [*]const u32 = @ptrCast(@alignCast(view));
 +        const logits = try kld.forwardPrompt(a, l, &ctx, ids[0..S]);
 +        const tok = try argmaxLast(l, logits, &scratch);
 +        _ = mlx.mlx_array_free(logits);
