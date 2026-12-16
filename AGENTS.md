@@ -106,3 +106,15 @@ layer-splice/native/test_cuda_verify "$TARGET"
 Eligible patched workers calibrate automatically. Require **36/36** bit-identical rows
 in this test. Stop on failure. Set `LS_CUDA_VERIFY=0` before worker startup to force
 serial CUDA verification. See [verification limits](docs/BENCHMARKS.md#verify).
+
+## Kernel/GPU perf PRs — profile first (mandatory)
+
+Any GPU/kernel performance change MUST run a Coreglass `xray` (or `shaderstats`)
+profile of the target kernel BEFORE the patch, and cite the captured profile in the
+PR. Applies to splice-core, layer-splice native backends and LS workers. No
+"this should be faster" edits without a measured before/after; reviewers may block.
+
+```sh
+coreglass xray <receipt>          # cuda-xray / metal-xray / cpu-xray / shaderstats
+coreglass hawkeye show <cell>     # chip x strategy before/after
+```
