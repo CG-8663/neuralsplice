@@ -7,3 +7,4 @@ build/
 squeal-parts/
 squeal-results-*.json.gz
 squeal-run.json
+layer-splice/native/test_strata_worker

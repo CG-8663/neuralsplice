@@ -388,8 +388,10 @@ def _py_imports(py: str, module: str) -> bool:
 def probe_engines() -> dict:
     """{engine: {'spawnable': bool, 'kind': 'bin'|'py', 'verify': bool}}.
     Spawnable = the binary (or python + worker script) actually exists here
-    or via its LS_* override. `verify` = the worker can run FLAG_VERIFY
-    target duty (llamacpp-family) or a draft/verify cut (manifest)."""
+    or via its LS_* override. `verify` = the worker can run real draft/verify
+    duty: llamacpp family proves FLAG_VERIFY; the mlx workers refuse
+    draft/verify (manifest: absent) until a managed receipt lands (#12960),
+    so they must never be routed specsplit."""
     out = {}
     for eng, spec in adapters.SPECS.items():
         eu = eng.upper().replace("-", "_")
@@ -413,8 +415,7 @@ def probe_engines() -> dict:
             ok = _py_imports(py, "mlx")
         out[eng] = {"spawnable": ok and not spec.get("manifest_only", False),
                     "kind": "bin" if binp else "py",
-                    "verify": eng.startswith("llamacpp") or
-                    eng in ("omarchy-mlx", "mlx-lm", "omlx")}
+                    "verify": eng.startswith("llamacpp")}
     return out
 
 

@@ -409,6 +409,127 @@ static void t_draft() {
     }
 }
 
+// Eng surface with the one-shot NextN MTP head (strata-mtp-porting.txt):
+// forwards the whole FakeStrata surface and adds mtp_draft. mtp_ok=false
+// models a pack without the NextN tensor — the member exists, the head
+// refuses (n < 0), and the loop must fall back to autoregression.
+struct FakeStrataWithMtp {
+    FakeStrata inner = FakeStrata(true, true, 0.0f);
+    bool mtp_ok = false;
+    int mtp_calls = 0;
+
+    int64_t & wire_d = inner.wire_d;
+    int64_t & n_vocab = inner.n_vocab;
+    int64_t & n_layers = inner.n_layers;
+    int & max_t = inner.max_t;
+    float * & hand_in = inner.hand_in;
+    float * & hand_out = inner.hand_out;
+    std::vector<int32_t> & dummy_ids = inner.dummy_ids;
+
+    bool run(int T, const int32_t * toks, int64_t pos0, int32_t * out) {
+        return inner.run(T, toks, pos0, out);
+    }
+    bool commit(int n_keep) { return inner.commit(n_keep); }
+    bool copy_logits(int t, float * host) { return inner.copy_logits(t, host); }
+    bool disp_failed() { return inner.disp_failed(); }
+
+    // One graph launch: k proposals off the embedded NextN head.
+    // Deterministic fn of (anchor, i) so the test pins every byte.
+    int mtp_draft(int32_t anchor, uint32_t K, uint32_t * out) {
+        mtp_calls++;
+        if (!mtp_ok) return -1;
+        for (uint32_t i = 0; i < K; i++)
+            out[i] = (uint32_t)((anchor + 3 * (int32_t) i + 1) % (int32_t) inner.n_vocab);
+        return (int) K;
+    }
+};
+
+// Serve harness for any Eng type (the MTP cases need a different engine
+// than the hard-typed FakeStrata harness above).
+struct ServeAny {
+    Pipe * pipe;
+    LsStrataServeOpts opts;
+    std::thread th;
+    std::string died;
+    int rc = -1;
+    template <typename Eng>
+    ServeAny(Eng * e, Pipe * p, const LsStrataServeOpts & o)
+        : pipe(p), opts(o) {
+        th = std::thread([this, e] {
+            try {
+                rc = ls_strata_serve(*e, pipe->r_in, pipe->w_out,
+                                     nullptr, nullptr, opts);
+            } catch (const LsWorkerRefusal & r) {
+                died = r.msg;
+            }
+        });
+    }
+    void join() { if (th.joinable()) th.join(); }
+};
+
+static void t_draft_mtp() {
+    // fast path: the NextN head answers in one call, zero autoregression runs
+    {
+        Pipe p("mt1", LSP1_DTYPE_U32, LSP1_DTYPE_U32);
+        FakeStrataWithMtp eng;
+        eng.mtp_ok = true;
+        LsStrataServeOpts o; o.first = true; o.last = true; o.lo = 0; o.hi = 4;
+        ServeAny s(&eng, &p, o);
+        uint32_t pl[2] = { 9, 3 };
+        uint32_t dsh[3] = { 1, 2, 0 };
+        send(p.w_in, pl, 8, dsh, LSP1_DRAFT, false);
+        std::vector<uint8_t> got; uint32_t rs[3], rf;
+        CHECK(recv(p.r_out, got, rs, &rf), "mtp: no draft reply");
+        CHECK(rs[0] == 1 && rs[1] == 3 && rs[2] == 1,
+              "mtp shape [%u,%u,%u]", rs[0], rs[1], rs[2]);
+        const uint32_t * toks = (const uint32_t *) got.data();
+        for (int i = 0; i < 3; i++)
+            CHECK(toks[i] == (uint32_t)((9 + 3 * i + 1) % 16),
+                  "mtp[%d] %u != %d", i, toks[i], (9 + 3 * i + 1) % 16);
+        CHECK(eng.mtp_calls == 1, "mtp calls=%d", eng.mtp_calls);
+        CHECK(eng.inner.runs.empty(), "mtp fast path ran %zu windows",
+              eng.inner.runs.size());
+        uint32_t tail = 4; uint32_t esh[3] = { 1, 1, 0 };
+        send(p.w_in, &tail, 4, esh, 0, true);
+        std::vector<uint8_t> g2; uint32_t r2[3], f2;
+        recv(p.r_out, g2, r2, &f2);
+        s.join();
+        CHECK(s.died.empty(), "mtp died: %s", s.died.c_str());
+    }
+    // head present but refuses (no NextN tensor): exact fallback semantics —
+    // same autoregressive ids the plain arm produces, windows run again
+    {
+        Pipe p("mt0", LSP1_DTYPE_U32, LSP1_DTYPE_U32);
+        FakeStrataWithMtp eng;
+        eng.mtp_ok = false;
+        LsStrataServeOpts o; o.first = true; o.last = true; o.lo = 0; o.hi = 4;
+        ServeAny s(&eng, &p, o);
+        uint32_t pl[2] = { 9, 3 };
+        uint32_t dsh[3] = { 1, 2, 0 };
+        send(p.w_in, pl, 8, dsh, LSP1_DRAFT, false);
+        std::vector<uint8_t> got; uint32_t rs[3], rf;
+        CHECK(recv(p.r_out, got, rs, &rf), "fallback: no draft reply");
+        CHECK(rs[1] == 3, "fallback K=%u", rs[1]);
+        const uint32_t * toks = (const uint32_t *) got.data();
+        int32_t cur = 9;
+        for (int i = 0; i < 3; i++) {
+            int want = 0; float bv = -1e30f;
+            for (int64_t j = 0; j < 8; j++)
+                if (FakeStrata::embed(cur, j) > bv) { bv = FakeStrata::embed(cur, j); want = (int) j; }
+            CHECK(toks[i] == (uint32_t) want, "fb[%d] %u != %d", i, toks[i], want);
+            cur = (int32_t) toks[i];
+        }
+        CHECK(eng.mtp_calls == 1, "fallback mtp calls=%d", eng.mtp_calls);
+        CHECK(eng.inner.runs.size() == 3, "fallback runs=%zu", eng.inner.runs.size());
+        uint32_t tail = 4; uint32_t esh[3] = { 1, 1, 0 };
+        send(p.w_in, &tail, 4, esh, 0, true);
+        std::vector<uint8_t> g2; uint32_t r2[3], f2;
+        recv(p.r_out, g2, r2, &f2);
+        s.join();
+        CHECK(s.died.empty(), "fallback died: %s", s.died.c_str());
+    }
+}
+
 static void t_verify_and_logits() {
     // VERIFY on last: per-row argmax (1,S,1) u32
     {
@@ -523,6 +644,7 @@ int main() {
     t_hidden_width_refusal();
     t_commit_paths();
     t_draft();
+    t_draft_mtp();
     t_verify_and_logits();
     t_export_kv_refusal();
 

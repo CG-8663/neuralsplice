@@ -3,6 +3,24 @@
 Work from the checkout root. Use a user-approved model and local endpoints only.
 Ask before installing drivers, downloading weights or replacing a running service.
 
+## PERMANENT DIRECTIVE (#12960): no proxy-only fakes
+
+NeuralSplice must actively participate in managed decoding on every engine it
+lists as supported/accelerated. A plain HTTP proxy in front of an engine is
+NOT NeuralSplice acceleration. Concretely:
+
+- An engine may advertise `draft_verify: supported` only with a real
+  managed-decode receipt: spec tokens offered AND accepted
+  (`accepted <= offered`) on lossless verify parity, committed under
+  `receipts/` and registered in `layer-splice/tools/validate_capabilities.py`
+  `MANAGED_DECODE_RECEIPTS`. The CI gate
+  (`test_draft_verify_claim_needs_managed_receipt`) enforces this on every
+  run; to fix a violation, either flip the caps claim to stub/absent with the
+  reason or land the receipt.
+- A proxy-only door must fail-closed or state proxy-only: `splice-engine-door`
+  reports `mode=http-proxy`, `spec_decode_active:false`, and a startup-line
+  warning (PR #74); the managed splice door reports `mode=managed-decode`.
+
 ## MANDATORY 5-step end-to-end setup (any coding agent)
 
 **Installing or recommending an engine is not done.** NeuralSplice only helps

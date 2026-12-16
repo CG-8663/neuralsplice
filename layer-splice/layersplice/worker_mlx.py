@@ -246,9 +246,14 @@ def main():
                 "sample": {"modes": ["greedy-argmax"]},
                 "kv_export": {"chan": "--chan-kv", "flag": "EXPORT_KV"},
                 "kv_import": {"chan": "--chan-kv-in"},
-                "draft": {"flag": "DRAFT", "emits": "K argmax ids"},
-                "verify": {"flag": "VERIFY",
-                           "emits": "per-position argmax, then commit trim"},
+                # Joshua #12960: a managed-decode claim needs a receipt
+                # (real offered/accepted + lossless verify parity). None
+                # exists for this adapter, so draft/verify are explicit
+                # refusals here — the DRAFT/VERIFY wire ops still exist and
+                # the driver may self-draft, but the ADAPTER does not
+                # advertise managed decode.
+                "draft": False,
+                "verify": False,
                 "commit": {"flag": "COMMIT", "effect": "KV/state rollback"},
                 "hop": {"parts": ["attn", "mlp"]},
             },

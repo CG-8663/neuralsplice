@@ -95,7 +95,29 @@ hardware and models. Set `LS_CUDA_VERIFY=0` to turn it off.
 
 ## What runs where
 
-- **One endpoint.** `splice-engine-door` routes by model ID. For acceleration,
+**Serve modes — what is actually accelerating.** A splice deployment runs in
+exactly one of these modes; each splice door states its mode on `/health`
+and `/v1/splice/stats` (`"mode"` + `"spec_decode_active"`), and the startup
+log prints it:
+
+- **`http-proxy`** — `splice-engine-door` routes by model ID to engine-native
+  decode over plain HTTP. **No Splice spec-decode is active**: token counts
+  come from the engine; `spec.offered`/`accepted` are honestly zero. Do not
+  read proxying as acceleration (Joshua #12956).
+- **`managed-decode`** — the single-model splice door drives the decode loop
+  itself with draft/verify active; `spec` counters and `decode_tok_s` are
+  real ([formats](docs/metacontroller-formats.md#native-serving-floor-splice-door-serve)).
+  This label appears on both `/health` and `/v1/splice/stats`.
+- **`xkv-bridge`** — a split route whose decode side serves through
+  [xkv-bridge](xkv-bridge/README.md). The bridge is its own service surface
+  (`python -m xkv.service`), not a splice door, so there is no third door
+  label today: the composer's split-route selection names the bridge, and a
+  bridged deployment's doors still carry one of the two labels above per
+  hop. If a bridge-side door label ships later, this section is where it is
+  defined.
+
+- **One endpoint.** `splice-engine-door` routes by model ID (mode
+  `http-proxy`). For acceleration,
   [the single-model supervisor](docs/metacontroller-formats.md#native-serving-floor-splice-door-serve)
   compares routes with standalone servers at startup. If standalone
   wins, it takes over the port directly. No proxy stays in the way.

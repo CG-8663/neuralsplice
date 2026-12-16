@@ -84,6 +84,33 @@ def test_manifests_schema_conform(manifests):
             man["patch_required_modes"])
 
 
+def test_draft_verify_claim_needs_managed_receipt(manifests):
+    """Joshua #12960 (permanent): NO engine may advertise managed decode
+    (draft_verify supported) without a real managed-decode receipt — spec
+    tokens offered AND accepted (accepted <= offered) on lossless verify
+    parity. Plain HTTP forwarding is not acceleration; a proxy-only door
+    must fail-closed or state proxy-only (splice-engine-door does, since
+    PR #74). Fix a violation one of two ways: flip the caps claim to
+    stub/absent with the reason, or land the receipt and register it in
+    vc.MANAGED_DECODE_RECEIPTS."""
+    bad = []
+    for engine, man in manifests.items():
+        dv = man["cut_points"].get("draft_verify", {})
+        if dv.get("state") != vc.STATE_OK:
+            continue
+        counters = vc.managed_receipt_counters(REPO, engine)
+        if counters is None:
+            bad.append(f"{engine}: claims draft_verify=supported with no "
+                       "managed-decode receipt registered")
+            continue
+        offered, accepted = counters
+        if offered <= 0 or accepted < 0 or accepted > offered:
+            bad.append(f"{engine}: receipt counters unsound "
+                       f"(offered={offered}, accepted={accepted})")
+    assert not bad, ("#12960: managed-decode claims without receipts:\n  "
+                     + "\n  ".join(bad))
+
+
 def test_declared_manifests_present_for_done_engines(probe_results):
     """Engines whose matrix row is DONE must emit a manifest (live or
     static); a DONE row with no capability surface is a schema violation."""

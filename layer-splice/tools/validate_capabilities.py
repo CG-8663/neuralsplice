@@ -431,6 +431,20 @@ def adapters(root: str) -> list:
         return (raw, "static", None) if raw else (None, "none",
                                                   "no capability surface")
 
+    # Joshua #12960: the shared llama worker source advertises
+    # draft/verify false (no receipt of its own); the llama.cpp row alone
+    # re-asserts the claim backed by the real managed-decode receipt
+    # (RTX 5060 Ti split-verify: offered=108, accepted=88, speedup>1).
+    def llama_managed_probe(patch):
+        raw, kind, err = llamacpp_probe(patch)
+        if raw is not None:
+            # re-assert BOTH halves: the fold takes the weakest of the
+            # draft/verify aliases, so one supported half is not a claim.
+            for cut in ("draft", "verify"):
+                raw[cut] = ("supported (managed receipt: "
+                            "receipts/2026-12-14-rtx5060ti-qwen4-split-verify)")
+        return raw, kind, err
+
     return [
         (1,  "omarchy-mlx",   "layersplice/worker_mlx.py",
          lambda: mlx_probe("omarchy-mlx")),
@@ -440,7 +454,8 @@ def adapters(root: str) -> list:
          lambda: mlx_probe("omlx")),
         (4,  "mlx-serve",     "native/mlx-serve-ls.patch",
          mlxserve_probe),
-        (5,  "llama.cpp",     "native/ls_worker_llamacpp.cpp", llamacpp_probe),
+        (5,  "llama.cpp",     "native/ls_worker_llamacpp.cpp",
+         lambda: llama_managed_probe("llama-ls-partial.patch")),
         (6,  "ik_llama.cpp",
          "native/ls_worker_llamacpp.cpp (+ik-ls-partial.patch)",
          lambda: llamacpp_probe("ik-ls-partial.patch")),
@@ -475,6 +490,35 @@ def adapters(root: str) -> list:
 
 
 # ------------------------------------------------- matrix + receipts --------
+
+# Joshua #12960: a draft_verify "supported" claim is only legal with a real
+# managed-decode receipt — spec tokens offered AND accepted plus lossless
+# verify parity. engine -> (receipt json, offered key, accepted key).
+# Engines not listed here must not advertise draft_verify as supported; the
+# CI gate (test_capabilities_matrix) enforces it.
+MANAGED_DECODE_RECEIPTS = {
+    "llama.cpp": (
+        "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json",
+        "offered", "accepted"),
+}
+
+
+def managed_receipt_counters(root: str, engine: str):
+    """(offered, accepted) from the engine's managed receipt, or None."""
+    entry = MANAGED_DECODE_RECEIPTS.get(engine)
+    if entry is None:
+        return None
+    path, ok, ak = entry
+    try:
+        with open(os.path.join(root, path), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    try:
+        return int(d[ok]), int(d[ak])
+    except (KeyError, TypeError, ValueError):
+        return None
+
 
 def parse_matrix(text: str) -> tuple[dict, dict]:
     """ENGINE-MATRIX.md -> ({row_num: {engine, adapter, status}},
