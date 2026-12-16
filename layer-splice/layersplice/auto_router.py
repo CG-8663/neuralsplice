@@ -35,10 +35,10 @@ import subprocess
 import sys
 from dataclasses import dataclass, field, asdict
 
-from . import adapters, stage_plan
+from . import adapters, checkout, stage_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LS_ROOT = os.path.dirname(HERE)
+LS_ROOT = str(checkout.LS_ROOT)
 REPO_ROOT = os.path.dirname(LS_ROOT)
 
 # ---------------------------------------------------------------- model ----

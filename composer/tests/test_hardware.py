@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from hccomposer.hardware import Accelerator, probe_host
+from hccomposer.hardware import Accelerator, free_model_memory, probe_host
 from hccomposer.system import run_command
 
 NOW = "2026-12-07T00:00:00+00:00"
@@ -257,3 +257,45 @@ def test_run_command_missing_tool_raises():
         run_command(["no-such-tool-xyz", "--version"])
     with pytest.raises(subprocess.CalledProcessError):
         run_command(["false"])
+
+
+NVIDIA_FREE = ("nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits")
+MEMINFO = "MemTotal:       32614400 kB\nMemFree:  100 kB\nMemAvailable:    8388608 kB\n"
+
+
+def free_memory(root: Path, outputs, system: str = "linux", meminfo: str = MEMINFO):
+    root.mkdir(exist_ok=True)
+    make_linux_base(root)
+    (root / "proc/meminfo").write_text(meminfo)
+    return free_model_memory(system=system, root=root, run=fake_run(outputs))
+
+
+def test_free_memory_without_a_gpu_is_mem_available(tmp_path: Path):
+    assert free_memory(tmp_path, {}) == 8388608 * 1024
+
+
+def test_free_memory_on_nvidia_is_the_emptiest_gpu(tmp_path: Path):
+    make_pci_gpu(tmp_path, "0000:01:00.0", "nvidia", vendor="0x10de", device="0x2b85")
+    assert free_memory(tmp_path, {NVIDIA_FREE: "1200\n20000\n"}) == 20000 * 2**20
+
+
+def test_free_memory_on_unified_nvidia_is_mem_available(tmp_path: Path):
+    # GB10 prints [N/A] for GPU memory: the model lands in system RAM.
+    make_pci_gpu(tmp_path, "0000:01:00.0", "nvidia", vendor="0x10de", device="0x0000")
+    assert free_memory(tmp_path, {NVIDIA_FREE: "[N/A]\n"}) == 8388608 * 1024
+
+
+def test_free_memory_is_unknown_rather_than_guessed(tmp_path: Path):
+    def failing(argv):
+        raise subprocess.CalledProcessError(9, argv)
+
+    make_linux_base(tmp_path)
+    (tmp_path / "proc/meminfo").write_text(MEMINFO)
+    assert free_model_memory(system="linux", root=tmp_path, run=failing) is None
+    assert free_memory(tmp_path / "mac", {}, system="darwin") is None
+    assert free_memory(tmp_path / "old", {}, meminfo="MemTotal: 1 kB\n") is None
+    assert free_memory(tmp_path / "odd", {NVIDIA_FREE: "1200\nERR!\n"}) is None
+    # AMD reports its own VRAM pool, which MemAvailable says nothing about.
+    amd = tmp_path / "amd"
+    make_pci_gpu(amd, "0000:03:00.0", "amdgpu", vendor="0x1002", device="0x7550", vram="17163091968")
+    assert free_memory(amd, {}) is None

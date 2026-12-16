@@ -1,8 +1,12 @@
 # NeuralSplice as a standing service
 
-`splice up` discovers engines and starts the native Zig OpenAI endpoint.
-`splice serve` starts the same endpoint from a saved route. Use the model ID
-shown at startup. The endpoint forwards requests by model ID, not by split plan.
+`splice up` discovers engines. When one local llama.cpp serves one GGUF on this
+host, the supervisor below is built and a second copy of the model fits in free
+memory, it starts managed decode on that model. Otherwise it prints the reason
+and starts the native Zig OpenAI endpoint, which forwards requests by model ID,
+not by split plan. `splice up --dry-run` reports which under `managed_decode`.
+`splice serve` always starts the endpoint, from a saved route. Use the model ID
+shown at startup.
 
 ## Serve your own model
 

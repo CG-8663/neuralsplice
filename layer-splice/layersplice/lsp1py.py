@@ -30,6 +30,8 @@ import os
 from ctypes import (CDLL, POINTER, c_bool, c_char_p, c_double, c_int,
                     c_uint32, c_uint64, c_void_p)
 
+from .checkout import LS_ROOT
+
 LSP1_MAGIC = 0x4C535031
 LSP1_ABI_VERSION = 1
 LSP1_HEADER_SIZE = 4096
@@ -51,9 +53,7 @@ LSP1_DRAFT = 32
 
 LSP1_PATH_MAX = 256
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_DEFAULT_LIB = os.path.normpath(
-    os.path.join(_HERE, os.pardir, "native", "liblsp1.so"))
+_DEFAULT_LIB = str(LS_ROOT / "native" / "liblsp1.so")
 
 
 def _load() -> CDLL:

@@ -15,8 +15,9 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from hccomposer import discovery, host_profile, linkprobe, policy_tune, recommend, service
+from hccomposer import discovery, hardware, host_profile, linkprobe, policy_tune, recommend, service
 from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff
 from hccomposer.hardware import probe_host
 from hccomposer.parity import ParityLedger, run_parity_gate
@@ -601,22 +602,86 @@ def _up_model(argv: Sequence[str]) -> int:
     return 0
 
 
+def _managed_model(route: Any, bind: str) -> tuple[Path | None, str]:
+    """The model file managed decode can load for this route, or why it cannot.
+
+    Managed decode owns the decode loop, so it loads the model itself beside
+    the engine already serving it. That is only safe to start unasked when one
+    local llama.cpp serves one GGUF on this host and a second copy fits.
+    """
+    if _splice_needs_router(route):
+        return None, "the route needs the Router executor (stateful or xkv keys)"
+    served = [e for e in route["engines"].values() if e.get("model") and e.get("url")]
+    if len(served) != 1:
+        return None, f"{len(served)} engines are served and the engine door routes between them"
+    host = urlparse(served[0]["url"]).hostname
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return None, f"the engine is on another host ({host})"
+    try:
+        path = discovery._get_json(f"{served[0]['url'].rstrip('/')}/props", discovery.HEALTH_TIMEOUT_S)["model_path"]
+    except (OSError, ValueError, KeyError):
+        path = ""
+    # llama-server echoes -m as given: a relative path is relative to its cwd, not ours.
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None, "the engine does not report a model file (llama.cpp /props model_path)"
+    model = Path(path)
+    if not model.is_file():
+        return None, f"{model} is not a file on this host"
+    if bind != "127.0.0.1":
+        return None, "managed decode listens on 127.0.0.1 only"
+    door = shutil.which("splice-door")
+    if not door:
+        return None, "splice-door is not installed (python -m pip install -e ./layer-splice)"
+    free = hardware.free_model_memory()
+    if free is None:
+        return None, "free memory cannot be measured on this host"
+    # shortcut: 1.2x the file stands in for weights plus context; ask the supervisor's
+    # model profile instead once it reports a measured footprint.
+    need = model.stat().st_size * 6 // 5
+    if free < need:
+        return None, (
+            f"a second copy of {model.name} needs {need / 2**30:.1f} GiB and "
+            f"{free / 2**30:.1f} GiB is free beside the running engine"
+        )
+    # The supervisor knows whether its binaries are built and an engine can load this model.
+    try:
+        plan = subprocess.run(
+            [door, "serve", "--model", str(model), "--dry-run"], capture_output=True, text=True, timeout=120
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, f"splice-door has no plan for it: {error}"
+    if plan.returncode != 0:
+        said = plan.stderr.strip().splitlines()
+        return None, f"splice-door has no plan for it: {said[-1] if said else f'exit {plan.returncode}'}"
+    return model, ""
+
+
 def _up(args: argparse.Namespace) -> int:
     """One command: discover engines and links, bench what is new, render
-    the route file, and serve the front door. --dry-run stops after the
-    render report."""
+    the route file, then start managed decode on the model the one local
+    engine serves, or the routing door when that cannot start. --dry-run
+    stops after the render report."""
     written, rc = _prepare(args)
     if rc != 0:
         return rc
+    try:
+        model, why_not = _managed_model(json.loads(written["route"].read_text()), args.bind)
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
+        model, why_not = None, f"unreadable route: {error}"
     report = {
         "route": str(args.out / service.ROUTE_NAME),
         "modes": written["modes"],
         "spec_candidates": written["spec_candidates"],
+        "managed_decode": {"model": str(model) if model else None, "why_not": why_not},
     }
     if args.dry_run:
         _emit(report)
         return 0
     _engine_hint(args.state)
+    if model:
+        print(f"splice: managed decode on {model}", file=sys.stderr)
+        return _up_model([str(model), "--port", str(args.port)])
+    print(f"splice: managed decode not started: {why_not}", file=sys.stderr)
     args.config = written["route"]
     return _splice_serve(args)
 

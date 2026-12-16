@@ -357,3 +357,155 @@ def test_splice_serve_stateful_route_uses_router_executor(tmp_path, monkeypatch)
                         lambda: pytest.fail("engine-door build on a stateful route"))
     assert cli._splice_serve(_serve_args(config)) == 0
     assert served == [True]
+
+
+# --- bare `splice up` starts managed decode on the model its engine serves ---
+
+@pytest.fixture
+def gguf(tmp_path):
+    path = tmp_path / "models" / "qwen.gguf"
+    path.parent.mkdir()
+    path.write_bytes(b"GGUF" + bytes(996))
+    return path
+
+
+def _llama_server(props: dict | None) -> Iterator[str]:
+    """A loopback engine answering llama.cpp's GET /props; None answers 404 like a non-llama.cpp server."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if props is None or self.path != "/props":
+                self.send_error(404)
+                return
+            data = json.dumps(props).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+def _up(tmp_path, monkeypatch, capsys, urls, *argv, door="exit 0", free=2**40):
+    """Run bare `splice up` over already-measured engines; return (rc, what it exec'd, stderr, stdout).
+    `door` is the body of the installed splice-door, which `up` asks for a plan with --dry-run."""
+    from datetime import UTC, datetime
+
+    import hccomposer.discovery as discovery
+    from hccomposer import cli
+    from hccomposer.planner import EngineCost
+
+    host = discovery.probe_host()
+
+    def fake_discover(*args, **kwargs):
+        now = datetime.now(UTC).isoformat()
+        cost = EngineCost(name="m", prefill_s=(0.01, 0.0, 0.0), decode_s=(0.02, 0.0), basis="measured")
+        engines = tuple(
+            discovery.DiscoveredEngine(url=url, family="llamacpp", models=(f"m{i}",), healthy=True,
+                                       latency_s=0.01, probed_at=now, cost=cost)
+            for i, url in enumerate(urls)
+        )
+        return discovery.TopologySnapshot(probed_at=now, host=host, engines=engines, links=())
+
+    execs: list[list[str]] = []
+    supervisor = tmp_path / "splice-door"
+    supervisor.write_text(f"#!/bin/sh\n{door}\n")
+    supervisor.chmod(0o755)
+    monkeypatch.setattr(cli.discovery, "discover", fake_discover)
+    monkeypatch.setattr(cli.os, "execv", lambda binary, cmd: execs.append(list(cmd)))
+    monkeypatch.setattr(cli, "_engine_door", lambda: "/fake/splice-engine-door")
+    monkeypatch.setattr(cli.shutil, "which", lambda name: str(supervisor) if door and name == "splice-door" else None)
+    monkeypatch.setattr(cli.hardware, "free_model_memory", lambda: free)
+    rc = cli.main(["up", "--state", str(tmp_path / "t.json"), "--out", str(tmp_path / "svc"), *argv])
+    said = capsys.readouterr()
+    return rc, execs, said.err, said.out
+
+
+def test_up_starts_managed_decode_on_the_model_its_engine_serves(tmp_path, monkeypatch, capsys, gguf):
+    for url in _llama_server({"model_path": str(gguf)}):
+        rc, execs, err, _ = _up(tmp_path, monkeypatch, capsys, [url], "--port", "18111")
+    assert rc == 0
+    assert execs == [[str(tmp_path / "splice-door"), "serve", "--model", str(gguf), "--port", "18111",
+                      "--metacontroller", "online"]]
+    assert f"managed decode on {gguf}" in err
+
+
+@pytest.mark.parametrize(("case", "why"), [
+    ("no-props", "does not report a model file"),
+    ("relative", "does not report a model file"),
+    ("missing-file", "is not a file on this host"),
+    ("no-supervisor", "splice-door is not installed"),
+    ("no-plan", "splice-door has no plan for it: route failed: no spawnable engines"),
+    ("unmeasured", "free memory cannot be measured"),
+    ("no-room", "0.0 GiB is free"),
+    ("bind", "listens on 127.0.0.1 only"),
+    ("two-engines", "2 engines are served"),
+])
+def test_up_keeps_the_routing_door_and_says_why_when_it_cannot_manage(tmp_path, monkeypatch, capsys, gguf, case, why):
+    props = {"model_path": str(gguf)}
+    argv, kwargs, extra = [], {}, []
+    if case == "no-props":
+        props = None
+    elif case == "relative":
+        props = {"model_path": "models/qwen.gguf"}
+        monkeypatch.chdir(tmp_path)  # the relative path exists from here; it is the engine's cwd that counts
+    elif case == "missing-file":
+        props = {"model_path": str(gguf) + ".gone"}
+    elif case == "no-supervisor":
+        kwargs["door"] = None
+    elif case == "no-plan":
+        kwargs["door"] = f'test "$*" = "serve --model {gguf} --dry-run" || exit 0\n'
+        kwargs["door"] += "echo '[splice] probing' >&2; echo 'route failed: no spawnable engines' >&2; exit 1"
+    elif case == "unmeasured":
+        kwargs["free"] = None
+    elif case == "no-room":
+        kwargs["free"] = 1199  # the 1000-byte model needs 1200 with its context
+    elif case == "bind":
+        argv = ["--bind", "0.0.0.0"]
+    for url in _llama_server(props):
+        for other in _llama_server(props) if case == "two-engines" else [None]:
+            extra = [other] if other else []
+            rc, execs, err, _ = _up(tmp_path, monkeypatch, capsys, [url, *extra], *argv, **kwargs)
+    assert rc == 0
+    (cmd,) = execs
+    assert cmd[0] == "/fake/splice-engine-door"
+    assert "managed decode not started" in err and why in err
+
+
+def test_up_admits_a_model_that_exactly_fits(tmp_path, monkeypatch, capsys, gguf):
+    for url in _llama_server({"model_path": str(gguf)}):
+        _, execs, _, _ = _up(tmp_path, monkeypatch, capsys, [url], free=1200)
+    assert execs[0][0] == str(tmp_path / "splice-door")
+
+
+def test_up_dry_run_reports_the_mode_and_starts_nothing(tmp_path, monkeypatch, capsys, gguf):
+    for url in _llama_server({"model_path": str(gguf)}):
+        rc, execs, _, out = _up(tmp_path, monkeypatch, capsys, [url], "--dry-run")
+        assert (rc, execs) == (0, [])
+        assert json.loads(out)["managed_decode"] == {"model": str(gguf), "why_not": ""}
+        rc, execs, _, out = _up(tmp_path, monkeypatch, capsys, [url], "--dry-run", free=None)
+        assert (rc, execs) == (0, [])
+        assert json.loads(out)["managed_decode"] == {
+            "model": None, "why_not": "free memory cannot be measured on this host"}
+
+
+def test_managed_model_never_asks_an_engine_on_another_host():
+    from hccomposer.cli import _managed_model
+
+    route = {"engines": {"spark": {"url": "http://spark.example:8080", "model": "m"},
+                         "down": {"url": "http://127.0.0.1:1", "model": ""}}}
+    assert _managed_model(route, "127.0.0.1") == (None, "the engine is on another host (spark.example)")
+
+
+def test_managed_model_leaves_router_only_routes_alone():
+    from hccomposer.cli import _managed_model
+
+    route = {"engines": {"a": {"url": "http://127.0.0.1:1", "model": "m", "slot_dir": "/s"}}}
+    assert _managed_model(route, "127.0.0.1") == (None, "the route needs the Router executor (stateful or xkv keys)")

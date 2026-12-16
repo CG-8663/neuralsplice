@@ -36,8 +36,10 @@ import re
 import sys
 from pathlib import Path
 
+from .checkout import LS_ROOT
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-NATIVE = os.path.normpath(os.path.join(HERE, os.pardir, "native"))
+NATIVE = str(LS_ROOT / "native")
 MLX_WORKER = os.path.join(HERE, "worker_mlx.py")
 PHOSPHENE_WORKER = os.path.join(HERE, "worker_phosphene.py")
 
