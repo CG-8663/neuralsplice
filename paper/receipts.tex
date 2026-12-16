@@ -71,6 +71,23 @@
 \@namedef{rv@dflash2.gb10.acc.hi}{0.76}
 \@namedef{rv@dflash2.gb10.acc.lo}{0.35}
 \@namedef{rv@dflash2.gb10.identical}{5/8}
+\@namedef{rv@engines.adapt5060.calls}{1{,}788}
+\@namedef{rv@engines.adapt5060.plain}{114.77}
+\@namedef{rv@engines.adapt5060.pooled}{165.97}
+\@namedef{rv@engines.adapt5060.speedup}{1.45}
+\@namedef{rv@engines.adapt5060.vs-static}{1.26}
+\@namedef{rv@engines.llama3090.managed}{123.52}
+\@namedef{rv@engines.llama3090.parity}{88/88}
+\@namedef{rv@engines.llama3090.plain}{116.56}
+\@namedef{rv@engines.llama3090.spec-k}{2}
+\@namedef{rv@engines.llama3090.speedup}{1.06}
+\@namedef{rv@engines.mlx.engines}{2}
+\@namedef{rv@engines.mlx.parity}{144/144}
+\@namedef{rv@engines.strata.parity}{16/16}
+\@namedef{rv@engines.vulkanm1.managed}{22.94}
+\@namedef{rv@engines.vulkanm1.parity}{84/84}
+\@namedef{rv@engines.vulkanm1.plain}{27.36}
+\@namedef{rv@engines.vulkanm1.speedup}{0.84}
 \@namedef{rv@exact.5060.replies}{64/64}
 \@namedef{rv@exact.5060.speedup}{1.117}
 \@namedef{rv@exact.archs}{5}
@@ -304,6 +321,25 @@ Learned SPLM & 65.45 & 6/6 & 77.31 & 57.38 & 64.61 \\
 \end{tabular}
 \caption{Depth ablation: Qwen3-14B \texttt{Q4\_K\_M} with a fixed draft model on one RTX 5060 Ti, arms in forward then reverse order. A rate is withheld when any reply in the cell differs from the reference.}
 \label{tab:cuda}
+\end{table*}}
+\@namedef{rt@engines}{%
+\begin{table*}[t]
+\centering\small\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lllrl@{}}
+\toprule
+Engine & Host & Target & Managed/plain & Parity \\
+\midrule
+llama.cpp, DFlash2 & RTX 3090 & Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} & 1.06$\times$ & 88/88 \\
+llama.cpp, adaptive-K & RTX 5060 Ti & Qwen3-4B \texttt{Q4\_K\_M} & 1.45$\times$ & 1{,}788 calls \\
+llama.cpp, Vulkan & M1 Max & Qwen4-35B IQ2X-mix & 0.84$\times$ & 84/84 \\
+llama.cpp, DFlash2 & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 0.71$\times$ & 132/132 \\
+Strata & GB10 & Qwen4-35B, 40-layer split & -- & 16/16 \\
+PrismML & RTX 3090 & Ternary-Bonsai-2.5-27B \texttt{PTQ1\_0} & -- & \textit{in review} \\
+MLX (mlx-lm, oMLX) & CPU & tiny Qwen3 & -- & 144/144 $\times$ 2 \\
+\bottomrule
+\end{tabular}
+\caption{Managed-decode coverage by worker engine, one newest verified receipt per engine. Managed/plain is managed tok/s over plain tok/s on the same host and target; ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Parity counts raw token IDs equal to the plain or stock reference. The PrismML cell fills when its parity receipt lands.}
+\label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%
 \begin{table*}[t]

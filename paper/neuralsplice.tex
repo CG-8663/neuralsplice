@@ -959,6 +959,36 @@ Megakernel studies~\cite{qiang2026megakernels,chatterjee2026megakernelcuts}
 \label{tab:related-work}
 \end{table*}
 
+\subsection{Managed decode across worker engines}
+\label{sec:engines}
+\rtab{engines}
+Table~\ref{tab:engines} collects the newest verified managed-decode
+receipt for each worker engine the door can host. The pattern is
+consistent: token-exact managed decode is proven on every engine, while
+a speed claim exists only where the VERIFY economics of that engine and
+host allow one. On the RTX 3090 the DFlash2 arm returns
+\rv{engines.llama3090.parity} legs identical to stock at
+\rv{engines.llama3090.speedup}$\times$ plain
+(\rv{engines.llama3090.managed} against \rv{engines.llama3090.plain}
+tok/s, $K=\rv{engines.llama3090.spec-k}$). The adaptive draft-depth
+policy on the RTX 5060 Ti reaches \rv{engines.adapt5060.speedup}$\times$
+plain pooled (\rv{engines.adapt5060.pooled} against
+\rv{engines.adapt5060.plain} tok/s), \rv{engines.adapt5060.vs-static}$\times$
+the static $K=3$ arm, with all \rv{engines.adapt5060.calls} audited calls
+returning plain greedy IDs. Two honest losses sit in the same table:
+Vulkan split VERIFY on the M1 Max measures \rv{engines.vulkanm1.speedup}$\times$
+plain at full parity, and DFlash2 managed decode on the 16 GB 5060 Ti
+measures \rv{df5060.pooled}$\times$; both are reported with the same
+weight as the wins. Strata contributes a \rv{engines.strata.parity}-step
+greedy parity anchor across its layer split, the MLX family proves
+\rv{engines.mlx.parity} identical IDs through each of
+\rv{engines.mlx.engines} workers with speed deliberately unmeasured, and
+the PrismML PTQ1\_0 cell fills when its parity receipt lands. Equation
+\ref{eq:round} predicts the shape of this table: an engine pays for
+managed decode only when its batched VERIFY is cheap enough relative to
+a plain step, and the receipts now say which side of that line each
+engine sits on.
+
 \section{Scope and validity}
 \label{sec:limits}
 The equality claim covers returned token IDs on the audited workloads
