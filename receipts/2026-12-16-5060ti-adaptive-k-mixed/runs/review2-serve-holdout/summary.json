@@ -20,7 +20,7 @@
  "reference_arm": "plain",
  "commands": {
   "plain": [
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
+   "$W/ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
    "serve",
    "--session",
    "p3_plain_15_3283370",
@@ -45,10 +45,10 @@
    "--metacontroller",
    "off",
    "--spawn",
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/ls-worker-llamacpp --model /home/joshuawarren/models/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --first --last --session p3_plain_15_3283370 --layers 0:36 --n-gpu-layers 99 --n-ctx 2048 --chan-in drv2a --chan-out b2drv"
+   "$W/ns/layer-splice/native/ls-worker-llamacpp --model $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --first --last --session p3_plain_15_3283370 --layers 0:36 --n-gpu-layers 99 --n-ctx 2048 --chan-in drv2a --chan-out b2drv"
   ],
   "k3": [
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
+   "$W/ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
    "serve",
    "--session",
    "p3_k3_14_3283370",
@@ -77,12 +77,12 @@
    "--metacontroller",
    "off",
    "--spawn",
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/ls-worker-llamacpp --model /home/joshuawarren/models/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --first --last --session p3_k3_14_3283370 --layers 0:36 --n-gpu-layers 99 --n-ctx 2048 --chan-in drv2a --chan-out b2drv",
+   "$W/ns/layer-splice/native/ls-worker-llamacpp --model $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --first --last --session p3_k3_14_3283370 --layers 0:36 --n-gpu-layers 99 --n-ctx 2048 --chan-in drv2a --chan-out b2drv",
    "--spawn",
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/ls-worker-llamacpp --model /home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf --first --last --session p3_k3_14_3283370 --layers 0:28 --n-gpu-layers 99 --n-ctx 2048 --chan-in d2w --chan-out w2d"
+   "$W/ns/layer-splice/native/ls-worker-llamacpp --model $MODELS/Qwen3-0.6B-Q8_0.gguf --first --last --session p3_k3_14_3283370 --layers 0:28 --n-gpu-layers 99 --n-ctx 2048 --chan-in d2w --chan-out w2d"
   ],
   "adaptive:serve": [
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
+   "$W/ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
    "serve",
    "--session",
    "p3_adaptive:serve_13_3283370",
@@ -111,14 +111,14 @@
    "--spec-k",
    "4",
    "--mc-state",
-   "/tmp/nsp3-review2-1797439521/state-pair-holdout/adaptive:serve.json",
+   "$W/state-pair-holdout/adaptive:serve.json",
    "--spawn",
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/ls-worker-llamacpp --model /home/joshuawarren/models/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --first --last --session p3_adaptive:serve_13_3283370 --layers 0:36 --n-gpu-layers 99 --n-ctx 2048 --chan-in drv2a --chan-out b2drv",
+   "$W/ns/layer-splice/native/ls-worker-llamacpp --model $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --first --last --session p3_adaptive:serve_13_3283370 --layers 0:36 --n-gpu-layers 99 --n-ctx 2048 --chan-in drv2a --chan-out b2drv",
    "--spawn",
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/ls-worker-llamacpp --model /home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf --first --last --session p3_adaptive:serve_13_3283370 --layers 0:28 --n-gpu-layers 99 --n-ctx 2048 --chan-in d2w --chan-out w2d"
+   "$W/ns/layer-splice/native/ls-worker-llamacpp --model $MODELS/Qwen3-0.6B-Q8_0.gguf --first --last --session p3_adaptive:serve_13_3283370 --layers 0:28 --n-gpu-layers 99 --n-ctx 2048 --chan-in d2w --chan-out w2d"
   ],
   "adaptive:serve#old": [
-   "/tmp/nsp3-review2-1797439521/old/layer-splice/native/splice-core/zig-out/bin/splice-core",
+   "$W/old/layer-splice/native/splice-core/zig-out/bin/splice-core",
    "serve",
    "--session",
    "p3_adaptive:serve#old_12_3283370",
@@ -147,11 +147,11 @@
    "--spec-k",
    "4",
    "--mc-state",
-   "/tmp/nsp3-review2-1797439521/state-pair-holdout/adaptive:serve#old.json",
+   "$W/state-pair-holdout/adaptive:serve#old.json",
    "--spawn",
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/ls-worker-llamacpp --model /home/joshuawarren/models/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --first --last --session p3_adaptive:serve#old_12_3283370 --layers 0:36 --n-gpu-layers 99 --n-ctx 2048 --chan-in drv2a --chan-out b2drv",
+   "$W/ns/layer-splice/native/ls-worker-llamacpp --model $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --first --last --session p3_adaptive:serve#old_12_3283370 --layers 0:36 --n-gpu-layers 99 --n-ctx 2048 --chan-in drv2a --chan-out b2drv",
    "--spawn",
-   "/tmp/nsp3-review2-1797439521/ns/layer-splice/native/ls-worker-llamacpp --model /home/joshuawarren/models/Qwen3-0.6B-Q8_0.gguf --first --last --session p3_adaptive:serve#old_12_3283370 --layers 0:28 --n-gpu-layers 99 --n-ctx 2048 --chan-in d2w --chan-out w2d"
+   "$W/ns/layer-splice/native/ls-worker-llamacpp --model $MODELS/Qwen3-0.6B-Q8_0.gguf --first --last --session p3_adaptive:serve#old_12_3283370 --layers 0:28 --n-gpu-layers 99 --n-ctx 2048 --chan-in d2w --chan-out w2d"
   ]
  },
  "arms": {
