@@ -24,13 +24,20 @@
 //     still tentative; a trim that reaches an already-committed window needs
 //     strata_ls_seq_rm (companion patch).
 //   * DRAFT on a --first --last worker is a K-step autoregression of T=1 runs.
+//   * MANAGED on a --first --last worker is one in-process round: the pack's
+//     own NextN head (--mtp RT_DIR, Strata's MtpDrafter) proposes after the
+//     last committed row, one window verifies [anchor, proposals], and the
+//     window keeps the rows up to the first rejection.
+//   * COMMIT(0xFFFFFFFF) with RESET starts a new request at position 0.
 //
 // Engine seam used directly (no patch needed for the core split):
 //   strata::core::Verifier::set_stage(lo, hi, handoff_in, handoff_out) +
 //   Verifier::run/commit/copy_logits, the SessionState carve
 //   (session_bytes/session_init on [lo,hi)), NativeDense's layer-range weight
-//   load, FileExpertSource + ExpertPool for the routed MoE experts (all
-//   experts served by the CPU pool - correct, not fast).
+//   load, FileExpertSource + ExpertPool for the routed MoE experts. With
+//   --expert-vram-mib the hottest experts of --expert-profile (every expert
+//   when the slots hold them all) live in Strata's ExpertCache and the window
+//   computes them on the GPU; the rest stay with the CPU pool.
 //
 // Component split (parts attn/mlp/shared_expert/routed_experts/norm), KV
 // export/import, hop mode and cross-window COMMIT trims need the companion
@@ -42,6 +49,7 @@
 #include "lsp1.h"
 #include "ls_strata_worker.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -65,6 +73,8 @@
 #    include "strata/core/session.hpp"
 #    include "strata/core/weights.hpp"
 #    include "strata/core/expert_source.hpp"
+#    include "strata/core/expert_cache.hpp"
+#    include "strata/core/mtp.hpp"
 #    include "strata/core/native_dense.hpp"
 #    include "strata/core/native_head.hpp"
 #    include "strata/kernels/cpu/expert_layout.hpp"
@@ -124,16 +134,14 @@ static void print_capabilities() {
     printf("cap=attn %s\n",               cap_state(patched));
     printf("cap=mlp %s\n",                cap_state(patched));
     printf("cap=shared_expert %s\n",      cap_state(patched));
-    printf("cap=routed_experts %s\n",     eng ? "supported (CPU expert pool)" : "stub");
+    printf("cap=routed_experts %s\n",     eng ? "supported (VRAM tier with --expert-vram-mib, CPU pool for the rest)" : "stub");
     printf("cap=norm_tail %s\n",          cap_state(patched));
     printf("cap=kv_export %s\n",          cap_state(patched));
     printf("cap=kv_import %s\n",          cap_state(patched));
     /* Joshua #12960: draft claims need a managed receipt (offered/accepted
-     * + lossless parity). The autoregression arm has none (it measured
-     * slower than plain); the one-shot NextN MTP path ships in
-     * ls_strata_worker.h and this line flips supported on the first RTX
-     * 3090 gate run with real counters. */
-    printf("cap=draft %s\n",              eng ? "stub (autoregression only; managed receipt pending per #12960; NextN MTP path in tree)" : "stub");
+     * + lossless parity). The NextN managed round is wired (--mtp); this
+     * line flips supported on the first live gate run with real counters. */
+    printf("cap=draft %s\n",              eng ? "stub (NextN managed rounds with --mtp; managed receipt pending per #12960)" : "stub");
     printf("cap=verify %s\n",             eng ? "supported (per-row argmax record)" : "stub");
     printf("cap=commit_trim %s\n",        eng ? "supported within the last window" : "stub");
     printf("cap=hop %s\n",                cap_state(patched));
@@ -156,6 +164,9 @@ struct LsStrata {
     strata::kernels::cpu::ExpertPool * pool = nullptr;
     strata::core::SessionState ss;
     strata::core::Verifier ver;
+    strata::core::ExpertCache xcache;   // the VRAM expert tier (--expert-vram-mib)
+    strata::core::MtpDrafter mtp;       // the NextN head (--mtp)
+    bool mtp_on = false;
     std::vector<int32_t> host_res;
     void * arena = nullptr;       // canonical dense-weight arena (device)
     void * sbuf = nullptr;        // session carve (device)
@@ -172,6 +183,7 @@ struct LsStrata {
     int64_t n_vocab = 0;
     int64_t n_layers = 0;
     int max_t = 0;                // verify-window row cap
+    std::vector<int32_t> eog_ids; // sorted (--eog)
     std::string err;
     bool ok = false;
 
@@ -190,8 +202,11 @@ struct LsStrata {
     // pack_dir: the model pack (index.txt + dense/experts planes).
     // native_gguf: optional --native model shard; adds the GGUF-form dense
     // projections, experts, embedding and head over the canonical pack.
+    // mtp_dir: optional NextN runtime (tools/mtp_rt.py) for managed rounds.
+    // expert_vram_mib / expert_profile: the VRAM expert tier and its fill order.
     bool open(const char * pack_dir, const char * native_gguf,
-              const char * ple_gguf,
+              const char * ple_gguf, const char * mtp_dir,
+              int64_t expert_vram_mib, const char * expert_profile,
               int lo, int hi, bool first, bool last, int parts,
               int n_ctx, int threads, int main_gpu) {
 #if LS_STRATA_ENGINE
@@ -319,6 +334,21 @@ struct LsStrata {
         if (cudaStreamCreate(&cs) != cudaSuccess) die("stream create failed");
         strata::core::session_zero(ss, g, nullptr, cs);
 
+        // ---- the NextN head: loaded before the expert tier takes the VRAM
+        // (generate.cpp's order); it drafts for the whole model only.
+        if (mtp_dir != nullptr && mtp_dir[0] != '\0') {
+            if (!(first && last) || shards.empty()) {
+                err = "--mtp drafts for the whole model: it needs --first --last and --native";
+                fprintf(stderr, "ls-worker-strata: %s\n", err.c_str());
+                return false;
+            }
+            if (!mtp.load(mtp_dir, g, ss, strata::kernels::kVerifyMaxT, err)) {
+                fprintf(stderr, "ls-worker-strata: mtp load: %s\n", err.c_str());
+                return false;
+            }
+            mtp_on = true;
+        }
+
         // ---- PLE: the layer-1 per-layer embedding. Only the stage holding
         // layer 1 runs it (ple_stage: lb <= 1 < le); --native in generate
         // makes --ple-gguf mandatory, so a parity worker wires the same path:
@@ -428,25 +458,73 @@ struct LsStrata {
         }
         ver.set_stage(lo, hi, hand_in, hand_out);
         dummy_ids.assign((size_t) max_t, 0);
-        // The expert tier as all-misses: d_res is a device table of -1s (the
-        // CPU pool serves every expert), blob is the per-expert blob size.
-        // Verifier::init only insists the tier exists, not that it hits.
+        // ---- the expert tier. Without --expert-vram-mib every expert is a
+        // miss the CPU pool serves. With it, the slots take the profile's
+        // hottest experts (generate.cpp's R4.2e fill, no eviction), or every
+        // expert when they all fit; host_res records which, and the window
+        // computes those on the GPU while the pool leaves their rows at zero.
         strata::core::VerifyHits hits{};
-        const size_t n_res = (size_t) g.n_layers * (size_t) g.n_expert;
+        hits.blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+        if (hits.blob <= 0) hits.blob = 1;
+        if (expert_vram_mib > 0) {
+            const int64_t n_all = g.n_layers * g.n_expert;
+            const int64_t n_slots = std::min<int64_t>((expert_vram_mib << 20) / hits.blob, n_all);
+            std::vector<std::pair<int32_t, int32_t>> profile;
+            int64_t pslots = 0;
+            if (expert_profile != nullptr && expert_profile[0] != '\0' &&
+                !strata::core::read_expert_profile(expert_profile, g.n_layers, g.n_expert, profile, pslots, err)) {
+                fprintf(stderr, "ls-worker-strata: expert profile: %s\n", err.c_str());
+                return false;
+            }
+            if (profile.empty()) {
+                if (n_slots < n_all) {
+                    err = "--expert-vram-mib holds " + std::to_string(n_slots) + " of " + std::to_string(n_all) +
+                          " experts: name the hot ones with --expert-profile";
+                    fprintf(stderr, "ls-worker-strata: %s\n", err.c_str());
+                    return false;
+                }
+                for (int64_t l = 0; l < g.n_layers; ++l)
+                    for (int64_t e = 0; e < g.n_expert; ++e) profile.emplace_back((int32_t) l, (int32_t) e);
+            }
+            if (n_slots <= 0 || !xcache.open(n_slots, g.n_layers, g.n_expert, hits.blob, err)) {
+                fprintf(stderr, "ls-worker-strata: expert cache: %s\n", n_slots <= 0 ? "no slot fits" : err.c_str());
+                return false;
+            }
+            for (const auto & [l, e] : profile) {
+                const int32_t slot = xcache.admit(l, e);
+                if (slot == strata::core::kNotResident) break;
+                const uint8_t * b = src.blob_stable(l, e);
+                if (b == nullptr || !xcache.fill_slot_blocking(slot, b, err,
+                        (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(l))) {
+                    fprintf(stderr, "ls-worker-strata: expert fill (%d,%d): %s\n", l, e, err.c_str());
+                    return false;
+                }
+                host_res[(size_t) l * (size_t) g.n_expert + (size_t) e] = slot;
+            }
+            hits.cache_base = xcache.device_slot(0);
+            hits.slot_off = xcache.slot_offsets();
+            hits.n_slots = xcache.slots();
+            fprintf(stderr, "ls-worker-strata: %lld of %lld experts in VRAM (%.2f GiB)\n",
+                    (long long) xcache.resident(), (long long) n_all, xcache.gib());
+        }
+        const size_t n_res = host_res.size();
         int32_t* d_res = nullptr;
         if (cudaMalloc(&d_res, n_res * sizeof(int32_t)) != cudaSuccess ||
-            cudaMemset(d_res, 0xFF, n_res * sizeof(int32_t)) != cudaSuccess) {
+            cudaMemcpy(d_res, host_res.data(), n_res * sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess ||
+            cudaStreamSynchronize(nullptr) != cudaSuccess) {
             err = "expert residency table alloc failed";
             fprintf(stderr, "ls-worker-strata: %s\n", err.c_str());
             return false;
         }
         hits.d_res = d_res;
         hits.h_res = host_res.data();
-        hits.blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
-        if (hits.blob <= 0) hits.blob = 1;
         if (!ver.init(wt, g, ss, hits,
                       head.loaded() ? &head : nullptr, max_t, err)) {
             fprintf(stderr, "ls-worker-strata: verifier init: %s\n", err.c_str());
+            return false;
+        }
+        if (mtp_on && !mtp.bind(wt, &head, ver.final_R_all(), err)) {
+            fprintf(stderr, "ls-worker-strata: mtp bind: %s\n", err.c_str());
             return false;
         }
 #ifdef HAVE_STRATA_LS
@@ -460,7 +538,8 @@ struct LsStrata {
         ok = true;
         return true;
 #else
-        (void) pack_dir; (void) native_gguf; (void) lo; (void) hi;
+        (void) pack_dir; (void) native_gguf; (void) ple_gguf; (void) mtp_dir; (void) lo; (void) hi;
+        (void) expert_vram_mib; (void) expert_profile;
         (void) first; (void) last; (void) parts; (void) n_ctx; (void) threads;
         (void) main_gpu;
         die("built without the Strata engine SDK (set STRATA_SRC)");
@@ -499,6 +578,55 @@ struct LsStrata {
 #endif
     }
 
+    // A new request: every position goes, as `strata serve` starts a fresh
+    // conversation (session_zero, then the stream drains).
+    bool reset() {
+#if LS_STRATA_ENGINE
+        strata::core::session_zero(ss, g, nullptr, cs);
+        ss.ple_prev[0] = ss.ple_prev[1] = -1;
+        return cudaStreamSynchronize(cs) == cudaSuccess;
+#else
+        die("no engine");
+        return false;
+#endif
+    }
+
+    bool is_eog(int32_t tok) const {
+        return std::binary_search(eog_ids.begin(), eog_ids.end(), tok);
+    }
+
+    // The NextN head over the last window: its rows' final residuals are
+    // still in the verifier, `next` holds the token after each row. Same
+    // calls as generate.cpp's spec loop: prefill for rows the next window
+    // overwrites, draft_long from the last committed row for proposals.
+    bool mtp_prefill(int T, const int32_t * next, int64_t pos0) {
+#if LS_STRATA_ENGINE
+        return !mtp_on || mtp.prefill(ver.final_R_all(), next, T, pos0, err);
+#else
+        (void) T; (void) next; (void) pos0;
+        return true;
+#endif
+    }
+
+    int mtp_propose(int T, const int32_t * next, int64_t pos0, int a, uint32_t K, uint32_t * out) {
+#if LS_STRATA_ENGINE
+        if (!mtp_on) return 0;
+        std::vector<int32_t> drafts((size_t) max_t, 0);
+        int n = 0;
+        mtp.set_max_drafts((int) K);
+        if (!mtp.draft_long(T, next, pos0, a, drafts.data(), err, nullptr, 0.0f, &n)) {
+            fprintf(stderr, "ls-worker-strata: mtp draft: %s\n", err.c_str());
+            return -1;
+        }
+        n = std::min<int>(n, (int) K);
+        for (int i = 0; i < n; i++) out[i] = (uint32_t) drafts[(size_t) i];
+        return n;
+#else
+        (void) T; (void) next; (void) pos0; (void) a; (void) K; (void) out;
+        return 0;
+#endif
+    }
+
     // The expert dispatch latch: a source failure inside a pool call surfaces
     // here (the pool signature has no error channel).
     bool disp_failed() {
@@ -517,7 +645,9 @@ struct LsStrata {
 };
 
 int main(int argc, char ** argv) {
-    std::string model_path, native_path, ple_path, session, chan_in, chan_out, ready_file, report;
+    std::string model_path, native_path, ple_path, mtp_path, expert_profile, session, chan_in, chan_out, ready_file, report;
+    int64_t expert_vram_mib = 0;
+    std::vector<int32_t> eog_ids;
     int lo = -1, hi = -1;
     bool first = false, last = false;
     int parts = 0; // 0=all 1=attn(mixer) 2=mlp 3=norm tail 4=shared_expert 5=routed_experts
@@ -535,6 +665,19 @@ int main(int argc, char ** argv) {
         if      (a == "--model")      model_path = need("--model");
         else if (a == "--native")     native_path = need("--native");
         else if (a == "--ple-gguf")   ple_path = need("--ple-gguf");
+        else if (a == "--mtp")        mtp_path = need("--mtp");
+        else if (a == "--expert-vram-mib") expert_vram_mib = atoll(need("--expert-vram-mib"));
+        else if (a == "--expert-profile")  expert_profile = need("--expert-profile");
+        else if (a == "--eog") {      // comma-separated ids that end a generation
+            for (const char * p = need("--eog"); *p; ) {
+                char * end = nullptr;
+                const long v = strtol(p, &end, 10);
+                if (end == p || v < 0) die("--eog takes comma-separated token ids");
+                eog_ids.push_back((int32_t) v);
+                p = *end == ',' ? end + 1 : end;
+                if (*end != ',' && *end != '\0') die("--eog takes comma-separated token ids");
+            }
+        }
         else if (a == "--layers") {   const char * l = need("--layers");
                                       if (sscanf(l, "%d:%d", &lo, &hi) != 2) die("--layers lo:hi"); }
         else if (a == "--lo")         lo = atoi(need("--lo"));
@@ -592,10 +735,16 @@ int main(int argc, char ** argv) {
 #endif
     if (first && lo != 0) die("--first stage must own layer 0");
 
+    if (last && eog_ids.empty())
+        fprintf(stderr, "ls-worker-strata: no --eog: replies never mark an end of generation, so a door "
+                        "stops only at max_tokens\n");
     LsStrata eng;
+    std::sort(eog_ids.begin(), eog_ids.end());
+    eng.eog_ids = eog_ids;
     if (!eng.open(model_path.c_str(),
                   native_path.empty() ? nullptr : native_path.c_str(),
                   ple_path.empty() ? nullptr : ple_path.c_str(),
+                  mtp_path.c_str(), expert_vram_mib, expert_profile.c_str(),
                   lo, hi, first, last, parts, n_ctx, n_threads, main_gpu))
         die("engine open failed");
     if (hi < 0) hi = (int) eng.n_layers;
