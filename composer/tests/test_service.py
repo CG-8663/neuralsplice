@@ -477,6 +477,23 @@ def test_up_model_runs_controlled_decoder_without_probing_other_engines(native_d
     assert not native_door
 
 
+def test_up_model_passes_the_context_size_to_the_supervisor(native_door, tmp_path):
+    """The managed door answers a prompt past its 8192-token default with `splice up MODEL --n-ctx N`;
+    `splice up` has to take the flag it names."""
+    from hccomposer.cli import main
+
+    door = tmp_path / "splice-door"
+    door.symlink_to("/bin/true")
+    model = tmp_path / "qwen.gguf"
+    model.touch()
+    assert main(["up", str(model), "--n-ctx", "32768"]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "18092",
+                                 "--metacontroller", "online", "--n-ctx", "32768"]
+    with pytest.raises(SystemExit):
+        main(["up", str(model), "--n-ctx", "0"])
+    assert not native_door
+
+
 def test_up_model_with_a_draft_spec_asks_the_supervisor_for_managed_decode(native_door, tmp_path, capsys):
     from hccomposer.cli import main
 
