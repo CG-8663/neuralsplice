@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -122,6 +123,46 @@ def stop(proc):
         proc.wait(timeout=10)
 
 
+def drm_compute_ns(fdinfos):
+    """GPU compute time of one process from its DRM fdinfo texts (Apple has no nvidia-smi, and its driver
+    reports no buffer memory there). Each DRM client counts once, whichever fds share it."""
+    clients = {}
+    for text in fdinfos:
+        client = re.search(r"^drm-client-id:\s*(\d+)", text, re.M)
+        if client:
+            clients[client[1]] = sum(int(ns) for ns in re.findall(r"^drm-engine-compute:\s*(\d+)\s*ns", text, re.M))
+    return sum(clients.values())
+
+
+assert drm_compute_ns(["drm-driver:\taurora\ndrm-client-id:\t7\ndrm-engine-compute:\t1500 ns\ndrm-total-system:\t0\n",
+                       "drm-client-id:\t7\ndrm-engine-compute:\t1500 ns\n", "pos:\t0\n"]) == 1500
+
+
+def require_gpu(pid, label):
+    """The timed stock pass must run on the GPU: its resident MiB (nvidia-smi), else its DRM compute
+    time. Compute time is zero until the server decodes, and a host with an NVIDIA card next to the
+    GPU under test reports 0 MiB for a server on the other device (jw16: RTX 5060 Ti next to the
+    Apple M1 Max under Vulkan). When residency does not prove it, return the DRM check for the
+    caller to run once the first reply is in."""
+    mib = None
+    if shutil.which("nvidia-smi"):
+        apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                              capture_output=True, text=True, check=True).stdout
+        mib = {int(a): int(b) for a, b in (line.split(",") for line in apps.strip().splitlines())}.get(pid, 0)
+        if mib >= STOCK_MIB_MIN:
+            return None
+    def check():
+        texts = []
+        for fd in Path(f"/proc/{pid}/fdinfo").iterdir():
+            try:
+                texts.append(fd.read_text(errors="replace"))
+            except OSError:
+                pass
+        if drm_compute_ns(texts) <= 0:
+            raise AssertionError(f"{label}: stock server ran no GPU compute (DRM fdinfo; nvidia-smi MiB={mib})")
+    return check
+
+
 def stock_leg(out, label, prompts, verbose):
     """One stock llama-server pass over the panel. verbose logs the loader's device lines (below the
     default verbosity in fb8774a7) and is not timed; a timed pass proves the GPU through nvidia-smi."""
@@ -146,13 +187,10 @@ def stock_leg(out, label, prompts, verbose):
             time.sleep(1)
         if verbose:
             require_device(log_path.read_text(errors="replace"), label)
+            gpu_check = None
         else:
-            apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
-                                  capture_output=True, text=True, check=True).stdout
-            mib = {int(a): int(b) for a, b in (line.split(",") for line in apps.strip().splitlines())}
             # The verbose pass logs "CUDA0 model buffer size = 20164 MiB" for this target; the rest is CUDA_Host.
-            if mib.get(proc.pid, 0) < STOCK_MIB_MIN:
-                raise AssertionError(f"{label}: stock server holds {mib.get(proc.pid, 0)} MiB on the GPU")
+            gpu_check = require_gpu(proc.pid, label)
         rows = []
         for p in prompts:
             chat = post("/apply-template", {"messages": [{"role": "user", "content": p["text"]}]})["prompt"]
@@ -166,6 +204,9 @@ def stock_leg(out, label, prompts, verbose):
             rows.append({"label": label, "arm": "S", "prompt": p["id"], "domain": p["domain"], "prompt_ids": ids,
                          "ids": reply["tokens"], "text": reply.get("content", ""), "n_decode": t["predicted_n"],
                          "decode_s": t["predicted_ms"] / 1000})
+            if gpu_check is not None:
+                gpu_check()
+                gpu_check = None
         return rows
     finally:
         stop(proc)
@@ -207,7 +248,8 @@ def run_one(out, label, arm, prompt, prompt_ids, n_decode):
 
 
 def pooled(sel):
-    return sum(r["n_decode"] for r in sel) / sum(r["decode_s"] for r in sel)
+    s = sum(r["decode_s"] for r in sel)
+    return sum(r["n_decode"] for r in sel) / s if s else 0
 
 
 def seconds(sel):
@@ -218,16 +260,20 @@ def fastest(sel):
     """Each prompt's fastest leg. A co-tenant only ever slows a leg, so this is the least disturbed one."""
     best = {}
     for r in sel:
-        if r["prompt"] not in best or r["decode_s"] / r["n_decode"] < best[r["prompt"]]["decode_s"] / best[r["prompt"]]["n_decode"]:
+        if r["prompt"] not in best or rate(r) < rate(best[r["prompt"]]):
             best[r["prompt"]] = r
     return list(best.values())
+
+
+def rate(r):
+    return r["decode_s"] / r["n_decode"] if r["n_decode"] else 0
 
 
 def arm_stats(a, b):
     """Plain vs managed over one selection of rows. speedup is plain seconds over managed seconds."""
     rounds = sum(r["rounds"] for r in b)
     return {"plain_tok_s": round(pooled(a), 2), "managed_tok_s": round(pooled(b), 2),
-            "speedup": round(seconds(a) / seconds(b), 4),
+            "speedup": round(seconds(a) / seconds(b), 4) if seconds(b) else 0,
             "offered": sum(r["offered"] for r in b), "accepted": sum(r["accepted"] for r in b), "rounds": rounds,
             # accepted draft tokens per round, and target tokens emitted per round (accepted + 1)
             "accept_len": round(sum(r["accepted"] for r in b) / rounds, 3) if rounds else 0,
@@ -250,10 +296,10 @@ def summarize(out):
         per_prompt[p]["stock_tok_s"] = round(pooled([r for r in s if r["prompt"] == p]), 2)
         per_prompt[p]["tokens"] = next(r["n_decode"] for r in a if r["prompt"] == p)
         # Secondary: the median leg of each arm, which one contended leg cannot move.
-        mid = {arm: statistics.median(r["n_decode"] / r["decode_s"] for r in sel if r["prompt"] == p) for arm, sel in (("A", a), ("B", b))}
-        per_prompt[p]["median_leg_speedup"] = round(mid["B"] / mid["A"], 4)
-        per_prompt[p]["fastest_leg_speedup"] = round(pooled(fastest([r for r in b if r["prompt"] == p])) /
-                                                     pooled(fastest([r for r in a if r["prompt"] == p])), 4)
+        mid = {arm: statistics.median(r["n_decode"] / r["decode_s"] if r["decode_s"] else 0 for r in sel if r["prompt"] == p) for arm, sel in (("A", a), ("B", b))}
+        per_prompt[p]["median_leg_speedup"] = round(mid["B"] / mid["A"], 4) if mid["A"] else 0
+        fb, fa = pooled(fastest([r for r in b if r["prompt"] == p])), pooled(fastest([r for r in a if r["prompt"] == p]))
+        per_prompt[p]["fastest_leg_speedup"] = round(fb / fa, 4) if fa else 0
     domains = sorted({r["domain"] for r in rows})
     b_us = {k: sum(r[k] for r in b) for k in ("draft_us", "verify_us", "commit_us")}
     receipt = dict(meta, **{

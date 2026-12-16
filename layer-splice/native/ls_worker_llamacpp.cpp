@@ -365,21 +365,25 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_TOP2
     cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
 #endif
-    // Qwen4 split VERIFY (llama-cuda-verify.patch; measured sm_86, sm_120, sm_121): batched rows are bit-exact, and a COMMIT inside
+    // Qwen4 split VERIFY (llama-cuda-verify.patch; measured sm_86, sm_120, sm_121, Vulkan on the M1 Max): batched rows are bit-exact, and a COMMIT inside
     // the last VERIFY rolls back through a 3-row ring instead of snapshot replay. Default with an in-worker
     // drafter (q4_split_wanted; receipts/2026-12-15-gb10-dflash2-managed-decode). Opt-in without one
     // (LS_Q4_SPLIT_VERIFY=1): with history lookup, held-out coding and reasoning ran 0.98-0.99x plain
     // (RTX 5060 Ti), and plain decode pays ~2% for the ring. Admission also needs a passing calibration.
     bool q4_ring = false;
+    // Vulkan attention reduces over the padded KV length: its VERIFY never crosses a 256-cell pad block (kv_blocks).
+    bool q4_vulkan = false;
 #ifdef HAVE_LLAMA_RS_SEQ
     {
         const bool want = q4_split_wanted(getenv("LS_Q4_SPLIT_VERIFY"), !draft_spec.empty() || !draft_model.empty());
         char arch[32] = {};
         llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
         auto reg = ggml_backend_reg_by_name("CUDA");
+        bool split = reg && ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1");
+        if (!split && (reg = ggml_backend_reg_by_name("Vulkan")))
+            split = q4_vulkan = ggml_backend_reg_get_proc_address(reg, "ggml_vk_splice_q4_v1") != nullptr;
         const int n_layer = llama_model_n_layer(model);
-        q4_ring = want && !strcmp(arch, "qwen4exp") && reg &&
-                  ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1") &&
+        q4_ring = want && !strcmp(arch, "qwen4exp") && split &&
                   first && last && !hop_mode && !parts && lo <= 0 && (hi < 0 || hi == n_layer) &&
                   n_gpu_layers > n_layer && main_gpu == 0 && chan_kv_in.empty() && n_ctx >= 259;
     }
@@ -416,8 +420,9 @@ int main(int argc, char ** argv) {
             if (llama_n_rs_seq(c) == CUDA_VERIFY_ROWS - 1) {
                 llama_batch_ext * b = llama_batch_ext_init(c);
                 const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
-                rows = cuda_verify_failures(c, b, vocab, {48, 255});
-                if (rows == 0) rolls = cuda_rollback_failures(c, b, vocab, {48, 255});
+                // Submit as VERIFY does. On Vulkan the deepest ring probe is the last whole block before the pad.
+                rows = cuda_verify_failures(c, b, vocab, {48, 255}, CUDA_VERIFY_ROWS, q4_vulkan);
+                if (rows == 0) rolls = cuda_rollback_failures(c, b, vocab, {48, q4_vulkan ? 252 : 255});
                 llama_batch_ext_free(b);
             }
             llama_free(c);
@@ -715,6 +720,9 @@ int main(int argc, char ** argv) {
     const bool cpu_only = n_gpu_layers == 0 || !llama_supports_gpu_offload();
     // CPU repack switches GEMV to GEMM at 4 rows.
     const auto cuda = cpu_only ? nullptr : ggml_backend_dev_by_name("CUDA0");
+    // A GPU prefill asks for its last row's logits only, as llama-server does. All rows would also make llama
+    // take a Vulkan prompt's 4-row checkpoint tail for a Qwen4 VERIFY and run it in the split mode.
+    const bool prompt_all_rows = !cuda && (cpu_only || !ggml_backend_dev_by_name("Vulkan0"));
     int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
     // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
     if (snap_state) verify_limit = 1;
@@ -734,13 +742,13 @@ int main(int argc, char ** argv) {
         if (mparams.load_mtp && draft_model.empty() && llama_model_n_layer_nextn(model) <= 0)
             die("draft-mtp needs a target with a NextN head, or a --draft-model");
         const int width = verify_limit ? verify_limit : draft_n_max + 1;
-        const auto before = drafter_probe(ctx, batch, n_vocab, width, !cuda, nullptr);
+        const auto before = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, nullptr);
         try {
             drafter = std::make_unique<LsSpecDrafter>(model, ctx, draft_spec, draft_model, draft_n_max, n_gpu_layers);
         } catch (const std::exception & e) {
             die(e.what());
         }
-        const auto after = drafter_probe(ctx, batch, n_vocab, width, !cuda, drafter.get());
+        const auto after = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, drafter.get());
         if (before.empty() || before.size() != after.size() ||
             memcmp(before.data(), after.data(), before.size() * sizeof(float)))
             die("the drafter changes the target's logits: managed decode refused");
@@ -832,8 +840,9 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_TOP2
     // The top-2 tie fallback rewinds a whole 4-row submit, one row deeper than the ring keeps.
     bool compact = verify_limit == CUDA_VERIFY_ROWS && !q4_ring;
-    // Dense CUDA VERIFY was calibrated one KV pad block at a time; the Qwen4 ring needs its whole last batch.
-    const bool kv_blocks = cuda && !q4_ring;
+    // Dense CUDA VERIFY was calibrated one KV pad block at a time; the Qwen4 ring needs its whole last batch,
+    // so on Vulkan a managed round stops its draft at the pad block instead.
+    const bool kv_blocks = (cuda && !q4_ring) || (q4_ring && q4_vulkan);
     // A managed round may verify more proposals than one ring block holds, in chained blocks.
     const bool chain = q4_ring && draft_chain;
     llama_sampler * sampler = nullptr;
@@ -1001,7 +1010,8 @@ int main(int argc, char ** argv) {
             // One target submit per round, or a chain of them that stops after the first rejection
             // (scalar rows, or ring-width blocks with --draft-chain): a rejection then trims inside
             // the rows the rollback ring holds and the drafter's accept() indexes.
-            const int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !chain ? verify_limit - 1 : K);
+            int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !chain ? verify_limit - 1 : K);
+            if (kv_blocks && !chain) cap = kv_block_rows(pos, cap + 1) - 1;   // one submit, so one ring block
             proposed.resize(cap);
             int n = drafter && cap ? drafter->propose((int32_t) anchor, pos, cap, (int32_t *) proposed.data()) : 0;
             n = std::clamp(n, 0, cap);
@@ -1208,7 +1218,7 @@ int main(int argc, char ** argv) {
                 llama_batch_ext_set_pos(batch, idx, &p_i);
                 // Only the final prompt row is consumed by a whole-model greedy worker.
                 // drafter_probe() mirrors this rule: keep the two in step.
-                llama_batch_ext_set_output_logits(batch, idx, !cuda || !first || !last || component || verify || i == S - 1);
+                llama_batch_ext_set_output_logits(batch, idx, prompt_all_rows || !first || !last || component || verify || i == S - 1);
             }
             if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
                 die("llama_process failed");
