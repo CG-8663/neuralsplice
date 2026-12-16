@@ -26,5 +26,6 @@ measured a managed-decode loss.
 `DRAFTER_FLAGS` (default dflash2+model) and `DRAFTER_NAME`; `drafter_sha256`
 is null when no draft model file exists (this run).
 
-Run: `panel.py` against `receipts/2026-12-16-gb10-dflash2-base-quiet/panel-prompts.json`,
-PAIRS=2, arms order S0 S1 A1 B1 B2 A2 S2, jw16 `/tmp/m1-gpu.lock` held.
+Run: `panel.py` against `panel-prompts.json` (12 prompts, sha256
+`6cc229ef…a2558`, pinned in `receipt.json`), PAIRS=2, arms order
+S0 S1 A1 B1 B2 A2 S2, jw16 `/tmp/m1-gpu.lock` held.
