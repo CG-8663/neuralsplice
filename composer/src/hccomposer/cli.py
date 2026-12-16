@@ -537,6 +537,17 @@ def _splice_needs_router(route: Any) -> bool:
     return any(isinstance(spec, dict) and not _ROUTER_ONLY_KEYS.isdisjoint(spec) for spec in engines.values())
 
 
+def _is_model(path: Path) -> bool:
+    """A model directory or a GGUF file, told by its magic and not its name."""
+    try:
+        if path.is_dir():
+            return True
+        with path.open("rb") as file:
+            return file.read(4) == b"GGUF"
+    except OSError:
+        return False
+
+
 def _splice_serve(args: argparse.Namespace) -> int:
     """Stateful and xkv configs need the Router executor; a plain direct
     engine-only route keeps the single-binary door. `splice serve` and
@@ -544,6 +555,12 @@ def _splice_serve(args: argparse.Namespace) -> int:
     if args.spec_url:
         print("splice-engine-door routes by model ID and does not support --spec-url.", file=sys.stderr)
         return 2
+    if _is_model(args.config):
+        # `splice serve MODEL` is `splice up MODEL`: a model is never read as a route file.
+        if args.bind != "127.0.0.1":
+            print("splice: managed decode listens on 127.0.0.1 only; drop --bind.", file=sys.stderr)
+            return 2
+        return _up_model([str(args.config), "--port", str(args.port)])
     try:
         route = json.loads(args.config.read_text())
         models = [e["model"] for e in route["engines"].values() if e.get("model") and e.get("url")]
@@ -1300,8 +1317,11 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) > 1 and argv[0] == "up" and not argv[1].startswith("-"):
-        return _up_model(argv[1:])
+    if argv and argv[0] == "up":
+        # Whatever bare `up` cannot place is a model: `up MODEL --flag` and `up --flag MODEL` both serve it.
+        rest = _parser().parse_known_args(argv)[1]
+        if any(not arg.startswith("-") for arg in rest):
+            return _up_model(argv[1:])
     if argv and argv[0] == "verify-pr":
         tool = Path(__file__).resolve().parents[3] / "tools" / "splice_verify_pr.py"
         if tool.is_file():
@@ -1309,7 +1329,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("splice verify-pr requires a NeuralSplice checkout", file=sys.stderr)
         return 2
     args = _parser().parse_args(argv)
-    return args.run(args)
+    try:
+        return args.run(args)
+    except FileNotFoundError as error:
+        # A missing input file is the user's to fix: one line, no traceback.
+        print(f"splice: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
