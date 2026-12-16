@@ -1,0 +1,16 @@
+2026-12-16T15:24:53Z
+7.3.0-6-2-egpu-ARCH
+183f8cee-b552-4a4e-a1e0-a2409800814f
+-rw-r--r-- 1 joshuawarren joshuawarren 19613355808 Dec 10 06:23 $HOME/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf
+Mem:              62          28          17           0          19          33
+Swap:              7           0           7
+some avg10=0.00 avg60=0.06 avg300=0.04 total=293957
+full avg10=0.00 avg60=0.06 avg300=0.04 total=287936
+/dev/dri/renderD128 holders:   1110  1184  1189  1192  1199  1233  1392  1670  1765  1766  1767  1902  5881  5980  6360  6365  6685  6686
+/dev/dri/renderD129 holders: 
+/dev/dri/renderD130 holders:  17359
+2026-12-16T15:27:48Z
+Mem:              62          28          19           1          17          33
+Swap:              7           0           7
+some avg10=0.01 avg60=0.12 avg300=0.08 total=735383
+full avg10=0.01 avg60=0.09 avg300=0.07 total=696861

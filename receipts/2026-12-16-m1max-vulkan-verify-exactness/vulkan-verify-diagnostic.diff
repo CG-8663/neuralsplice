@@ -1,0 +1,66 @@
+diff --git i/ggml/src/ggml-vulkan/ggml-vulkan.cpp w/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index bc9d80aa..d0c26684 100644
+--- i/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ w/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -9437,6 +9437,21 @@ static bool ggml_vk_flash_attn_cm2_bias_stage_shmem_support(const vk_device& dev
+     return uint64_t(bias_sh) + iq_shmem + device->coopmat2_reserved_shmem <= device->properties.limits.maxComputeSharedMemorySize;
+ }
+ 
++// NeuralSplice split VERIFY: a 2-9 row verify batch must reduce like serial single-row decode.
++static bool ggml_vk_splice_verify() {
++    static const bool on = getenv("LS_VK_VERIFY") && strcmp(getenv("LS_VK_VERIFY"), "1") == 0;
++    return on;
++}
++static void ggml_vk_splice_row(ggml_tensor & t, size_t bytes) {
++    t.data = (char *) t.data + bytes;  // ggml keeps data == view_src->data + view_offs
++    if (t.view_src) t.view_offs += bytes;
++}
++static bool ggml_vk_splice_verify_rows(const ggml_tensor * node) {
++    const ggml_tensor * q = node->src[0], * mask = node->src[3];
++    return ggml_vk_splice_verify() && q->ne[1] > 1 && q->ne[1] <= 9 && q->ne[3] == 1 && mask && mask->ne[1] >= q->ne[1] &&
++           mask->ne[2] == 1 && mask->ne[3] == 1 && !ggml_flash_attn_ext_bias_is_indexed(node);
++}
++
+ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask, const ggml_tensor * sinks, ggml_tensor * dst) {
+     VK_LOG_DEBUG("ggml_vk_flash_attn((" << q << ", name=" << q->name << ", type=" << q->type << ", ne0=" << q->ne[0] << ", ne1=" << q->ne[1] << ", ne2=" << q->ne[2] << ", ne3=" << q->ne[3] << ", nb0=" << q->nb[0] << ", nb1=" << q->nb[1] << ", nb2=" << q->nb[2] << ", nb3=" << q->nb[3];
+     std::cerr << "), (" << k << ", name=" << k->name << ", type=" << k->type << ", ne0=" << k->ne[0] << ", ne1=" << k->ne[1] << ", ne2=" << k->ne[2] << ", ne3=" << k->ne[3] << ", nb0=" << k->nb[0] << ", nb1=" << k->nb[1] << ", nb2=" << k->nb[2] << ", nb3=" << k->nb[3];
+@@ -14322,7 +14337,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+             cgraph->nodes[next_node_idx]->type == GGML_TYPE_F32 &&
+             node->type == GGML_TYPE_F32 &&
+             ggml_nrows(cgraph->nodes[next_node_idx]) == 1 &&
+-            ctx->device->add_rms_fusion && !ctx->device->disable_fusion) {
++            ctx->device->add_rms_fusion && !ctx->device->disable_fusion && !getenv("LS_VK_NO_ADD_RMS")) {
+             uint32_t size = ggml_vk_rms_partials_size(ctx, cgraph->nodes[node_idx]);
+             ctx->do_add_rms_partials_offset_calculation = true;
+             if (ctx->prealloc_size_add_rms_partials_offset + size <= ctx->prealloc_size_add_rms_partials) {
+@@ -14793,6 +14808,20 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+         break;
+ 
+     case GGML_OP_FLASH_ATTN_EXT:
++        if (ggml_vk_splice_verify_rows(node)) {
++            // Each query row runs the kernel a single-row decode picks; K/V stay shared.
++            for (int64_t i = 0; i < src0->ne[1]; ++i) {
++                ggml_tensor q = *src0, m = *src3, out = *node;
++                ggml_vk_splice_row(q, i * src0->nb[1]);
++                ggml_vk_splice_row(m, i * src3->nb[1]);
++                ggml_vk_splice_row(out, i * node->nb[2]);
++                q.ne[1] = m.ne[1] = out.ne[2] = 1;
++                out.src[0] = &q;
++                out.src[3] = &m;
++                ggml_vk_flash_attn(ctx, compute_ctx, &q, src1, src2, &m, node->src[4], &out);
++            }
++            break;
++        }
+         ggml_vk_flash_attn(ctx, compute_ctx, src0, src1, src2, src3, node->src[4], node);
+ 
+         break;
+@@ -16568,7 +16597,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ctx->fused_hc_post_gate = false;
+         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+         const char *fusion_string {};
+-        if (!ctx->device->disable_fusion) {
++        if (!ctx->device->disable_fusion &&
++            !(ggml_vk_splice_verify() && cgraph->nodes[i]->ne[1] > 1 && cgraph->nodes[i]->ne[1] <= 9)) {
+             uint32_t num_adds = ggml_vk_fuse_multi_add(ctx, cgraph, i);
+             if (num_adds) {
+                 ctx->num_additional_fused_ops = num_adds - 1;

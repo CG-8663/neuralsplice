@@ -1,0 +1,7 @@
+0ef7a13c1a6cf8d3f0048dac963acf23bc51bd180bd8c2798f84c03c2abac2d0  ns/layer-splice/native/llama-cuda-verify.patch
+101771063ab8e8165f4d3f699c717268b4d82dd76bddab4b7b2552fe76aa2d91  llama-v/build-vk/bin/libllama.so
+ee4481c6debfb49c97a4369c45b40d7b900daceb9140f637d78c4d28e14a9727  llama-v/build-vk/bin/libggml-vulkan.so
+46789766c9a083c93dd7f2430a90da97ef9f4ac918ae32e77ff2c6c4ea951373  ns/layer-splice/native/ls-worker-llamacpp
+87b1a9ce5a99454ff59911cb2410259597e255e59537d6b825e61d5c29486d34  ns/layer-splice/native/test_cuda_verify
+addeebd9459e9be3dbf9145696ba292958cc13efb9fea9daa9e77723187ab7b9  verify-cost
+fb604040d666fac2c05fd2cc0287f54bf29b8a2c581cb9e143b745aa24b04957  llama-s/build-vk/bin/llama-server
