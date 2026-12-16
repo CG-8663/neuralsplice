@@ -8,15 +8,18 @@ consumer card.
 ## Result
 
 132/132 legs token-identical to the stock greedy reference (lossless holds on
-sm_120). Speed: **managed = 71.22 tok/s vs plain = 99.83 tok/s vs stock = 101.56
-tok/s** -- a 0.71x managed speedup (the managed arm is *slower* than plain on
-this card).
+sm_120): 116 legs strictly equal, 16 legs equal prefixes that stopped before
+the end-of-generation token stock returns (8 on pedit-1, 8 on pedit-3 whose
+stock reference itself emitted 0 tokens). Speed: **managed = 71.22 tok/s vs
+plain = 99.83 tok/s vs stock = 101.56 tok/s** -- a 0.71x managed speedup (the
+managed arm is *slower* than plain on this card).
 
-Why: the IQ2X-mix target decodes ~100 tok/s plain, so each verify round is
-cheap; the drafter's acceptance is what must pay for the draft+verify overhead,
-and at the default draft window (`--draft-n-max 4`) acceptance averaged only
-0.75 tokens/round (1.75 tokens committed/round incl. the verified base token).
-Draft 185-225 us + verify 2.2-2.8 ms per round is not recovered at 1.75x.
+Why, in the receipt's own numbers: a managed round costs
+draft 1.902 ms + verify 22.711 ms + commit 0.004 ms = 24.6 ms and commits
+1.748 tokens on average (0.75 accepted + the verified base token). A verify
+round is ~2.46 plain decode steps at plain's 10.0 ms/token (99.83 tok/s), so
+1.75 tokens/round loses to running plain -- the speculative overhead is real
+and the acceptance yield does not cover it at `spec_k 3` on this model.
 On GB10 the same seam delivered 1.30x (96.3 -> 125.5 tok/s); the win there came
 from much slower absolute decode where speculative acceleration dominates.
 The drafter path itself is correct and lossless on sm_120 -- the negative is
@@ -57,4 +60,6 @@ build.
 
 - `receipt.json`, `rows.json`, `runtime.sha256` (binary pins).
 - Harness: `receipts/2026-12-15-gb10-dflash2-managed-decode/` unmodified except
-  the three env knobs above (run on jw16 under a lane scratch dir).
+  the three env knobs above (run on jw16 under a lane scratch dir, from an
+  exported tree -- receipt `commit` reads `unknown`; binaries pinned in
+  `runtime.sha256`).
