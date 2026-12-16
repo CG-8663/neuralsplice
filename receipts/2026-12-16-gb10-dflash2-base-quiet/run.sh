@@ -30,6 +30,25 @@ prose) prompts=$here/tuning-prose.json ;;
 esac
 ref=$dev/$set_-reference.json
 (cd "$R" && sha256sum -c logs/runtime.sha256 > /dev/null) || { echo RUNTIME_CHANGED; exit 1; }
+# window.sh stops SGLang; the three ~/llama.cpp servers stay loaded and are not this lane's to stop. Note every
+# 5 s sample in which one of them used more than a fifth of a core, so a disturbed leg can be told from a quiet one.
+watch_residents() {
+    declare -A last
+    while :; do
+        for pid in $(pgrep -f "^$HOME/llama.cpp/build/bin/llama-server"); do
+            now=$(awk '{print $14 + $15}' "/proc/$pid/stat" 2> /dev/null) || continue
+            if [ -n "${last[$pid]-}" ] && [ $((now - last[$pid])) -gt 100 ]; then
+                echo "RESIDENT_BUSY $(date -u +%FT%TZ) pid=$pid ticks=$((now - last[$pid]))"
+            fi
+            last[$pid]=$now
+        done
+        sleep 5
+    done
+}
+echo "RUN $(date -u +%FT%TZ) $*" >> "$log/residents.log"
+watch_residents >> "$log/residents.log" &
+watch=$!
+trap 'kill "$watch" 2> /dev/null' EXIT
 # trace_k REFERENCE OUT_STEM N_MAX "K K ..": rounds.py on one resident worker, every pass checked against REFERENCE
 trace_k() {
     # shellcheck disable=SC2086  # $4 is a list of K values
