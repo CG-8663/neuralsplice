@@ -56,7 +56,7 @@ index f19ed62..a98941b 100644
          case BEST_FATTN_KERNEL_NONE:
              GGML_ABORT("fatal error");
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index fbac41f..9ec701e 100644
+index fbac41f..28887d3 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -160,6 +160,22 @@ static bool ggml_cuda_env_set(const char * name) {
@@ -356,6 +356,253 @@ index 09891d0..4e0b3cd 100644
              launch_block(std::integral_constant<int, 256>{}, std::true_type{});
          } else {
              launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index bc9d80a..3e43df1 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -276,6 +276,28 @@ size_t vk_tensor_offset(const ggml_tensor * tensor) {
+     return (uint8_t *) tensor->data - (uint8_t *) vk_ptr_base;
+ }
+ 
++// NeuralSplice split VERIFY. 0: ordinary dispatch, -1: native checkpoint tail, 1: a verify batch, set per decode by
++// the patched llama for Qwen4. In mode 1 every row of a 2-9 row node must reduce exactly as a single-row decode does.
++static thread_local int vk_splice_mode;
++static int ggml_vk_splice_set_mode(int mode) {
++    const int prev = vk_splice_mode;
++    vk_splice_mode = mode;
++    return prev;
++}
++static constexpr int64_t VK_SPLICE_MAX_ROWS = 9;
++static bool ggml_vk_splice_rows(int64_t rows) {
++    return vk_splice_mode == 1 && rows > 1 && rows <= VK_SPLICE_MAX_ROWS;
++}
++// Row i of t along dim as a one-row view. UMA reads data, device buffers read view_src + view_offs.
++static ggml_tensor ggml_vk_splice_row(const ggml_tensor * t, int dim, int64_t i) {
++    ggml_tensor r = *t;
++    const size_t bytes = i * t->nb[dim];
++    r.data = (char *) t->data + bytes;
++    if (r.view_src) r.view_offs += bytes;
++    r.ne[dim] = 1;
++    return r;
++}
++
+ size_t ggml_vk_tensor_buffer_offset(const ggml_backend_vk_context * ctx, const ggml_tensor * t) {
+     // vk_tensor_offset() is relative to vk_ptr_base, but mapped host tensors need an offset relative to their Vulkan buffer.
+     if (ctx->device->uma) {
+@@ -7929,7 +7951,13 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+     // batch_n indicates that we need to compute a few vector results, and this assumes
+     // ne12 and ne13 are 1. It overloads the batch_strides to hold the row strides.
+     GGML_ASSERT(ne11 == 1 || ne12 * ne13 == 1);
+-    bool batch_n = ne11 > 1;
++    // Verify rows: a non-quantized kernel's dot is scheduled per NUM_COLS variant, so its columns differ from the
++    // one-column kernel. Run the one-column kernel with the columns as batches (A broadcast over them).
++    const bool splice_cols = ne11 > 1 && ggml_vk_splice_rows(ne11) && !swap_inputs && !ggml_is_quantized(src0->type) &&
++                             ctx->num_additional_fused_ops == 0 && ne02 == 1 && ne03 == 1 &&
++                             ggml_is_contiguous(src1) && ggml_is_contiguous(dst);
++    const uint64_t kernel_cols = splice_cols ? 1 : ne11;
++    bool batch_n = ne11 > 1 && !splice_cols;
+ 
+     const bool x_non_contig = !ggml_vk_dim01_contiguous(src0);
+ 
+@@ -7953,12 +7981,12 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+     }
+ 
+     // Check for mmq first
+-    vk_pipeline dmmv = quantize_y ? ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, GGML_TYPE_Q8_1, ne11, ne20, ne00) : nullptr;
++    vk_pipeline dmmv = quantize_y ? ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, GGML_TYPE_Q8_1, kernel_cols, ne20, ne00) : nullptr;
+     vk_pipeline to_q8_1 = nullptr;
+ 
+     if (dmmv == nullptr) {
+         // Fall back to f16 dequant mul mat
+-        dmmv = ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, y_kernel_type, ne11, ne20, ne00);
++        dmmv = ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, y_kernel_type, kernel_cols, ne20, ne00);
+         quantize_y = false;
+     }
+ 
+@@ -8080,6 +8108,13 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+     if (!ggml_vk_dim01_contiguous(src1) && !qy_needs_dequant) {
+         stride_batch_y = src1->nb[0] / ggml_type_size(src1->type);
+     }
++    if (splice_cols) {
++        stride_batch_y = ne10;
++        stride_batch_d = ne20;
++    }
++    const uint64_t n_batch  = splice_cols ? ne11 : ne12 * ne13;
++    const uint64_t batch_12 = splice_cols ? ne11 : ne12;
++    const uint64_t bcast_2  = splice_cols ? ne11 : r2;
+ 
+     const uint32_t max_groups_x = ctx->device->properties.limits.maxComputeWorkGroupCount[0];
+ 
+@@ -8120,17 +8155,17 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+         }
+     }
+ 
+-    ggml_pipeline_request_descriptor_sets(ctx, dmmv, CEIL_DIV(ne12 * ne13, ctx->device->properties.limits.maxComputeWorkGroupCount[1]));
++    ggml_pipeline_request_descriptor_sets(ctx, dmmv, CEIL_DIV(n_batch, ctx->device->properties.limits.maxComputeWorkGroupCount[1]));
+ 
+     uint32_t base_work_group_y = 0;
+-    while (base_work_group_y < ne12 * ne13) {
++    while (base_work_group_y < n_batch) {
+ 
+-        uint32_t groups_y = std::min((uint32_t)(ne12 * ne13) - base_work_group_y, ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
++        uint32_t groups_y = std::min((uint32_t)n_batch - base_work_group_y, ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
+         const vk_mat_vec_push_constants pc = {
+             (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
+             stride_batch_x, stride_batch_y, stride_batch_d,
+             fusion_flags, base_work_group_y,
+-            (uint32_t)ne02, (uint32_t)ne12, (uint32_t)r2, (uint32_t)r3,
++            (uint32_t)ne02, (uint32_t)batch_12, (uint32_t)bcast_2, (uint32_t)r3,
+         };
+         ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
+                                   {
+@@ -11296,8 +11331,8 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
+         break;
+     case GGML_OP_RMS_NORM:
+         if (ctx->do_add_rms_partials) {
+-            // Run one element per thread, 128 threads per workgroup
+-            elements = { (uint32_t)CEIL_DIV(ne00, 128), 1, 1 };
++            // Run one element per thread, 128 threads per workgroup; one workgroup row per (verify) row
++            elements = { (uint32_t)CEIL_DIV(ne00, 128), (uint32_t)ne01, 1 };
+         } else {
+             elements = { (uint32_t)ne01, (uint32_t)ne02, (uint32_t)ne03 };
+             elements[1] = std::min(elements[1], ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
+@@ -11691,7 +11726,7 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
+     if (op == GGML_OP_ADD || op == GGML_OP_RMS_NORM) {
+         vk_subbuffer a_buf = src0_buf;
+         if (ctx->do_add_rms_partials) {
+-            a_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_add_rms_partials, ctx->prealloc_size_add_rms_partials_offset);
++            a_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_add_rms_partials, ctx->prealloc_size_add_rms_partials_offset * VK_SPLICE_MAX_ROWS);
+         }
+         ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
+             { src0_buf, src1_buf, dst_buf, a_buf }, pc, elements);
+@@ -11860,7 +11895,7 @@ void ggml_vk_multi_add(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_c
+     }
+     if (ctx->do_add_rms_partials) {
+         buf[num_tensors] = ctx->prealloc_add_rms_partials;
+-        offset[num_tensors] = ctx->prealloc_size_add_rms_partials_offset;
++        offset[num_tensors] = ctx->prealloc_size_add_rms_partials_offset * VK_SPLICE_MAX_ROWS;
+     }
+ 
+     std::array<uint32_t, 3> elements;
+@@ -12811,6 +12846,14 @@ uint32_t ggml_vk_rms_partials_size(ggml_backend_vk_context * ctx, const ggml_ten
+     return num_bytes;
+ }
+ 
++// The ADD writes one partial per 512 elements, so row r of an ne0 % 512 == 0 norm owns partials [r*n, (r+1)*n).
++// Verify rows fuse exactly like the single-row decode; the fuse budget stays in single-row units.
++static bool ggml_vk_add_rms_rows_ok(const ggml_tensor * rms) {
++    return ggml_nrows(rms) == 1 ||
++           (ggml_vk_splice_rows(rms->ne[1]) && rms->ne[2] == 1 && rms->ne[3] == 1 && rms->ne[0] % 512 == 0 &&
++            ggml_is_contiguous(rms) && ggml_is_contiguous(rms->src[0]));
++}
++
+ static vk_op_rope_push_constants ggml_vk_make_rope_constants(const ggml_tensor *dst, const ggml_tensor *src0, const bool has_ff, bool backprop, const uint32_t set_rows_stride) {
+     const int n_dims        = ((const int32_t *) dst->op_params)[1];
+     const int mode          = ((const int32_t *) dst->op_params)[2];
+@@ -12927,10 +12970,10 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+                     ggml_vk_tensor_subbuffer(ctx, src0, true),
+                     ggml_vk_tensor_subbuffer(ctx, weight, true),
+                     ggml_vk_tensor_subbuffer(ctx, dst, true),
+-                    ggml_vk_subbuffer(ctx, ctx->prealloc_add_rms_partials, ctx->prealloc_size_add_rms_partials_offset),
++                    ggml_vk_subbuffer(ctx, ctx->prealloc_add_rms_partials, ctx->prealloc_size_add_rms_partials_offset * VK_SPLICE_MAX_ROWS),
+                     ggml_vk_tensor_subbuffer(ctx, residual),
+                     ggml_vk_tensor_subbuffer(ctx, post_scale),
+-                }, pc, { (uint32_t)CEIL_DIV(src0->ne[0], 128), 1, 1 });
++                }, pc, { (uint32_t)CEIL_DIV(src0->ne[0], 128), (uint32_t)src0->ne[1], 1 });
+         } else {
+             ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
+                 {
+@@ -14287,13 +14330,13 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+         }
+         ctx->prealloc_split_k = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_split_k);
+     }
+-    if (ctx->prealloc_add_rms_partials == nullptr || (ctx->prealloc_size_add_rms_partials > 0 && ctx->prealloc_add_rms_partials->size < ctx->prealloc_size_add_rms_partials)) {
++    if (ctx->prealloc_add_rms_partials == nullptr || (ctx->prealloc_size_add_rms_partials > 0 && ctx->prealloc_add_rms_partials->size < ctx->prealloc_size_add_rms_partials * VK_SPLICE_MAX_ROWS)) {
+         VK_LOG_MEMORY("ggml_vk_preallocate_buffers(add_partials_size: " << ctx->prealloc_add_rms_partials << ")");
+         // Resize buffer
+         if (ctx->prealloc_add_rms_partials != nullptr) {
+             ggml_vk_destroy_buffer(ctx->prealloc_add_rms_partials);
+         }
+-        ctx->prealloc_add_rms_partials = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_add_rms_partials);
++        ctx->prealloc_add_rms_partials = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_add_rms_partials * VK_SPLICE_MAX_ROWS);
+     }
+ }
+ 
+@@ -14321,7 +14364,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+             cgraph->nodes[next_node_idx]->src[0] == cgraph->nodes[next_node_idx - 1] &&
+             cgraph->nodes[next_node_idx]->type == GGML_TYPE_F32 &&
+             node->type == GGML_TYPE_F32 &&
+-            ggml_nrows(cgraph->nodes[next_node_idx]) == 1 &&
++            ggml_vk_add_rms_rows_ok(cgraph->nodes[next_node_idx]) &&
+             ctx->device->add_rms_fusion && !ctx->device->disable_fusion) {
+             uint32_t size = ggml_vk_rms_partials_size(ctx, cgraph->nodes[node_idx]);
+             ctx->do_add_rms_partials_offset_calculation = true;
+@@ -14793,6 +14836,18 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+         break;
+ 
+     case GGML_OP_FLASH_ATTN_EXT:
++        // Verify rows: the kernel, its split_k and the GQA token fold depend on the query count. Each query row
++        // runs as the single-row decode does; K and V stay shared.
++        if (ggml_vk_splice_rows(src0->ne[1]) && src0->ne[3] == 1 && src3 && src3->ne[1] >= src0->ne[1] &&
++            src3->ne[2] == 1 && src3->ne[3] == 1 && !ggml_flash_attn_ext_bias_is_indexed(node)) {
++            for (int64_t i = 0; i < src0->ne[1]; ++i) {
++                ggml_tensor q = ggml_vk_splice_row(src0, 1, i), m = ggml_vk_splice_row(src3, 1, i), out = ggml_vk_splice_row(node, 2, i);
++                out.src[0] = &q;
++                out.src[3] = &m;
++                ggml_vk_flash_attn(ctx, compute_ctx, &q, src1, src2, &m, node->src[4], &out);
++            }
++            break;
++        }
+         ggml_vk_flash_attn(ctx, compute_ctx, src0, src1, src2, src3, node->src[4], node);
+ 
+         break;
+@@ -16477,7 +16532,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ggml_vk_preallocate_buffers(ctx, nullptr);
+         compute_ctx = ggml_vk_get_compute_ctx(ctx);
+         // initialize partial sums to zero.
+-        ggml_vk_buffer_memset_async(compute_ctx, ctx->prealloc_add_rms_partials, 0, 0, ctx->prealloc_size_add_rms_partials);
++        ggml_vk_buffer_memset_async(compute_ctx, ctx->prealloc_add_rms_partials, 0, 0, ctx->prealloc_size_add_rms_partials * VK_SPLICE_MAX_ROWS);
+         ggml_vk_sync_buffers(ctx, compute_ctx);
+     }
+ 
+@@ -18477,6 +18532,10 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
+ 
+ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     UNUSED(reg);
++    // Admission is the NeuralSplice worker's full-logit and rollback calibration, never this symbol alone.
++    if (strcmp(name, "ggml_vk_splice_q4_v1") == 0) {
++        return (void *) ggml_vk_splice_set_mode;
++    }
+ #if !defined(_WIN32)
+     if (strcmp(name, "ggml_backend_comm_init") == 0) {
+         return (void *) ggml_backend_vk_comm_init;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm_partials.comp b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm_partials.comp
+index cf7ab21..65bcf0f 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm_partials.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm_partials.comp
+@@ -30,9 +30,10 @@ void main() {
+     const uint nrows     = gl_NumWorkGroups.x;
+     const uint nchannels = gl_NumWorkGroups.y;
+ 
+-    const uint row       = 0;
+-    const uint channel   = gl_WorkGroupID.y;
+-    const uint samp      = gl_WorkGroupID.z;
++    // y: one contiguous row (a verify batch); its ADD wrote partials [row*num_partials, (row+1)*num_partials)
++    const uint row       = gl_WorkGroupID.y;
++    const uint channel   = 0;
++    const uint samp      = 0;
+     // The work is split across multiple workgroups in the x dimension. Each invocation
+     // processes one element
+     const uint tid       = gl_GlobalInvocationID.x;
+@@ -49,7 +50,7 @@ void main() {
+ 
+     uint32_t num_partials = p.param3;
+     for (uint32_t i = gl_SubgroupInvocationID; i < num_partials; i += gl_SubgroupSize) {
+-        sum += partial_sums[i];
++        sum += partial_sums[row*num_partials + i];
+     }
+     sum = subgroupAdd(sum);
+ 
 diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
 index b13a81a..f50f330 100644
 --- a/src/llama-batch.cpp
@@ -373,7 +620,7 @@ index b13a81a..f50f330 100644
          LLAMA_LOG_ERROR("%s: sequential split is not supported when there are coupled sequences in the input batch (you may need to use the -kvu flag)\n", __func__);
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 54b30f8..1fab729 100644
+index 54b30f8..3fccf3b 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1826,7 +1826,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
@@ -385,7 +632,7 @@ index 54b30f8..1fab729 100644
      auto * gf  = res->get_gf();
  
      // the new graph parameters
-@@ -2227,6 +2227,30 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2227,6 +2227,33 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      const uint32_t n_tokens_all  = balloc->get_n_tokens();
      const uint32_t n_outputs_all = balloc->get_n_outputs();
  
@@ -400,6 +647,9 @@ index 54b30f8..1fab729 100644
 +    if (model.arch == LLM_ARCH_QWEN4EXP && n_tokens_all > 1 && n_tokens_all <= 9) {
 +        auto reg = ggml_backend_reg_by_name("CUDA");
 +        if (reg) scope.set = (q4_scope::setter) ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1");
++        if (!scope.set && (reg = ggml_backend_reg_by_name("Vulkan"))) {
++            scope.set = (q4_scope::setter) ggml_backend_reg_get_proc_address(reg, "ggml_vk_splice_q4_v1");
++        }
 +        if (scope.set) {
 +            const char * flag = std::getenv("LS_Q4_SPLIT_VERIFY");
 +            const auto & rows = batch_inp.tokens;
@@ -416,7 +666,7 @@ index 54b30f8..1fab729 100644
      if (output_all) {
          // require that all tokens are output
          if (n_outputs_all != n_tokens_all) {
-@@ -2286,7 +2310,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2286,7 +2313,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      llama_memory_context_ptr mctx;
  
      while (true) {
@@ -425,7 +675,7 @@ index 54b30f8..1fab729 100644
          if (!mctx) {
              return -2;
          }
-@@ -2969,8 +2993,8 @@ llm_graph_result * llama_context::get_gf_res_reserve() const {
+@@ -2969,8 +2996,8 @@ llm_graph_result * llama_context::get_gf_res_reserve() const {
      return static_cast<llm_graph_result *>(gf_res_reserve.get());
  }
  
@@ -436,7 +686,7 @@ index 54b30f8..1fab729 100644
  }
  
  // pack sampler outputs into as few sequences as possible before using sequences without samplers
-@@ -4355,7 +4379,7 @@ void llama_context::opt_epoch_iter(
+@@ -4355,7 +4382,7 @@ void llama_context::opt_epoch_iter(
                  break;
              }
  

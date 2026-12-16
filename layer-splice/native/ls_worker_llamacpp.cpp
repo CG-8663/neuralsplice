@@ -365,21 +365,25 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_TOP2
     cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
 #endif
-    // Qwen4 split VERIFY (llama-cuda-verify.patch; measured sm_86, sm_120, sm_121): batched rows are bit-exact, and a COMMIT inside
+    // Qwen4 split VERIFY (llama-cuda-verify.patch; measured sm_86, sm_120, sm_121, Vulkan on the M1 Max): batched rows are bit-exact, and a COMMIT inside
     // the last VERIFY rolls back through a 3-row ring instead of snapshot replay. Default with an in-worker
     // drafter (q4_split_wanted; receipts/2026-12-15-gb10-dflash2-managed-decode). Opt-in without one
     // (LS_Q4_SPLIT_VERIFY=1): with history lookup, held-out coding and reasoning ran 0.98-0.99x plain
     // (RTX 5060 Ti), and plain decode pays ~2% for the ring. Admission also needs a passing calibration.
     bool q4_ring = false;
+    // Vulkan attention reduces over the padded KV length: its VERIFY never crosses a 256-cell pad block (kv_blocks).
+    bool q4_vulkan = false;
 #ifdef HAVE_LLAMA_RS_SEQ
     {
         const bool want = q4_split_wanted(getenv("LS_Q4_SPLIT_VERIFY"), !draft_spec.empty() || !draft_model.empty());
         char arch[32] = {};
         llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
         auto reg = ggml_backend_reg_by_name("CUDA");
+        bool split = reg && ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1");
+        if (!split && (reg = ggml_backend_reg_by_name("Vulkan")))
+            split = q4_vulkan = ggml_backend_reg_get_proc_address(reg, "ggml_vk_splice_q4_v1") != nullptr;
         const int n_layer = llama_model_n_layer(model);
-        q4_ring = want && !strcmp(arch, "qwen4exp") && reg &&
-                  ggml_backend_reg_get_proc_address(reg, "ggml_cuda_splice_q4_v1") &&
+        q4_ring = want && !strcmp(arch, "qwen4exp") && split &&
                   first && last && !hop_mode && !parts && lo <= 0 && (hi < 0 || hi == n_layer) &&
                   n_gpu_layers > n_layer && main_gpu == 0 && chan_kv_in.empty() && n_ctx >= 259;
     }
@@ -416,8 +420,9 @@ int main(int argc, char ** argv) {
             if (llama_n_rs_seq(c) == CUDA_VERIFY_ROWS - 1) {
                 llama_batch_ext * b = llama_batch_ext_init(c);
                 const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
-                rows = cuda_verify_failures(c, b, vocab, {48, 255});
-                if (rows == 0) rolls = cuda_rollback_failures(c, b, vocab, {48, 255});
+                // Submit as VERIFY does. On Vulkan the deepest ring probe is the last whole block before the pad.
+                rows = cuda_verify_failures(c, b, vocab, {48, 255}, CUDA_VERIFY_ROWS, q4_vulkan);
+                if (rows == 0) rolls = cuda_rollback_failures(c, b, vocab, {48, q4_vulkan ? 252 : 255});
                 llama_batch_ext_free(b);
             }
             llama_free(c);
@@ -832,8 +837,9 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_TOP2
     // The top-2 tie fallback rewinds a whole 4-row submit, one row deeper than the ring keeps.
     bool compact = verify_limit == CUDA_VERIFY_ROWS && !q4_ring;
-    // Dense CUDA VERIFY was calibrated one KV pad block at a time; the Qwen4 ring needs its whole last batch.
-    const bool kv_blocks = cuda && !q4_ring;
+    // Dense CUDA VERIFY was calibrated one KV pad block at a time; the Qwen4 ring needs its whole last batch,
+    // so on Vulkan a managed round stops its draft at the pad block instead.
+    const bool kv_blocks = (cuda && !q4_ring) || (q4_ring && q4_vulkan);
     // A managed round may verify more proposals than one ring block holds, in chained blocks.
     const bool chain = q4_ring && draft_chain;
     llama_sampler * sampler = nullptr;
@@ -1001,7 +1007,8 @@ int main(int argc, char ** argv) {
             // One target submit per round, or a chain of them that stops after the first rejection
             // (scalar rows, or ring-width blocks with --draft-chain): a rejection then trims inside
             // the rows the rollback ring holds and the drafter's accept() indexes.
-            const int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !chain ? verify_limit - 1 : K);
+            int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !chain ? verify_limit - 1 : K);
+            if (kv_blocks && !chain) cap = kv_block_rows(pos, cap + 1) - 1;   // one submit, so one ring block
             proposed.resize(cap);
             int n = drafter && cap ? drafter->propose((int32_t) anchor, pos, cap, (int32_t *) proposed.data()) : 0;
             n = std::clamp(n, 0, cap);
