@@ -174,6 +174,65 @@ class NativeFloor(unittest.TestCase):
                           dict(splice_only=True), dict(metacontroller="shadow")):
                 self.assertFalse(splice_cli.native_commands(_args(**flags)))
 
+    def test_dflash2_draft_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp, "qwen.gguf")
+            model.touch()
+            Path(tmp, "dflash2-gufo-Q4_K_M.gguf").touch()
+            Path(tmp, "dflash2-Q8_0.gguf").touch()
+            Path(tmp, "other.gguf").touch()
+            found = splice_cli.find_dflash2_draft(str(model), [])
+            self.assertTrue(found.endswith("dflash2-Q8_0.gguf"))
+            self.assertEqual(splice_cli.find_dflash2_draft(
+                str(Path(tmp, "empty", "qwen.gguf")), []), "")
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp, "explicit.gguf")
+            draft.touch()
+            with mock.patch.dict(os.environ, {"LS_DFLASH2_DRAFT": str(draft)}):
+                self.assertEqual(
+                    splice_cli.find_dflash2_draft("/nonexistent/qwen.gguf", []), str(draft))
+            with mock.patch.dict(os.environ, {"LS_DFLASH2_DRAFT": "/nonexistent/x.gguf"}):
+                self.assertEqual(
+                    splice_cli.find_dflash2_draft("/nonexistent/qwen.gguf", []), "")
+
+    def test_dflash2_native_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(splice_cli, "find_llama_server", return_value="/srv/llama-server"), \
+             mock.patch.object(splice_cli.shutil, "which", return_value=None):
+            model = Path(tmp, "qwen.gguf")
+            model.touch()
+            d2 = Path(tmp, "dflash2-Q8_0.gguf")
+            d2.touch()
+            cmds = splice_cli.native_commands(_args(model=str(model)), dflash2=str(d2))
+            arms = [c for c in cmds if "draft-dflash2" in c]
+            self.assertEqual(len(arms), 1)
+            self.assertIn("--model-draft", arms[0])
+            self.assertIn(str(d2), arms[0])
+            self.assertIn("--spec-draft-n-max", arms[0])
+            self.assertEqual(len([c for c in cmds if "draft-simple" in c]), 0)
+
+    def test_dflash2_probe_never_sets_verify_env(self):
+        # wAX on #97: pre-setting LS_Q4_SPLIT_VERIFY in fastest_native leaked
+        # split VERIFY onto a plain winner when a non-dflash2 arm won. The
+        # worker defaults it on when a drafter flag is attached (#94), so the
+        # probe leaves the env untouched either way.
+        commands = [["srv"], ["srv", "--spec-type", "draft-dflash2",
+                               "--model-draft", "d.gguf"]]
+        with mock.patch.dict(os.environ):
+            os.environ.pop("LS_Q4_SPLIT_VERIFY", None)
+            with mock.patch.object(splice_cli, "Children") as children, \
+                 mock.patch.object(splice_cli, "http_ok", return_value=True), \
+                 mock.patch.object(splice_cli, "profile_http", side_effect=TimeoutError):
+                children.return_value.spawn.return_value.poll.return_value = None
+                splice_cli.fastest_native("core", commands, 10)
+            self.assertIsNone(os.environ.get("LS_Q4_SPLIT_VERIFY"))
+        with mock.patch.dict(os.environ, {"LS_Q4_SPLIT_VERIFY": "0"}):
+            with mock.patch.object(splice_cli, "Children"), \
+                 mock.patch.object(splice_cli, "http_ok", return_value=True), \
+                 mock.patch.object(splice_cli, "profile_http", side_effect=TimeoutError):
+                splice_cli.fastest_native("core", commands, 10)
+            self.assertEqual(os.environ["LS_Q4_SPLIT_VERIFY"], "0")
+
 
 class ChansSpec(unittest.TestCase):
     def test_spec(self):
