@@ -554,3 +554,67 @@ def test_unknown_format_falls_back_to_matrix(tmp_path):
 def test_no_model_path_is_unchanged():
     recs = recommend.recommendations(nvidia_host(), [], "*")
     assert recs[0].engine == "vllm"
+
+
+def _safetensors_dir(tmp_path, name="hf", config=None):
+    d = tmp_path / name
+    d.mkdir()
+    (d / "model.safetensors").write_bytes(b"{}")
+    if config is not None:
+        (d / "config.json").write_text(config)
+    return d
+
+
+def test_safetensors_on_apple_never_recommends_cuda_engines(tmp_path):
+    """wAX finding: format fits bypassed hw.cls — an HF safetensors dir on
+    Apple Silicon surfaced vLLM/SGLang, which cannot run there. With no
+    Apple-native safetensors fit the per-class matrix answers instead."""
+    recs = recommend.recommendations(
+        mac(), [], "*", model_path=_safetensors_dir(tmp_path))
+    engines = {r.engine for r in recs}
+    assert "vllm" not in engines and "sglang" not in engines
+    assert engines & {"omlx", "mlx-serve", "llamacpp"}
+
+
+def test_mlx_pack_on_nvidia_never_recommends_metal_engines(tmp_path):
+    """wAX finding: an MLX pack on a CUDA host surfaced oMLX — Metal only.
+    No CUDA engine loads MLX packs, so the matrix fallback answers."""
+    d = _safetensors_dir(tmp_path, config='{"quantization_config":{"quant_method":"mlx","bits":4}}')
+    recs = recommend.recommendations(nvidia_host(), [], "*", model_path=d)
+    engines = {r.engine for r in recs}
+    assert "omlx" not in engines and "mlx-serve" not in engines
+    assert "vllm" in engines
+
+
+def test_mlx_pack_on_apple_leads_metal_engines(tmp_path):
+    pack = tmp_path / "mlx-qwen"
+    pack.mkdir()
+    d = _safetensors_dir(pack, config='{"quantization":{"quant_method":"mlx"}}')
+    recs = recommend.recommendations(mac(), [], "qwen35", model_path=d)
+    assert [r.engine for r in recs] == ["mlx-serve", "omlx"]
+
+
+def test_minified_config_still_detects_mlx(tmp_path):
+    """wAX finding: '"quant_method": "mlx"' needed exact ': ' spacing — a
+    minified HF config fell through to safetensors. Markers are now
+    spacing-tolerant."""
+    d = _safetensors_dir(tmp_path, config='{"quantization_config":{"quant_method":"mlx","bits":4}}')
+    assert recommend.detect_weight_format(d).fmt == "mlx"
+
+
+def test_minified_config_still_detects_strata(tmp_path):
+    d = tmp_path / "ckpt"
+    d.mkdir()
+    (d / "config.json").write_text('{"model_type":"strata"}')
+    assert recommend.detect_weight_format(d).fmt == "strata"
+
+
+def test_intel_xe_host_drops_cuda_and_metal_fits(tmp_path):
+    """ptq1 on an Intel Xe host keeps the portable PrismML fork and drops
+    tqllm (CUDA+Metal only)."""
+    xe = host(os="linux", machine="x86_64", cpu="Xeon",
+              accels=(gpu("intel", "Intel Arc A770"),))
+    recs = recommend.recommendations(xe, [], "*", model_path=_ptq_dir(tmp_path))
+    engines = [r.engine for r in recs]
+    assert engines[0] == "prism"
+    assert "tqllm" not in engines

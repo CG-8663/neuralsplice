@@ -103,15 +103,27 @@ class WeightFormat:
 @dataclass(frozen=True)
 class FormatFit:
     """An engine that natively runs one weight format — outranks the
-    generic matrix because the others cannot load the file at all."""
+    generic matrix because the others cannot load the file at all.
+    `hw` names the HwClass.cls values the engine actually runs on; None
+    means portable. A fit that cannot run on this host's class is dropped
+    before ranking — the same gate the per-class matrix applies."""
     family: str
     reason: str
     evidence: Evidence
+    hw: tuple[str, ...] | None = None
 
 
 # --------------------------------------------------------- weight format ---
 # Order matters: check the exotic formats before the container formats a
 # pack may also carry (a PTQ1_0 dir can hold a stray .safetensors config).
+
+def _cfg_marker(head: str, key: str, value: str | None = None) -> bool:
+    """Tolerant config.json key match: `"key": "value"` with any spacing —
+    a minified HF config must classify the same as a pretty-printed one."""
+    pat = rf'"{re.escape(key)}"\s*:\s*"{re.escape(value)}"' if value is not None \
+        else rf'"{re.escape(key)}"\s*:'
+    return re.search(pat, head) is not None
+
 
 def detect_weight_format(path: str | Path | None) -> WeightFormat:
     """Classify a model file/dir by the weight format it actually stores.
@@ -138,10 +150,11 @@ def detect_weight_format(path: str | Path | None) -> WeightFormat:
             head = cfg.read_text(errors="replace")[:1 << 16].lower()
         except OSError:
             head = ""
-        if "ptq1" in head or "bonsai" in head or '"quantization": "ternary"' in head:
+        if ("ptq1" in head or "bonsai" in head
+                or _cfg_marker(head, "quantization", "ternary")):
             return WeightFormat("ptq1-ternary",
                                 "PTQ1_0/Bonsai marker in config.json", str(cfg))
-        if '"model_type": "strata"' in head or "strata_checkpoint" in head:
+        if _cfg_marker(head, "model_type", "strata") or "strata_checkpoint" in head:
             return WeightFormat("strata", "Strata checkpoint manifest in config.json",
                                 str(cfg))
 
@@ -159,7 +172,7 @@ def detect_weight_format(path: str | Path | None) -> WeightFormat:
                 head = cfg.read_text(errors="replace")[:1 << 16].lower()
             except OSError:
                 head = ""
-            if '"quant_method": "mlx"' in head or "mlx-" in (p.name.lower()):
+            if _cfg_marker(head, "quant_method", "mlx") or "mlx-" in (p.name.lower()):
                 return WeightFormat("mlx", "safetensors with MLX pack markers", str(p))
         return WeightFormat("safetensors", "safetensors weights on disk", str(p))
 
@@ -183,6 +196,7 @@ _FORMAT_RANK: dict[str, tuple[FormatFit, ...]] = {
             "tqllm",
             "C++ engine with TurboQuant/FITQ ternary decode on CUDA+Metal",
             "upstream",
+            hw=("apple-silicon", "nvidia-cuda"),
         ),
     ),
     "strata": (
@@ -191,6 +205,7 @@ _FORMAT_RANK: dict[str, tuple[FormatFit, ...]] = {
             "a Strata checkpoint runs only on the Strata launcher — its "
             "manifest + layer sharding is not a GGUF/safetensors layout",
             "tier1",
+            hw=("nvidia-cuda",),
         ),
     ),
     "mlx": (
@@ -198,11 +213,13 @@ _FORMAT_RANK: dict[str, tuple[FormatFit, ...]] = {
             "mlx-serve",
             "MLX-pack safetensors run natively on the Metal mlx-serve family plugins",
             "tier1",
+            hw=("apple-silicon",),
         ),
         FormatFit(
             "omlx",
             "oMLX continuous-batches MLX packs on Apple Silicon Metal",
             "upstream",
+            hw=("apple-silicon",),
         ),
     ),
     "gguf": (
@@ -217,11 +234,13 @@ _FORMAT_RANK: dict[str, tuple[FormatFit, ...]] = {
             "vllm",
             "safetensors is vLLM's native HF layout — paged serving on CUDA",
             "upstream",
+            hw=("nvidia-cuda",),
         ),
         FormatFit(
             "sglang",
             "SGLang serves safetensors HF dirs with radix-cached batching",
             "tier1",
+            hw=("nvidia-cuda",),
         ),
     ),
 }
@@ -645,18 +664,25 @@ def recommendations(
     # file on disk, not the model id. A format the generic engines cannot
     # decode drops them entirely.
     fmt = detect_weight_format(model_path)
-    fits = _FORMAT_RANK.get(fmt.fmt, ())
+    # A format fit only counts where its engine runs — the matrix is
+    # per-hw-class for the same reason; without this gate an HF
+    # safetensors dir on Apple Silicon would surface vLLM/SGLang (CUDA
+    # only) and an MLX pack on a CUDA host would surface oMLX (Metal only).
+    fits = tuple(f for f in _FORMAT_RANK.get(fmt.fmt, ())
+                 if f.hw is None or hw.cls in f.hw)
     fmt_ranked = [
         RankedEngine(f.family, f"{f.reason} [{fmt.note}]", f.evidence)
         for f in fits
     ]
     fmt_families = {f.family for f in fits}
-    if fmt.fmt != "unknown":
+    if fmt.fmt != "unknown" and fits:
         # Non-native engines cannot load the file; keep only the natives.
         merged = fmt_ranked + [r for r in ranked if r.family in fmt_families
                                and r.family not in {f.family for f in fmt_ranked}]
         ranked = tuple(merged)
     else:
+        # unknown format — or a recognized one no engine on this hardware
+        # class can serve: the per-class matrix is the honest fallback.
         ranked = tuple(fmt_ranked) + tuple(ranked)
 
     best_present = next((i for i, r in enumerate(ranked) if r.family in present), len(ranked))
