@@ -11,7 +11,9 @@ int main(int argc, char ** argv) {
     mp.split_mode = LLAMA_SPLIT_MODE_NONE;
     auto * model = llama_model_load_from_file(argv[1], mp);
     // Any single GPU backend (CUDA0, Vulkan0, ...): exactness is a property of that backend's kernels.
-    if (!model || !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) return 2;
+    // Unified-memory GPUs (Apple, GB10 under Vulkan) report as IGPU.
+    if (!model || !(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) ||
+                    ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU))) return 2;
     auto cp = llama_context_default_params();
     cp.n_ctx = cp.n_batch = 2048;
     cp.n_ubatch = 512;
