@@ -25,6 +25,8 @@ The 64K run held 9,298 MiB (9.3 GB) of VRAM on the 16 GB card at the prefill nod
 
 On GB10 (DGX Spark, kept distinct from the RTX 5060 Ti rows above), the held-out lossless verification panel passed its exactness gate — **72 of 72 prompt-legs matched the stock engine** (36 token-exact, 36 equal up to stock's trailing end-of-generation token) — but pooled held-out speed was **0.996x plain, failing the default-on 1.05x bar**, so split VERIFY stays opt-in. Within that panel the editing domain measured **1.226x**, driven by the single prompt hedit-2 at **1.387x** (hedit-1 1.093x). On a held-out RTX 5090 panel, the online-history policy measured 164.42 tok/s against 134.29 plain on the same frozen prompts (+22.44%), with all 260 gated responses matching token for token.
 
+With a neural drafter in the worker the same GB10 path does clear that bar on the held-out set: the public Qwen4-35B-A3B DFlash2 drafter behind managed decode measured **1.304x** and **1.298x** plain on two Q4_K_M targets (one ABBA pair each, slowest prompt 1.078x), 40 of 40 prompt-legs each matching stock token for token, so the worker turns split VERIFY on by itself when a drafter is attached. On a new 12-prompt panel all **132 of 132** prompt-legs matched stock and pooled speed was **1.188x** plain (**1.128x** stock llama-server) on a shared host, with reasoning at **1.388x** and one prose prompt slower than plain on its median leg (0.912x). See the [DFlash2 managed-decode receipt](../receipts/2026-12-15-gb10-dflash2-managed-decode/README.md).
+
 ## Formal proofs
 
 The rollback rules are machine-checked, not just tested:

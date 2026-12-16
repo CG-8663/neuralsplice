@@ -398,6 +398,17 @@ token-identical on stock GB10 (content identical 5/8, reasoning diverges);
 the gated splice_q4 path is the exactness route. Harness:
 `tools/dflash2_bench.py`.
 
+[The same drafter inside the worker, exact](../receipts/2026-12-15-gb10-dflash2-managed-decode/README.md):
+`ls-worker-llamacpp --draft-spec draft-dflash2` behind `splice-core drive
+--managed-decode`, no `LS_*` flag. On an unseen 12-prompt panel (coding,
+reasoning, editing, prose; 192 tokens) all 132 prompt-legs returned stock
+llama-server's token IDs. Managed decode ran 75.98 tok/s against 63.95 plain
+in the same ABBA (1.188x) and 67.36 stock (1.128x) on a host with an
+uncontrolled co-tenant; reasoning 1.388x, coding 1.138x, editing 1.165x,
+prose 1.100x, and one prose prompt is slower on its median leg (0.912x). On
+the held-out set of the lookup receipt, 1.304x (Swift) and 1.298x (cos401),
+where history lookup measured 0.996x.
+
 ## Verify
 
 **Exact CUDA VERIFY** is automatic on a patched backend (single Blackwell or GB10 GPU, dense
