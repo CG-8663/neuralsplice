@@ -23,6 +23,7 @@
 #include "cuda_verify.h"
 #include "draft_pick.h"
 #include "ls_managed.h"
+#include "econ_gate.h"
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -734,16 +735,10 @@ int main(int argc, char ** argv) {
     fprintf(stderr, "ls-worker-llamacpp: verify_limit=%d\n", verify_limit);
     bool reported_stable = false;
 
-    // Managed-decode economics gate: a managed round costs draft + one W-row
-    // submit and commits 1 + accepted tokens, so it only wins when the drafter's
-    // offers land. Rounds that offer nothing submit the anchor row alone, which
-    // is a plain decode step for free - their mean cost is the W=1 pace. Once a
-    // session proves its managed ms/token loses to that pace, drafting stops and
-    // every later round verifies the anchor only (the reply is still lossless).
-    bool econ_off = false;
+    // Managed-decode economics gate - the decision rules live in econ_gate.h.
+    // LS_ECON_OFF=1 leaves drafting always on (gate bypassed).
+    EconGate econ;
     const bool econ_bypass = getenv("LS_ECON_OFF") != nullptr;
-    uint64_t econ_rounds = 0, econ_us = 0, econ_toks = 0;
-    uint64_t econ_w1_us = 0, econ_w1_n = 0;
 
     std::unique_ptr<LsDrafter> drafter;
 #ifdef HAVE_LLAMA_COMMON
@@ -1022,7 +1017,7 @@ int main(int argc, char ** argv) {
             // (scalar rows, or ring-width blocks with --draft-chain): a rejection then trims inside
             // the rows the rollback ring holds and the drafter's accept() indexes.
             int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !chain ? verify_limit - 1 : K);
-            if (econ_off) cap = 0;   // measured losing: verify the anchor row only
+            if (!econ_bypass && !econ.drafting()) cap = 0;   // losing or calibrating: anchor row only
             if (kv_blocks && !chain) cap = kv_block_rows(pos, cap + 1) - 1;   // one submit, so one ring block
             proposed.resize(cap);
             int n = drafter && cap ? drafter->propose((int32_t) anchor, pos, cap, (int32_t *) proposed.data()) : 0;
@@ -1311,22 +1306,17 @@ int main(int argc, char ** argv) {
                 stats[2] = (uint32_t) S;
                 stats[4] = us(t1 - _t0);
                 stats[5] = us(std::chrono::steady_clock::now() - t1);
-                if (!econ_off && !econ_bypass) {
-                    econ_rounds += 1;
-                    econ_us += stats[3] + stats[4] + stats[5];
-                    econ_toks += r.emit;
-                    if (stats[0] == 0) { econ_w1_us += stats[4]; econ_w1_n += 1; }
-                    // Two anchor-only samples fix the W=1 pace; 32 rounds fix the
-                    // managed pace. Losing disables drafting for this session.
-                    if (econ_rounds >= 32 && econ_w1_n >= 2 && econ_toks > 0) {
-                        const double managed_ms = (double) econ_us / 1000.0 / (double) econ_toks;
-                        const double w1_ms = (double) econ_w1_us / 1000.0 / (double) econ_w1_n;
-                        if (managed_ms > w1_ms) {
-                            econ_off = true;
-                            fprintf(stderr,
-                                    "ls-worker-llamacpp: managed economics off - %.1f ms/token vs %.1f plain over %llu rounds\n",
-                                    managed_ms, w1_ms, (unsigned long long) econ_rounds);
-                        }
+                if (!econ_bypass) {
+                    const bool was_off = econ.off;
+                    econ.observe(stats[2], stats[4], stats[3], stats[5], r.emit, stats[0]);
+                    if (!was_off && econ.off) {
+                        fprintf(stderr,
+                                "ls-worker-llamacpp: managed economics off - drafting loses over %llu rounds\n",
+                                (unsigned long long) econ.rounds);
+                    } else if (was_off && !econ.off) {
+                        fprintf(stderr,
+                                "ls-worker-llamacpp: managed economics on - probe won after %llu rounds\n",
+                                (unsigned long long) econ.rounds);
                     }
                 }
                 // Only the emitted prefix can end the generation.
