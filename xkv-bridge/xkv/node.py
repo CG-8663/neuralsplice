@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import admit, costmodel, transport, wire
+from . import admit, costmodel, ssd_kv, transport, wire
 from .engines import ggml_state
 
 REQUEST = struct.Struct("<II")  # n_tokens, tokens_per_chunk
@@ -261,8 +261,10 @@ def recurrent_ok(seq: wire.Sequence) -> bool:
 def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
           prefix_tokens: int = 0, prefix_cache: dict | None = None,
           proof: dict | None = None, decode_weight_hash: str | None = None,
-          stats: dict | None = None) -> tuple[wire.Sequence, float]:
+          stats: dict | None = None, prefix_spill=None) -> tuple[wire.Sequence, float]:
     """Request a prefill; returns the sequence and the perf_counter time its descriptor arrived.
+
+    With a prefix_spill (ssd_kv.PrefixSpill), the kept prefix lives on disk between requests.
 
     A proof is an exact pair record. Without one this still moves bytes for a
     caller that has not asked to admit the offload. With one, an unbound pair
@@ -282,11 +284,15 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
         have = next((bytes.fromhex(key[1]) for key in pending), b"")
         request = REQUEST.pack(len(ids) | PREFIX_FLAG, tokens_per_chunk) + PREFIX.pack(prefix_tokens, have)
     t_send = time.perf_counter()
-    with socket.create_connection(addr, timeout=120) as sock:
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.sendall(request + ids.tobytes())
-        seq = transport.receive(sock, on_descriptor=lambda d: marks.append(time.perf_counter()), prefix_cache=pending,
-                                stats=stats)
+    try:
+        with socket.create_connection(addr, timeout=120) as sock:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.sendall(request + ids.tobytes())
+            seq = transport.receive(sock, on_descriptor=lambda d: marks.append(time.perf_counter()),
+                                    prefix_cache=pending, stats=stats)
+    except ssd_kv.KVReadError:
+        _forget(prefix_cache)  # a snapshot the disk cannot return must not answer the next hit
+        raise
     t_done = time.perf_counter()
     if not marks:
         raise ValueError("prefill reply carried no descriptor")
@@ -323,9 +329,26 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
             raise ValueError("prefill prefix digest mismatch")
         # Single serving thread, one owned snapshot. Never publish a partial or rejected fetch.
         key = (d.model_id, d.prefix_hash)
-        prefix_cache.clear()
-        prefix_cache[addr] = {key: pending[key]}
+        kept = pending[key]
+        if prefix_spill is not None and not isinstance(kept.layers, ssd_kv.SpilledLayers):
+            try:
+                kept = prefix_spill.spill(kept)
+            except OSError as e:  # the KV is good; keep it in memory and try the disk again next time
+                print(f"xkv: prefix kept in memory, spill failed: {e}", file=sys.stderr, flush=True)
+        _forget(prefix_cache, keep=kept)
+        prefix_cache[addr] = {key: kept}
     return seq, marks[0]
+
+
+def _forget(prefix_cache: dict | None, keep=None) -> None:
+    """Drop every cached snapshot but `keep`, freeing the disk pages of spilled ones."""
+    if prefix_cache is None:
+        return
+    for entries in prefix_cache.values():
+        for old in entries.values():
+            if old is not keep:
+                ssd_kv.release(old)
+    prefix_cache.clear()
 
 
 def until_token(start: float, end: float, step_ms: list[float], k: int) -> float:
@@ -339,7 +362,7 @@ def _weight_hash(engine) -> str | None:
 
 
 def run_remote(engine, addr, tokens, n_gen: int, *, prefix_tokens: int = 0, prefix_cache=None,
-               proof: dict | None = None, queue_s: float = 0.0, overlap_s: float = 0.0) -> dict:
+               proof: dict | None = None, queue_s: float = 0.0, overlap_s: float = 0.0, prefix_spill=None) -> dict:
     """Prefill on the node at addr, decode here; times on this host's wall clock from the request.
 
     ttft_s: the descriptor (with the first token) arrives; kv_s: the last KV byte arrives;
@@ -352,7 +375,7 @@ def run_remote(engine, addr, tokens, n_gen: int, *, prefix_tokens: int = 0, pref
     try:
         seq, t_desc = fetch(
             addr, tokens, prefix_tokens=prefix_tokens, prefix_cache=prefix_cache,
-            proof=proof, decode_weight_hash=_weight_hash(engine),
+            proof=proof, decode_weight_hash=_weight_hash(engine), prefix_spill=prefix_spill,
         )
     except admit.AdmissionError:
         raise

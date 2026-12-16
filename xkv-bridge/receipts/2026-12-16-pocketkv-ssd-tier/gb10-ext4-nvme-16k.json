@@ -1,0 +1,94 @@
+{
+  "machine": "NVIDIA GB10 host, ext4 on its internal NVMe",
+  "fs": "ext2/ext3",
+  "load_avg": [
+    32.025390625,
+    34.02587890625,
+    32.390625
+  ],
+  "tokens": 16384,
+  "layers": 28,
+  "heads": 2,
+  "dim": 128,
+  "encoding": "bf16",
+  "prefix_bytes": 469762048,
+  "runs": {
+    "memory": {
+      "restore_s": [
+        0.22923453300609253,
+        0.31948462400760036,
+        0.4890297390084015
+      ],
+      "exact": [
+        true,
+        true,
+        true
+      ],
+      "restore_median_s": 0.31948462400760036,
+      "restore_median_gib_s": 1.3693929758246899
+    },
+    "direct": {
+      "open_direct": true,
+      "write_s": 0.3514594549924368,
+      "file_bytes": 469762048,
+      "cached_pages_after_write": 0,
+      "restore_s": [
+        0.5233378939883551,
+        0.6572455299901776,
+        0.8130573610105785
+      ],
+      "restore_exact": [
+        true,
+        true,
+        true
+      ],
+      "readahead_restore_s": [
+        0.38163037100457586,
+        0.5653645780112129,
+        0.5479917170014232
+      ],
+      "readahead_restore_exact": [
+        true,
+        true,
+        true
+      ],
+      "cached_pages_after_reads": 0,
+      "restore_median_s": 0.6572455299901776,
+      "restore_median_gib_s": 0.6656568664781004,
+      "readahead_restore_median_s": 0.5479917170014232,
+      "readahead_restore_median_gib_s": 0.7983697315608581
+    },
+    "buffered": {
+      "open_direct": false,
+      "write_s": 32.875093452006695,
+      "file_bytes": 469762048,
+      "cached_pages_after_write": 20480,
+      "restore_s": [
+        0.7300353679893306,
+        0.4984983289905358,
+        0.4883185409998987
+      ],
+      "restore_exact": [
+        true,
+        true,
+        true
+      ],
+      "readahead_restore_s": [
+        0.4090432279917877,
+        0.3600239819934359,
+        0.32232084099086933
+      ],
+      "readahead_restore_exact": [
+        true,
+        true,
+        true
+      ],
+      "cached_pages_after_reads": 114688,
+      "restore_median_s": 0.4984983289905358,
+      "restore_median_gib_s": 0.8776358405973836,
+      "readahead_restore_median_s": 0.3600239819934359,
+      "readahead_restore_median_gib_s": 1.2151968254380807
+    }
+  },
+  "all_exact": true
+}

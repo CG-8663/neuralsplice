@@ -7,16 +7,18 @@ import time
 import pytest
 from conftest import EchoDecoder, prefill_server
 
-from xkv import service
+from xkv import service, ssd_kv
 from xkv.engines.mlx_decode import MlxDecoder
 from xkv.tensor import F16, Q8_0
 
 
 @pytest.fixture
-def svc(prefill_node):
+def svc(request, prefill_node, tmp_path):
     # Transport tests. Production Service() refuses an unverified remote offload.
+    # An indirect True keeps the shared prefix on disk (--prefix-spill).
+    spill = ssd_kv.PrefixSpill(ssd_kv.BlockStore(str(tmp_path), 4096)) if getattr(request, "param", False) else None
     srv = service.Service(("127.0.0.1", 0), EchoDecoder(), "echo", allow_prefill=[prefill_node[1]],
-                          require_admission=False)
+                          require_admission=False, prefix_spill=spill)
     t = threading.Thread(target=srv.serve_forever)
     t.start()
     srv.serving_thread = t.ident
@@ -24,6 +26,13 @@ def svc(prefill_node):
     srv.shutdown()
     srv.server_close()
     t.join(timeout=10)
+    if spill is not None:
+        spill.close()
+
+
+def _on_disk(srv) -> bool:
+    entries = [p for e in srv.prefix_cache.values() for p in e.values()]
+    return len(entries) == 1 and isinstance(entries[0].layers, ssd_kv.SpilledLayers)
 
 
 def _call(srv, method, path, body=None):
@@ -36,6 +45,7 @@ def _call(srv, method, path, body=None):
     return out
 
 
+@pytest.mark.parametrize("svc", [False, True], indirect=True)
 def test_prefix_reuse_rejects_bad_digest_without_displacing_last_good_entry(svc, prefill_node, monkeypatch):
     from dataclasses import replace
     from xkv import transport
@@ -54,6 +64,7 @@ def test_prefix_reuse_rejects_bad_digest_without_displacing_last_good_entry(svc,
         assert status == 502 and "digest mismatch" in reply["error"]
     assert len(svc.engine.seqs) == 1
     assert _call(svc, "POST", "/v1/decode", body)[1]["timings"]["prefix_hit"] is True
+    assert _on_disk(svc) is (svc.prefix_spill is not None)
 
 
 def test_health_names_engine_and_model(svc):
@@ -136,6 +147,7 @@ def test_remote_decode_streams_from_the_named_prefill_node(svc, prefill_node):
     assert out["timings"]["prefill_node"]["export_ms"] == 0.5 and out["kv_bytes"] > 0
 
 
+@pytest.mark.parametrize("svc", [False, True], indirect=True)
 @pytest.mark.parametrize("prefill_node", [{"encoding": Q8_0}, {"encoding": F16}], indirect=True)
 def test_prefix_reuse_checks_tokens_and_actual_kv(svc, prefill_node):
     import numpy as np
@@ -164,6 +176,7 @@ def test_prefix_reuse_checks_tokens_and_actual_kv(svc, prefill_node):
     body["prefix_tokens"] = 5
     call(False)
     assert call(True) < full
+    assert _on_disk(svc) is (svc.prefix_spill is not None)
     for n in (-1, True, 6):
         body["prefix_tokens"] = n
         assert _call(svc, "POST", "/v1/decode", body)[0] == 400

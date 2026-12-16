@@ -25,7 +25,7 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from . import admit, node, precision
+from . import admit, node, precision, ssd_kv
 
 MAX_BODY = 64 << 20
 
@@ -66,12 +66,13 @@ def endpoint(prefill: str) -> tuple[str, int]:
 
 class Service(HTTPServer):
     def __init__(self, addr, engine, kind: str, *, allow=(), allow_prefill=(), proofs=(),
-                 require_admission: bool = True):
+                 require_admission: bool = True, prefix_spill: ssd_kv.PrefixSpill | None = None):
         self.peers = node.allowed_peers(addr[0], allow)
         self.allow_prefill = frozenset(allow_prefill)
         super().__init__(addr, _Handler)
         self.engine, self.kind = engine, kind
         self.prefix_cache = {}
+        self.prefix_spill = prefix_spill
         self.proofs = tuple(proofs)
         self.require_admission = require_admission
 
@@ -123,7 +124,7 @@ class Service(HTTPServer):
         try:
             out = node.run_remote(
                 self.engine, prefill, prompt, n_gen, prefix_tokens=prefix, prefix_cache=self.prefix_cache,
-                proof=proof, queue_s=queue_s, overlap_s=overlap_s,
+                proof=proof, queue_s=queue_s, overlap_s=overlap_s, prefix_spill=self.prefix_spill,
             )
         except admit.AdmissionError as e:
             return 409, {"error": str(e), "admission": {"admitted": False, "reason": str(e)}}
@@ -198,14 +199,17 @@ def main() -> None:
     p.add_argument("--allow-prefill", action="append", type=endpoint, default=[], metavar="HOST:PORT")
     p.add_argument("--offload-proof", action="append", default=[], metavar="PATH",
                    help="exact pair record; remote offload is refused without one that admits")
+    p.add_argument("--prefix-spill", metavar="DIR",
+                   help="keep the shared prefix in an unnamed O_DIRECT file in DIR instead of in memory")
     a = p.parse_args()
     port, kind = a.port, a.kind
     proofs = []
     for path in a.offload_proof:
         with open(path, encoding="utf-8") as proof_file:
             proofs.append(json.load(proof_file))
+    spill = ssd_kv.PrefixSpill(ssd_kv.BlockStore(a.prefix_spill)) if a.prefix_spill else None
     srv = Service((a.bind, port), _engine(kind, a.args), kind, allow=a.allow,
-                  allow_prefill=a.allow_prefill, proofs=proofs, require_admission=True)
+                  allow_prefill=a.allow_prefill, proofs=proofs, require_admission=True, prefix_spill=spill)
     print(f"xkv decode service: {kind} {srv.engine.model_id} on :{port}", flush=True)
     srv.serve_forever()
 

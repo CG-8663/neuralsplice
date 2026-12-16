@@ -1,0 +1,94 @@
+{
+  "machine": "x86 Proxmox container, ZFS 2.4.4 on NVMe",
+  "fs": "zfs",
+  "load_avg": [
+    240.28369140625,
+    228.00732421875,
+    211.2265625
+  ],
+  "tokens": 16384,
+  "layers": 28,
+  "heads": 2,
+  "dim": 128,
+  "encoding": "bf16",
+  "prefix_bytes": 469762048,
+  "runs": {
+    "memory": {
+      "restore_s": [
+        4.092089373996714,
+        2.6960677389870398,
+        5.36477765001473
+      ],
+      "exact": [
+        true,
+        true,
+        true
+      ],
+      "restore_median_s": 4.092089373996714,
+      "restore_median_gib_s": 0.10691359841261162
+    },
+    "direct": {
+      "open_direct": true,
+      "write_s": 4.379568923002807,
+      "file_bytes": 469762048,
+      "cached_pages_after_write": 0,
+      "restore_s": [
+        13.16585646700696,
+        4.637088493996998,
+        4.54582683602348
+      ],
+      "restore_exact": [
+        true,
+        true,
+        true
+      ],
+      "readahead_restore_s": [
+        4.9864306100062095,
+        5.029617885011248,
+        5.6308625399833545
+      ],
+      "readahead_restore_exact": [
+        true,
+        true,
+        true
+      ],
+      "cached_pages_after_reads": 0,
+      "restore_median_s": 4.637088493996998,
+      "restore_median_gib_s": 0.09434799455873469,
+      "readahead_restore_median_s": 5.029617885011248,
+      "readahead_restore_median_gib_s": 0.08698473919933215
+    },
+    "buffered": {
+      "open_direct": false,
+      "write_s": 1.6664465669891797,
+      "file_bytes": 469762048,
+      "cached_pages_after_write": 0,
+      "restore_s": [
+        4.391753329022322,
+        4.1098772330151405,
+        3.5043603439989965
+      ],
+      "restore_exact": [
+        true,
+        true,
+        true
+      ],
+      "readahead_restore_s": [
+        5.787217738019535,
+        5.372573005006416,
+        5.069182489998639
+      ],
+      "readahead_restore_exact": [
+        true,
+        true,
+        true
+      ],
+      "cached_pages_after_reads": 0,
+      "restore_median_s": 4.1098772330151405,
+      "restore_median_gib_s": 0.10645086828519101,
+      "readahead_restore_median_s": 5.372573005006416,
+      "readahead_restore_median_gib_s": 0.0814321182033854
+    }
+  },
+  "all_exact": true
+}

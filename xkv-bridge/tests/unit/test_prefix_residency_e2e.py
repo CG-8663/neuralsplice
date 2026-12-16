@@ -8,7 +8,9 @@ sequence is byte-identical to a fresh full handoff of the same prompt -- with no
 margin, tolerance, or relaxed gate.
 """
 
+import errno
 import json
+import os
 import socket
 import threading
 from contextlib import contextmanager
@@ -16,7 +18,7 @@ from contextlib import contextmanager
 import numpy as np
 import pytest
 
-from xkv import costmodel, node
+from xkv import costmodel, node, ssd_kv
 from xkv.engines import ggml_state
 from xkv.tensor import encode
 
@@ -103,6 +105,110 @@ def test_resident_prefix_streams_only_the_tail_and_assembles_byte_identically(tm
         assert np.array_equal(hit.tokens, full.tokens)
         for a, b in zip(hit.k + hit.v, full.k + full.v, strict=True):
             assert _bytes(a) == _bytes(b)
+
+
+@pytest.mark.parametrize("n", [16384, 32768, 65536])
+def test_a_prefix_kept_on_disk_restores_byte_identically(tmp_path, n):
+    shared = np.arange(n - TAIL, dtype=np.int64)
+    ids_a = np.concatenate([shared, 1_000_000 + np.arange(TAIL)])
+    ids_b = np.concatenate([shared, 2_000_000 + np.arange(TAIL)])
+    store = ssd_kv.BlockStore(str(tmp_path), 64 * 1024)
+    spill = ssd_kv.PrefixSpill(store)
+    try:
+        with positional_server(tmp_path) as (_engine, addr):
+            cache: dict = {}
+            node.fetch(addr, ids_a, prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            (kept,) = cache[addr].values()
+            layers = kept.layers
+            # Between requests the prefix holds no KV arrays in memory, only its pages on disk.
+            assert isinstance(layers, ssd_kv.SpilledLayers)
+            assert layers.nbytes >= 2 * L * H * len(shared) * D * 4 and store.used_pages * store.page >= layers.nbytes
+            read0 = store.bytes_read
+
+            s_hit: dict = {}
+            hit, _ = node.fetch(addr, ids_b, prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill,
+                                stats=s_hit)
+            assert hit.desc.extra["prefix_hit"] is True
+            assert s_hit["rx_bytes"] == costmodel.stream_bytes(hit.desc, node.CHUNK_TOKENS)
+            assert store.bytes_read - read0 == store.used_pages * store.page  # each page read once
+            assert next(iter(cache[addr].values())) is kept  # a hit writes nothing new
+
+            full, _ = node.fetch(addr, ids_b)
+            assert np.array_equal(hit.tokens, full.tokens)
+            for a, b in zip(hit.k + hit.v, full.k + full.v, strict=True):
+                assert _bytes(a) == _bytes(b)
+    finally:
+        spill.close()
+
+
+def test_a_rewritten_prefix_frees_the_old_pages(tmp_path):
+    n = 4096
+    shared = np.arange(n - TAIL, dtype=np.int64)
+    spill = ssd_kv.PrefixSpill(ssd_kv.BlockStore(str(tmp_path), 64 * 1024))
+    try:
+        with positional_server(tmp_path) as (_engine, addr):
+            cache: dict = {}
+            node.fetch(addr, np.concatenate([shared, np.arange(TAIL)]), prefix_tokens=len(shared),
+                       prefix_cache=cache, prefix_spill=spill)
+            one = spill.store.used_pages
+            node.fetch(addr, np.concatenate([shared + n, np.arange(TAIL)]), prefix_tokens=len(shared),
+                       prefix_cache=cache, prefix_spill=spill)
+            assert len(cache[addr]) == 1 and spill.store.used_pages == one
+            assert spill.store.file_pages == 2 * one  # the new prefix lands before the old one is freed
+    finally:
+        spill.close()
+
+
+def test_a_bad_disk_page_drops_the_snapshot_and_the_next_request_reseeds_it(tmp_path):
+    n = 4096
+    shared = np.arange(n - TAIL, dtype=np.int64)
+    turn = [np.concatenate([shared, (i + 1) * 1_000_000 + np.arange(TAIL)]) for i in range(4)]
+    spill = ssd_kv.PrefixSpill(ssd_kv.BlockStore(str(tmp_path), 64 * 1024))
+    store = spill.store
+    try:
+        with positional_server(tmp_path) as (_engine, addr):
+            cache: dict = {}
+            node.fetch(addr, turn[0], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            junk = ssd_kv.aligned(store.page)
+            junk[:] = 0xAB
+            os.pwrite(store.fd, junk, 0)
+            with pytest.raises(ssd_kv.KVReadError, match="CRC-32"):
+                node.fetch(addr, turn[1], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            assert cache == {} and store.used_pages == 0
+            miss, _ = node.fetch(addr, turn[2], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            hit, _ = node.fetch(addr, turn[3], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            assert miss.desc.extra["prefix_hit"] is False and hit.desc.extra["prefix_hit"] is True
+            full, _ = node.fetch(addr, turn[3])
+            assert all(_bytes(a) == _bytes(b) for a, b in zip(hit.k + hit.v, full.k + full.v, strict=True))
+    finally:
+        spill.close()
+
+
+def test_a_full_disk_keeps_the_prefix_in_memory_and_the_request_succeeds(tmp_path, monkeypatch):
+    n = 4096
+    shared = np.arange(n - TAIL, dtype=np.int64)
+    spill = ssd_kv.PrefixSpill(ssd_kv.BlockStore(str(tmp_path), 64 * 1024))
+    write = spill.store.write
+
+    def full(_parts):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    try:
+        with positional_server(tmp_path) as (_engine, addr):
+            cache: dict = {}
+            monkeypatch.setattr(spill.store, "write", full)
+            node.fetch(addr, np.concatenate([shared, np.arange(TAIL)]), prefix_tokens=len(shared),
+                       prefix_cache=cache, prefix_spill=spill)
+            (kept,) = cache[addr].values()
+            assert not isinstance(kept.layers, ssd_kv.SpilledLayers)
+            monkeypatch.setattr(spill.store, "write", write)
+            hit, _ = node.fetch(addr, np.concatenate([shared, 5 + np.arange(TAIL)]), prefix_tokens=len(shared),
+                                prefix_cache=cache, prefix_spill=spill)
+            assert hit.desc.extra["prefix_hit"] is True
+            (kept,) = cache[addr].values()
+            assert isinstance(kept.layers, ssd_kv.SpilledLayers)  # the disk took it once it had room
+    finally:
+        spill.close()
 
 
 def test_tail_is_never_held_and_a_rewritten_prefix_evicts(tmp_path):
