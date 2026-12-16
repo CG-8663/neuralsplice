@@ -73,6 +73,23 @@ instead, and use the same command. The verifier rebuilds that target with make.
 Use a real model, layer count and prompt IDs for actual engines. Unset worker path
 overrides; one engine per change. New dependency-specific build recipes need a core review.
 
+### Managed decode: a drafter inside the worker
+
+A drafter that needs the target's internals (DFlash2 hidden-state taps, an
+in-engine MTP head) cannot sit behind a second mailbox. It runs in the target
+worker, behind `LSP1_MANAGED` (`layer-splice/ABI.md` §3): one `{anchor, K}`
+record in, the verified tokens plus an `offered, accepted, ...` record out.
+
+- llama.cpp: `ls-worker-llamacpp --draft-spec TYPES [--draft-model GGUF]` puts
+  any llama.cpp speculator behind `LsDrafter` (`native/ls_managed.h`); implement
+  the same four calls for a new drafter. The round reuses the worker's VERIFY
+  and COMMIT, so a drafter can change acceptance and nothing else.
+- Another engine: answer `LSP1_MANAGED` in the record loop with your own
+  draft, verify and trim, set `MANAGED_DONE` and send the counts record.
+- Door: `splice-core serve --managed-decode [--spec-k K]`.
+- Gate: `python3 layer-splice/native/test_managed_live.py TARGET.gguf --draft-spec ...`
+  requires raw IDs identical to a drafter-free serial worker, or it fails.
+
 ## Seam 2 — a new KV / recurrent-state translator in xkv-bridge
 
 Translators move one engine's recurrent state to and from `EncodedTensor`s
