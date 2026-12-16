@@ -396,5 +396,25 @@
         "accepted=26"
       ]
     }
+  },
+  "ENGNGM1MAX": {
+    "note": "ngram-simple managed decode on Apple M1 Max: 1.141x plain, 84/84 legs token-exact incl. 48 managed drive legs, draft = target's own token history (#130)",
+    "path": "receipts/2026-12-16-m1max-ngram-managed/receipt.json",
+    "sha256": "f6cb12b1a6ae25dbb262a197cec8b88efcdf668becf3e7382f6a435fc211b178"
+  },
+  "ENGNGM1ROWS": {
+    "note": "Per-leg token IDs behind the M1 Max ngram receipt; the table counts only the A/B managed drive legs, S1/S2 are stock repeatability legs",
+    "path": "receipts/2026-12-16-m1max-ngram-managed/rows.json",
+    "sha256": "bd6d9f2811f4e6e048d97ffd4881f6e12504206c7d5219a0366ffe8dbb7bb8ad"
+  },
+  "ENGNG5060": {
+    "note": "ngram-simple managed decode on RTX 5060 Ti: 1.057x plain, 84/84 legs token-exact incl. 48 managed drive legs (#130)",
+    "path": "receipts/2026-12-16-5060ti-ngram-managed/receipt.json",
+    "sha256": "f8613e441788aeb511944d4eb745a64a911bdedd3d41565e68e9f9f929e71fb3"
+  },
+  "ENGNG5060ROWS": {
+    "note": "Per-leg token IDs behind the 5060 Ti ngram receipt; the table counts only the A/B managed drive legs",
+    "path": "receipts/2026-12-16-5060ti-ngram-managed/rows.json",
+    "sha256": "d3adf1d0cc16321081215e4dd7d229c7841d6353e043413d77291785cd43fba0"
   }
 }
