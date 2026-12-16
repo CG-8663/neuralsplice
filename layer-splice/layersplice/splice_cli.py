@@ -1362,16 +1362,17 @@ def serve(args) -> int:
     if commands and not getattr(args, "no_persist_state", False) and not persist_state.persist_disabled():
         record_file = persist_state.admission_path(p, r, args)
         stages = [st["argv"][0] for st in plan["stages"] if st.get("argv")]
-        files = admission.identity([core, args.model, draft, dflash2, getattr(args, "draft_model", ""),
-                                    *stages, *(cmd[0] for cmd in commands)])
+        files = admission.identity([shutil.which(f) or f for f in (
+            core, args.model, draft, dflash2, getattr(args, "draft_model", ""),
+            *stages, *(cmd[0] for cmd in commands))])
     try:
         decision = conduct(launch, commands, record_file, files)
+        if tune_only:
+            return report_decision(decision, record_file)
+        return launch.launch(decision)
     except ValueError as exc:
         print(f"[splice] {exc}", file=sys.stderr)
         return 2
-    if tune_only:
-        return report_decision(decision, record_file)
-    return launch.launch(decision)
 
 
 def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, probe=0):
