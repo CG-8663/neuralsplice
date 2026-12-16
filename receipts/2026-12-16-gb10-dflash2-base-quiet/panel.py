@@ -6,8 +6,10 @@
     panel.py --check PROMPTS REF DIR  the managed arm alone over a tuning set, IDs checked against REF
     panel.py --summarize DIR          rebuild DIR/receipt.json
 
-The target is the base model the drafter was trained on. The managed arm is the default path: the door's
-default ceiling (SPEC_K 4), no extra worker flag (B_WORKER), and the door choosing K each round.
+The target is the base model the drafter was trained on. Arm B is the default path: the door's default ceiling
+(SPEC_K 4), no extra worker flag (B_WORKER), the door's reflex deciding each round whether to draft.
+A_MODE picks what B is measured against: "plain" (default; a worker with no drafter, as in #94) or "fixed"
+(the same managed worker with LS_MANAGED_REFLEX=0: the ceiling every round). PAIRS defaults to 2 here.
 """
 import json
 import os
@@ -22,12 +24,21 @@ os.environ.setdefault("R", str(LANE))
 os.environ.setdefault("MODEL", str(LANE / "models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"))
 os.environ.setdefault("PANEL", str(OLD / "panel-prompts.json"))
 os.environ.setdefault("SPEC_K", "4")
+os.environ.setdefault("PAIRS", "2")
 sys.path.insert(0, str(OLD))
 import abba as base
 
 B_WORKER = os.environ.get("B_WORKER", "").split()
+A_MODE = os.environ.get("A_MODE", "plain")
 drive, worker, env = base.ARMS["B"]
 base.ARMS["B"] = (drive, worker + B_WORKER, env)
+if A_MODE == "fixed":
+    # The managed worker again, with the reflex off: every leg must then admit split VERIFY and the drafter.
+    base.ARMS["A"] = (drive, worker + B_WORKER, dict(env, LS_MANAGED_REFLEX="0"))
+    _admission = base.require_admission
+    base.require_admission = lambda text, arm, label: _admission(text, "B", label)
+else:
+    assert A_MODE == "plain", A_MODE
 _parse = base.parse_drive
 
 
@@ -64,4 +75,12 @@ if __name__ == "__main__":
         r = base.summarize(Path(sys.argv[2]))
         print(json.dumps({k: r[k] for k in ("token_parity", "stock_tok_s", "plain_tok_s", "managed_tok_s", "speedup")}))
     else:
-        sys.exit(base.main())
+        before = set(base.R.glob("panel-*"))
+        rc = base.main()
+        for out in set(base.R.glob("panel-*")) - before:
+            # What the two arms were: abba.py's meta does not know arm A can be the fixed-K managed worker.
+            out.joinpath("arms.json").write_text(json.dumps({
+                "A": "managed worker, LS_MANAGED_REFLEX=0 (ceiling every round)" if A_MODE == "fixed" else "plain worker, no drafter",
+                "B": "managed worker, default (reflex on)", "spec_k": int(os.environ["SPEC_K"]), "b_worker_flags": B_WORKER,
+            }, indent=1) + "\n")
+        sys.exit(rc)

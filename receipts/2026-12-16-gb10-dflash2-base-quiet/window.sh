@@ -2,10 +2,12 @@
 # One exclusive, quiet GPU window on the DGX Spark.
 #   [MIN_GB=N] window.sh MAX_WAIT_SECONDS command [args...]
 # Holds flock(1) on /tmp/spark-gpu.lock (first line: the holder, "free" once released) so this lane and
-# Proof 3 never overlap, stops the co-tenant SGLang container for the length of the command, and starts it
-# again however the command ends: an EXIT trap (ERR, INT, TERM and HUP exit through it), and a detached
-# watcher that outlives a SIGKILL of this script.
+# Proof 3 never overlap, stops the co-tenant SGLang container for the length of the command, and brings it
+# back however the command ends: an EXIT trap (ERR, INT, TERM and HUP exit through it), and a detached
+# watcher that outlives a SIGKILL of this script. Both go through sglang-start.sh, which starts the container
+# as soon as the host has the memory for it and never leaves it crash-looping.
 set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 LANE=fable-ns-proof2-v2
 # The three below are overridden only by window-selftest.sh, which exercises the traps on a throwaway container.
 LOCK=${LOCK:-/tmp/spark-gpu.lock}
@@ -42,21 +44,15 @@ restore() {
     trap - EXIT ERR
     # Nothing of this window may still be on the card when the co-tenant comes back.
     [ -z "$child" ] || kill -TERM -- "-$child" 2> /dev/null
-    docker start "$SGLANG" > /dev/null
-    echo "SGLANG_START rc=$? $(now)"
     # Hold the lock until the co-tenant answers again: the next window should find the host as this one did.
-    for _ in $(seq 120); do
-        curl -fsS -m 3 -o /dev/null "$HEALTH" 2> /dev/null && { echo "SGLANG_HEALTHY $(now)"; break; }
-        sleep 5
-    done
-    curl -fsS -m 3 -o /dev/null "$HEALTH" 2> /dev/null || echo "SGLANG_NOT_HEALTHY $(now)"
+    SGLANG=$SGLANG HEALTH=$HEALTH bash "$here/sglang-start.sh" "${RESTORE_SECONDS:-14400}"
     printf 'free\nreleased by %s %s\n' "$LANE" "$(now)" > "$LOCK"
 }
 trap restore EXIT
 trap 'exit 1' ERR
 trap 'exit 130' INT TERM HUP
-# A SIGKILL skips the trap: this watcher starts the container once the script is gone. Starting twice is harmless.
-setsid bash -c "while kill -0 $$ 2> /dev/null; do sleep 2; done; docker start $SGLANG" < /dev/null > /dev/null 2>&1 9>&- &
+# A SIGKILL skips the trap: this watcher brings the container back once the script is gone.
+SGLANG=$SGLANG HEALTH=$HEALTH setsid bash -c "while kill -0 $$ 2> /dev/null; do sleep 2; done; exec bash $here/sglang-start.sh 14400" < /dev/null > /dev/null 2>&1 9>&- &
 
 docker stop "$SGLANG" > /dev/null
 echo "SGLANG_STOP $(now)"

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # GB10 DFlash2 managed decode on the matched base target, run half. Call it through window.sh.
-#   run.sh [exact] [live] [ref] [trace] [survey] [check] [panel] [sweep]     default: exact live panel sweep
+#   run.sh [exact] [live] [ref] [trace] [survey] [check] [panel] [fixed] [sweep]   default: exact live panel fixed sweep
 # exact:  test_cuda_verify trio on this target (the #94 run.sh step, unchanged)
 # live:   test_managed_live.py at the widest draft (K = 7 with --draft-chain: two chained VERIFY blocks)
-# panel:  panel.py (stock llama-server vs plain worker vs managed worker, ABBA)
-# sweep:  fixed K = 3, 4, 6, 8 on the panel through rounds.py, after the panel run and against its reference
+# panel:  panel.py, stock llama-server vs plain worker vs managed worker, ABBA          -> $R/run-plain
+# fixed:  panel.py with A_MODE=fixed, the managed worker with the reflex off vs on      -> $R/run-fixed
+# sweep:  fixed K = 3, 4, 6, 8 on the panel through rounds.py, against run-plain's reference
 # Tuning only, on SET=heldout (default) or SET=prose, never on the panel:
 # ref:    stock greedy reference for the set
 # trace:  per-round cost and acceptance at fixed K. TRACE="N_MAX:K,K,..;N_MAX:K,.."; DRAFT_SPEC picks the
@@ -34,7 +35,10 @@ ref=$dev/$set_-reference.json
 # 5 s sample in which one of them used more than a fifth of a core, so a disturbed leg can be told from a quiet one.
 watch_residents() {
     declare -A last
+    local n=0
     while :; do
+        # The one-minute load average every 30 s: another lane's CPU job shows here, not on the card.
+        [ $((n++ % 6)) -eq 0 ] && echo "LOAD $(date -u +%FT%TZ) $(cut -d' ' -f1-3 /proc/loadavg)"
         for pid in $(pgrep -f "^$HOME/llama.cpp/build/bin/llama-server"); do
             now=$(awk '{print $14 + $15}' "/proc/$pid/stat" 2> /dev/null) || continue
             if [ -n "${last[$pid]-}" ] && [ $((now - last[$pid])) -gt 100 ]; then
@@ -55,7 +59,15 @@ trace_k() {
     WORKER_FLAGS="--draft-n-max $3 --draft-chain" python3 "$old/rounds.py" "$1" "$2.json" $4 > "$2.out" 2>&1 || return 1
     python3 "$old/rounds.py" --stats "$2.json" > "$2.stats.json"
 }
-for step in ${*:-exact live panel sweep}; do
+# panel_run NAME [ENV=VALUE]: one panel.py ABBA, its directory renamed to $R/run-NAME
+panel_run() {
+    local name=$1; shift
+    [ ! -e "$R/run-$name" ] || { echo "run-$name exists"; return 1; }
+    env "$@" python3 "$here/panel.py" | tee "$log/panel-$name.out"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+    mv "$(ls -dt "$R"/panel-*/ | head -1)" "$R/run-$name"
+}
+for step in ${*:-exact live panel fixed sweep}; do
     case $step in
     exact)
         bash "$old/run.sh" exact || { echo STOPPED; exit 1; } ;;
@@ -84,13 +96,14 @@ for step in ${*:-exact live panel sweep}; do
         echo "CHECK $set_ rc=$rc"; tail -12 "$dev/check-$set_.out" | cut -c1-330
         [ $rc -eq 0 ] || { echo STOPPED; exit 1; } ;;
     panel)
-        python3 "$here/panel.py" | tee "$log/panel.out"; rc=${PIPESTATUS[0]}
+        panel_run plain A_MODE=plain; rc=$?
         echo "PANEL rc=$rc"; [ "$rc" -eq 0 ] || { echo STOPPED; exit 1; } ;;
+    fixed)
+        panel_run fixed A_MODE=fixed; rc=$?
+        echo "FIXED rc=$rc"; [ "$rc" -eq 0 ] || { echo STOPPED; exit 1; } ;;
     sweep)
-        # The newest panel directory is the run this window just made.
-        panel=$(ls -dt "$R"/panel-*/ | head -1)
-        trace_k "${panel}reference.json" "${panel}sweep" 7 "8 6 4 3 0"; rc=$?
-        echo "SWEEP ${panel} rc=$rc"; tail -4 "${panel}sweep.out"
+        trace_k "$R/run-plain/reference.json" "$R/run-plain/sweep" 7 "8 6 4 3 0"; rc=$?
+        echo "SWEEP rc=$rc"; tail -4 "$R/run-plain/sweep.out"
         [ $rc -eq 0 ] || { echo STOPPED; exit 1; } ;;
     *) echo "unknown step $step"; exit 2 ;;
     esac
