@@ -55,5 +55,189 @@
   "PROOF3": {
     "path": "receipts/2026-12-15-frozen4q3c-rows.jsonl",
     "sha256": "e730a144849ac62115352807c54cf36e6678bc4a7674b221d167432d920fec09"
+  },
+  "GAP2C_HQ1": {
+    "path": "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/hq1.json",
+    "sha256": "161dc36d8a55880c437d1aed3c864d33b9a8ae5f88d1d44e1af4c9aeb15fc8ec"
+  },
+  "GAP2C_HQ2": {
+    "path": "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/hq2.json",
+    "sha256": "b82de739e7cb0ec060dbf9e6b0da64339c06d007d13ae3d76d48cc0cabdfd9c9"
+  },
+  "GAP2C_HQ3": {
+    "path": "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/hq3.json",
+    "sha256": "a9e1826cc9c3ba81183c840b3c930f73ff972b7ee8bcfb062d1bd26d5a8431f9"
+  },
+  "GAP2CNOTE": {
+    "path": "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/README.md",
+    "sha256": "bdc09594cf472b60d5d145133bf01a6a8e97afebf0134f6c690317d9f3f5c1f2",
+    "note": "GAP-2C instrumented round costs on Metal (prose receipt)",
+    "values": {
+      "gap2c.metal.w5.lo": [
+        "105",
+        "VERIFY batch of 5 on Metal: **105-120ms**"
+      ],
+      "gap2c.metal.w5.hi": [
+        "120",
+        "VERIFY batch of 5 on Metal: **105-120ms**"
+      ],
+      "gap2c.metal.single-ms": [
+        "31",
+        "(~22ms/tok vs 31ms single)"
+      ],
+      "gap2c.k8.acceptance": [
+        "11",
+        "| MLX qwen35-0.8b | 8 | 5.26 | 30/264 (11%) |"
+      ]
+    }
+  },
+  "XKV64K": {
+    "path": "xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/RESULT-64k-abba.json",
+    "sha256": "3b11bfe3a116e2b21a517e6237df2547ed959e596f1a11ecb31a7f6dca6489e1",
+    "note": "64K same-host R,L,L,R raw legs with top-5 logits"
+  },
+  "XKV64KNOTE": {
+    "path": "xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/README.md",
+    "sha256": "3a6646da57b48d1b96ab40393f62ac623643fab9844b4c141c6ee5573496bfd1",
+    "note": "64K run setup: device topology, prefill residency, payload",
+    "values": {
+      "xkv.64k.vram-mib": [
+        "9298",
+        "9298 MiB VRAM resident"
+      ],
+      "xkv.64k.payload-gb": [
+        "7.5",
+        "KV payload: ~7.5 GB over loopback per fetch"
+      ],
+      "xkv.64k.receiver": [
+        "Vulkan decode on the Apple iGPU",
+        "mlx-omarchy Vulkan decode on the Apple iGPU"
+      ]
+    }
+  },
+  "XKV3090_16K": {
+    "path": "receipts/2026-12-14-rtx3090-xkv-recon/wg5-16k-result.json",
+    "sha256": "2297619a1c35ee2098dbccc339ade0994ec2cabadb9495fded5f0b0f6874f7a3",
+    "note": "RTX 3090 CUDA/CUDA R,L,L,R at 16K, raw legs"
+  },
+  "XKV3090_48K": {
+    "path": "receipts/2026-12-14-rtx3090-xkv-recon/wg5-48k-result.json",
+    "sha256": "70267a8c751f9dc5869f2dc13405a446b4f3a35372ef111d1839af31d77c21d0",
+    "note": "RTX 3090 CUDA/CUDA R,L,L,R at 48K, raw legs"
+  },
+  "COST5060": {
+    "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/exactness-and-cost.log",
+    "sha256": "99d25c4ed1f82f129c365baf0837df067bcf83674d54d2b2c0a3eca6f5415ef1",
+    "note": "RTX 5060 Ti VERIFY cost by width and exactness harness output",
+    "values": {
+      "cost.5060.ms.w1": [
+        "9.207",
+        "VERIFY_COST width=1 ms_per_batch=9.207"
+      ],
+      "cost.5060.ms.w2": [
+        "13.673",
+        "VERIFY_COST width=2 ms_per_batch=13.673"
+      ],
+      "cost.5060.ms.w3": [
+        "17.033",
+        "VERIFY_COST width=3 ms_per_batch=17.033"
+      ],
+      "cost.5060.ms.w4": [
+        "21.625",
+        "VERIFY_COST width=4 ms_per_batch=21.625"
+      ],
+      "exact.5060.w4": [
+        "36/36",
+        "36/36 rows bit-identical (248320 logits/row)"
+      ],
+      "exact.5060.w9": [
+        "176/176",
+        "176/176 rows bit-identical (248320 logits/row)"
+      ],
+      "exact.5060.rollbacks": [
+        "12/12",
+        "12/12 rollbacks bit-identical"
+      ],
+      "exact.5060.stock": [
+        "1/36",
+        "ARM_RC control-w4 1 20s\n1/36 rows bit-identical"
+      ]
+    }
+  },
+  "GB10HELDOUT": {
+    "path": "receipts/2026-12-15-gb10-q4km-heldout-split-verify/summary.json",
+    "sha256": "56064095b3c644f7d9d276cc49f527ae4589ea49a881a561b14839cd5d4e7e16",
+    "note": "DGX Spark GB10 Q4_K_M held-out panel for managed split VERIFY; summarize.py --check recomputes it from raw rows"
+  },
+  "PROOF3CTX8K": {
+    "path": "receipts/2026-12-15-frozen4q3-rows.jsonl",
+    "sha256": "0cbabc403881d139c233538f3e809e1bf894a5c47d5aa09616407a76e7af792b",
+    "note": "Proof 3 sibling run at context 8192, VERIFY width 1"
+  },
+  "GAP3CVERIFY": {
+    "path": "layer-splice/receipts/2026-12-14-gap3c-verify-multiarch.json",
+    "sha256": "51c771387626dd6e5b3e264ec17494d22ca8629b983ec8c721959a4e536100dc",
+    "note": "bit-exact VERIFY rows on sm_80, sm_89, sm_90"
+  },
+  "CPUVERIFY": {
+    "path": "layer-splice/receipts/2026-12-14-gap2-tier2-veto.md",
+    "sha256": "876c9beabbf191fbae6db17381e7153a1f58cd7d845541de7fa99c0ef2bec5bf",
+    "note": "CPU-only VERIFY round cost in monolith units (prose receipt)",
+    "values": {
+      "cpu.alpha.lo": [
+        "3.04",
+        "mono units: alpha = 3.04"
+      ],
+      "cpu.alpha.hi": [
+        "3.18",
+        "and 3.18. Max emission at K=2 is 3 tokens"
+      ],
+      "cpu.mono.lo": [
+        "103.6",
+        "103.6 ms (calib-a)"
+      ],
+      "cpu.mono.hi": [
+        "175.2",
+        "175.2 ms (calib-b)"
+      ],
+      "cpu.rounds.lose": [
+        "119/119",
+        "119/119 spec rounds lose"
+      ]
+    }
+  },
+  "DFLASH2GB10": {
+    "path": "receipts/2026-12-15-dflash2-qwen4-spark.md",
+    "sha256": "c049c90271bb23253b082a56bbc43851e7a43a42a61d69514a81a79d11e7679a",
+    "note": "Stock DFlash2 drafter on GB10: acceptance and parity (prose receipt, not parity-gated)",
+    "values": {
+      "dflash2.gb10.acc.lo": [
+        "0.35",
+        "edit-1 0.76/0.44, edit-2 0.40/0.36, sum-1 0.35/0.41, sum-2 0.55."
+      ],
+      "dflash2.gb10.acc.hi": [
+        "0.76",
+        "edit-1 0.76/0.44, edit-2 0.40/0.36, sum-1 0.35/0.41, sum-2 0.55."
+      ],
+      "dflash2.gb10.identical": [
+        "5/8",
+        "identical on 5/8 prompts"
+      ]
+    }
+  },
+  "TIER2ANE": {
+    "path": "layer-splice/receipts/tier2-ane-prototype-verify.json",
+    "sha256": "56a38ffa656d464581bbe14cddd787c6fddb4403aa445f257bd147db3bf20d16",
+    "note": "Tier-2 advisory model on Apple Neural Engine (M1 Max): latency, decision agreement with CPU fp32, zero GPU jobs"
+  },
+  "M6LATENCY": {
+    "path": "receipts/2026-12-13-m6-dual-ane-conductor/t2-latency.json",
+    "sha256": "1222fc9a15e5d9b5d3164ca2c04c2f1d67a9bda921e818b0dea7f15b25176c57",
+    "note": "M6 single- and dual-engine advisory inference latency"
+  },
+  "M6THERMAL": {
+    "path": "receipts/2026-12-13-m6-dual-ane-conductor/t2-thermal-route.json",
+    "sha256": "be4dbe402ca4b5914ba5b0f24d78bad35dbab2d047d193f80587a1a6475833e9",
+    "note": "M6 six-round thermal duty cycle"
   }
 }

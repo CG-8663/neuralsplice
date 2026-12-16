@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 """Regenerate paper/figs/*.pdf from the pinned run registry.
 
-Reads the same receipt files verified_receipts.json pins (with the same
-sha256 check the table synchronizer uses) so the figures cannot drift
-from the tables. Requires matplotlib.
+Every plotted number comes from sync_paper_tables.render, the same
+hash-checked computation that fills the tables, so figures cannot drift
+from them. Requires matplotlib.
 
     python3 scripts/make_paper_figs.py
 """
-import hashlib
 import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sync_paper_tables import prompt_domain_counts
+import sync_paper_tables as sync
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = sync.ROOT
 FIGS = ROOT / "paper" / "figs"
 
 BLUE = "#2166ac"
@@ -29,223 +29,118 @@ DARK = "#333333"
 
 plt.rcParams.update({
     "font.size": 7.5,
+    "font.family": "serif",
+    "mathtext.fontset": "cm",
     "axes.titlesize": 7.5,
     "axes.labelsize": 7.5,
     "xtick.labelsize": 6.5,
     "ytick.labelsize": 6.5,
     "legend.fontsize": 6.5,
-    "figure.dpi": 200,
     "axes.edgecolor": DARK,
     "axes.linewidth": 0.5,
+    "pdf.fonttype": 42,
 })
 
 
-def verified(root, name):
-    pin = json.loads((root / "paper" / "verified_receipts.json").read_text())[name]
-    path = root / pin["path"]
-    data = path.read_bytes()
-    got = hashlib.sha256(data).hexdigest()
-    assert got == pin["sha256"], f"{name}: pin mismatch for {path}"
-    if path.suffix == ".jsonl":
-        return [json.loads(l) for l in data.splitlines() if l.strip()]
-    return json.loads(data)
-
-
-def fig_samehost(receipt):
-    rows = [r for r in receipt["rows"] if r["local_s"] is not None]
-    ctx = [r["prompt_tokens"] // 1024 for r in rows]
-    local = [r["local_s"] for r in rows]
-    remote = [r["remote_s"] for r in rows]
-    x = range(len(rows))
-    fig, ax = plt.subplots(figsize=(3.2, 1.9))
-    w = 0.38
-    ax.bar([i - w / 2 for i in x], local, w, label="MLX local prefill+decode",
-           color=GREY, edgecolor=DARK, linewidth=0.4)
-    ax.bar([i + w / 2 for i in x], remote, w, label="XKV remote prefill + local decode",
-           color=BLUE, edgecolor=DARK, linewidth=0.4)
-    for i, r in enumerate(rows):
-        ax.annotate(f"{r['speedup']:.1f}x", (i + w / 2, r["remote_s"]),
-                    textcoords="offset points", xytext=(0, 3),
-                    ha="center", fontsize=6.5, color=BLUE, fontweight="bold")
-    ax.set_xticks(list(x))
-    ax.set_xticklabels([f"{c}K" for c in ctx])
-    ax.set_xlabel("prompt tokens")
+def fig_xkv(v):
+    """Bridge against receiver-local wall time: where the cut pays and where it loses."""
+    groups = [
+        ("M1 Max GPU receiver", [("16K", "xkv.16k"), ("48K", "xkv.48k"), ("64K", "xkv.64k")]),
+        ("RTX 3090 receiver", [("16K", "xkv3090.16k"), ("48K", "xkv3090.48k")]),
+    ]
+    fig, ax = plt.subplots(figsize=(3.3, 2.0))
+    w, x, ticks, names = 0.38, 0, [], []
+    for title, cells in groups:
+        start = x
+        for name, key in cells:
+            local, remote = float(v[f"{key}.local"]), float(v[f"{key}.remote"])
+            ax.bar(x - w / 2, local, w, color=GREY, edgecolor=DARK, linewidth=0.4,
+                   label="receiver prefills alone" if x == 0 else None)
+            ax.bar(x + w / 2, remote, w, color=BLUE, edgecolor=DARK, linewidth=0.4,
+                   label="bridge from CUDA prefill" if x == 0 else None)
+            ratio = float(v[f"{key}.speedup"])
+            ax.annotate(f"{ratio:.2f}$\\times$", (x, max(local, remote)),
+                        textcoords="offset points", xytext=(0, 3), ha="center",
+                        fontsize=6.5, color=BLUE if ratio > 1 else RED)
+            ticks.append(x)
+            names.append(name)
+            x += 1
+        ax.text((start + x - 1) / 2, -0.24, title, transform=ax.get_xaxis_transform(),
+                ha="center", va="top", fontsize=6.5)
+        x += 0.5
+    ax.set_xticks(ticks)
+    ax.set_xticklabels(names)
     ax.set_ylabel("buffered wall time (s)")
     ax.set_yscale("log")
-    ax.legend(frameon=False, loc="upper left")
+    ax.set_ylim(1, 9000)
+    ax.legend(frameon=False, loc="upper left", ncol=2, columnspacing=1.0, handlelength=1.2)
     ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout(pad=0.3)
-    fig.savefig(FIGS / "fig_samehost.pdf")
+    fig.savefig(FIGS / "fig_xkv.pdf")
     plt.close(fig)
 
 
-def fig_heldout(receipt):
-    rate = {}
-    for call in receipt["calls"]:
-        arm = call["arm"]
-        w, t, e, n = rate.get(arm, (0.0, 0, 0, 0))
-        rate[arm] = (w + call["wall_s"], t + 128,
-                     e + (call["first_mismatch"] is None), n + 1)
-    labels = [
-        ("native", "Plain llama-server"),
-        ("draft", "Native draft-simple"),
-        ("ngram", "Native lookup 3/3"),
-        ("longng", "Native lookup 8/8"),
-        ("k1", "Fixed $K=1$"),
-        ("online", "Online + model"),
-        ("lookup", "Online history"),
-        ("splm", "Frozen SPLM"),
-        ("k0", "No proposal ($K=0$)"),
-    ]
-    names, rates, exact = [], [], []
-    for arm, label in labels:
-        w, t, e, n = rate[arm]
-        names.append(label.replace("$", ""))
-        rates.append(t / w)
-        exact.append(e == n)
-    fig, ax = plt.subplots(figsize=(3.2, 2.3))
-    y = range(len(names))
-    colors = [BLUE if ok else GREY for ok in exact]
-    hatches = ["" if ok else "//" for ok in exact]
-    bars = ax.barh(list(y), rates, color=colors, edgecolor=DARK, linewidth=0.4)
-    for b, h in zip(bars, hatches):
-        b.set_hatch(h)
-    for i, r in enumerate(rates):
-        ax.annotate(f"{r:.1f}", (r, i), textcoords="offset points",
-                    xytext=(3, 0), va="center", fontsize=6)
-    ax.set_yticks(list(y))
-    ax.set_yticklabels(names)
-    ax.invert_yaxis()
-    ax.set_xlabel("emitted tok/s")
-    ax.axvline(rates[0], color=RED, linewidth=0.6, linestyle="--", alpha=0.7)
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout(pad=0.3)
-    fig.savefig(FIGS / "fig_heldout.pdf")
-    plt.close(fig)
+def fig_cost(v, gb10):
+    """Left: VERIFY cost by width. Right: what lookup yields on the GB10 panel."""
+    fig, (left, right) = plt.subplots(1, 2, figsize=(7.0, 2.3))
+    widths = [1, 2, 3, 4]
+    left.plot(widths, widths, color=GREY, linestyle="--", linewidth=0.8)
+    left.text(3.45, 3.62, "serial replay", color=DARK, fontsize=6.5, rotation=33, ha="center")
+    left.plot(widths, [1] * 4, color=GREY, linestyle=":", linewidth=0.8)
+    left.text(4.0, 1.07, "free batching", color=DARK, fontsize=6.5, ha="right")
+    for tag, name, color, marker in (
+        ("5060", "RTX 5060 Ti (sm_120)", RED, "s"),
+        ("gb10", "GB10 (sm_121)", BLUE, "o"),
+    ):
+        cost = [1.0] + [float(v[f"cost.{tag}.c{w}"]) for w in (2, 3, 4)]
+        left.plot(widths, cost, color=color, marker=marker, markersize=3.5,
+                  linewidth=1.0, label=name)
+        left.annotate(f"$c_4={cost[-1]:.2f}$", (4, cost[-1]), textcoords="offset points",
+                      xytext=(4, -2), fontsize=6.5, color=color)
+    left.set_xticks(widths)
+    left.set_xlim(0.8, 4.75)
+    left.set_ylim(0.8, 4.2)
+    left.set_xlabel("VERIFY width $W$ (rows)")
+    left.set_ylabel("cost in plain decode steps")
+    left.legend(frameon=False, loc="upper left")
 
-
-def fig_frozen3(receipt):
-    rows = receipt["rows"] if isinstance(receipt, dict) else receipt
-    stats = {}
-    for r in rows:
-        s = stats.setdefault(r["arm"], {"wall": 0.0, "toks": 0})
-        s["wall"] += r["wall_ms"]
-        s["toks"] += len(r["token_ids"])
-    arms = sorted(stats)
-    rates = [stats[a]["toks"] * 1000 / stats[a]["wall"] for a in arms]
-    fig, ax = plt.subplots(figsize=(3.2, 1.9))
-    colors = [BLUE if a == "dflash" else GREY for a in arms]
-    ax.bar(arms, rates, color=colors, edgecolor=DARK, linewidth=0.4)
-    for i, r in enumerate(rates):
-        ax.annotate(f"{r:.0f}", (i, r), textcoords="offset points",
-                    xytext=(0, 2), ha="center", fontsize=5.8)
-    ax.set_ylabel("tok/s")
-    ax.set_ylim(0, max(rates) * 1.18)
-    ax.tick_params(axis="x", rotation=45)
-    for lbl in ax.get_xticklabels():
-        lbl.set_ha("right")
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout(pad=0.3)
-    fig.savefig(FIGS / "fig_frozen3.pdf")
-    plt.close(fig)
-
-
-def _proof2_panel_fig(receipt, out):
-    """Shared body for the tuned and held-out multi-domain panels:
-    grouped bars, plain vs splice per domain, speedup annotated."""
-    domains = sorted(receipt["domains"])
-    plain = [receipt["domains"][d]["plain_tok_s"] for d in domains]
-    splice = [receipt["domains"][d]["splice_tok_s"] for d in domains]
-    counts = prompt_domain_counts(receipt.get("per_prompt", {}), domains)
-    fig, ax = plt.subplots(figsize=(3.2, 1.9))
-    x = list(range(len(domains)))
-    w = 0.38
-    ax.bar([i - w / 2 for i in x], plain, w, label="plain decode",
-           color=GREY, edgecolor=DARK, linewidth=0.4)
-    ax.bar([i + w / 2 for i in x], splice, w, label="splice",
-           color=BLUE, edgecolor=DARK, linewidth=0.4)
-    for i, d in enumerate(domains):
-        sp = receipt['domains'][d]['speedup']
-        ax.annotate(f"{sp:.2f}x",
-                    (i + w / 2, splice[i]), textcoords="offset points",
-                    xytext=(0, 3), ha="center", fontsize=6.5,
-                    color=BLUE if sp >= 1.0 else RED, fontweight="bold")
-    ax.set_xticks(x)
-    ax.set_xticklabels([
-        f"{d[:4]}.\n({counts[d]})" if counts[d] == 1 else f"{d[:4]}."
-        for d in domains
-    ])
-    ax.axhline(0, color=DARK, linewidth=0.4)
-    ax.set_ylabel("tok/s")
-    ax.set_ylim(0, max(splice) * 1.2)
-    ax.legend(frameon=False, loc="lower right")
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout(pad=0.3)
-    fig.savefig(FIGS / out)
-    plt.close(fig)
-
-
-def fig_proof2(receipt):
-    """Proof 2 tuning panel (multi-domain Qwen4)."""
-    _proof2_panel_fig(receipt, "fig_proof2.pdf")
-
-
-def fig_proof2heldout(receipt):
-    """Proof 2 held-out panel (multi-domain Qwen4)."""
-    _proof2_panel_fig(receipt, "fig_proof2heldout.pdf")
-
-
-PROOF3_LABELS = {
-    "natorig": "native\ngreedy",
-    "spec": "native\ndraft-simple",
-    "t1": "door t1",
-    "t2": "door t2\n+ tier-2",
-}
-
-
-def fig_proof3(receipt):
-    """Proof 3 (Tier-2 Conductor): median tok/s per arm from the
-    counterbalanced serving run, delta vs the native arm annotated.
-
-    Receipt contract: JSONL row list with {"arm","tps"} per row.
-    """
-    import statistics
-    arms = tuple(dict.fromkeys(r["arm"] for r in receipt))
-    medians = [
-        statistics.median(r["tps"] for r in receipt if r["arm"] == a)
-        for a in arms
-    ]
-    base = medians[0]
-    fig, ax = plt.subplots(figsize=(3.2, 1.9))
-    colors = [GREY if a in ("natorig", "spec") else BLUE for a in arms]
-    ax.bar(range(len(arms)), medians, color=colors, edgecolor=DARK,
-           linewidth=0.4)
-    for i, (a, m) in enumerate(zip(arms, medians)):
-        delta = f"{m:.1f}" if a == arms[0] else f"{m / base - 1:+.1%}"
-        ax.annotate(delta, (i, m), textcoords="offset points",
-                    xytext=(0, 2), ha="center", fontsize=5.8)
-    ax.set_xticks(range(len(arms)))
-    ax.set_xticklabels([PROOF3_LABELS.get(a, a) for a in arms])
-    ax.set_ylabel("median tok/s")
-    ax.set_ylim(0, max(medians) * 1.18)
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout(pad=0.3)
-    fig.savefig(FIGS / "fig_proof3.pdf")
+    legs = len(gb10["pairs"])
+    xs = [i / 100 for i in range(0, 46)]
+    right.plot([100 * x for x in xs], [1 / (1 - x) for x in xs], color=GREY,
+               linestyle="--", linewidth=0.8)
+    right.text(24, 1.375, "cap if VERIFY were free", color=DARK, fontsize=6.5,
+               rotation=34, ha="center")
+    right.axhline(1.0, color=DARK, linewidth=0.5)
+    # Label positions in data coordinates; the low-yield prompts cluster.
+    places = {"hedit-2": (37, 1.33), "hedit-1": (10, 1.12), "hreason-1": (15, 1.045),
+              "hsum-1": (14.5, 0.975), "hcode-2": (15, 0.92), "hsum-2": (15, 0.868),
+              "hcode-1": (-1.5, 0.87), "hreason-2": (-1.5, 1.055)}
+    for name, p in gb10["prompts"].items():
+        share = 100 * p["accepted"] / (legs * p["n_decode"])
+        ok = p["speedup"] >= 1
+        right.plot(share, p["speedup"], marker="o", markersize=3.5,
+                   color=BLUE if ok else RED, linestyle="none")
+        right.annotate(name, (share, p["speedup"]),
+                       xytext=places[name], fontsize=6, va="center",
+                       arrowprops={"arrowstyle": "-", "linewidth": 0.4, "color": GREY,
+                                   "shrinkA": 0, "shrinkB": 2})
+    right.set_xlim(-2, 45)
+    right.set_ylim(0.82, 1.5)
+    right.set_xlabel("accepted lookup drafts, % of emitted tokens")
+    right.set_ylabel("speedup over plain decode")
+    for ax in (left, right):
+        ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout(pad=0.4, w_pad=1.5)
+    fig.savefig(FIGS / "fig_cost.pdf")
     plt.close(fig)
 
 
 def main():
-    pins = json.loads((ROOT / "paper" / "verified_receipts.json").read_text())
+    pins = json.loads((ROOT / sync.PINS).read_text())
+    values = sync.render(ROOT, pins).values
     FIGS.mkdir(exist_ok=True)
-    fig_samehost(verified(ROOT, "XKVSAMEHOST"))
-    fig_heldout(verified(ROOT, "HELDOUT5090"))
-    fig_frozen3(verified(ROOT, "FROZEN3"))
-    if "PROOF2" in pins:
-        fig_proof2(verified(ROOT, "PROOF2"))
-    if "PROOF2HELDOUT" in pins:
-        fig_proof2heldout(verified(ROOT, "PROOF2HELDOUT"))
-    if "PROOF3" in pins:
-        fig_proof3(verified(ROOT, "PROOF3"))
+    fig_xkv(values)
+    fig_cost(values, sync.verified(ROOT, pins["GB10HELDOUT"]))
     print("wrote", sorted(p.name for p in FIGS.glob("*.pdf")))
 
 
