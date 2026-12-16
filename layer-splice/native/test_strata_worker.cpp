@@ -56,6 +56,9 @@ struct FakeStrata {
     float shift = 0.0f;
     std::vector<std::pair<int, int64_t>> runs;
     std::vector<int> commits;
+    int resets = 0;
+    int32_t eog = -1;
+    bool chain = false;   // whole-model decode by next(), for the managed cases
     bool ok = true;
     std::string err;
 
@@ -72,6 +75,10 @@ struct FakeStrata {
 
     bool run(int T, const int32_t * toks, int64_t pos0, int32_t * out) {
         runs.emplace_back(T, pos0);
+        if (chain) {
+            for (int t = 0; t < T; t++) out[t] = next(toks[t]);
+            return true;
+        }
         for (int t = 0; t < T; t++) {
             int best = 0;
             float bv = -1e30f;
@@ -92,6 +99,12 @@ struct FakeStrata {
         return true;
     }
     bool disp_failed() { return false; }
+    bool reset() { resets++; return true; }
+    bool is_eog(int32_t tok) const { return tok == eog; }
+
+    // With `chain` the next token is a function of the current one alone,
+    // and it walks all 16 ids before it repeats.
+    static int32_t next(int32_t tok) { return (tok * 5 + 3) % 16; }
 };
 
 // A live channel pair on disk under a per-case session.
@@ -409,14 +422,14 @@ static void t_draft() {
     }
 }
 
-// Eng surface with the one-shot NextN MTP head (strata-mtp-porting.txt):
-// forwards the whole FakeStrata surface and adds mtp_draft. mtp_ok=false
-// models a pack without the NextN tensor — the member exists, the head
-// refuses (n < 0), and the loop must fall back to autoregression.
-struct FakeStrataWithMtp {
+// A whole-model fake with a NextN head that knows the model but misses on
+// purpose: in every round listed in `miss` its second proposal is wrong.
+struct FakeStrataMtp {
     FakeStrata inner = FakeStrata(true, true, 0.0f);
-    bool mtp_ok = false;
-    int mtp_calls = 0;
+    std::vector<int> miss;
+    FakeStrataMtp() { inner.chain = true; }
+    struct Call { int T; int64_t pos0; int a; std::vector<int32_t> next; uint32_t K; };
+    std::vector<Call> proposed, prefilled;
 
     int64_t & wire_d = inner.wire_d;
     int64_t & n_vocab = inner.n_vocab;
@@ -426,26 +439,30 @@ struct FakeStrataWithMtp {
     float * & hand_out = inner.hand_out;
     std::vector<int32_t> & dummy_ids = inner.dummy_ids;
 
-    bool run(int T, const int32_t * toks, int64_t pos0, int32_t * out) {
-        return inner.run(T, toks, pos0, out);
-    }
+    bool run(int T, const int32_t * toks, int64_t pos0, int32_t * out) { return inner.run(T, toks, pos0, out); }
     bool commit(int n_keep) { return inner.commit(n_keep); }
     bool copy_logits(int t, float * host) { return inner.copy_logits(t, host); }
     bool disp_failed() { return inner.disp_failed(); }
+    bool reset() { return inner.reset(); }
+    bool is_eog(int32_t tok) const { return inner.is_eog(tok); }
 
-    // One graph launch: k proposals off the embedded NextN head.
-    // Deterministic fn of (anchor, i) so the test pins every byte.
-    int mtp_draft(int32_t anchor, uint32_t K, uint32_t * out) {
-        mtp_calls++;
-        if (!mtp_ok) return -1;
-        for (uint32_t i = 0; i < K; i++)
-            out[i] = (uint32_t)((anchor + 3 * (int32_t) i + 1) % (int32_t) inner.n_vocab);
+    bool mtp_prefill(int T, const int32_t * next, int64_t pos0) {
+        prefilled.push_back({ T, pos0, T - 1, std::vector<int32_t>(next, next + T), 0 });
+        return true;
+    }
+    int mtp_propose(int T, const int32_t * next, int64_t pos0, int a, uint32_t K, uint32_t * out) {
+        const bool wrong = std::find(miss.begin(), miss.end(), (int) proposed.size()) != miss.end();
+        proposed.push_back({ T, pos0, a, std::vector<int32_t>(next, next + T), K });
+        int32_t cur = next[a];
+        for (uint32_t i = 0; i < K; i++) {
+            cur = FakeStrata::next(cur);
+            out[i] = (uint32_t) ((wrong && i == 1) ? (cur + 1) % 16 : cur);
+        }
         return (int) K;
     }
 };
 
-// Serve harness for any Eng type (the MTP cases need a different engine
-// than the hard-typed FakeStrata harness above).
+// Serve harness for any Eng type.
 struct ServeAny {
     Pipe * pipe;
     LsStrataServeOpts opts;
@@ -467,67 +484,157 @@ struct ServeAny {
     void join() { if (th.joinable()) th.join(); }
 };
 
-static void t_draft_mtp() {
-    // fast path: the NextN head answers in one call, zero autoregression runs
-    {
-        Pipe p("mt1", LSP1_DTYPE_U32, LSP1_DTYPE_U32);
-        FakeStrataWithMtp eng;
-        eng.mtp_ok = true;
-        LsStrataServeOpts o; o.first = true; o.last = true; o.lo = 0; o.hi = 4;
-        ServeAny s(&eng, &p, o);
-        uint32_t pl[2] = { 9, 3 };
-        uint32_t dsh[3] = { 1, 2, 0 };
-        send(p.w_in, pl, 8, dsh, LSP1_DRAFT, false);
-        std::vector<uint8_t> got; uint32_t rs[3], rf;
-        CHECK(recv(p.r_out, got, rs, &rf), "mtp: no draft reply");
-        CHECK(rs[0] == 1 && rs[1] == 3 && rs[2] == 1,
-              "mtp shape [%u,%u,%u]", rs[0], rs[1], rs[2]);
-        const uint32_t * toks = (const uint32_t *) got.data();
-        for (int i = 0; i < 3; i++)
-            CHECK(toks[i] == (uint32_t)((9 + 3 * i + 1) % 16),
-                  "mtp[%d] %u != %d", i, toks[i], (9 + 3 * i + 1) % 16);
-        CHECK(eng.mtp_calls == 1, "mtp calls=%d", eng.mtp_calls);
-        CHECK(eng.inner.runs.empty(), "mtp fast path ran %zu windows",
-              eng.inner.runs.size());
-        uint32_t tail = 4; uint32_t esh[3] = { 1, 1, 0 };
-        send(p.w_in, &tail, 4, esh, 0, true);
-        std::vector<uint8_t> g2; uint32_t r2[3], f2;
-        recv(p.r_out, g2, r2, &f2);
-        s.join();
-        CHECK(s.died.empty(), "mtp died: %s", s.died.c_str());
+struct Round { std::vector<uint32_t> toks; uint32_t flags; uint32_t stats[LSP1_MANAGED_STATS]; };
+
+static Round managed(Pipe & p, uint32_t anchor, uint32_t K) {
+    Round r{};
+    uint32_t pl[2] = { anchor, K };
+    uint32_t sh[3] = { 1, 2, 0 };
+    send(p.w_in, pl, 8, sh, LSP1_MANAGED, false);
+    std::vector<uint8_t> got; uint32_t rs[3];
+    CHECK(recv(p.r_out, got, rs, &r.flags), "no managed reply");
+    const uint32_t * t = (const uint32_t *) got.data();
+    r.toks.assign(t, t + rs[1]);
+    uint32_t sf;
+    CHECK(recv(p.r_out, got, rs, &sf) && rs[1] == LSP1_MANAGED_STATS, "no stats record");
+    memcpy(r.stats, got.data(), sizeof r.stats);
+    return r;
+}
+
+static void end_session(Pipe & p) {
+    uint32_t zero = 0; uint32_t sh[3] = { 1, 1, 0 };
+    send(p.w_in, &zero, 4, sh, LSP1_COMMIT, true);
+}
+
+static void t_managed() {
+    // The plain greedy chain the managed arm must reproduce token for token.
+    const std::vector<int32_t> prompt = { 5, 6, 7 };
+    std::vector<uint32_t> plain;
+    for (int32_t cur = FakeStrata::next(7); plain.size() < 12; cur = FakeStrata::next(cur)) plain.push_back((uint32_t) cur);
+
+    Pipe p("mg", LSP1_DTYPE_U32, LSP1_DTYPE_U32);
+    FakeStrataMtp eng;
+    eng.miss = { 1 };
+    LsStrataServeOpts o; o.first = true; o.last = true; o.lo = 0; o.hi = 4;
+    ServeAny s(&eng, &p, o);
+    uint32_t sh[3] = { 1, 3, 0 };
+    send(p.w_in, prompt.data(), 12, sh, 0, false);
+    std::vector<uint8_t> got; uint32_t rs[3], rf;
+    CHECK(recv(p.r_out, got, rs, &rf), "no prefill reply");
+    std::vector<uint32_t> out = { *(const uint32_t *) got.data() };
+    uint32_t offered = 0, accepted = 0;
+    int rounds = 0;
+    while (out.size() < plain.size()) {
+        const Round r = managed(p, out.back(), 3);
+        CHECK(r.flags & LSP1_MANAGED_DONE, "round %d: no MANAGED_DONE", rounds);
+        CHECK(r.stats[0] == 3 && r.stats[1] <= r.stats[0] && r.toks.size() == r.stats[1] + 1 &&
+              r.stats[2] == r.stats[0] + 1, "round %d stats %u/%u rows %u emit %zu",
+              rounds, r.stats[1], r.stats[0], r.stats[2], r.toks.size());
+        offered += r.stats[0];
+        accepted += r.stats[1];
+        out.insert(out.end(), r.toks.begin(), r.toks.end());
+        rounds++;
     }
-    // head present but refuses (no NextN tensor): exact fallback semantics —
-    // same autoregressive ids the plain arm produces, windows run again
-    {
-        Pipe p("mt0", LSP1_DTYPE_U32, LSP1_DTYPE_U32);
-        FakeStrataWithMtp eng;
-        eng.mtp_ok = false;
-        LsStrataServeOpts o; o.first = true; o.last = true; o.lo = 0; o.hi = 4;
-        ServeAny s(&eng, &p, o);
-        uint32_t pl[2] = { 9, 3 };
-        uint32_t dsh[3] = { 1, 2, 0 };
-        send(p.w_in, pl, 8, dsh, LSP1_DRAFT, false);
+    out.resize(plain.size());
+    CHECK(out == plain, "managed ids differ from the plain chain");
+    // round 1's second proposal was wrong: one accepted there, all three elsewhere
+    CHECK(rounds == 4 && offered == 12 && accepted == 3 + 1 + 3 + 3, "rounds %d accepted %u/%u",
+          rounds, accepted, offered);
+    // the head drafted from the prompt window first (rows 0..2 at 0, last row = the first argmax) ...
+    CHECK(eng.proposed.size() == 4 && eng.proposed[0].T == 3 && eng.proposed[0].pos0 == 0 &&
+          eng.proposed[0].a == 2 && eng.proposed[0].next == std::vector<int32_t>({ 6, 7, (int32_t) plain[0] }),
+          "first proposal window");
+    // ... then from each verify window: round 1 kept two rows of four, at the position past round 0
+    CHECK(eng.proposed[2].pos0 == 3 + 1 + 3 && eng.proposed[2].a == 1 && eng.proposed[2].T == 4,
+          "proposal after the miss: pos0 %lld a %d", (long long) eng.proposed[2].pos0, eng.proposed[2].a);
+    CHECK(eng.prefilled.empty(), "nothing to catch up when every round drafts");
+    // every verify window is committed to its emitted rows before the next one runs
+    CHECK(eng.inner.commits == std::vector<int>({ 3, 4, 2, 4 }), "commits");
+    end_session(p);
+    s.join();
+    CHECK(s.died.empty(), "managed died: %s", s.died.c_str());
+}
+
+static void t_managed_without_head_and_resets() {
+    // No NextN head: every round offers nothing and emits the target's next token.
+    Pipe p("mn", LSP1_DTYPE_U32, LSP1_DTYPE_U32);
+    FakeStrata eng(true, true, 0.0f);
+    eng.chain = true;
+    LsStrataServeOpts o; o.first = true; o.last = true; o.lo = 0; o.hi = 4;
+    Serve s(&eng, &p, o);
+    const uint32_t prompt[3] = { 5, 6, 7 };
+    uint32_t sh[3] = { 1, 3, 0 };
+    std::vector<std::vector<uint32_t>> answers;
+    for (int req = 0; req < 2; req++) {
+        uint32_t rst = UINT32_MAX; uint32_t csh[3] = { 1, 1, 0 };
+        send(p.w_in, &rst, 4, csh, LSP1_RESET | LSP1_COMMIT, false);
+        send(p.w_in, prompt, 12, sh, 0, false);
         std::vector<uint8_t> got; uint32_t rs[3], rf;
-        CHECK(recv(p.r_out, got, rs, &rf), "fallback: no draft reply");
-        CHECK(rs[1] == 3, "fallback K=%u", rs[1]);
-        const uint32_t * toks = (const uint32_t *) got.data();
-        int32_t cur = 9;
-        for (int i = 0; i < 3; i++) {
-            int want = 0; float bv = -1e30f;
-            for (int64_t j = 0; j < 8; j++)
-                if (FakeStrata::embed(cur, j) > bv) { bv = FakeStrata::embed(cur, j); want = (int) j; }
-            CHECK(toks[i] == (uint32_t) want, "fb[%d] %u != %d", i, toks[i], want);
-            cur = (int32_t) toks[i];
+        CHECK(recv(p.r_out, got, rs, &rf), "no prefill reply");
+        std::vector<uint32_t> ids = { *(const uint32_t *) got.data() };
+        for (int i = 0; i < 4; i++) {
+            const Round r = managed(p, ids.back(), 3);
+            CHECK(r.stats[0] == 0 && r.stats[1] == 0 && r.stats[2] == 1 && r.toks.size() == 1,
+                  "headless round: offered %u rows %u", r.stats[0], r.stats[2]);
+            CHECK(r.toks[0] == (uint32_t) FakeStrata::next((int32_t) ids.back()), "headless token");
+            ids.push_back(r.toks[0]);
         }
-        CHECK(eng.mtp_calls == 1, "fallback mtp calls=%d", eng.mtp_calls);
-        CHECK(eng.inner.runs.size() == 3, "fallback runs=%zu", eng.inner.runs.size());
-        uint32_t tail = 4; uint32_t esh[3] = { 1, 1, 0 };
-        send(p.w_in, &tail, 4, esh, 0, true);
-        std::vector<uint8_t> g2; uint32_t r2[3], f2;
-        recv(p.r_out, g2, r2, &f2);
-        s.join();
-        CHECK(s.died.empty(), "fallback died: %s", s.died.c_str());
+        answers.push_back(ids);
     }
+    // the second request starts at position 0 again and answers the same
+    CHECK(eng.resets == 2 && answers[0] == answers[1], "resets %d", eng.resets);
+    CHECK(eng.runs[5].second == 0 && eng.runs[5].first == 3, "second prompt at pos %lld",
+          (long long) eng.runs[5].second);
+    // a root op is answered "unsupported", so the door reseeds instead of restoring
+    uint32_t zero = 0; uint32_t csh[3] = { 1, 1, 0 };
+    send(p.w_in, &zero, 4, csh, LSP1_ROOT_SNAP, false);
+    std::vector<uint8_t> got; uint32_t rs[3], rf;
+    CHECK(recv(p.r_out, got, rs, &rf), "no root reply");
+    CHECK(rs[1] == 2 && ((const uint32_t *) got.data())[0] == 9, "root status");
+    end_session(p);
+    s.join();
+    CHECK(s.died.empty(), "headless died: %s", s.died.c_str());
+}
+
+static void t_managed_eog_and_trim() {
+    // The first emitted end-of-generation token is marked by its 1-based row.
+    Pipe p("me", LSP1_DTYPE_U32, LSP1_DTYPE_U32);
+    FakeStrataMtp eng;
+    const int32_t t0 = FakeStrata::next(7);
+    eng.inner.eog = FakeStrata::next(FakeStrata::next(t0));
+    LsStrataServeOpts o; o.first = true; o.last = true; o.lo = 0; o.hi = 4;
+    ServeAny s(&eng, &p, o);
+    const uint32_t prompt[3] = { 5, 6, 7 };
+    uint32_t sh[3] = { 1, 3, 0 };
+    send(p.w_in, prompt, 12, sh, 0, false);
+    std::vector<uint8_t> got; uint32_t rs[3], rf;
+    CHECK(recv(p.r_out, got, rs, &rf), "no prefill reply");
+    CHECK((rf >> LSP1_EOG_SHIFT) == 0, "the first token is not an end");
+    const Round r = managed(p, (uint32_t) t0, 3);
+    CHECK(r.toks.size() == 4 && ((r.flags & ~LSP1_MANAGED_DONE) >> LSP1_EOG_SHIFT) == 2,
+          "eog row %u", (r.flags & ~LSP1_MANAGED_DONE) >> LSP1_EOG_SHIFT);
+    // a rollback inside the round's kept rows shrinks the commit and the position
+    uint32_t trim = 1; uint32_t csh[3] = { 1, 1, 0 };
+    send(p.w_in, &trim, 4, csh, LSP1_COMMIT, false);
+    const Round next = managed(p, r.toks[2], 2);
+    CHECK(eng.inner.commits.size() >= 2 && eng.inner.commits[1] == 3, "trimmed commit");
+    CHECK(eng.inner.runs.back().second == 3 + 3, "pos after the trim %lld", (long long) eng.inner.runs.back().second);
+    // the trim dropped the head's rows: this round drafted nothing
+    CHECK(next.stats[0] == 0, "drafted from trimmed rows");
+    end_session(p);
+    s.join();
+    CHECK(s.died.empty(), "eog died: %s", s.died.c_str());
+
+    // a managed round needs the whole model
+    Pipe q("mx", LSP1_DTYPE_FP32, LSP1_DTYPE_FP32);
+    FakeStrata mid(false, false, 0.0f);
+    LsStrataServeOpts mo; mo.lo = 1; mo.hi = 2;
+    Serve ms(&mid, &q, mo);
+    uint32_t pl[2] = { 1, 3 };
+    uint32_t psh[3] = { 1, 2, 0 };
+    send(q.w_in, pl, 8, psh, LSP1_MANAGED, false);
+    ms.join();
+    CHECK(ms.died.find("requires --first --last") != std::string::npos, "managed scope: %s", ms.died.c_str());
 }
 
 static void t_verify_and_logits() {
@@ -633,7 +740,30 @@ static void t_export_kv_refusal() {
           "export-kv msg: %s", s.died.c_str());
 }
 
-int main() {
+// `test_strata_worker --serve SESSION IN OUT EOG`: the record loop with the
+// NextN fake on a door's named channels, for test_strata_managed_door.py.
+// Its head misses the second proposal of every third round.
+static int serve_door(char ** argv) {
+    char p_in[LSP1_PATH_MAX], p_out[LSP1_PATH_MAX];
+    lsp1_channel_path(p_in, argv[2], argv[3]);
+    lsp1_channel_path(p_out, argv[2], argv[4]);
+    lsp1_channel * in = lsp1_channel_open(p_in, false, 30.0);
+    lsp1_channel * out = lsp1_channel_open(p_out, false, 30.0);
+    if (!in || !out) { fprintf(stderr, "test_strata_worker: channel open failed\n"); return 2; }
+    FakeStrataMtp eng;
+    eng.inner.eog = atoi(argv[5]);
+    for (int r = 2; r < 4096; r += 3) eng.miss.push_back(r);
+    LsStrataServeOpts o; o.first = true; o.last = true; o.lo = 0; o.hi = 4;
+    try {
+        return ls_strata_serve(eng, in, out, nullptr, nullptr, o);
+    } catch (const LsWorkerRefusal & r) {
+        fprintf(stderr, "test_strata_worker: %s\n", r.what());
+        return 1;
+    }
+}
+
+int main(int argc, char ** argv) {
+    if (argc == 6 && std::string(argv[1]) == "--serve") return serve_door(argv);
     char tmpl[] = "/tmp/lstw-XXXXXX";
     const char * dir = mkdtemp(tmpl);
     if (!dir) { perror("mkdtemp"); return 2; }
@@ -644,7 +774,9 @@ int main() {
     t_hidden_width_refusal();
     t_commit_paths();
     t_draft();
-    t_draft_mtp();
+    t_managed();
+    t_managed_without_head_and_resets();
+    t_managed_eog_and_trim();
     t_verify_and_logits();
     t_export_kv_refusal();
 
