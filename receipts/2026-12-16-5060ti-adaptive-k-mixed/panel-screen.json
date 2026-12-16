@@ -1,0 +1,64 @@
+{
+ "prompts": [
+  {
+   "name": "code",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nWrite a Python function parse_iso_date(s) that parses an ISO-8601 date string (YYYY-MM-DD) and returns a datetime.date. Validate the input, raise ValueError on bad input, and include a docstring with three doctests. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "json-edit",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nReturn this JSON unchanged except set \"enabled\" to false for the \"billing\" service. Output only the JSON.\n{\"services\": [{\"name\": \"auth\", \"enabled\": true, \"replicas\": 3, \"region\": \"us-east-1\"}, {\"name\": \"billing\", \"enabled\": true, \"replicas\": 2, \"region\": \"us-east-1\"}, {\"name\": \"search\", \"enabled\": true, \"replicas\": 4, \"region\": \"eu-west-1\"}, {\"name\": \"mail\", \"enabled\": false, \"replicas\": 1, \"region\": \"eu-west-1\"}]} /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "reasoning",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nA train leaves at 9:40 and travels 210 km at 84 km/h. A second train leaves the same station at 10:05 on the same track at 105 km/h. Explain step by step when and where the second train catches up. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "summary",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nSummarize in five bullet points: The city council voted on Tuesday to expand the bike lane network by 40 kilometres over the next three years. The plan, which costs 18 million dollars, adds protected lanes on four major avenues and connects the university district to downtown. Supporters said it will cut traffic and improve safety; opponents worried about lost parking and delivery access. The council also asked staff to report every six months on usage and accidents. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "hex-keys",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nGenerate 24 random-looking 20-character hexadecimal API keys, one per line, with no other text. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "polish-poem",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nNapisz po polsku wiersz o latarniku na samotnej wyspie, dwanascie wersow, z rymami. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "finnish",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nTranslate into Finnish: The old harbour master kept a logbook of every storm since 1962, and on quiet nights he read the entries aloud to the cat, who never once complained about the repetition. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "fake-csv",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nProduce a CSV with columns name,birth_date,city,account_number,balance for 16 fictional people. Use 10-digit account numbers and balances with cents. Output only the CSV. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "hungarian-limerick",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nIrj egy vicces limericket magyarul egy macskarol, aki zongorazni tanul, majd meg kettot ugyanerrol. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "passphrases",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nGive 18 random passphrases of five unusual English words each, joined by hyphens, one per line, nothing else. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "compounds",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nInvent 15 fictional chemical compounds. For each give a made-up name, a molecular formula, a melting point and one odd property, one per line. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "surreal",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nWrite a surreal stream-of-consciousness paragraph full of invented words about a clockmaker who dreams in colours that do not exist. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  }
+ ]
+}

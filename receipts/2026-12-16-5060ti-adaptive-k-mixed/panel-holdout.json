@@ -1,0 +1,9 @@
+{
+ "prompts": [
+  {
+   "name": "serve-holdout",
+   "cls": "low",
+   "text": "Explain how a sailboat can travel upwind. Describe the forces on the keel and sails in detail, with an example from a coastal voyage."
+  }
+ ]
+}

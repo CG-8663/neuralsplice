@@ -433,6 +433,35 @@ threshold that saves time out of fold. 48 of 48 runs token-identical; plain
 static). The gate vetoed none of the 476 panel rounds, so the two arms ran the
 same rounds; the veto now matches static on this pair and stays opt-in.
 
+## Learned draft depth on a mixed panel, RTX 5060 Ti
+
+[Adaptive draft depth](../receipts/2026-12-16-5060ti-adaptive-k-mixed/README.md):
+Qwen3-4B Q4_K_M with a Qwen3-0.6B draft on one RTX 5060 Ti, `splice-core serve`,
+a fresh door per leg, two ABBA blocks, 192 greedy tokens per prompt, HTTP wall time
+including prefill. On a held-out panel of five prompts where K=3 beats plain and three
+where it loses (classes from a plain-vs-K=3 screen run first):
+
+| tok/s | pooled | high | low |
+|---|---:|---:|---:|
+| plain | 114.77 | 114.64 | 115.05 |
+| static K=3 | 131.54 | 162.83 | 93.76 |
+| `on` | 150.27 | 174.40 | 116.48 |
+| `online` | 150.81 | 164.39 | 128.54 |
+| `adaptive` | **165.97** | **195.92** | 125.67 |
+
+`--metacontroller adaptive` ran 1.26x static K=3 and 1.45x plain, and every one of its
+legs was faster than every K=3 and `online` leg. All 160 calls returned plain decoding's
+token IDs. A door restarted on its saved state ran 168.65 against 168.54 cold. Two earlier
+panels failed their bars and are kept in the receipt with the two causes they exposed: a
+clamp that stopped drafting on repetitive text, and a round cost learned under a load spike
+that a parked request never re-priced. With K=4 and no depth cap, as `splice serve` passes
+them, the policy ran 165.19 tok/s against 95.61 for static K=4 on the same (spent) panel.
+`splice serve` now picks `adaptive` for draft-model routes. Before serving it times the door
+against llama-server; on this card the door came within 1.2% of llama-server's per-token
+cost (9,623 against 9,512 us) but lost its 128-token holdout, as the earlier default did, so
+serve still runs llama-server here. The receipt keeps a paired check that the review fixes
+cost nothing (153.60 against 153.56 tok/s on the held-out panel). One card and one model pair.
+
 ## Verify
 
 **Exact CUDA VERIFY** is automatic on a patched backend (single Blackwell or GB10 GPU, dense

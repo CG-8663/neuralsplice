@@ -1,0 +1,24 @@
+{
+ "prompts": [
+  {
+   "name": "cal-js",
+   "cls": "high",
+   "text": "<|im_start|>user\nWrite a JavaScript function debounce(fn, ms) with JSDoc comments and a short usage example. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "cal-summary",
+   "cls": "high",
+   "text": "<|im_start|>user\nSummarize in three sentences: Researchers tracked 1,200 commuters for a year and found that people who cycled at least three days a week reported fewer sick days and better sleep than those who drove, even after adjusting for age and income. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "cal-uuids",
+   "cls": "low",
+   "text": "<|im_start|>user\nList 20 random UUIDs, one per line, nothing else. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "cal-welsh",
+   "cls": "low",
+   "text": "<|im_start|>user\nYsgrifennwch gerdd fer yn Gymraeg am fynydd yn y glaw, wyth llinell. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  }
+ ]
+}

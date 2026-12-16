@@ -1,0 +1,23 @@
+[splice] qwen3: dense 4.0B/4.0B -> specsplit on llamacpp (draft Qwen3-0.6B-Q8_0.gguf k=3)
+[splice] baseline pid=3879144: llama/build-ls/bin/llama-server --ctx-size 4096 --parallel 1 --temp 0 --model $MODELS/qwen3-4
+[splice] llama/build-ls/bin/llama-server plain p50=9460 us/token parity_ids=128 holdout_us=1132463
+[splice] baseline pid=3884360: llama/build-ls/bin/llama-server --ctx-size 4096 --parallel 1 --temp 0 --model $MODELS/qwen3-4
+[splice] llama/build-ls/bin/llama-server ngram-simple p50=10114 us/token parity_ids=128 holdout_us=1004103
+[splice] rejecting ngram-simple: no verified gain over plain
+[splice] baseline pid=3889364: llama/build-ls/bin/llama-server --ctx-size 4096 --parallel 1 --temp 0 --model $MODELS/qwen3-4
+[splice] llama/build-ls/bin/llama-server draft-simple p50=15168 us/token parity_ids=128 holdout_us=1377309
+[splice] rejecting draft-simple: no verified gain over plain
+[splice] baseline pid=3896107: /usr/local/bin/llama-server --ctx-size 4096 --parallel 1 --temp 0 --model $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --host 127
+[splice] /usr/local/bin/llama-server plain p50=426199 us/token parity_ids=128 holdout_us=48266279
+[splice] baseline pid=3930613: /usr/local/bin/llama-server --ctx-size 4096 --parallel 1 --temp 0 --model $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --host 127
+[splice] /usr/local/bin/llama-server ngram-simple p50=89826 us/token parity_ids=128 holdout_us=15364750
+[splice] rejecting ngram-simple: no verified gain over plain
+[splice] baseline pid=3949824: /usr/local/bin/llama-server --ctx-size 4096 --parallel 1 --temp 0 --model $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --host 127
+[splice] /usr/local/bin/llama-server draft-simple p50=117662 us/token parity_ids=128 holdout_us=19172466
+[splice] rejecting draft-simple: no verified gain over plain
+[splice] tokenizer pid=3978260: llama/build-ls/bin/llama-server -m $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --port 18601 --ctx-s
+[splice] door pid=3978554: ns/layer-splice/native/splice-core/zig-out/bin/splice-core serve --session splice3878903 --in drv2a --out b2drv
+[splice] stage0 pid=3978557: ns/layer-splice/native/ls-worker-llamacpp --model $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --lay
+[splice] stage1 pid=3978558: ns/layer-splice/native/ls-worker-llamacpp --model $MODELS/Qwen3-0.6B-Q8_0.gguf --layers 0:28 
+[splice] specsplit p50=21919 us/token parity_ids=128 holdout_us=1880224
+[splice] direct: llama/build-ls/bin/llama-server --ctx-size 4096 --parallel 1 --temp 0 --model $MODELS/qwen3-4b/Qwen3-4B-Q4_K_M.gguf --host 127.0.0.1 --port 18600

@@ -821,7 +821,7 @@ def native_commands(args, draft="", *, embedded_mtp=False, dflash2=""):
     """Only interchangeable local OpenAI servers. Explicit door contracts stay on LSP1."""
     if (getattr(args, "splice_only", False) or args.no_tokenizer or args.tokenizer_url
             or args.meta_trace or getattr(args, "tier2_shm", "") or getattr(args, "hot_experts", 0)
-            or args.metacontroller not in ("on", "online")):
+            or args.metacontroller not in ("on", "online", "adaptive")):
         return []
     base = ["--model", args.model, "--host", "127.0.0.1"]
     if args.model.endswith(".gguf"):
@@ -1245,6 +1245,18 @@ def serve(args) -> int:
             return 2
         engines = {"llamacpp-cpu": engines["llamacpp-cpu"]}
     r = auto_router.decide(p, engines, draft, args.budget_gb, args.spec_k)
+    # With a draft model, the adaptive policy beat static K=3, the on policy and the online
+    # bandit on a held-out mixed panel, every leg token-identical
+    # (receipts/2026-12-16-5060ti-adaptive-k-mixed).
+    if (getattr(args, "metacontroller_default", False) and r.mode == "specsplit"
+            and not getattr(args, "tier2_shm", "") and not args.hot_experts
+            and not resolve_meta_weights(args, p.params_total)):
+        args.metacontroller = "adaptive"
+    if (args.mc_state or args.component_profile or getattr(args, "router_state", "")) \
+            and args.metacontroller not in ("online", "adaptive"):
+        print("[splice] --mc-state, --component-profile and --router-state require --metacontroller "
+              "online or adaptive", file=sys.stderr)
+        return 2
     if managed and r.engine and (r.mode != "monolith" or r.engine not in LLAMA_TARGETS):
         print(f"[splice] --draft-spec/--draft-model need the whole model on one llama.cpp worker; "
               f"this model routes {r.mode} on {r.engine}", file=sys.stderr)
@@ -1318,12 +1330,12 @@ def serve(args) -> int:
     # Default-on per-box persistence: Neural Reflex bandit state and the
     # hardware component profile survive restarts under the state dir.
     # Explicit flags win; SPLICE_NO_PERSIST=1 / --no-persist-state opts out.
-    persist = (args.metacontroller == "online"
+    persist = (args.metacontroller in ("online", "adaptive")
                and not getattr(args, "no_persist_state", False)
                and not persist_state.persist_disabled())
     if persist:
         if not args.mc_state:
-            args.mc_state = str(persist_state.reflex_state_path(p, r, args))
+            args.mc_state = str(persist_state.reflex_state_path(p, r, args, policy=args.metacontroller))
         if not args.component_profile:
             cached = persist_state.hardware_profile_path(p, args)
             if cached.is_file():
@@ -1479,8 +1491,10 @@ def main(argv=None) -> int:
                     help="try this draft depth on dense models, including below the automatic threshold")
     sv.add_argument("--meta-max-k", type=int, choices=range(1, 13),
                     help="cap adaptive draft depth (one fewer than the target VERIFY width for one batch)")
-    sv.add_argument("--metacontroller", default=None, choices=["off", "on", "shadow", "online"],
-                    help="Neural Reflex host policy (default on; off with --draft-spec)")
+    sv.add_argument("--metacontroller", default=None, choices=["off", "on", "shadow", "online", "adaptive"],
+                    help="Neural Reflex host policy (default adaptive with a draft model, else on; off with "
+                         "--draft-spec); adaptive learns the draft depth from measured acceptance and round "
+                         "costs, and keeps them per box")
     sv.add_argument("--draft-spec", default="",
                     help="managed decode: llama.cpp speculator types the target worker hosts in-process "
                          "(draft-mtp, draft-dflash2, draft-simple, ngram-simple, ...)")
@@ -1492,7 +1506,7 @@ def main(argv=None) -> int:
                     help="measured RAM/storage bandwidth + power mode for this box (default: probe once on first boot)")
     sv.add_argument("--hot-experts", type=int, default=0,
                     help="CPU MoE GGUF only: prefetch this many hot experts per layer (0 disables)")
-    sv.add_argument("--mc-state", default="", help="load/checkpoint online bandit state")
+    sv.add_argument("--mc-state", default="", help="load/checkpoint online or adaptive policy state")
     sv.add_argument("--router-state", default="",
                     help="load/checkpoint component-router bandit state")
     sv.add_argument("--no-persist-state", action="store_true",
@@ -1545,6 +1559,8 @@ def main(argv=None) -> int:
                 ("--router-state", args.router_state)) if given]
             if replaced:
                 ap.error(f"--draft-spec/--draft-model start managed decode, which replaces {', '.join(replaced)}")
+        # serve() picks the adaptive policy for a draft-model route unless a controller was named.
+        args.metacontroller_default = args.metacontroller is None
         args.metacontroller = args.metacontroller or ("off" if managed else "on")
         # A replacement worker repeats the first worker's startup, so it gets the same budget.
         if args.respawn_wait is None:
@@ -1557,9 +1573,10 @@ def main(argv=None) -> int:
                 ap.error("--tier2-shm must be distinct from state and trace paths")
         if bad := check_tier2_args(args):
             ap.error(bad)
+        # Without a named controller, serve() checks this once it knows the route's default.
         if (args.mc_state or args.component_profile or args.router_state) \
-                and args.metacontroller != "online":
-            ap.error("--mc-state, --component-profile and --router-state require --metacontroller online")
+                and not args.metacontroller_default and args.metacontroller not in ("online", "adaptive"):
+            ap.error("--mc-state, --component-profile and --router-state require --metacontroller online or adaptive")
         if args.alt_target and args.metacontroller == "off":
             ap.error("--alt-target requires a metacontroller")
         return serve(args)

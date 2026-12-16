@@ -39,6 +39,14 @@ def _route():
     return r
 
 
+def _spec_route():
+    r = _route()
+    r.mode = "specsplit"
+    r.spec_k = 4
+    r.serve = {"in": "drv2a", "out": "b2drv", "spec_k": 4, "drafter": "d2w:w2d"}
+    return r
+
+
 def _plan():
     return {"session": "s0",
             "channels": [{"name": "drv2a", "dtype": "u32", "shape": [1, 8192]},
@@ -48,7 +56,7 @@ def _plan():
                         "env": {}, "ready_file": "/tmp/w0.ready"}]}
 
 
-def _serve_door(args):
+def _serve_door(args, route=None):
     """Run serve() dry-run with the engine probes mocked; return the door argv."""
     p = argparse.Namespace(arch="qwen3", fmt="gguf", is_moe=False,
                            params_total=1.0, params_active=1.0, size_bytes=1000)
@@ -61,7 +69,7 @@ def _serve_door(args):
         router.profile_model.return_value = p
         router.probe_engines.return_value = {"llamacpp-cpu": {"spawnable": True}}
         router.discover_draft.return_value = None
-        router.decide.return_value = _route()
+        router.decide.return_value = route or _route()
         router.emit_plan.return_value = _plan()
         rc = splice_cli.serve(args)
     assert rc == 0
@@ -152,6 +160,29 @@ class ServePersistence(unittest.TestCase):
         joined = " ".join(door)
         self.assertNotIn("--mc-state", joined)
         self.assertNotIn("--router-state", joined)
+
+    def test_adaptive_persists_in_its_own_file(self):
+        online = _serve_door(_args())
+        adaptive = _serve_door(_args(metacontroller="adaptive"))
+        m_online = Path(online[online.index("--mc-state") + 1])
+        m_adaptive = Path(adaptive[adaptive.index("--mc-state") + 1])
+        self.assertEqual(m_adaptive.parent, self.state_dir)
+        # Same box, model and route: switching policies must never hand one the other's state.
+        self.assertNotEqual(m_online, m_adaptive)
+        self.assertIn("--metacontroller adaptive", " ".join(adaptive))
+
+    def test_a_draft_model_route_defaults_to_the_adaptive_policy(self):
+        def policy(**kw):
+            door = _serve_door(_args(metacontroller_default=True, **kw), _spec_route())
+            return door[door.index("--metacontroller") + 1], door
+        chosen, door = policy(metacontroller="on")
+        self.assertEqual(chosen, "adaptive")
+        self.assertTrue(Path(door[door.index("--mc-state") + 1]).name.startswith("reflex-adaptive-"))
+        # A named controller wins, and a route with no draft model keeps the on policy.
+        explicit = _serve_door(_args(metacontroller="on"), _spec_route())
+        self.assertEqual(explicit[explicit.index("--metacontroller") + 1], "on")
+        plain = _serve_door(_args(metacontroller="on", metacontroller_default=True))
+        self.assertEqual(plain[plain.index("--metacontroller") + 1], "on")
 
     def test_state_paths_are_per_route(self):
         d1 = _serve_door(_args())
