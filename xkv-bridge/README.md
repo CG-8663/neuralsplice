@@ -143,6 +143,17 @@ Stream bytes include all framing, with 1024-token chunks. Times are wire ceiling
 
 `tools/cost_table.py` prints all 27 rows (3 models × 4K/16K/64K tokens × 3 encodings).
 
+## Experimental sparse KV
+
+`xkv.kv_cheese.SparsePrefix` is an opt-in adapter hook for
+[KV-Cheese](https://arxiv.org/abs/2612.22802). Supply trained group projections
+and a retention scorer from the adapter. The hook keeps the original token
+sequence and RoPE positions after it drops KV slots. Resume submits only the
+new suffix. The adapter synchronizes readers before it recycles retired slots.
+
+Sparse eviction can change model output. The hook does not bundle a checkpoint
+or enable eviction in an existing GPU worker. The default path is unchanged.
+
 ## Not in milestone 10
 
 - A two-host resident-prefix run on real engines at 16K-64K. The e2e test is loopback against a positional fake engine; the table's times are wire ceilings, not measured runs. `service-sweep`'s optional `prefix_tokens` is the hook for a hardware lane.
