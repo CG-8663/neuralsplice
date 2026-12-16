@@ -56,7 +56,7 @@ jobs:
                 *) squeal_skip=false ;;
               esac
               case "$f" in
-                */pyproject.toml|pyproject.toml|LICENSE|LICENSE.*|NOTICE|NOTICE.*|setup.py|setup.cfg|MANIFEST*) packaging=true ;;
+                */pyproject.toml|pyproject.toml|LICENSE|LICENSE.*|NOTICE|NOTICE.*|setup.py|setup.cfg|MANIFEST*|.github/workflows/*) packaging=true ;;
               esac
               case "$f" in
                 *.md|docs/*) ;;
