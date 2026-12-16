@@ -862,6 +862,8 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
             }
             const retryable = !text.streamed;
             if (!retryable or cfg.worker_cmd == null or attempt >= cfg.respawn_max) return e;
+            // The worker is about to be killed: its own log will not say why.
+            std.debug.print("door: request failed ({s}); restarting the worker\n", .{@errorName(e)});
             text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat };
             while (attempt < cfg.respawn_max) {
                 attempt += 1;
@@ -872,6 +874,7 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
                 sleepNs(backoff_ns);
                 respawnWorker(door, alloc, io) catch |err| {
                     _ = door.respawn_fails.fetchAdd(1, .monotonic);
+                    std.debug.print("door: worker restart {d}/{d} failed ({s})\n", .{ attempt, cfg.respawn_max, @errorName(err) });
                     if (attempt == cfg.respawn_max) return err;
                     continue;
                 };

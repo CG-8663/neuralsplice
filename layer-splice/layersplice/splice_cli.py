@@ -594,6 +594,16 @@ def alternate_env(p: auto_router.ModelProfile, r: auto_router.Route, available: 
     return {"SPLICE_SPECHASH_PRIMARY": digest, "SPLICE_SPECHASH_ALT": digest}
 
 
+def managed_flags(args) -> list:
+    """Worker flags for an in-process drafter (native/ls_managed.h). Empty
+    unless --draft-spec or --draft-model asked for managed decode."""
+    flags = []
+    for name in ("draft_spec", "draft_model"):
+        if value := getattr(args, name, ""):
+            flags += ["--" + name.replace("_", "-"), value]
+    return flags
+
+
 def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
                    args, tok_port: int | None, params_b: float = 0.0) -> list:
     sv = r.serve
@@ -637,6 +647,11 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
     if getattr(args, "router_state", ""):
         cmd += ["--router-state", args.router_state]
     cmd += ["--n-ctx", str(args.n_ctx)]
+    if managed_flags(args):
+        # One MANAGED record per round; the worker owns the drafter.
+        cmd.append("--managed-decode")
+        if args.spec_k:
+            cmd += ["--spec-k", str(args.spec_k)]
     if sv.get("alt_target"):
         cmd += ["--alt-target", sv["alt_target"]]
         cpu = [i for i, stage in enumerate((plan["stages"][0], plan["stages"][-1]))
@@ -682,7 +697,7 @@ def banner(args, p: auto_router.ModelProfile, r: auto_router.Route,
     else:
         w("  tokenizer:  none (prompt_token_ids only)\n")
     w(f"  control:    watchdog+intervene, metacontroller={args.metacontroller},"
-      f" respawn armed (max {2}x, settle {args.respawn_wait}s)\n")
+      f" respawn armed (max {2}x, ready within {args.respawn_wait:g}s)\n")
     if args.metacontroller != "off":
         mw = resolve_meta_weights(args, p.params_total)
         w(f"  splm:       {mw or 'none (deterministic policy)'}\n")
@@ -859,8 +874,13 @@ def serve(args) -> int:
     roots += [parent, os.path.dirname(parent)]
     if os.environ.get("LS_MODELS_ROOT"):
         roots.append(os.environ["LS_MODELS_ROOT"])
+    managed = managed_flags(args)
+    if managed and args.draft_model and not os.path.isfile(args.draft_model):
+        print(f"[splice] --draft-model {args.draft_model}: no such file", file=sys.stderr)
+        return 2
     try:
-        draft = auto_router.discover_draft(p, roots, args.draft)
+        # An in-worker drafter replaces the second draft worker a discovered draft model would get.
+        draft = "" if managed else auto_router.discover_draft(p, roots, args.draft)
     except (ValueError, OSError) as exc:
         print(f"[splice] {exc}", file=sys.stderr)
         return 2
@@ -873,6 +893,10 @@ def serve(args) -> int:
             return 2
         engines = {"llamacpp-cpu": engines["llamacpp-cpu"]}
     r = auto_router.decide(p, engines, draft, args.budget_gb, args.spec_k)
+    if managed and r.engine and (r.mode != "monolith" or r.engine not in LLAMA_TARGETS):
+        print(f"[splice] --draft-spec/--draft-model need the whole model on one llama.cpp worker; "
+              f"this model routes {r.mode} on {r.engine}", file=sys.stderr)
+        return 2
     commands = native_commands(args, draft, embedded_mtp=p.arch == "qwen4exp" and p.nextn_layers == 1)
     if not r.engine:
         if commands and not args.dry_run:
@@ -898,11 +922,15 @@ def serve(args) -> int:
         print("--hot-experts requires a full CPU worker", file=sys.stderr)
         return 2
     plan = auto_router.emit_plan(p, r, session, args.n_ctx, args.alt_target)
+    if managed:
+        plan["stages"][0]["argv"] += managed
     print(f"[splice] {p.arch or args.model}: "
           f"{'MoE' if p.is_moe else 'dense'} {p.params_total:.1f}B/"
           f"{p.params_active:.1f}B -> {r.mode} on {r.engine}"
           + (f" (draft {os.path.basename(r.draft_model)} k={r.spec_k})"
-             if r.mode == "specsplit" else ""), file=sys.stderr)
+             if r.mode == "specsplit" else "")
+          + (f" (managed decode, in-worker drafter: {' '.join(managed[1::2])})" if managed else ""),
+          file=sys.stderr)
 
     # tokenizer daemon: llamacpp route + .gguf model + ls-tokenizer
     # (vocab_only, keep-alive); llama-server is the legacy fallback.
@@ -1094,8 +1122,12 @@ def main(argv=None) -> int:
                     help="try this draft depth on dense models, including below the automatic threshold")
     sv.add_argument("--meta-max-k", type=int, choices=range(1, 13),
                     help="cap adaptive draft depth (one fewer than the target VERIFY width for one batch)")
-    sv.add_argument("--metacontroller", default="on", help="Neural Reflex host policy",
-                    choices=["off", "on", "shadow", "online"])
+    sv.add_argument("--metacontroller", default=None, choices=["off", "on", "shadow", "online"],
+                    help="Neural Reflex host policy (default on; off with --draft-spec)")
+    sv.add_argument("--draft-spec", default="",
+                    help="managed decode: llama.cpp speculator types the target worker hosts in-process "
+                         "(draft-mtp, draft-dflash2, draft-simple, ngram-simple, ...)")
+    sv.add_argument("--draft-model", default="", help="managed decode: draft GGUF for --draft-spec types that need one")
     sv.add_argument("--splice-only", action="store_true",
                     help="require NeuralSplice-specific endpoints/response fields; skip native handoff")
     sv.add_argument("--component-profile", default="", help="F.1 JSON from splice-core profile")
@@ -1121,8 +1153,8 @@ def main(argv=None) -> int:
     sv.add_argument("--meta-trace", default="",
                     help="write Neural Reflex trace episodes (JSONL) here")
     sv.add_argument("--timeout", type=float, default=300)
-    sv.add_argument("--respawn-wait", type=float, default=30,
-                    help="worker load settle / ready-file poll cap (s)")
+    sv.add_argument("--respawn-wait", type=float,
+                    help="max wait for a replacement worker's ready file (s); default --ready-wait")
     sv.add_argument("--ready-wait", type=float, default=120,
                     help="max wait for worker ready files before "
                     "declaring serving")
@@ -1137,6 +1169,21 @@ def main(argv=None) -> int:
                     help="print plan + commands, spawn nothing")
     args = ap.parse_args(argv)
     if args.cmd == "serve":
+        managed = bool(managed_flags(args))
+        if managed:
+            # splice-core refuses --managed-decode beside these; say so before anything loads.
+            replaced = [flag for flag, given in (
+                ("--metacontroller " + str(args.metacontroller), args.metacontroller not in (None, "off")),
+                ("--draft", args.draft), ("--meta-weights", args.meta_weights), ("--alt-target", args.alt_target),
+                ("--hot-experts", args.hot_experts), ("--tier2-shm", args.tier2_shm), ("--tier2-pkg", args.tier2_pkg),
+                ("--mc-state", args.mc_state), ("--component-profile", args.component_profile),
+                ("--router-state", args.router_state)) if given]
+            if replaced:
+                ap.error(f"--draft-spec/--draft-model start managed decode, which replaces {', '.join(replaced)}")
+        args.metacontroller = args.metacontroller or ("off" if managed else "on")
+        # A replacement worker repeats the first worker's startup, so it gets the same budget.
+        if args.respawn_wait is None:
+            args.respawn_wait = args.ready_wait
         if args.tier2_shm:
             if args.metacontroller not in ("on", "online"):
                 ap.error("--tier2-shm requires --metacontroller on or online")

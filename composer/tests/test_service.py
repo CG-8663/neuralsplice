@@ -477,6 +477,27 @@ def test_up_model_runs_controlled_decoder_without_probing_other_engines(native_d
     assert not native_door
 
 
+def test_up_model_with_a_draft_spec_asks_the_supervisor_for_managed_decode(native_door, tmp_path, capsys):
+    from hccomposer.cli import main
+
+    door = tmp_path / "splice-door"
+    door.symlink_to("/bin/true")
+    model, draft = tmp_path / "target.gguf", tmp_path / "dflash2.gguf"
+    model.touch()
+    # No --metacontroller: the managed door replaces it, and splice-door refuses the pair.
+    assert main(["up", str(model), "--draft-spec", "draft-mtp"]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "18092",
+                                 "--draft-spec", "draft-mtp"]
+    assert main(["up", str(model), "--draft-spec", "draft-dflash2", "--draft-model", str(draft), "--dry-run"]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "18092",
+                                 "--draft-spec", "draft-dflash2", "--draft-model", str(draft), "--dry-run"]
+    for clash in (["--meta-weights", "policy"], ["--tier2-shm", "advice"]):
+        with pytest.raises(SystemExit):
+            main(["up", str(model), "--draft-spec", "draft-mtp", *clash])
+        assert "managed decode" in capsys.readouterr().err
+    assert not native_door
+
+
 def test_zero_flag_up_measures_local_engine_and_launches_native_door(native_door, monkeypatch, tmp_path, capsys):
     from hccomposer.cli import main
 
