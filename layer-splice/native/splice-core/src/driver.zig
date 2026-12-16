@@ -61,84 +61,62 @@ pub const ManagedTotals = struct {
     }
 };
 
-/// Neural Reflex for managed decode. Each round asks for the K that should buy the most target
-/// tokens per microsecond, priced from the worker's own counters, and a draft that keeps losing
-/// to a plain step is skipped and tried again at growing intervals. K only shapes the proposal;
-/// every emitted token is still the target's argmax.
+/// Neural Reflex for managed decode: skip a draft that keeps losing to a plain step, and try it
+/// again at growing intervals. It stays out of the way of a draft that pays: nothing is priced, and
+/// no round is spent on it, until the proposals accepted fall short of one a round. Then one plain
+/// step is priced and every draft round is charged what it cost beyond the tokens it emitted. A
+/// change of row count costs the target a few milliseconds of re-warming, which that charge
+/// includes. K only shapes the proposal; every emitted token is still the target's argmax.
 /// Constants chosen on the held-out survey in receipts/2026-12-16-gb10-dflash2-base-quiet.
 pub const ManagedReflex = struct {
-    pub const max_k = 16;
-    const debt_limit: f32 = 3; // plain steps a draft may lose before it is skipped
-    const cool_first: u32 = 4; // plain rounds after that; doubles to cool_cap while the next draft loses too
+    const shortfall_limit: f32 = 3; // accepted proposals short of one a round before a plain step is priced
+    const debt_limit: f32 = 5; // plain steps a priced draft may lose before it is skipped
+    pub const cool_first: u32 = 4; // plain rounds after that; doubles to cool_cap while the next draft loses too
     const cool_cap: u32 = 32;
-    const keep: f32 = 31.0 / 32.0; // weight of the past in the acceptance estimate
-    const newest: f32 = 0.25; // weight of the newest round in each price
+    const newest: f32 = 0.25; // weight of the newest plain step in its price
 
-    plain_us: f32 = 0, // a round without a draft
-    draft_us: f32 = 0, // the drafter's share of a round with one
-    row_us: f32 = 0, // what each proposal adds to VERIFY
-    // Proposals accepted over proposals the target judged: one rate for every position. Starts undecided.
-    hits: f32 = 1,
-    trials: f32 = 2,
+    plain_us: f32 = 0, // a round without a draft; 0 until one is priced
+    shortfall: f32 = 0, // unpriced, never below zero
     debt: f32 = 0, // plain steps lost to drafting, never below zero
     seen: u32 = 0,
-    priced: u32 = 0,
     cool: u32 = 0,
     cool_len: u32 = cool_first,
+    price: bool = false, // the next round is a plain step, to be priced
 
-    /// Proposals to ask for this round, at most `ceiling`. Call once per round.
+    /// Proposals to ask for this round: `ceiling` or none. Call once per round.
     pub fn pick(self: *ManagedReflex, ceiling: usize) usize {
-        const top = @min(ceiling, max_k);
-        if (top == 0) return 0;
-        // The round after the prefill carries its warm-up either way: let it draft, unpriced.
-        if (self.seen == 0) return top;
-        if (self.plain_us == 0) return 0; // price a plain step
+        if (ceiling == 0 or self.price) return 0;
         if (self.cool > 0) {
             self.cool -= 1;
             return 0;
         }
-        if (self.priced == 0) return top;
-        const p = self.hits / self.trials;
-        var best: usize = 1;
-        var best_rate: f32 = 0;
-        var tokens: f32 = 1;
-        var run: f32 = 1;
-        // shortcut: one row price fits one VERIFY block; price each block before --draft-chain is a default.
-        for (1..top + 1) |k| {
-            run *= p;
-            tokens += run;
-            const rate = tokens / (self.plain_us + self.draft_us + self.row_us * @as(f32, @floatFromInt(k)));
-            if (rate > best_rate) {
-                best = k;
-                best_rate = rate;
-            }
-        }
-        return best;
+        return ceiling;
     }
 
     /// The worker's counters for the round `pick` just sized.
     pub fn observe(self: *ManagedReflex, st: ManagedStats) void {
         self.seen += 1;
-        const accepted: f32 = @floatFromInt(st.accepted);
-        if (st.offered > 0) {
-            // The target judges proposals up to and including the first one it rejects.
-            self.hits = keep * self.hits + accepted;
-            self.trials = keep * self.trials + @as(f32, @floatFromInt(@min(st.accepted + 1, st.offered)));
-        }
-        if (self.seen == 1) return;
         const verify: f32 = @floatFromInt(@as(u64, st.verify_us) + st.commit_us);
         if (st.offered == 0) {
-            // A plain step, asked for or not.
-            self.plain_us = if (self.plain_us == 0) verify else mix(self.plain_us, verify);
+            // A plain step, asked for or not. The one after the prefill carries its warm-up: not a price.
+            if (self.seen == 1) return;
+            self.plain_us = if (self.plain_us == 0) verify else self.plain_us + newest * (verify - self.plain_us);
+            if (!self.price) return;
+            // Priced on suspicion: the draft starts half way to being skipped.
+            self.price = false;
+            self.debt = debt_limit / 2;
             return;
         }
-        const draft: f32 = @floatFromInt(st.draft_us);
-        const row = @max(0, verify - self.plain_us) / @as(f32, @floatFromInt(st.offered));
-        self.draft_us = if (self.priced == 0) draft else mix(self.draft_us, draft);
-        self.row_us = if (self.priced == 0) row else mix(self.row_us, row);
-        self.priced += 1;
+        const accepted: f32 = @floatFromInt(st.accepted);
+        if (self.plain_us == 0) {
+            // shortcut: unpriced while a proposal a round lands, which pays where a draft round costs under two
+            // plain steps (1.8 on the GB10); price at a fixed round on a host where VERIFY rows cost more.
+            self.shortfall = @max(0, self.shortfall + 1 - accepted);
+            if (self.shortfall > shortfall_limit) self.price = true;
+            return;
+        }
         // What the round cost beyond the tokens it emitted, in plain steps.
-        const loss = (draft + verify) / self.plain_us - (accepted + 1);
+        const loss = (@as(f32, @floatFromInt(st.draft_us)) + verify) / self.plain_us - (accepted + 1);
         if (loss < 0) self.cool_len = cool_first;
         self.debt = @max(0, self.debt + loss);
         if (self.debt <= debt_limit) return;
@@ -146,10 +124,6 @@ pub const ManagedReflex = struct {
         self.cool = self.cool_len;
         self.cool_len = @min(self.cool_len * 2, cool_cap);
         self.debt = debt_limit;
-    }
-
-    fn mix(old: f32, new: f32) f32 {
-        return old + newest * (new - old);
     }
 };
 
@@ -1349,6 +1323,8 @@ pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
     try prefill(alloc, &scratch, drv_in, stage_out, chunks, null, null, &hooks, &stats, &tokens, n_decode);
     const t1 = nowUs();
     var reflex = ManagedReflex{};
+    // LS_MANAGED_REFLEX=0 opts out: every round asks for the ceiling.
+    const fixed_k = if (std.c.getenv("LS_MANAGED_REFLEX")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
     while (!stats.stopped and tokens.items.len < n_decode) {
         if (deadlineHit(&hooks)) {
             if (!end_last) return error.Deadline;
@@ -1357,7 +1333,8 @@ pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
         }
         // Every round adds one target token past the accepted proposals. K = 0 is a plain step.
         const rem = n_decode - tokens.items.len;
-        const k = if (stats.spec_disabled) 0 else reflex.pick(@min(n_draft, rem - 1));
+        const ceiling = @min(n_draft, rem - 1);
+        const k = if (stats.spec_disabled) 0 else if (fixed_k) ceiling else reflex.pick(ceiling);
         try feed(drv_in, &.{ tokens.items[tokens.items.len - 1], @intCast(k) }, hooks.pieceFlag() | mailbox.lsp1.LSP1_MANAGED, false);
         const got = try consumeManaged(alloc, &scratch, stage_out, k, &hooks);
         reflex.observe(got.stats);
@@ -2547,8 +2524,8 @@ test "managed rounds emit the plain decode's tokens and report the worker's own 
         if (k == 0) try std.testing.expectEqual(@as(usize, 0), got.stats.offered);
         if (k == 3) try std.testing.expect(got.stats.accepted > 0 and got.stats.accepted < got.stats.offered);
     }
-    // A drafter that never matches is priced out: after the warm-up round it loses three plain steps
-    // (one round of three proposals, six of one), then gets one proposal every 4, then 8 plain rounds.
+    // A drafter that never matches is priced out: four rounds short of a proposal each, one plain step to
+    // price, four more losing rounds, then one try after 4 and after 8 plain rounds.
     const lost = try runManagedStage(alloc, 'h', 3, .hopeless);
     defer alloc.free(lost.tokens);
     try std.testing.expectEqualSlices(u32, plain.tokens, lost.tokens);
@@ -2566,57 +2543,41 @@ fn reflexRound(r: *ManagedReflex, ceiling: usize, accept: usize) usize {
     return k;
 }
 
-test "managed reflex keeps a draft that pays, skips one that does not and tries it again" {
-    // The round after the prefill drafts unpriced and the next one prices a plain step.
+test "managed reflex leaves a draft that pays alone" {
+    // Every proposal lands: the ceiling every round, and nothing is ever priced.
     var good = ManagedReflex{};
-    try std.testing.expectEqual(@as(usize, 3), reflexRound(&good, 3, 3));
-    try std.testing.expectEqual(@as(usize, 0), reflexRound(&good, 3, 3));
     for (0..200) |_| try std.testing.expectEqual(@as(usize, 3), reflexRound(&good, 3, 3));
+    try std.testing.expectEqual(@as(f32, 0), good.plain_us);
     // The end of a generation lowers the ceiling; the pick never exceeds it.
     try std.testing.expectEqual(@as(usize, 1), reflexRound(&good, 1, 3));
     try std.testing.expectEqual(@as(usize, 0), reflexRound(&good, 0, 3));
-    // Every other round lands nothing: the wins outweigh the losses and the draft stays.
-    for (0..100) |i| try std.testing.expectEqual(@as(usize, 3), reflexRound(&good, 3, if (i % 2 == 0) 0 else 3));
+    // One proposal a round, or none and then three, or none and then two: still not worth a plain step.
+    for ([_][2]usize{ .{ 1, 1 }, .{ 0, 3 }, .{ 0, 2 } }) |pattern| {
+        var r = ManagedReflex{};
+        for (0..200) |i| try std.testing.expectEqual(@as(usize, 3), reflexRound(&r, 3, pattern[i % 2]));
+        try std.testing.expectEqual(@as(f32, 0), r.plain_us);
+    }
+}
 
-    // Nothing lands: three plain steps are lost by round 8, then one proposal is tried after 4, 8, 16
-    // and from there every 32 plain rounds.
+test "managed reflex skips a draft that keeps losing and tries it again" {
+    // Nothing lands: four rounds a proposal short, a plain step to price (round 4), four more losing rounds,
+    // then the draft is tried once after 4, 8, 16 and from there every 32 plain rounds.
     var bad = ManagedReflex{};
     var drafted: [32]usize = undefined;
     var n: usize = 0;
     for (0..400) |i| {
-        const k = reflexRound(&bad, 3, 0);
-        if (k == 0) continue;
-        try std.testing.expectEqual(@as(usize, if (i < 3) 3 else 1), k);
+        if (reflexRound(&bad, 3, 0) == 0) continue;
         drafted[n] = i;
         n += 1;
     }
-    try std.testing.expectEqualSlices(usize, &.{ 0, 2, 3, 4, 5, 6, 7, 8, 13, 22, 39, 72, 105, 138, 171, 204, 237, 270, 303, 336, 369 }, drafted[0..n]);
-    // The text turns predictable: the next try wins, the cooldown is back to its start and the
-    // full draft returns as the acceptance estimate recovers.
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2, 3, 5, 6, 7, 8, 13, 22, 39, 72, 105, 138, 171, 204, 237, 270, 303, 336, 369 }, drafted[0..n]);
+    try std.testing.expectEqual(@as(f32, 18300), bad.plain_us);
+    // The text turns predictable: the next try wins, the cooldown is back to its start and the draft stays.
     var waited: usize = 0;
     while (reflexRound(&bad, 3, 3) == 0) waited += 1;
     try std.testing.expect(waited < 32);
     try std.testing.expectEqual(ManagedReflex.cool_first, bad.cool_len);
-    for (0..40) |_| try std.testing.expect(reflexRound(&bad, 3, 3) > 0);
     for (0..40) |_| try std.testing.expectEqual(@as(usize, 3), reflexRound(&bad, 3, 3));
-}
-
-test "managed reflex asks for fewer proposals when few land" {
-    // At most the first proposal lands, every other round: a third proposal never pays.
-    var r = ManagedReflex{};
-    var asked: [4]usize = @splat(0);
-    for (0..300) |i| asked[reflexRound(&r, 3, i % 2)] += 1;
-    try std.testing.expectEqual(@as(usize, 2), asked[3]); // the warm-up round and the first priced draft
-    try std.testing.expect(asked[1] + asked[2] > 200);
-
-    // A worker that caps the draft below what it is asked for costs nothing extra: the price is per offered row.
-    var capped = ManagedReflex{};
-    for (0..100) |i| {
-        const k: u32 = @intCast(capped.pick(7));
-        const offered: u32 = @min(k, 3);
-        capped.observe(.{ .offered = offered, .accepted = offered, .rows = offered + 1, .draft_us = if (k > 0) 4200 else 0, .verify_us = 18300 + 3200 * offered, .commit_us = 0 });
-        try std.testing.expectEqual(@as(u32, if (i == 1) 0 else 7), k);
-    }
 }
 
 test "a managed reply without the ack or with counts that contradict its tokens is refused" {

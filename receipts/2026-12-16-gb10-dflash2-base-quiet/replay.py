@@ -5,8 +5,9 @@
 
 SURVEY.json gives the drafter's accept length at every position of each reference. ROUNDS.json is a rounds.py
 trace of the same set; it gives the median VERIFY cost per row count and the draft cost. A replayed round at
-position t asks for K, lands min(K, survey[t]) and moves on by that plus one. Reflex mirrors ManagedReflex in
-layer-splice/native/splice-core/src/driver.zig; the self-check below is the sequence driver.zig's own test pins.
+position t asks for K, lands min(K, survey[t]) and moves on by that plus one; a change of row count costs
+SWITCH_MS. Reflex mirrors ManagedReflex in layer-splice/native/splice-core/src/driver.zig; the self-check below
+is the sequence driver.zig's own test pins.
 """
 import json
 from pathlib import Path
@@ -16,50 +17,35 @@ import sys
 
 
 class Reflex:
-    DEBT_LIMIT, COOL_FIRST, COOL_CAP, KEEP, NEWEST, MAX_K = 3.0, 4, 32, 31 / 32, 0.25, 16
+    SHORTFALL_LIMIT, DEBT_LIMIT, COOL_FIRST, COOL_CAP, NEWEST = 3.0, 5.0, 4, 32, 0.25
 
     def __init__(self):
-        self.plain = self.draft = self.row = self.debt = 0.0
-        self.hits, self.trials = 1.0, 2.0
-        self.seen = self.priced = self.cool = 0
+        self.plain = self.shortfall = self.debt = 0.0
+        self.seen = self.cool = 0
         self.cool_len = self.COOL_FIRST
+        self.price = False
 
     def pick(self, ceiling):
-        top = min(ceiling, self.MAX_K)
-        if top == 0:
-            return 0
-        if self.seen == 0:
-            return top
-        if self.plain == 0:
+        if ceiling == 0 or self.price:
             return 0
         if self.cool > 0:
             self.cool -= 1
             return 0
-        if self.priced == 0:
-            return top
-        p, best, best_rate, tokens, run = self.hits / self.trials, 1, 0.0, 1.0, 1.0
-        for k in range(1, top + 1):
-            run *= p
-            tokens += run
-            rate = tokens / (self.plain + self.draft + self.row * k)
-            if rate > best_rate:
-                best, best_rate = k, rate
-        return best
+        return ceiling
 
     def observe(self, offered, accepted, draft_us, verify_us):
         self.seen += 1
-        if offered:
-            self.hits = self.KEEP * self.hits + accepted
-            self.trials = self.KEEP * self.trials + min(accepted + 1, offered)
-        if self.seen == 1:
-            return
         if not offered:
+            if self.seen == 1:
+                return
             self.plain = verify_us if self.plain == 0 else self.plain + self.NEWEST * (verify_us - self.plain)
+            if self.price:
+                self.price, self.debt = False, self.DEBT_LIMIT / 2
             return
-        row = max(0.0, verify_us - self.plain) / offered
-        self.draft = draft_us if self.priced == 0 else self.draft + self.NEWEST * (draft_us - self.draft)
-        self.row = row if self.priced == 0 else self.row + self.NEWEST * (row - self.row)
-        self.priced += 1
+        if self.plain == 0:
+            self.shortfall = max(0.0, self.shortfall + 1 - accepted)
+            self.price = self.shortfall > self.SHORTFALL_LIMIT
+            return
         loss = (draft_us + verify_us) / self.plain - (accepted + 1)
         if loss < 0:
             self.cool_len = self.COOL_FIRST
@@ -78,17 +64,26 @@ def _never_lands():
     return drafted
 
 
-assert _never_lands() == [0, 2, 3, 4, 5, 6, 7, 8, 13, 22, 39, 72, 105, 138, 171, 204, 237, 270, 303, 336, 369]
+assert _never_lands() == [0, 1, 2, 3, 5, 6, 7, 8, 13, 22, 39, 72, 105, 138, 171, 204, 237, 270, 303, 336, 369]
+
+# A change of VERIFY row count re-warms the target's graph: the first two rounds after one cost this much more
+# (the rounds after a prefill in the K = 0 and K = 3 traces: +3.6 and +0.5 ms, +4 and +2 ms).
+SWITCH_MS = (4.0, 1.2)
 
 
 def replay(rows, choose, verify_ms, draft_ms, observe=None, k_max=3):
     """Milliseconds to emit the reference behind `rows`. choose(t, ceiling) -> K."""
     t = ms = drafted = rounds = 0
+    last_rows, since = None, len(SWITCH_MS)
     while t < len(rows):
         k = choose(t, min(k_max, len(rows) - 1 - t))
         offered = min(k, rows[t][0])
         accepted = min(rows[t][1], offered)
-        draft, verify = (draft_ms if k else 0.0), verify_ms[offered + 1]
+        if last_rows not in (None, offered + 1):
+            since = 0
+        last_rows = offered + 1
+        draft, verify = (draft_ms if k else 0.0), verify_ms[offered + 1] + (SWITCH_MS[since] if since < len(SWITCH_MS) else 0.0)
+        since += 1
         if observe:
             observe(offered, accepted, draft * 1e3, verify * 1e3)
         ms += draft + verify
