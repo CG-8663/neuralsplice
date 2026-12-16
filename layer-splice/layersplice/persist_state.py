@@ -76,8 +76,12 @@ def reflex_state_path(p, route, args, env: dict | None = None, policy: str = "on
         getattr(args, "alt_target", "") or "",
         getattr(args, "hot_experts", 0) or 0,
     ]
-    prefix = "reflex" if policy == "online" else f"reflex-{policy}"
-    return state_root(env) / f"{prefix}-{fingerprint(*parts)}.json"
+    if policy == "online":
+        return state_root(env) / f"reflex-{fingerprint(*parts)}.json"
+    # Round costs depend on the draft model actually used and on the depth cap (a cap of
+    # three keeps the VERIFY shape fixed), so either one changing starts a clean table.
+    parts += [getattr(route, "draft_model", "") or "", getattr(args, "meta_max_k", None)]
+    return state_root(env) / f"reflex-{policy}-{fingerprint(*parts)}.json"
 
 
 def hardware_profile_path(p, args, env: dict | None = None) -> Path:

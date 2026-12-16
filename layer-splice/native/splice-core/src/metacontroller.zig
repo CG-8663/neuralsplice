@@ -566,6 +566,8 @@ pub const MetaController = struct {
     bandit: OnlineBandit = .{},
     /// learned draft-depth policy state (mode == .adaptive).
     adaptive: adaptive_k.AdaptiveK = .{},
+    /// Tokens the request still has to generate; the driver sets it before each decision.
+    remaining_tokens: usize = std.math.maxInt(usize),
     base_samples: u8 = 0,
     base_hits: u8 = 0,
     shift_armed: bool = false, // hysteresis: one regimeShift per sustained drift episode
@@ -1618,6 +1620,7 @@ pub const MetaController = struct {
             .base_k = self.cfg.base_k,
             .copy_available = prompt_match and self.cfg.has_drafter and self.cfg.shared_gpu,
             .mono_fallback_ms = self.estimatedMonolithMs(),
+            .max_drafts = self.remaining_tokens -| 1,
         });
         const act: usize = switch (c.route) {
             .mono => 0,
@@ -2853,6 +2856,16 @@ test "coherence alerts still park a model drafter" {
     defer mc.deinit();
     mc.tap.features.ngram_repeat_score = 1;
     try std.testing.expectEqual(0, mc.decideWithCopy(false).draft_k);
+}
+
+test "adaptive prices a prompt-copy round on the copy table, never the drafter's" {
+    var mc = MetaController.init(std.testing.allocator, .{ .mode = .adaptive, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3 });
+    defer mc.deinit();
+    mc.resetSession(32);
+    const emitted = [_]u32{ 1, 2, 3, 4 };
+    mc.recordOutcome(&emitted, 3, 3, .spec_ngram_draft, false, false, 9.2, true);
+    try std.testing.expectApproxEqAbs(@as(f32, 9.2), mc.adaptive.copy_cost_ms[3], 1e-4);
+    try std.testing.expectEqual(@as(f32, 0), mc.adaptive.cost_ms[3]);
 }
 
 test "adaptive keeps drafting through repetitive text: repeated structure is where drafts land" {

@@ -13,7 +13,8 @@ is ABBA (forward, then reversed). Every call's IDs are compared with the plain a
 the same prompt. Learned arms keep their `--mc-state` file across legs, like a long-running
 door; each leg restarts the door, so every learned leg also starts from a restored state.
 `python3 check.py` recomputes every number below from `runs/*/rows.json` and exits 1 on any
-ID mismatch (it exits 0).
+ID mismatch. It exits 0: all 1,628 calls in the 38 runs, development and traced runs included,
+returned plain greedy decoding's IDs for their prompt.
 
 Runs 1-3 and checks 1-2 were built from this branch before its rebase on main: `3223fd7` is
 now `3efb7cc` (the policy) and `58d690f` is now `6a866c8` (uncapped depths, copy depth, the

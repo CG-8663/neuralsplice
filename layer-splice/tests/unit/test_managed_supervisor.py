@@ -71,6 +71,17 @@ def test_without_draft_spec_nothing_changes(target, capsys):
     assert not any("--draft-spec" in stage["argv"] for stage in out["plan"]["stages"])
 
 
+def test_the_adaptive_default_takes_a_state_path_and_yields_to_learned_weights(target, capsys, tmp_path):
+    state = tmp_path / "reflex.json"
+    rc, out, _ = _dry_run(capsys, "--model", str(target), "--mc-state", str(state))
+    assert rc == 0
+    assert (_flag(out["door"], "--metacontroller"), _flag(out["door"], "--mc-state")) == ("adaptive", str(state))
+    # Named SPLM weights mean the operator chose the on policy's learned head.
+    rc, out, _ = _dry_run(capsys, "--model", str(target), "--meta-weights", str(tmp_path / "w.splm"))
+    assert rc == 0
+    assert _flag(out["door"], "--metacontroller") == "on"
+
+
 @pytest.mark.parametrize("extra", [
     ["--metacontroller", "on"],
     ["--metacontroller", "online"],

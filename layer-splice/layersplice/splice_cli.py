@@ -1249,8 +1249,14 @@ def serve(args) -> int:
     # bandit on a held-out mixed panel, every leg token-identical
     # (receipts/2026-12-16-5060ti-adaptive-k-mixed).
     if (getattr(args, "metacontroller_default", False) and r.mode == "specsplit"
-            and not getattr(args, "tier2_shm", "") and not args.hot_experts):
+            and not getattr(args, "tier2_shm", "") and not args.hot_experts
+            and not resolve_meta_weights(args, p.params_total)):
         args.metacontroller = "adaptive"
+    if (args.mc_state or args.component_profile or getattr(args, "router_state", "")) \
+            and args.metacontroller not in ("online", "adaptive"):
+        print("[splice] --mc-state, --component-profile and --router-state require --metacontroller "
+              "online or adaptive", file=sys.stderr)
+        return 2
     if managed and r.engine and (r.mode != "monolith" or r.engine not in LLAMA_TARGETS):
         print(f"[splice] --draft-spec/--draft-model need the whole model on one llama.cpp worker; "
               f"this model routes {r.mode} on {r.engine}", file=sys.stderr)
@@ -1567,8 +1573,9 @@ def main(argv=None) -> int:
                 ap.error("--tier2-shm must be distinct from state and trace paths")
         if bad := check_tier2_args(args):
             ap.error(bad)
+        # Without a named controller, serve() checks this once it knows the route's default.
         if (args.mc_state or args.component_profile or args.router_state) \
-                and args.metacontroller not in ("online", "adaptive"):
+                and not args.metacontroller_default and args.metacontroller not in ("online", "adaptive"):
             ap.error("--mc-state, --component-profile and --router-state require --metacontroller online or adaptive")
         if args.alt_target and args.metacontroller == "off":
             ap.error("--alt-target requires a metacontroller")

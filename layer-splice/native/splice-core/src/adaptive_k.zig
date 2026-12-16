@@ -36,6 +36,9 @@ const DEPTH_MARGIN: f32 = 0.03;
 const PROBE_MIN: u32 = 16;
 const PROBE_MAX: u32 = 128;
 const MAX_ALPHA: f32 = 0.98;
+/// Speculative decisions between re-pricing the least recently priced depth, so a price taken
+/// during a slowdown cannot lock a depth out for good.
+const REPRICE_EVERY: u32 = 256;
 
 pub const Route = enum { mono, model, copy };
 
@@ -45,6 +48,8 @@ pub const Input = struct {
     copy_available: bool = false,
     /// Single-row step estimate to use until one is measured (0 = unknown).
     mono_fallback_ms: f32 = 0,
+    /// Most drafts this round can carry (tokens left to generate, less the target's own).
+    max_drafts: usize = std.math.maxInt(usize),
 };
 
 pub const Choice = struct {
@@ -100,6 +105,9 @@ pub const AdaptiveK = struct {
     /// so its wall time is not the steady cost of its depth.
     drafter_lag: usize = 0,
     pending_probe: bool = false,
+    /// `rounds` when each depth was last priced in this process (0 = not yet).
+    priced_round: [MAX_K + 1]u64 = @splat(0),
+    since_reprice: u32 = 0,
 
     pub fn beginRequest(self: *AdaptiveK) void {
         self.req_hits = PRIOR_TRIALS * self.pooledAlpha();
@@ -172,8 +180,9 @@ pub const AdaptiveK = struct {
             return self.choose(.{ .k = base_k, .route = if (base_k == 0) .mono else .model });
         }
         // Price every depth once on this box (the state file keeps the prices): an unpriced depth
-        // cannot win, and the cheapest one may be one the configured depth never tries.
-        for (1..max_k + 1) |k| {
+        // cannot win, and the cheapest one may be one the configured depth never tries. A depth
+        // the reply has no room for is priced on a later request.
+        for (1..@min(max_k, in.max_drafts) + 1) |k| {
             if (self.cost_ms[k] <= 0) return self.choose(.{ .k = @intCast(k), .route = .model });
         }
         const mono_rate = 1 / mono_ms;
@@ -184,7 +193,7 @@ pub const AdaptiveK = struct {
             const ac = std.math.clamp(self.copy_hits / self.copy_trials, 0, MAX_ALPHA);
             var ck: usize = 0;
             var copy_rate: f32 = 0;
-            for (1..max_k + 1) |k| {
+            for (1..@min(max_k, in.max_drafts) + 1) |k| {
                 const measured = self.copy_cost_ms[k] > 0;
                 const r = expectedTokens(ac, k) / if (measured) self.copy_cost_ms[k] else mono_ms * 1.15;
                 if (!measured or r > copy_rate) {
@@ -202,6 +211,17 @@ pub const AdaptiveK = struct {
         else
             upper.rate * (1 + SWITCH_MARGIN) >= mono_rate;
         if (speculate) {
+            self.since_reprice += 1;
+            if (self.since_reprice >= REPRICE_EVERY) {
+                var stalest: usize = 0;
+                for (1..@min(max_k, in.max_drafts) + 1) |k| {
+                    if (stalest == 0 or self.priced_round[k] < self.priced_round[stalest]) stalest = k;
+                }
+                if (stalest > 0) {
+                    self.since_reprice = 0;
+                    return self.choose(.{ .k = @intCast(stalest), .route = .model });
+                }
+            }
             const a = self.alpha();
             const depth = self.bestDepth(a, max_k);
             const keep = self.cur_k > 0 and self.rate(a, self.cur_k) >= depth.rate * (1 - DEPTH_MARGIN);
@@ -249,8 +269,10 @@ pub const AdaptiveK = struct {
                 self.drafter_lag += o.emitted;
             },
             .model => {
-                if (o.offered > 0 and o.offered <= MAX_K and self.drafter_lag <= 1)
+                if (o.offered > 0 and o.offered <= MAX_K and self.drafter_lag <= 1) {
                     ema(&self.cost_ms[o.offered], o.round_ms);
+                    self.priced_round[o.offered] = self.rounds;
+                }
                 self.drafter_lag = 0;
                 if (o.offered > 0) {
                     self.req_hits = FAST_DECAY * self.req_hits + hits;
@@ -410,6 +432,46 @@ test "uncapped, every depth is priced once and the cheapest productive one wins"
     }
     for (ak.cost_ms[1..]) |c| try std.testing.expect(c > 0);
     try std.testing.expect(hist[3] >= 200);
+}
+
+test "a depth priced during a slowdown is re-priced and wins again" {
+    // Depth 2 really costs 16 ms but was saved at 60 ms; every round accepts two drafts.
+    const real = [_]f32{ 7.3, 14.3, 16, 20.9 };
+    var ak = calibrated();
+    ak.cost_ms = .{ 7.3, 14.3, 60, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var late_k2: usize = 0;
+    for (0..20) |req| {
+        ak.beginRequest();
+        for (0..192) |_| {
+            const c = ak.decide(.{ .max_k = 3, .base_k = 3 });
+            const m = @min(2, c.k);
+            ak.observe(.{ .route = c.route, .offered = c.k, .matched = m, .emitted = m + 1, .round_ms = real[c.k] });
+            if (req >= 10 and c.k == 2) late_k2 += 1;
+        }
+    }
+    try std.testing.expect(ak.cost_ms[2] < 20);
+    try std.testing.expect(late_k2 >= 1500);
+}
+
+test "short replies never leave a cold box drafting depths it cannot price" {
+    // Eight-token replies, every draft rejected, no depth cap: the policy must still park.
+    var ak = AdaptiveK{};
+    var spec_late: usize = 0;
+    var rounds_late: usize = 0;
+    for (0..50) |req| {
+        ak.beginRequest();
+        var rem: usize = 8;
+        while (rem > 0) : (rem -= 1) {
+            const c = ak.decide(.{ .max_k = 12, .base_k = 4, .mono_fallback_ms = 7.3, .max_drafts = rem - 1 });
+            const k = @min(c.k, rem - 1);
+            ak.observe(.{ .route = if (k == 0) .mono else c.route, .offered = k, .matched = 0, .emitted = 1, .round_ms = if (k == 0) 7.3 else 12 + 3 * @as(f32, @floatFromInt(k)) });
+            if (req >= 25) {
+                rounds_late += 1;
+                if (k > 0) spec_late += 1;
+            }
+        }
+    }
+    try std.testing.expect(spec_late * 5 <= rounds_late);
 }
 
 test "a prompt continuation is drafted as deep as its own acceptance pays, whatever the drafter does" {
