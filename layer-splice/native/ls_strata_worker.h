@@ -10,7 +10,18 @@
 //     bool commit(int n_keep);
 //     bool copy_logits(int t, float * host);
 //     bool disp_failed();
+//     bool reset();                        // drop every position: a new request
+//     bool is_eog(int32_t tok);            // the token ends a generation
 // and, under -DHAVE_STRATA_LS, `ver` for the strata_ls_* calls.
+//
+// Optionally the engine's own NextN (MTP) head, which drafts for LSP1_MANAGED
+// rounds in process. `next[t]` is the token that follows row t of a window that
+// started at pos0; rows 0..a are committed:
+//     bool mtp_prefill(int T, const int32_t * next, int64_t pos0);
+//     int mtp_propose(int T, const int32_t * next, int64_t pos0, int a,
+//                     uint32_t K, uint32_t * out);   // proposals after row a
+// The head reads the window's final residuals, so the loop calls one of them
+// before the next window overwrites those rows.
 //
 // LS_STRATA_DIE(msg) handles every refusal. The default prints and exits;
 // a test defines it to throw before including this header.
@@ -19,6 +30,7 @@
 #define LS_STRATA_WORKER_H
 
 #include "lsp1.h"
+#include "ls_managed.h"
 
 #include <algorithm>
 #include <chrono>
@@ -41,18 +53,14 @@
 #define LS_STRATA_DIE(msg) ls_strata_die(msg)
 #endif
 
-// Does Eng expose the one-shot NextN MTP head (strata-mtp-porting.txt)?
-// int mtp_draft(int32_t anchor, uint32_t K, uint32_t * out): k proposals in
-// ONE graph launch; returns n_proposed (>0), or <0 when the pack carries no
-// NextN tensor / the head refuses — the loop then falls back to K
-// autoregressive single-token windows (identical records either way; the
-// driver's offered/accepted counts are computed downstream from VERIFY).
+// Does Eng carry the NextN head? Without it a MANAGED round offers nothing and
+// verifies the anchor alone: a plain decode step with honest zero counters.
 template <typename T, typename = void>
-struct ls_has_mtp_draft : std::false_type {};
+struct ls_has_mtp : std::false_type {};
 template <typename T>
-struct ls_has_mtp_draft<T, std::void_t<decltype(std::declval<T &>().mtp_draft(
-                               (int32_t) 0, (uint32_t) 0,
-                               std::declval<uint32_t *>()))>> : std::true_type {};
+struct ls_has_mtp<T, std::void_t<decltype(std::declval<T &>().mtp_propose(
+                         0, std::declval<const int32_t *>(), (int64_t) 0, 0,
+                         (uint32_t) 0, std::declval<uint32_t *>()))>> : std::true_type {};
 
 // argmax over a fp32 logits row: strictly-greater compare, so ties keep
 // the lowest index — identical to the scalar loop this replaces. The
@@ -149,10 +157,29 @@ static int ls_strata_serve(Eng & eng,
 
     // Window commit bookkeeping: run() leaves the last window tentative; it
     // is committed (Verifier::commit) lazily — before the next window, at a
-    // COMMIT record (which may shrink it), or on exit.
+    // COMMIT record (which may shrink it), or on exit. A MANAGED round keeps
+    // only its emitted rows; `pos` already stands past them.
     int64_t pos = 0;
-    int pending_t = 0;              // tokens of the last, still tentative window
+    int pending_t = 0;              // rows of the last, still tentative window
+    int pending_keep = 0;           // the rows of it that the commit keeps
     const bool dbg = getenv("LS_DEBUG") != nullptr;
+
+    // The last whole-model window, for the NextN head: where it started, the
+    // token after each row, and the last committed row. Live until the head
+    // has read the window's residuals or the next window overwrites them.
+    struct HeadTail {
+        bool live = false;
+        int64_t pos0 = 0;
+        int a = 0;
+        std::vector<int32_t> next;
+    } tail;
+    auto head_catch_up = [&]() {
+        if constexpr (ls_has_mtp<Eng>::value) {
+            if (tail.live && !eng.mtp_prefill((int) tail.next.size(), tail.next.data(), tail.pos0))
+                LS_STRATA_DIE("mtp prefill failed");
+        }
+        tail.live = false;
+    };
 
 #ifdef HAVE_STRATA_LS
     // kv-in: decode side of the phase split — consume 2 records per QSA layer
@@ -212,9 +239,14 @@ static int ls_strata_serve(Eng & eng,
 
     auto flush_pending = [&]() {
         if (pending_t > 0) {
-            if (!eng.commit(pending_t)) LS_STRATA_DIE("commit failed");
-            pending_t = 0;
+            if (!eng.commit(pending_keep)) LS_STRATA_DIE("commit failed");
+            pending_t = pending_keep = 0;
         }
+    };
+    auto eog_at = [&](const int32_t * toks, int n) -> uint32_t {
+        for (int i = 0; i < n; i++)
+            if (eng.is_eog(toks[i])) return (uint32_t) (i + 1) << LSP1_EOG_SHIFT;
+        return 0;
     };
 
     std::vector<uint8_t> buf;
@@ -240,21 +272,107 @@ static int ls_strata_serve(Eng & eng,
             nb *= lsp1_channel_dtype_size(in);
             if (nb < 4) LS_STRATA_DIE("commit payload < 4 bytes");
             const uint32_t n_trim = *(const uint32_t *) buf.data();
-            if (n_trim == 0) {
+            if ((flags & LSP1_RESET) || n_trim == UINT32_MAX) {
+                // request boundary (COMMIT 0xFFFFFFFF): every position goes
+                flush_pending();
+                if (!eng.reset()) LS_STRATA_DIE("reset failed");
+                pos = 0;
+                tail.live = false;
+            } else if (n_trim == 0) {
                 flush_pending();
             } else {
-                if (n_trim > (uint32_t) pending_t)
+                if (n_trim > (uint32_t) pending_keep)
                     LS_STRATA_DIE("commit trim crosses a committed window (needs strata_ls_seq_rm)");
-                const int n_keep = pending_t - (int) n_trim;
+                const int n_keep = pending_keep - (int) n_trim;
                 if (n_keep < 1) LS_STRATA_DIE("commit trims the whole last window");
                 if (!eng.commit(n_keep)) LS_STRATA_DIE("commit failed");
-                pending_t = 0;
+                pending_t = pending_keep = 0;
                 pos -= (int64_t) n_trim;
+                tail.live = false;  // its rows past the trim never happened
             }
             if (dbg) fprintf(stderr, "COMMIT trim=%u pos=%lld\n",
                              n_trim, (long long) pos);
             if (pending_end) break;
             continue; /* control op: emit nothing */
+        }
+
+        if (flags & (LSP1_ROOT_SNAP | LSP1_ROOT_RESTORE | LSP1_ROOT_DROP)) {
+            // No parked root image on this engine: every op answers status 9
+            // (unsupported), so the door reseeds instead of restoring.
+            const uint32_t reply[2] = { 9, (uint32_t) pos };
+            const uint32_t rshape[3] = { 1, 2, 1 };
+            lsp1_produce(out, reply, sizeof reply, rshape, 0, pending_end);
+            if (pending_end) break;
+            continue;
+        }
+
+        if (flags & LSP1_MANAGED) {
+            // One managed round: payload u32 {anchor, K}. The NextN head
+            // proposes up to K tokens after anchor, one window verifies
+            // [anchor, proposals], and the window keeps the rows up to the
+            // first rejection. Every emitted token is a target argmax.
+            if (!(first && last))
+                LS_STRATA_DIE("managed op requires --first --last");
+            uint64_t nb = 1;
+            for (int i = 0; i < 3; i++)
+                if (shape[i]) nb *= shape[i];
+            nb *= lsp1_channel_dtype_size(in);
+            if (nb < 8) LS_STRATA_DIE("managed payload < 8 bytes");
+            const int32_t anchor = ((const int32_t *) buf.data())[0];
+            const uint32_t K = std::min(((const uint32_t *) buf.data())[1],
+                                        (uint32_t) (eng.max_t - 1));
+            const auto t0 = std::chrono::steady_clock::now();
+            flush_pending();
+            std::vector<uint32_t> drafts(K + 1);
+            uint32_t n = 0;
+            if constexpr (ls_has_mtp<Eng>::value) {
+                // The head drafts from the last window's rows only when that
+                // window's last committed row is what produced the anchor.
+                if (tail.live && K > 0 && tail.next[(size_t) tail.a] == anchor) {
+                    const int got = eng.mtp_propose((int) tail.next.size(), tail.next.data(),
+                                                    tail.pos0, tail.a, K, drafts.data());
+                    if (got < 0) LS_STRATA_DIE("mtp propose failed");
+                    n = std::min((uint32_t) got, K);
+                    tail.live = false;
+                }
+            }
+            head_catch_up();
+            const auto t1 = std::chrono::steady_clock::now();
+            const int T = (int) n + 1;
+            std::vector<int32_t> window((size_t) T), rows((size_t) T);
+            window[0] = anchor;
+            for (uint32_t i = 0; i < n; i++) window[i + 1] = (int32_t) drafts[i];
+            if (!eng.run(T, window.data(), pos, rows.data())) LS_STRATA_DIE("managed window run failed");
+            if (eng.disp_failed()) LS_STRATA_DIE("expert dispatch failed");
+            const ManagedRound r = managed_resolve(drafts.data(), n, (const uint32_t *) rows.data(), (uint32_t) T);
+            if (!r.ok) LS_STRATA_DIE("managed verify left no correction row");
+            const int64_t pos0 = pos;
+            pending_t = T;
+            pending_keep = (int) r.emit;
+            pos += r.emit;
+            const auto t2 = std::chrono::steady_clock::now();
+            if constexpr (ls_has_mtp<Eng>::value) {
+                tail.live = true;
+                tail.pos0 = pos0;
+                tail.a = (int) r.accepted;
+                tail.next.assign(rows.begin(), rows.end());
+            }
+            const uint32_t eog = eog_at(rows.data(), (int) r.emit);
+            const uint32_t oshape[3] = { 1, r.emit, 1 };
+            lsp1_produce(out, rows.data(), (uint64_t) r.emit * 4, oshape,
+                         eog | LSP1_MANAGED_DONE, false);
+            const auto us = [](auto d) {
+                return (uint32_t) std::chrono::duration_cast<std::chrono::microseconds>(d).count();
+            };
+            // draft_us, verify_us, commit_us: the commit runs before the next window
+            const uint32_t stats[LSP1_MANAGED_STATS] = { n, r.accepted, (uint32_t) T, us(t1 - t0), us(t2 - t1), 0 };
+            const uint32_t sshape[3] = { 1, LSP1_MANAGED_STATS, 1 };
+            lsp1_produce(out, stats, sizeof stats, sshape, 0, pending_end);
+            if (dbg)
+                fprintf(stderr, "MANAGED anchor=%d offered=%u accepted=%u pos=%lld\n",
+                        anchor, n, r.accepted, (long long) pos);
+            if (pending_end) break;
+            continue;
         }
 
         if (flags & LSP1_DRAFT) {
@@ -272,24 +390,7 @@ static int ls_strata_serve(Eng & eng,
             const uint32_t K = ((const uint32_t *) buf.data())[1];
             if (K == 0 || K > 512) LS_STRATA_DIE("bad draft K");
             std::vector<uint32_t> out_toks(K);
-            // One-shot NextN head when the engine exposes it (one graph
-            // launch instead of K windows); n <= 0 falls through to the
-            // autoregression below. Proposals are verified downstream, so
-            // the draft method cannot change committed tokens.
-            if constexpr (ls_has_mtp_draft<Eng>::value) {
-                int n = eng.mtp_draft((int32_t) anchor, K, out_toks.data());
-                if (n > 0) {
-                    if (dbg)
-                        fprintf(stderr, "draft mtp %d/%u one-shot pos=%lld\n",
-                                n, K, (long long) pos);
-                    uint32_t dshape[3] = { 1, (uint32_t) n, 1 };
-                    lsp1_produce(out, out_toks.data(), (uint64_t) n * 4, dshape,
-                                 flags & ~(LSP1_END_OF_SESSION | LSP1_DRAFT),
-                                 pending_end);
-                    if (pending_end) break;
-                    continue;
-                }
-            }
+            head_catch_up();
             int32_t cur = (int32_t) anchor;
             for (uint32_t i = 0; i < K; i++) {
                 flush_pending();
@@ -341,11 +442,22 @@ static int ls_strata_serve(Eng & eng,
                        (size_t) T * (size_t) eng.wire_d * 4);
                 ids = eng.dummy_ids.data();
             }
+            head_catch_up();
             auto _t0 = std::chrono::steady_clock::now();
             if (!eng.run(T, ids, pos, toks.data())) LS_STRATA_DIE("window run failed");
             if (eng.disp_failed()) LS_STRATA_DIE("expert dispatch failed");
+            if constexpr (ls_has_mtp<Eng>::value) {
+                if (first && last) {
+                    // row t is followed by the record's next id, or the argmax past its end
+                    tail.live = true;
+                    tail.pos0 = pos;
+                    tail.a = T - 1;
+                    tail.next.assign(ids + 1, ids + T);
+                    tail.next.push_back(off + T < S ? ((const int32_t *) buf.data())[off + T] : toks[T - 1]);
+                }
+            }
             pos += T;
-            pending_t = T;
+            pending_t = pending_keep = T;
             if (dbg)
                 fprintf(stderr, "COMPUTE T=%d %.2fms pos=%lld\n", T,
                         std::chrono::duration<double, std::milli>(
@@ -367,12 +479,12 @@ static int ls_strata_serve(Eng & eng,
                 for (int i = 0; i < S; i++) rows[i] = (uint32_t) vtoks[i];
                 uint32_t vshape[3] = { 1, (uint32_t) S, 1 };
                 lsp1_produce(out, rows.data(), (uint64_t) S * 4, vshape,
-                             flags & ~LSP1_END_OF_SESSION, pending_end);
+                             (flags & ~LSP1_END_OF_SESSION) | eog_at(vtoks.data(), S), pending_end);
             } else {
                 uint32_t tok = (uint32_t) vtoks[S - 1];
                 uint32_t oshape[3] = { 1, 1, 1 };
                 lsp1_produce(out, &tok, sizeof tok, oshape,
-                             flags & ~LSP1_END_OF_SESSION, pending_end);
+                             (flags & ~LSP1_END_OF_SESSION) | eog_at(&vtoks[S - 1], 1), pending_end);
             }
             if (flags & LSP1_SEND_LOGITS) {
                 static std::vector<uint16_t> hbuf;
