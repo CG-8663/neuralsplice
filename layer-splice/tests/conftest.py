@@ -21,6 +21,12 @@ for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 # (~/.local/state/neuralsplice). Persistence tests opt back in explicitly.
 os.environ.setdefault("SPLICE_NO_PERSIST", "1")
 
+# The omarchy MLX build refuses CPU tensor fallback in release builds when
+# the Apple GPU ICD is absent, which turns every mlx.core op into a
+# RuntimeError on non-Apple CI hosts. Allow the fallback here so the pure
+# parity tests run anywhere; on Apple hardware the GPU is found anyway.
+os.environ.setdefault("MLX_OMARCHY_ALLOW_NON_APPLE", "1")
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NATIVE = os.path.normpath(os.path.join(_HERE, os.pardir, "native"))
 _LIB = os.path.join(_NATIVE, "liblsp1.so")
