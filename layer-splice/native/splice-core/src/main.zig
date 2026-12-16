@@ -413,7 +413,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    // In managed decode the worker owns the drafter and every round's K.
+    // In managed decode the worker owns the drafter: a second one would only desync.
     if (managed and (drafter_chans != null or arms.items.len != 0 or meta_mode != .off or alt_target_chans != null))
         die("--managed-decode replaces --drafter, --component-arm, --metacontroller and --alt-target", .{});
     var drafter: ?driver.Drafter = null;
