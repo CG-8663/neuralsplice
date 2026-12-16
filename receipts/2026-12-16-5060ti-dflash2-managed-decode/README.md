@@ -25,6 +25,18 @@ economic, not correctness.
 `zero_token_prompts`: `pedit-3` (stock emitted 0 tokens everywhere; excluded
 from timing, parity verified).
 
+## Why B=8 is not reachable on this stack
+
+The P0 asked for a block-8 draft window. The worker's accept cap is
+`min(spec_k, verify_limit - 1)` and `verify_limit` is calibrated at
+`CUDA_VERIFY_ROWS = 4` for this model/quant (the q4_ring multi-row verifier) —
+so `spec_k` and `--draft-n-max` above 3 cannot widen the accepted window; a
+second panel at `DRAFT_N_MAX=8` produced byte-identical offered/accepted counts
+and was stopped as a duplicate. B=8 needs a wider calibrated verify width,
+which is a worker change, not a flag. The block-8 verify path itself is proven:
+`test_cuda_verify` ran a width-8 leg (8x4 rows + tail) bit-identical on this
+build.
+
 ## Environment diffs from the GB10 harness
 
 - `STOCK_MIB_MIN=2000`: the GB10 sanity check demanded >=15000 MiB GPU-resident;
