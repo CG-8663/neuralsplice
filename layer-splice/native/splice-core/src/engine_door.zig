@@ -5,7 +5,8 @@
 //! name, each with url + model), then serves the stock OpenAI surface:
 //!
 //!   GET  /health              liveness
-//!   GET  /v1/splice/ready     readiness for splice doctor
+//!   GET  /v1/splice/ready     readiness for the watchdog (config only)
+//!   GET  /v1/splice/engines   live probe of each served engine, for splice doctor
 //!   GET  /v1/models           every engine's served model id
 //!   POST /v1/chat/completions served-model routing -> the engine's native
 //!                             chat endpoint, body forwarded wholesale
@@ -40,6 +41,10 @@ const Engine = struct {
     /// Optional route.json "default_body_fields": keys injected into the
     /// forwarded JSON body when the caller did not supply them (caller wins).
     default_body_fields: ?std.json.ObjectMap = null,
+    /// Optional route.json "authorization": the credential the door sends when
+    /// it probes the engine itself (/v1/models in /v1/splice/engines). Relayed
+    /// requests still use the caller's per-request Authorization header.
+    authorization: ?[]const u8 = null,
 };
 
 pub const Engines = struct {
@@ -67,7 +72,8 @@ pub const Engines = struct {
 };
 
 /// Parse the Python door's route.json: {"engines": {"<name>": {"url": ...,
-/// "model": ..., "aliases": [...], "default_body_fields": {...}, ...}, ...}.
+/// "model": ..., "aliases": [...], "default_body_fields": {...},
+/// "authorization": "...", ...}, ...}.
 /// Unknown keys are ignored; engines without an
 /// http(s) url are skipped (in-process engines have no HTTP surface).
 /// `alloc` must be an arena: the returned Engines borrows the parse's
@@ -112,35 +118,39 @@ pub fn loadEngines(alloc: std.mem.Allocator, route_json: []const u8) !Engines {
         if (ep.object.get("default_body_fields")) |dv| {
             if (dv == .object) defaults = dv.object;
         }
+        var authorization: ?[]const u8 = null;
+        if (ep.object.get("authorization")) |av| {
+            if (av == .string) authorization = try alloc.dupe(u8, av.string);
+        }
         try list.append(alloc, .{
             .name = try alloc.dupe(u8, entry.key_ptr.*),
             .url = try alloc.dupe(u8, std.mem.trimEnd(u8, url, "/")),
             .model = try alloc.dupe(u8, model),
             .aliases = aliases,
             .default_body_fields = defaults,
+            .authorization = authorization,
         });
     }
     return .{ .list = try list.toOwnedSlice(alloc) };
 }
 
-/// The chat endpoint for an engine: base + /v1/chat/completions. The pool
-/// and engine convention is a bare base, so strip a redundant suffix.
-pub fn chatUrl(alloc: std.mem.Allocator, base: []const u8) ![]const u8 {
+/// An engine's /v1 endpoint: base + /v1/<tail>. The pool and engine
+/// convention is a bare base, so strip a redundant suffix.
+fn v1Url(alloc: std.mem.Allocator, base: []const u8, tail: []const u8) ![]const u8 {
     const trimmed = std.mem.trimEnd(u8, base, "/");
     const stripped = if (std.mem.endsWith(u8, trimmed, "/v1"))
         trimmed[0 .. trimmed.len - 3]
     else
         trimmed;
-    return std.mem.concat(alloc, u8, &.{ stripped, "/v1/chat/completions" });
+    return std.mem.concat(alloc, u8, &.{ stripped, "/v1/", tail });
+}
+
+pub fn chatUrl(alloc: std.mem.Allocator, base: []const u8) ![]const u8 {
+    return v1Url(alloc, base, "chat/completions");
 }
 
 pub fn completionsUrl(alloc: std.mem.Allocator, base: []const u8) ![]const u8 {
-    const trimmed = std.mem.trimEnd(u8, base, "/");
-    const stripped = if (std.mem.endsWith(u8, trimmed, "/v1"))
-        trimmed[0 .. trimmed.len - 3]
-    else
-        trimmed;
-    return std.mem.concat(alloc, u8, &.{ stripped, "/v1/completions" });
+    return v1Url(alloc, base, "completions");
 }
 
 test "loadEngines reads the python route.json shape" {
@@ -497,6 +507,44 @@ const Readiness = struct {
     engine_names: []const []const u8,
 };
 
+/// True when the engine's /v1/models answers 2xx right now: the health rule
+/// discovery and the Python door use (not every OpenAI server has /health).
+/// An auth-protected engine is only healthy for the probe when the route
+/// configured its credential — otherwise the probe's 401 would report a
+/// healthy backend as down.
+fn engineAnswers(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine) bool {
+    const uri = std.Uri.parse(v1Url(alloc, engine.url, "models") catch return false) catch return false;
+    var client: std.http.Client = .{ .io = io, .allocator = alloc };
+    defer client.deinit();
+    var req = client.request(.GET, uri, .{
+        .headers = .{
+            .authorization = if (engine.authorization) |value| .{ .override = value } else .default,
+        },
+        .redirect_behavior = .not_allowed,
+        .keep_alive = false,
+    }) catch return false;
+    defer req.deinit();
+    req.sendBodiless() catch return false;
+    const resp = req.receiveHead(&.{}) catch return false;
+    return resp.head.status.class() == .success;
+}
+
+const EngineLive = struct { name: []const u8, model: []const u8, answers: bool };
+
+/// Every engine that serves a model, with whether it answers right now. A
+/// route entry proves neither; /v1/splice/ready stays config-only because the
+/// watchdog restarts the door on it and a busy engine must not trigger that.
+/// shortcut: no probe timeout (std connect timeouts are unimplemented in Zig
+/// 0.17), same as the relay path; add one when a route names a host that can blackhole.
+fn probeEngines(alloc: std.mem.Allocator, io: std.Io, engines: *const Engines) ![]EngineLive {
+    var live = std.ArrayList(EngineLive).empty;
+    for (engines.list) |*e| {
+        if (e.model.len == 0) continue;
+        try live.append(alloc, .{ .name = e.name, .model = e.model, .answers = engineAnswers(alloc, io, e) });
+    }
+    return live.items;
+}
+
 fn readiness(alloc: std.mem.Allocator, engines: *const Engines) !Readiness {
     const names = try alloc.alloc([]const u8, engines.list.len);
     var runnable = std.ArrayList([]const u8).empty;
@@ -584,6 +632,12 @@ fn handleReqME(
     }
     if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/models")) {
         try writeJson(req, .ok, try modelsBody(alloc, engines));
+        printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 200, .wall_us = nowUs() - started });
+        return;
+    }
+    if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/splice/engines")) {
+        const live = try probeEngines(alloc, io, engines);
+        try writeJson(req, .ok, try std.json.Stringify.valueAlloc(alloc, .{ .engines = live }, .{}));
         printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 200, .wall_us = nowUs() - started });
         return;
     }

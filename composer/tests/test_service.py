@@ -4,8 +4,11 @@ endpoint the healthcheck unit watches, and the doctor probe."""
 import json
 import os
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -339,6 +342,64 @@ def test_readiness_maps_a_dead_door_to_false_never_raises():
     # a port nothing listens on: connection refused -> (False, error), not an exception
     ok, body = service.readiness("http://127.0.0.1:1", timeout_s=1.0)
     assert ok is False and "error" in body
+
+
+@pytest.fixture
+def fake_door():
+    """A front door answering the paths in the dict it yields; anything else is 404."""
+    replies = {"/v1/splice/ready": {"ready": True, "runnable": ["single:a"]}}
+
+    class Door(BaseHTTPRequestHandler):
+        def do_GET(self):
+            time.sleep(0.5 if replies.get("slow") == self.path else 0)
+            body = json.dumps(replies.get(self.path, {})).encode()
+            self.send_response(200 if self.path in replies else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Door) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", replies
+        finally:
+            server.shutdown()
+
+
+def test_readiness_is_false_when_the_door_is_up_but_no_engine_answers(fake_door):
+    """The door's ready reply only reads its route file. `splice doctor` said ready
+    with the one engine dead while every request returned 502."""
+    url, replies = fake_door
+    replies["/v1/splice/engines"] = {"engines": [{"name": "a", "model": "m", "answers": False}]}
+    ok, body = service.readiness(url)
+    assert ok is False
+    assert body["ready"] is False and body["engines_answering"] == []
+
+
+def test_readiness_is_true_when_one_engine_answers(fake_door):
+    url, replies = fake_door
+    replies["/v1/splice/engines"] = {"engines": [
+        {"name": "a", "model": "m", "answers": True}, {"name": "b", "model": "n", "answers": False}]}
+    ok, body = service.readiness(url)
+    assert ok is True and body["engines_answering"] == ["a"]
+
+
+def test_readiness_is_false_when_the_engine_probe_does_not_return_in_time(fake_door):
+    # the door's probe has no timeout of its own: a hung engine holds the reply open
+    url, replies = fake_door
+    replies["/v1/splice/engines"] = {"engines": [{"name": "a", "model": "m", "answers": True}]}
+    replies["slow"] = "/v1/splice/engines"
+    ok, body = service.readiness(url, timeout_s=0.2)
+    assert ok is False and body["engines_answering"] == []
+
+
+def test_readiness_trusts_a_door_without_the_engine_probe(fake_door):
+    # the single-model door and the Router have no /v1/splice/engines: their ready reply stands
+    url, _ = fake_door
+    assert service.readiness(url) == (True, {"ready": True, "runnable": ["single:a"]})
 
 
 def test_render_cli_fails_loud_when_no_mode_survives(tmp_path):

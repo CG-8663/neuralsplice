@@ -422,15 +422,34 @@ def write_service_files(
     }
 
 
-def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]]:
-    """One readiness probe against a running front door. True only on a
-    200 /v1/splice/ready — a wrong body or a dead door is False, never
-    raised, so the healthcheck unit can act on it."""
+def _engines_answering(base: str, timeout_s: float) -> list[str] | None:
+    """Names of the served engines that answer the door's live probe. None
+    when the door has no probe (the single-model door, the Router)."""
     try:
-        request = urllib.request.Request(
-            f"{url.rstrip('/')}/v1/splice/ready", method="GET")
+        with urllib.request.urlopen(f"{base}/v1/splice/engines", timeout=timeout_s) as resp:
+            engines = json.loads(resp.read())["engines"]
+        return [engine["name"] for engine in engines if engine["answers"]]
+    except TimeoutError:  # the door is still waiting on an engine: none answered in time
+        return []
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]]:
+    """What `splice doctor` reports about a running front door. True only on a
+    200 /v1/splice/ready — a wrong body or a dead door is False, never raised.
+    The engine door's ready reply only reads its route file, so where the door
+    also offers a live engine probe, a door none of whose engines answers is
+    not ready either."""
+    base = url.rstrip("/")
+    try:
+        request = urllib.request.Request(f"{base}/v1/splice/ready", method="GET")
         with urllib.request.urlopen(request, timeout=timeout_s) as resp:
             body = json.loads(resp.read())
+        if body.get("ready"):
+            answering = _engines_answering(base, timeout_s)
+            if answering is not None:
+                body = {**body, "ready": bool(answering), "engines_answering": answering}
         return bool(body.get("ready")), body
     except urllib.error.HTTPError as error:
         try:

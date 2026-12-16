@@ -21,6 +21,12 @@ def door(tmp_path_factory):
     received = threading.Event()
 
     class Engine(BaseHTTPRequestHandler):
+        def do_GET(self):  # the door's liveness probe: GET /v1/models
+            self.send_response(200 if self.path == '/v1/models' else 404)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             mode = body['prompt']
@@ -54,17 +60,37 @@ def door(tmp_path_factory):
                 self.end_headers()
                 self.wfile.write(b'{"ok":true}')
 
-    with ThreadingHTTPServer(('127.0.0.1', 0), Engine) as engine, socket.socket() as unavailable:
+    class GuardedEngine(BaseHTTPRequestHandler):
+        # auth-protected /v1/models: 401 unless the route configured the credential
+        def do_GET(self):
+            if self.path == '/v1/models' and self.headers.get_all('Authorization') == ['Bearer probe-key']:
+                self.send_response(200)
+            else:
+                self.send_response(401)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Engine) as engine, \
+            ThreadingHTTPServer(('127.0.0.1', 0), GuardedEngine) as guarded, \
+            socket.socket() as unavailable:
         unavailable.bind(('127.0.0.1', 0))
         route = tmp_path_factory.mktemp('engine') / 'route.json'
         route.write_text(json.dumps({'engines': {
             'local': {'url': f'http://127.0.0.1:{engine.server_port}', 'model': 'test'},
             'down': {'url': f'http://127.0.0.1:{unavailable.getsockname()[1]}', 'model': 'offline'},
+            'guarded': {'url': f'http://127.0.0.1:{guarded.server_port}', 'model': 'secret',
+                        'authorization': 'Bearer probe-key'},
+            'guarded-noauth': {'url': f'http://127.0.0.1:{guarded.server_port}', 'model': 'secret2'},
         }}))
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
         threading.Thread(target=engine.serve_forever, daemon=True).start()
+        threading.Thread(target=guarded.serve_forever, daemon=True).start()
         with subprocess.Popen([BINARY, route, '127.0.0.1', str(port)]) as proc:
             try:
                 for _ in range(100):
@@ -77,6 +103,7 @@ def door(tmp_path_factory):
             finally:
                 proc.terminate()
                 engine.shutdown()
+                guarded.shutdown()
 
 
 def request(door, model: str | None = 'test', prompt='ok', stream=False, headers=None):
@@ -99,12 +126,45 @@ def request(door, model: str | None = 'test', prompt='ok', stream=False, headers
 def test_json_and_ready(door):
     status, body = request(door, None)
     assert status == 200 and json.loads(body)['ready']
-    assert json.loads(body)['engine_names'] == ['local', 'down']
+    assert json.loads(body)['engine_names'] == ['local', 'down', 'guarded', 'guarded-noauth']
     status, body = request(door, 'unknown"id')
     assert status == 404 and 'unknown"id' in json.loads(body)['error']['message']
     status, body = request(door, 'offline', stream=True)
     assert status == 502 and json.loads(body)['error']
     assert request(door) == (200, b'{"ok":true}')
+
+
+def test_engines_reports_which_served_engines_answer(door):
+    """/v1/splice/ready only reads the route file (it says ready above with 'down'
+    configured); `splice doctor` asks this to learn whether a request can succeed."""
+    conn = http.client.HTTPConnection('127.0.0.1', door[0], timeout=3)
+    try:
+        conn.request('GET', '/v1/splice/engines')
+        resp = conn.getresponse()
+        assert resp.status == 200
+        assert json.loads(resp.read()) == {'engines': [
+            {'name': 'local', 'model': 'test', 'answers': True},
+            {'name': 'down', 'model': 'offline', 'answers': False},
+            {'name': 'guarded', 'model': 'secret', 'answers': True},
+            {'name': 'guarded-noauth', 'model': 'secret2', 'answers': False},
+        ]}
+    finally:
+        conn.close()
+
+
+def test_engines_probe_forwards_configured_authorization(door):
+    """An auth-protected engine is healthy only when the probe sends the route's
+    configured credential; without it the probe's 401 must not pass as healthy."""
+    conn = http.client.HTTPConnection('127.0.0.1', door[0], timeout=3)
+    try:
+        conn.request('GET', '/v1/splice/engines')
+        resp = conn.getresponse()
+        assert resp.status == 200
+        answers = {e['name']: e['answers'] for e in json.loads(resp.read())['engines']}
+    finally:
+        conn.close()
+    assert answers['guarded'] is True
+    assert answers['guarded-noauth'] is False
 
 
 @pytest.mark.parametrize('stream', [False, True])
