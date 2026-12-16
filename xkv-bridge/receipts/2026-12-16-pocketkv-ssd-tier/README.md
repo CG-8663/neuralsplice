@@ -103,7 +103,9 @@ Raw data: [gb10-ext4-nvme-16k.json](gb10-ext4-nvme-16k.json), [x86-zfs-16k.json]
   `depth` with each layer read once, release frees every page, a failed spill frees its pages.
 - `tests/unit/test_prefix_residency_e2e.py`: at 16,384, 32,768 and 65,536 tokens over
   loopback sockets, a hit from disk streams only the tail and assembles byte-identically to a
-  fresh full handoff; a replaced prefix frees its pages.
+  fresh full handoff; a replaced prefix frees its pages; a page that fails its CRC-32 drops
+  the snapshot and frees its pages, and the next request reseeds it; a full disk keeps the
+  prefix in memory and the request succeeds.
 - `tests/unit/test_service.py`: both prefix-reuse service tests also run with `--prefix-spill`.
 
 ## Not in this change
@@ -111,6 +113,8 @@ Raw data: [gb10-ext4-nvme-16k.json](gb10-ext4-nvme-16k.json), [x86-zfs-16k.json]
 - PocketKV's io_uring reader. Reads use positional syscalls on Python threads, which is
   PocketKV's default Linux backend.
 - More than one resident prefix. The service still keeps one snapshot.
+- Shrinking the file. A new prefix lands before the old one is freed, so the file peaks at
+  two snapshots and stays at that size.
 - A spill straight from the received arrays. The reader still copies the prefix once in
   memory before the spill.
 - A model decode from a spilled prefix. The tests use the positional loopback engine.

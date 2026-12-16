@@ -38,7 +38,7 @@ def test_a_changed_page_fails_its_crc(store):
     bad = ssd_kv.aligned(store.page)
     bad[:] = 7
     os.pwrite(store.fd, bad, rec.pages[0] * store.page)  # aligned, so it also passes O_DIRECT
-    with pytest.raises(ValueError, match="CRC-32"):
+    with pytest.raises(ssd_kv.KVReadError, match="CRC-32"):
         store.read(rec)
 
 

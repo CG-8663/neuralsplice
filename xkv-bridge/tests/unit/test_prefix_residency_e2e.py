@@ -8,7 +8,9 @@ sequence is byte-identical to a fresh full handoff of the same prompt -- with no
 margin, tolerance, or relaxed gate.
 """
 
+import errno
 import json
+import os
 import socket
 import threading
 from contextlib import contextmanager
@@ -153,6 +155,58 @@ def test_a_rewritten_prefix_frees_the_old_pages(tmp_path):
                        prefix_cache=cache, prefix_spill=spill)
             assert len(cache[addr]) == 1 and spill.store.used_pages == one
             assert spill.store.file_pages == 2 * one  # the new prefix lands before the old one is freed
+    finally:
+        spill.close()
+
+
+def test_a_bad_disk_page_drops_the_snapshot_and_the_next_request_reseeds_it(tmp_path):
+    n = 4096
+    shared = np.arange(n - TAIL, dtype=np.int64)
+    turn = [np.concatenate([shared, (i + 1) * 1_000_000 + np.arange(TAIL)]) for i in range(4)]
+    spill = ssd_kv.PrefixSpill(ssd_kv.BlockStore(str(tmp_path), 64 * 1024))
+    store = spill.store
+    try:
+        with positional_server(tmp_path) as (_engine, addr):
+            cache: dict = {}
+            node.fetch(addr, turn[0], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            junk = ssd_kv.aligned(store.page)
+            junk[:] = 0xAB
+            os.pwrite(store.fd, junk, 0)
+            with pytest.raises(ssd_kv.KVReadError, match="CRC-32"):
+                node.fetch(addr, turn[1], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            assert cache == {} and store.used_pages == 0
+            miss, _ = node.fetch(addr, turn[2], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            hit, _ = node.fetch(addr, turn[3], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            assert miss.desc.extra["prefix_hit"] is False and hit.desc.extra["prefix_hit"] is True
+            full, _ = node.fetch(addr, turn[3])
+            assert all(_bytes(a) == _bytes(b) for a, b in zip(hit.k + hit.v, full.k + full.v, strict=True))
+    finally:
+        spill.close()
+
+
+def test_a_full_disk_keeps_the_prefix_in_memory_and_the_request_succeeds(tmp_path, monkeypatch):
+    n = 4096
+    shared = np.arange(n - TAIL, dtype=np.int64)
+    spill = ssd_kv.PrefixSpill(ssd_kv.BlockStore(str(tmp_path), 64 * 1024))
+    write = spill.store.write
+
+    def full(_parts):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    try:
+        with positional_server(tmp_path) as (_engine, addr):
+            cache: dict = {}
+            monkeypatch.setattr(spill.store, "write", full)
+            node.fetch(addr, np.concatenate([shared, np.arange(TAIL)]), prefix_tokens=len(shared),
+                       prefix_cache=cache, prefix_spill=spill)
+            (kept,) = cache[addr].values()
+            assert not isinstance(kept.layers, ssd_kv.SpilledLayers)
+            monkeypatch.setattr(spill.store, "write", write)
+            hit, _ = node.fetch(addr, np.concatenate([shared, 5 + np.arange(TAIL)]), prefix_tokens=len(shared),
+                                prefix_cache=cache, prefix_spill=spill)
+            assert hit.desc.extra["prefix_hit"] is True
+            (kept,) = cache[addr].values()
+            assert isinstance(kept.layers, ssd_kv.SpilledLayers)  # the disk took it once it had room
     finally:
         spill.close()
 

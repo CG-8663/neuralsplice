@@ -56,6 +56,10 @@ def _runs(pages: Sequence[int]):
         i = j
 
 
+class KVReadError(OSError):
+    """A stored record could not be read back as it was written."""
+
+
 @dataclass(frozen=True)
 class Record:
     pages: tuple[int, ...]
@@ -128,14 +132,17 @@ class BlockStore:
     def read(self, rec: Record) -> np.ndarray:
         """The record's bytes, on a page-aligned buffer of their own; raises if their CRC-32 differs."""
         buf = aligned(len(rec.pages) * self.page)
-        for i, first, count in _runs(rec.pages):
-            self._io(lambda fd, mv, off: os.preadv(fd, [mv], off), buf[i * self.page : (i + count) * self.page],
-                     first * self.page)
+        try:
+            for i, first, count in _runs(rec.pages):
+                self._io(lambda fd, mv, off: os.preadv(fd, [mv], off), buf[i * self.page : (i + count) * self.page],
+                         first * self.page)
+        except OSError as e:
+            raise KVReadError(e.errno, f"NVMe KV read failed: {e}") from e
         with self._count:
             self.bytes_read += len(rec.pages) * self.page
         data = buf[: rec.nbytes]
         if zlib.crc32(data) != rec.crc:
-            raise ValueError("NVMe KV record failed its CRC-32")
+            raise KVReadError(errno.EIO, "NVMe KV record failed its CRC-32")
         return data
 
     def _io(self, call, buf: np.ndarray, offset: int) -> None:
