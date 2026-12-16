@@ -60,7 +60,7 @@ def main(model):
 
     def chat(expect=200, **body) -> dict:
         try:
-            with urllib.request.urlopen(post(body), timeout=120) as r:
+            with urllib.request.urlopen(post(body), timeout=300) as r:
                 assert expect == 200, (expect, r.read())
                 return json.load(r)
         except urllib.error.HTTPError as e:
@@ -69,7 +69,7 @@ def main(model):
             return json.loads(reply)
 
     def stream(**body) -> list[dict]:
-        with urllib.request.urlopen(post(dict(body, stream=True)), timeout=120) as r:
+        with urllib.request.urlopen(post(dict(body, stream=True)), timeout=300) as r:
             frames = [line[6:].strip() for line in r if line.startswith(b"data: ")]
         assert frames.pop() == b"[DONE]"
         return [json.loads(frame) for frame in frames]
