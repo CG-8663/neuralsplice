@@ -5,6 +5,7 @@ site-packages; the binaries the user just built stay in the checkout. pip
 records that checkout in the distribution's direct_url.json (PEP 610).
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -89,7 +90,13 @@ def test_every_checkout_relative_path_goes_through_ls_root(tmp_path):
         "    str(splice_cli.TIER2), str(splice_cli.SPLM_DIR), auto_router.LS_ROOT, auto_router.REPO_ROOT,\n"
         "    lsp1py._DEFAULT_LIB, str(verify_cli.TOOLS)]))\n"
     )
-    out = subprocess.run([sys.executable, "-S", "-c", code], cwd=tmp_path, env={"PYTHONPATH": str(site)},
+    # Strip repo/PYTHONPATH leakage, but keep the vars the interpreter itself
+    # needs to start: toolcache Pythons resolve libpython via LD_LIBRARY_PATH.
+    env = {"PYTHONPATH": str(site)}
+    for var in ("PATH", "LD_LIBRARY_PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"):
+        if var in os.environ:
+            env[var] = os.environ[var]
+    out = subprocess.run([sys.executable, "-S", "-c", code], cwd=tmp_path, env=env,
                          check=True, capture_output=True, text=True).stdout
     repo = source.parent
     assert json.loads(out) == [
