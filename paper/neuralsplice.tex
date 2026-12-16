@@ -816,15 +816,16 @@ one whose token IDs equal the native greedy reference. When every arm
 was measured, that decision is recorded per machine and model with the
 reference IDs and the measured speeds. A restart measures only the
 recorded native reference and the recorded arm, and replays the arm only
-when both reproduce the recorded IDs exactly, the arm beats native as
-measured in the same start, and it is no more than \const{10}\% slower
+when both reproduce the recorded IDs exactly, a door or managed arm
+beats native as measured in the same start, and it is no more than
+\const{10}\% slower
 than recorded; any other outcome retires the decision and every arm is
 measured again. The record is bound to a hardware signature read on every
 start (CPU, RAM size, and each accelerator's memory, CUDA compute
 capability or core count) and to the size and modification time of the
 model and every binary, so it is never replayed on other hardware or
-software. A replay measures two arms where admission measures all of
-them; it changes no token and claims no speedup of its own.
+software. A replay measures at most two arms where admission measures
+all of them; it changes no token and claims no speedup of its own.
 
 \subsection{State bridge: where it pays and where it loses}
 \label{sec:xkv}
