@@ -1629,6 +1629,7 @@ pub const MetaController = struct {
         var d = self.decodeAction(act, f, 0.8, coherence_alert, kv_pressure_alert);
         d.source = .adaptive_k;
         d.is_probe = c.probe;
+        d.draft_k = c.k; // a prompt continuation is drafted at the chosen depth, not a fixed 4
         return d;
     }
 

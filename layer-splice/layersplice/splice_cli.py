@@ -1245,6 +1245,12 @@ def serve(args) -> int:
             return 2
         engines = {"llamacpp-cpu": engines["llamacpp-cpu"]}
     r = auto_router.decide(p, engines, draft, args.budget_gb, args.spec_k)
+    # With a draft model, the adaptive policy beat static K=3, the on policy and the online
+    # bandit on a held-out mixed panel, every leg token-identical
+    # (receipts/2026-12-16-5060ti-adaptive-k-mixed).
+    if (getattr(args, "metacontroller_default", False) and r.mode == "specsplit"
+            and not getattr(args, "tier2_shm", "") and not args.hot_experts):
+        args.metacontroller = "adaptive"
     if managed and r.engine and (r.mode != "monolith" or r.engine not in LLAMA_TARGETS):
         print(f"[splice] --draft-spec/--draft-model need the whole model on one llama.cpp worker; "
               f"this model routes {r.mode} on {r.engine}", file=sys.stderr)
@@ -1480,8 +1486,9 @@ def main(argv=None) -> int:
     sv.add_argument("--meta-max-k", type=int, choices=range(1, 13),
                     help="cap adaptive draft depth (one fewer than the target VERIFY width for one batch)")
     sv.add_argument("--metacontroller", default=None, choices=["off", "on", "shadow", "online", "adaptive"],
-                    help="Neural Reflex host policy (default on; off with --draft-spec); adaptive learns "
-                         "the draft depth from measured acceptance and round costs, and keeps them per box")
+                    help="Neural Reflex host policy (default adaptive with a draft model, else on; off with "
+                         "--draft-spec); adaptive learns the draft depth from measured acceptance and round "
+                         "costs, and keeps them per box")
     sv.add_argument("--draft-spec", default="",
                     help="managed decode: llama.cpp speculator types the target worker hosts in-process "
                          "(draft-mtp, draft-dflash2, draft-simple, ngram-simple, ...)")
@@ -1546,6 +1553,8 @@ def main(argv=None) -> int:
                 ("--router-state", args.router_state)) if given]
             if replaced:
                 ap.error(f"--draft-spec/--draft-model start managed decode, which replaces {', '.join(replaced)}")
+        # serve() picks the adaptive policy for a draft-model route unless a controller was named.
+        args.metacontroller_default = args.metacontroller is None
         args.metacontroller = args.metacontroller or ("off" if managed else "on")
         # A replacement worker repeats the first worker's startup, so it gets the same budget.
         if args.respawn_wait is None:

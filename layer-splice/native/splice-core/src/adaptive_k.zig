@@ -94,6 +94,7 @@ pub const AdaptiveK = struct {
     /// Probe rounds still to run, and the drafts they have had accepted so far.
     probe_left: u8 = 0,
     probe_hits: usize = 0,
+    probe_k: u8 = 0,
     /// Tokens emitted since the drafter last drafted. Past one, the next model round includes
     /// a drafter catch-up (or, opening a request, the first multi-row VERIFY after prefill),
     /// so its wall time is not the steady cost of its depth.
@@ -133,33 +134,20 @@ pub const AdaptiveK = struct {
         return (1 - std.math.pow(f32, a, @floatFromInt(k + 1))) / (1 - a);
     }
 
-    /// Measured round cost at depth k, else the nearest measured depth scaled by 10% a draft.
-    fn costOf(table: *const [MAX_K + 1]f32, k: usize, max_k: usize) f32 {
-        if (table[k] > 0) return table[k];
-        var d: usize = 1;
-        while (d <= max_k) : (d += 1) {
-            for ([_]usize{ k -| d, @min(k + d, max_k) }) |j| {
-                if (j != k and j > 0 and table[j] > 0) {
-                    const kf: f32 = @floatFromInt(k);
-                    const jf: f32 = @floatFromInt(j);
-                    return table[j] * (1 + 0.1 * (kf - jf));
-                }
-            }
-        }
-        return 0;
-    }
-
-    fn rate(self: *const AdaptiveK, a: f32, k: usize, max_k: usize) f32 {
-        const c = costOf(&self.cost_ms, k, max_k);
+    /// Tokens per ms at depth k from its measured cost; 0 while unmeasured. Cost does not grow
+    /// smoothly with depth (a VERIFY past the target's batch width runs in chunks), so an
+    /// unmeasured depth is priced by running it, never by extrapolation.
+    fn rate(self: *const AdaptiveK, a: f32, k: usize) f32 {
+        const c = self.cost_ms[k];
         return if (c > 0) expectedTokens(a, k) / c else 0;
     }
 
-    /// Best depth and its rate at acceptance a.
+    /// Best measured depth and its rate at acceptance a.
     fn bestDepth(self: *const AdaptiveK, a: f32, max_k: usize) struct { k: usize, rate: f32 } {
         var best: usize = 0;
         var best_rate: f32 = 0;
         for (1..max_k + 1) |k| {
-            const r = self.rate(a, k, max_k);
+            const r = self.rate(a, k);
             if (r > best_rate) {
                 best_rate = r;
                 best = k;
@@ -175,43 +163,62 @@ pub const AdaptiveK = struct {
         if (max_k == 0) return self.choose(.{ .k = 0, .route = .mono });
         if (self.probe_left > 0) {
             self.pending_probe = true;
-            return .{ .k = @intCast(max_k), .route = .model, .probe = true };
+            return .{ .k = self.probe_k, .route = .model, .probe = true };
         }
         const mono_ms = if (self.cost_ms[0] > 0) self.cost_ms[0] else in.mono_fallback_ms;
         // Nothing to compare yet: run the configured depth, as static speculation would.
-        if (!self.started or mono_ms <= 0 or costOf(&self.cost_ms, base_k, max_k) <= 0) {
+        if (!self.started or mono_ms <= 0 or self.cost_ms[base_k] <= 0) {
             self.started = true;
             return self.choose(.{ .k = base_k, .route = if (base_k == 0) .mono else .model });
         }
+        // Price every depth once on this box (the state file keeps the prices): an unpriced depth
+        // cannot win, and the cheapest one may be one the configured depth never tries.
+        for (1..max_k + 1) |k| {
+            if (self.cost_ms[k] <= 0) return self.choose(.{ .k = @intCast(k), .route = .model });
+        }
         const mono_rate = 1 / mono_ms;
-        const upper = self.bestDepth(self.alphaUpper(), max_k).rate;
+        const upper = self.bestDepth(self.alphaUpper(), max_k);
         if (in.copy_available) {
-            const c = costOf(&self.copy_cost_ms, max_k, max_k);
-            const cc = if (c > 0) c else mono_ms * 1.15;
+            // A prompt continuation costs no draft passes, and is accepted at its own rate: its
+            // depth is priced on its own table, each depth once, at a single-step guess until then.
             const ac = std.math.clamp(self.copy_hits / self.copy_trials, 0, MAX_ALPHA);
-            if (expectedTokens(ac, max_k) / cc > @max(mono_rate, upper)) {
-                return self.choose(.{ .k = @intCast(max_k), .route = .copy });
+            var ck: usize = 0;
+            var copy_rate: f32 = 0;
+            for (1..max_k + 1) |k| {
+                const measured = self.copy_cost_ms[k] > 0;
+                const r = expectedTokens(ac, k) / if (measured) self.copy_cost_ms[k] else mono_ms * 1.15;
+                if (!measured or r > copy_rate) {
+                    ck = k;
+                    copy_rate = r;
+                    if (!measured) break;
+                }
+            }
+            if (copy_rate > @max(mono_rate, upper.rate)) {
+                return self.choose(.{ .k = @intCast(ck), .route = .copy });
             }
         }
         const speculate = if (self.cur_k == 0)
-            upper > mono_rate * (1 + SWITCH_MARGIN)
+            upper.rate > mono_rate * (1 + SWITCH_MARGIN)
         else
-            upper * (1 + SWITCH_MARGIN) >= mono_rate;
+            upper.rate * (1 + SWITCH_MARGIN) >= mono_rate;
         if (speculate) {
             const a = self.alpha();
             const depth = self.bestDepth(a, max_k);
-            const keep = self.cur_k > 0 and self.rate(a, self.cur_k, max_k) >= depth.rate * (1 - DEPTH_MARGIN);
-            const k = if (keep) self.cur_k else if (depth.k > 0) depth.k else base_k;
+            const keep = self.cur_k > 0 and self.rate(a, self.cur_k) >= depth.rate * (1 - DEPTH_MARGIN);
+            const k = if (keep) self.cur_k else depth.k;
             return self.choose(.{ .k = @intCast(k), .route = .model });
         }
         // Parked: K=0 earns nothing to learn from. Re-measure acceptance now and then.
         self.parked += 1;
         if (self.parked >= self.probe_interval) {
+            // The question is whether the text is back to what this box usually sees: probe at
+            // the depth that would win at the box's own acceptance.
             self.parked = 0;
             self.probe_left = 2;
             self.probe_hits = 0;
+            self.probe_k = @intCast(self.bestDepth(self.pooledAlpha(), max_k).k);
             self.pending_probe = true;
-            return .{ .k = @intCast(max_k), .route = .model, .probe = true };
+            return .{ .k = self.probe_k, .route = .model, .probe = true };
         }
         return self.choose(.{ .k = 0, .route = .mono });
     }
@@ -384,6 +391,40 @@ test "a round cost learned under a passing load spike cannot keep a productive r
     const hist = run(&ak, 192, &.{3});
     try std.testing.expect(ak.cost_ms[3] < 24);
     try std.testing.expect(hist[3] >= 150);
+}
+
+test "uncapped, every depth is priced once and the cheapest productive one wins" {
+    // A four-row VERIFY: four or more drafts run the target in chunks, so cost jumps at K=4.
+    const real = [_]f32{ 7.3, 14.3, 20.3, 20.9, 32, 35, 38, 41, 52, 55, 58, 61, 72 };
+    const pattern = [_]usize{ 3, 3, 1, 3, 0, 3, 2, 3 };
+    var ak = AdaptiveK{};
+    var hist: [MAX_K + 1]u32 = @splat(0);
+    for (0..4) |_| {
+        ak.beginRequest();
+        for (0..64) |i| {
+            const c = ak.decide(.{ .max_k = 12, .base_k = 4, .mono_fallback_ms = 7.3 });
+            hist[c.k] += 1;
+            const m = @min(pattern[i % pattern.len], c.k);
+            ak.observe(.{ .route = c.route, .offered = c.k, .matched = m, .emitted = m + 1, .round_ms = real[c.k] });
+        }
+    }
+    for (ak.cost_ms[1..]) |c| try std.testing.expect(c > 0);
+    try std.testing.expect(hist[3] >= 200);
+}
+
+test "a prompt continuation is drafted as deep as its own acceptance pays, whatever the drafter does" {
+    var ak = calibrated();
+    ak.beginRequest();
+    var depth_hist: [MAX_K + 1]u32 = @splat(0);
+    for (0..48) |_| {
+        const c = ak.decide(.{ .max_k = 3, .base_k = 3, .copy_available = true });
+        if (c.route == .copy) depth_hist[c.k] += 1;
+        // The copied text is accepted whole; the drafter would have missed every token.
+        const m: usize = if (c.route == .copy) c.k else 0;
+        const ms: f32 = if (c.route == .copy) 9.2 else REAL_MS[c.k];
+        ak.observe(.{ .route = c.route, .offered = c.k, .matched = m, .emitted = m + 1, .round_ms = ms });
+    }
+    try std.testing.expect(depth_hist[3] >= 40);
 }
 
 test "a round after a drafter catch-up does not price its depth" {
