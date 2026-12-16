@@ -37,6 +37,10 @@ class PlasmMock(BaseHTTPRequestHandler):
     repeated max_tokens times. Temperature is ignored on purpose - the
     adapter sends 0.0 and the mock proves what arrived."""
 
+    # When set, /v1/completions replies with this literal JSON instead of the
+    # well-formed rule below. Lets a test hand the adapter a malformed body.
+    override = None
+
     def log_message(self, format, *args):
         pass
 
@@ -66,6 +70,14 @@ class PlasmMock(BaseHTTPRequestHandler):
         prompt = req.get("prompt", [])
         k = int(req.get("max_tokens", 1))
         assert req.get("temperature") == 0.0, req  # adapter must pin greedy
+        if type(self).override is not None:
+            raw = json.dumps(type(self).override).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         last = int(prompt[-1]) if prompt else 0
         ids = [(last + 1 + i) % V for i in range(max(k, 1))]
         self._reply({
@@ -125,6 +137,33 @@ def test_draft_ids(driver, server):
     out = run(driver, "draft", server, "41,4")
     assert out["ok"], out
     assert out["ids"] == [42, 43, 44, 45]
+
+
+@pytest.mark.parametrize("token_ids", [
+    [1, "x", 2],   # non-numeric element after a valid first id
+    [1, None, 2],  # JSON null in the same slot
+    [1, 2, {"n": 3}],  # an object where an id belongs
+])
+def test_draft_malformed_token_ids_bails(driver, server, token_ids):
+    # The first element is a valid id on purpose: json_arr_first() then
+    # accepts the array and the array walk in ls_engine_draft() is the code
+    # that meets the malformed element. Before the end == q guard strtol()
+    # made no progress there and the walk spun forever, so a hang is the
+    # failure this test is written to catch - hence the short timeout.
+    PlasmMock.override = {"token_ids": token_ids}
+    try:
+        r = subprocess.run([str(driver), "draft", server, "41,4"],
+                           capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        pytest.fail("ls_engine_draft hung on malformed token_ids %r" % (token_ids,))
+    finally:
+        PlasmMock.override = None
+    # A clean refusal: the driver prints one JSON line and exits 3, and it
+    # must not report ids it never parsed (no silent pad from a bad array).
+    assert r.returncode == 3, (r.returncode, r.stdout, r.stderr)
+    out = json.loads(r.stdout.strip())
+    assert not out["ok"], out
+    assert "token_ids" in out["error"], out
 
 
 def test_send_logits_named_refusal(driver, server):

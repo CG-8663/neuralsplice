@@ -428,10 +428,20 @@ int ls_engine_draft(ls_engine *e, uint32_t anchor, uint32_t k, uint32_t *out) {
   const char *p = strstr(resp, "\"token_ids\"");
   const char *arr = p ? strchr(p + 11, '[') : NULL;
   uint32_t got = 0;
+  int malformed = 0;
   if (arr) {
-    const char *q = arr + 1;
+    char *q = (char *)(arr + 1);
     while (*q && *q != ']' && got < k) {
-      long v = strtol(q, (char **)&q, 10);
+      char *end = q;
+      long v = strtol(q, &end, 10);
+      /* No digits consumed: a non-numeric element ("x", null, {...}).
+       * strtol leaves end == q, so the walk would never advance and spin
+       * forever. Stop and refuse the array instead of padding from it. */
+      if (end == q) {
+        malformed = 1;
+        break;
+      }
+      q = end;
       if (v > 0 || *q == '0') {
         out[got++] = (uint32_t)v;
       }
@@ -440,6 +450,10 @@ int ls_engine_draft(ls_engine *e, uint32_t anchor, uint32_t k, uint32_t *out) {
     }
   }
   free(resp);
+  if (malformed) {
+    set_err(e, "plasm: draft token_ids is malformed (non-numeric element)");
+    return -1;
+  }
   if (got == 0) {
     set_err(e, "plasm: draft produced zero token ids");
     return -1;
