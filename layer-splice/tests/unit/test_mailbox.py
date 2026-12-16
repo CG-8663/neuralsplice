@@ -167,3 +167,17 @@ def test_reattached_producer_continues_published_sequence():
     finally:
         w.close()
         r.close()
+
+
+def test_managed_flags_match_lsp1_h_and_share_no_bit():
+    import re
+    from pathlib import Path
+
+    header = (Path(__file__).resolve().parents[2] / "native" / "lsp1.h").read_text()
+    flags = {name: int(value, 0) for name, value in re.findall(r"#define (LSP1_\w+)\s+(0x[0-9a-fA-F]+|\d+)u\n", header)}
+    assert mailbox.FLAG_MANAGED == flags["LSP1_MANAGED"]
+    assert mailbox.FLAG_MANAGED_DONE == flags["LSP1_DRAFT"] | flags["LSP1_VERIFY"] | flags["LSP1_COMMIT"]
+    assert "(LSP1_DRAFT | LSP1_VERIFY | LSP1_COMMIT)" in header
+    # A flag that reused the request bit would turn some other record into a managed round.
+    others = [name for name, value in flags.items() if value & mailbox.FLAG_MANAGED and name not in ("LSP1_MANAGED", "LSP1_MAGIC")]
+    assert others == [], others

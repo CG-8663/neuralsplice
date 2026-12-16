@@ -42,7 +42,7 @@ All fields little-endian, naturally aligned. `W`/`R` = written by writer / reade
 | 192 | 4 | u32 | W | shape[0] (B) |
 | 196 | 4 | u32 | W | shape[1] (S) |
 | 200 | 4 | u32 | W | shape[2] (D) |
-| 204 | 4 | u32 | W | flags: bit0 = END_OF_SESSION, bit1 = SEND_LOGITS, bit2 = EXPORT_KV, bit3 = VERIFY, bit4 = COMMIT, bit5 = DRAFT |
+| 204 | 4 | u32 | W | flags: bit0 = END_OF_SESSION, bit1 = SEND_LOGITS, bit2 = EXPORT_KV, bit3 = VERIFY, bit4 = COMMIT, bit5 = DRAFT, bit20 = MANAGED (§3) |
 | 208 | 2096 | — | — | reserved, zero |
 | 4096 | capacity | bytes | W | payload, contiguous row-major [B,S,D] |
 
@@ -233,6 +233,43 @@ produce(buf):                        consume():
   workers can ignore this hint. Argmax replies replace bits 16..31 with
   the EOG ordinal. For older drivers the llama worker still reads the old
   bit 15 on VERIFY and bit 16 on DRAFT, never as global flags.
+
+- `flags & MANAGED` (bit 20) on an input record is a managed decode round
+  for a whole-model worker that runs its drafter in process: the u32
+  payload is `{anchor, K}`. The worker asks its drafter for at most `K`
+  tokens to follow `anchor`, runs the VERIFY of `[anchor, proposals]`
+  and then the COMMIT that removes the rejected rows, both with the code
+  the wire ops use. It replies ONE u32 argmax record of `accepted + 1`
+  tokens: the proposals the target reproduced, then the target's own next
+  token. `WANT_PIECES` and the EOG ordinal apply to that record as on any
+  argmax reply. Afterwards the worker's KV holds `anchor` and the
+  accepted proposals, so the last returned token is the next `anchor`.
+  `K = 0`, or a drafter with nothing to propose, is a plain decode step.
+  The worker may offer fewer than `K`: it never drafts past one VERIFY
+  submit (`verify_limit - 1` proposals where batched rows are calibrated
+  exact), so a rejection always trims inside the rows it just decoded.
+  Only `MANAGED_DONE` (`DRAFT | VERIFY | COMMIT`, all three) on the reply
+  signals support; it announces a trailing u32 `[1,6,1]` record:
+  `offered, accepted, rows, draft_us, verify_us, commit_us`, where `rows`
+  counts the target rows VERIFY decoded (fewer than `offered + 1` when a
+  scalar prefix verify stopped on the mismatch). A reader takes the first
+  six words and ignores later ones. A driver MUST refuse a reply without
+  the ack, or whose counts contradict its tokens (`offered > K`,
+  `accepted > offered`, `tokens != accepted + 1`). A wire COMMIT may
+  still follow a round to rewind further. The drafter only proposes: it
+  sees each target decode and each trim, and loses nothing but proposals
+  if it falls out of step (it stays silent until the next RESET).
+  Implemented by `ls-worker-llamacpp` with `--draft-spec TYPES` and/or
+  `--draft-model GGUF`, which put llama.cpp's own speculators behind the
+  seam in `native/ls_managed.h`; `draft-dflash2` reads the target's
+  hidden-state taps there, which no separate drafter process can. At
+  startup the worker decodes one probe with and without the drafter
+  attached and exits unless every target logit is bitwise identical.
+  Without a drafter the same worker answers MANAGED with plain steps.
+  `splice-core drive|serve --managed-decode [--spec-k K]` drives it with
+  one round trip per round instead of a draft RTT, a VERIFY RTT and a
+  COMMIT, and `/v1/splice/stats` adds `managed` round, row and
+  microsecond totals to the `spec` counters.
 
 - `WANT_PIECES` (bit 8) requests inline target vocabulary bytes. Only
   `HAS_PIECES` (bit 9) signals success. The u32 `[1,S,18]` payload is

@@ -70,6 +70,15 @@ extern "C" {
 #define LSP1_ROOT_SNAP     0x20000u
 #define LSP1_ROOT_RESTORE  0x40000u
 #define LSP1_ROOT_DROP     0x80000u
+/* Managed decode round: one request, one reply. The u32 payload is
+ * {anchor, K}; the worker proposes up to K tokens with a drafter it runs in
+ * process, verifies [anchor, proposals] as a VERIFY and trims the rejected
+ * rows as a COMMIT. Only MANAGED_DONE on the reply signals support. A u32
+ * [1,LSP1_MANAGED_STATS,1] record follows: offered, accepted, verified rows,
+ * then draft, verify and commit microseconds. */
+#define LSP1_MANAGED       0x100000u
+#define LSP1_MANAGED_DONE  (LSP1_DRAFT | LSP1_VERIFY | LSP1_COMMIT)
+#define LSP1_MANAGED_STATS 6u
 /* Request-only hints. Argmax responders replace the entire upper halfword. */
 #define LSP1_VERIFY_PREFIX  0x20000000u
 #define LSP1_VERIFY_STABLE  0x40000000u
