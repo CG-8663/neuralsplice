@@ -149,6 +149,7 @@ def main():
     prec = tp / max(1.0, float((z >= thr).sum()))
     rec = tp / max(1.0, float(y.sum()))
     out = {
+        "version": 1,
         "type": "margin-veto-logreg",
         "feats": FEATS,
         "w": [float(x) for x in w_raw],
@@ -168,9 +169,16 @@ def main():
             "rec": round(rec, 4),
         },
     }
-    with open(args.out, "w") as f:
-        json.dump(out, f, indent=2)
-        f.write("\n")
+    # Replace whole: a gate must never load half of a save.
+    tmp = args.out + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(out, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, args.out)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     print(json.dumps(out["calib"], indent=2))
 
 

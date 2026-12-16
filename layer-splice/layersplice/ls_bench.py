@@ -21,6 +21,7 @@ times, exact greedy token parity vs the g13c single-engine reference.
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -306,9 +307,27 @@ class MarginVeto:
 
     @classmethod
     def load(cls, path):
-        d = json.load(open(path))
-        assert d["feats"] == cls.FEATS, "veto feature order mismatch"
-        return cls(d["w"], d["b"], d["thr"])
+        """Weights saved by train_margin_veto.py. Anything this build cannot
+        trust is refused whole: a gate with wrong weights vetoes the wrong rounds."""
+        try:
+            with open(path) as f:
+                d = json.load(f)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{path}: not a complete veto file ({e})") from e
+        # Files written before the field existed are schema 1.
+        if d.get("version", 1) != 1:
+            raise ValueError(f"{path}: veto schema version {d.get('version')!r}, this build reads 1")
+        if d.get("type") != "margin-veto-logreg":
+            raise ValueError(f"{path}: veto type {d.get('type')!r}, expected margin-veto-logreg")
+        if d.get("feats") != cls.FEATS:
+            raise ValueError(f"{path}: veto feature order differs from this build's")
+        w = d.get("w")
+        if not isinstance(w, list) or len(w) != len(cls.FEATS):
+            raise ValueError(f"{path}: veto weights do not match the {len(cls.FEATS)} features")
+        numbers = [*w, d.get("b"), d.get("thr")]
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in numbers):
+            raise ValueError(f"{path}: veto weights, bias and threshold must be finite numbers")
+        return cls(w, d["b"], d["thr"])
 
     def decide(self, f):
         z = self.b + sum(wi * fi for wi, fi in zip(self.w, f))
