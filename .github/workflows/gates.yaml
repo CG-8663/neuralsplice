@@ -28,6 +28,7 @@ jobs:
       python: ${{ steps.classify.outputs.python }}
       zig: ${{ steps.classify.outputs.zig }}
       lean: ${{ steps.classify.outputs.lean }}
+      lanes: ${{ steps.classify.outputs.lanes }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,11 +39,12 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          python=true; zig=true; lean=true
+          python=true; zig=true; lean=true; lanes="composer layer-splice spec-fabric xkv-bridge"
           if [ "$EVENT_NAME" != "push" ]; then
             zig=false; lean=false
             changed="$(git diff --name-only "origin/$BASE_REF...HEAD")"
             docs_only=true
+            lanes=""
             while IFS= read -r f; do
               [ -z "$f" ] && continue
               case "$f" in
@@ -55,10 +57,24 @@ jobs:
               case "$f" in
                 layer-splice/native/*|layer-splice/tools/*|composer/*|spec-fabric/*|xkv-bridge/*|tools/*|formal/*|squeal.config.json|.github/workflows/*) zig=true ;;
               esac
+              # Lane suites run only for lanes the diff touches (#131): an
+              # untouched lane's tests cannot fail on this change, and the
+              # full sweep is what pushed python-gates past 7 minutes.
+              for lane in composer layer-splice spec-fabric xkv-bridge; do
+                case "$f" in
+                  "$lane"/*)
+                    case " $lanes " in
+                      *" $lane "*) ;;
+                      *) lanes="$lanes $lane" ;;
+                    esac
+                    ;;
+                esac
+              done
             done <<< "$changed"
             [ "$docs_only" = true ] && python=false
+            lanes="$(echo "$lanes" | xargs)"  # trim; empty when no lane files changed
           fi
-          { echo "python=$python"; echo "zig=$zig"; echo "lean=$lean"; } >> "$GITHUB_OUTPUT"
+          { echo "python=$python"; echo "zig=$zig"; echo "lean=$lean"; echo "lanes=$lanes"; } >> "$GITHUB_OUTPUT"
 
   python-gates:
     needs: scope
@@ -165,15 +181,22 @@ jobs:
 
       - name: repo gates (launch hygiene + boundaries + TLC rollback)
         if: github.event_name == 'push' || steps.squeal_gate.outputs.fallback == 'true'
-        run: python3 -m pytest tools formal -q
+        run: python3 -m pytest tools formal -q -n auto
 
       - name: lane suites
         # *_live.py gates need real engines/models and fail closed by
         # design; they run explicitly with their inputs exported.
+        # PRs run only the lanes their diff touches; pushes run all four (#131).
         if: github.event_name == 'push' || steps.squeal_gate.outputs.fallback == 'true'
+        env:
+          LANES: ${{ needs.scope.outputs.lanes }}
         run: |
           set -e
-          for lane in composer layer-splice spec-fabric xkv-bridge; do
+          if [ -z "$LANES" ]; then
+            echo "no lane files in this diff; lane suites skipped"
+            exit 0
+          fi
+          for lane in $LANES; do
             echo "=== $lane"
             (cd "$lane" && python3 -m pytest tests --ignore-glob='*_live.py' -q -n auto)
           done
