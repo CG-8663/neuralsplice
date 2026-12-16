@@ -7,9 +7,26 @@ with per-row exact flags), and the batched verify keeps the distribution
 while skipping vocab-wide log-probs on the sparse path.
 """
 
+import os
+
 import pytest
 
-mx = pytest.importorskip("mlx.core", reason="needs an MLX GPU backend")
+try:
+    import mlx.core as mx
+except ImportError:
+    pytest.skip("needs an MLX GPU backend", allow_module_level=True)
+
+# The omarchy MLX build refuses to run without the Apple GPU ICD and raises
+# RuntimeError on the first op on non-Apple hosts. The software fallback is an
+# explicit opt-in only, so without it these parity tests skip instead of
+# hanging on software Vulkan.
+try:
+    mx.array([1.0])
+except RuntimeError as exc:
+    if os.environ.get("MLX_OMARCHY_ALLOW_NON_APPLE") != "1":
+        pytest.skip(f"mlx.core has no usable Apple/Honeykrisp GPU backend: {exc}",
+                    allow_module_level=True)
+    raise
 
 from layersplice import spec_verify_batch as sv
 
