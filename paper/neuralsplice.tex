@@ -1020,6 +1020,22 @@ changing the tokens. The two are complementary, since a model InferGen
 brings up on a second device is one \sys{} could place a cut across,
 but neither subsumes the other.
 
+\paragraph{Redefining a cache entry versus relocating one.}
+BCA changes what a cached key means~\cite{wang2026bca}. It lets a key
+absorb its right context, the tokens seen after it up to the current
+query, by encoding that context with a segmental linear attention and
+folding its contribution into a few extra query and key dimensions. It
+is a training-time change to the model, not a serving optimization: the
+resulting model is trained on a ladder of compute budgets and reaches
+a lower loss than full attention at matched compute. \sys{} leaves the
+architecture alone and changes only where state resides, moving a
+cache between two engines at a cut. The two act on different axes, so
+neither competes with the other, but BCA is not a drop-in for an
+existing cut either. A cut requires the same architecture on both
+sides, so a BCA model would need both engines to carry the extra
+dimensions, and a bridge would have to preserve whatever refresh rule
+BCA applies to those dimensions as tokens arrive.
+
 \section{Conclusion}
 \sys{} separates the decisions that change placement and work from the
 authority that changes output. With the target's greedy sequence as the
