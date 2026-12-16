@@ -29,6 +29,7 @@
 //! route.
 
 const std = @import("std");
+const listen = @import("listen.zig");
 
 const Engine = struct {
     name: []const u8,
@@ -378,7 +379,7 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
     const engines = try loadEngines(routes.allocator(), route_json);
     var connections = std.atomic.Value(u32).init(0);
     const addr = try std.Io.net.IpAddress.parseIp4(cfg.listen, cfg.port);
-    var server = try addr.listen(io, .{ .reuse_address = true });
+    var server = try listen.listenFree(io, &addr);
     log.print("engine-door serving {d} engines on {s}:{d}\n", .{
         engines.list.len, cfg.listen, cfg.port,
     }) catch {};
@@ -934,13 +935,24 @@ pub fn main(init: std.process.Init) !void {
     var cfg = ServeConfig{
         .route_json_path = std.mem.span(args[1]),
         .listen = std.mem.span(args[2]),
-        .port = std.fmt.parseInt(u16, std.mem.span(args[3]), 10) catch 18092,
+        .port = listen.parsePort(std.mem.span(args[3])) orelse
+            fail("engine-door: bad port {s}: use 1 to 65535\n", .{std.mem.span(args[3])}),
     };
     if (args.len >= 6 and std.mem.eql(u8, std.mem.span(args[4]), "--telemetry")) {
         cfg.telemetry_path = std.mem.span(args[5]);
     }
-    try serveMultiEngine(alloc, io, &cfg, &stdout_writer.interface);
+    serveMultiEngine(alloc, io, &cfg, &stdout_writer.interface) catch |err| switch (err) {
+        error.AddressInUse => fail("engine-door: {s}:{d} is already serving; stop that door or pick another --port\n", .{ cfg.listen, cfg.port }),
+        error.AccessDenied => fail("engine-door: no permission to listen on {s}:{d}; pick a port above 1023\n", .{ cfg.listen, cfg.port }),
+        else => return err,
+    };
     try stdout_writer.interface.flush();
+}
+
+/// One line the operator can act on, then exit 1: no error-return trace.
+fn fail(comptime fmt: []const u8, args: anytype) noreturn {
+    std.debug.print(fmt, args);
+    std.process.exit(1);
 }
 
 test "resolveRoute pins the served engine and 404s the unknown" {

@@ -202,3 +202,28 @@ def test_mode_labels_http_proxy(door):
     assert stats['spec_decode_active'] is False
     assert stats['spec']['offered'] == 0 and stats['spec']['accepted'] == 0
     assert any(e['name'] == 'local' and e['model'] == 'test' for e in stats['engines'])
+
+
+def test_second_door_refuses_a_served_port(door, tmp_path):
+    """Both doors used to bind (SO_REUSEPORT) and the kernel split requests
+    between the old route and the new one, with no error on either side."""
+    route = tmp_path / 'route.json'
+    route.write_text(json.dumps({'engines': {'other': {'url': 'http://127.0.0.1:1', 'model': 'other'}}}))
+    second = subprocess.run([BINARY, route, '127.0.0.1', str(door[0])], capture_output=True, text=True, timeout=5)
+    assert second.returncode != 0
+    assert f'127.0.0.1:{door[0]} is already serving' in second.stderr
+    # the first door still answers with its own route
+    assert request(door) == (200, b'{"ok":true}')
+
+
+@pytest.mark.parametrize('port', ['99999', '0', 'abc'])
+def test_bad_port_is_refused_not_replaced(tmp_path, port):
+    """A port that did not parse used to become 18092 silently, while
+    `splice up --port 99999` had already printed the URL the user asked for."""
+    if not BINARY.exists():
+        pytest.skip('build splice-engine-door first')
+    route = tmp_path / 'route.json'
+    route.write_text(json.dumps({'engines': {'other': {'url': 'http://127.0.0.1:1', 'model': 'other'}}}))
+    result = subprocess.run([BINARY, route, '127.0.0.1', port], capture_output=True, text=True, timeout=5)
+    assert result.returncode != 0
+    assert f'bad port {port}' in result.stderr
