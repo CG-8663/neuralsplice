@@ -51,7 +51,8 @@ REQUIRED = {
     "XKV3090_16K", "XKV3090_48K", "HELDOUT5090", "MARGINVETO", "SPLITVERIFY",
     "SPLITVERIFY5060", "COST5060", "PANEL5060", "PROOF2", "PROOF2HELDOUT", "GB10HELDOUT",
     "PROOF3", "PROOF3CTX8K", "GAP3CVERIFY", "CPUVERIFY", "DFLASH2GB10",
-    "TIER2ANE", "M6LATENCY", "M6THERMAL",
+    "TIER2ANE", "M6LATENCY", "M6THERMAL", "GB10DENSEVERIFY", "GB10VETO32",
+    "GB10VETO14", "DFLASH25060", "DFLASH25060ROWS",
 }
 
 
@@ -589,6 +590,7 @@ def panel5060(receipt, label):
         "measured": len(measured),
         "prompts": len(per_prompt),
         "below": sum(per_prompt[k]["splice_s"] > per_prompt[k]["plain_s"] for k in measured),
+        "prompt-lo": min(per_prompt[k]["splice_s"] / per_prompt[k]["plain_s"] for k in measured),
         "counts": prompt_domain_counts(per_prompt, receipt["domains"]),
     }
 
@@ -668,6 +670,7 @@ def panels_table(tuned, held, gb, out):
         out.put(f"{tag}.measured", panel["measured"])
         out.put(f"{tag}.prompts", panel["prompts"])
         out.put(f"{tag}.below", panel["below"])
+        out.put(f"{tag}.prompt-lo", r2(panel["prompt-lo"]))
     single = [n for n in names if tuned["counts"][n] == 1]
     star = (
         f" $^{{\\ast}}$One measured prompt in the tuning panel ({', '.join(single)})."
@@ -745,6 +748,109 @@ def gb10_tables(receipt, gb, out):
     return cost, plain
 
 
+def dflash2_5060(receipt, rows, out):
+    """Managed DFlash2 decode on the 16 GB card: aggregates, parity from raw rows."""
+    par = receipt["token_parity"]
+    if par["legs"] != par["identical"] or par["differing"]:
+        raise ValueError("DFLASH25060: a leg differs from its stock reference")
+    by = {}
+    for r in rows:
+        by.setdefault(r["prompt"], []).append(r)
+    strict = 0
+    for prompt, legs in by.items():
+        stocks = [l for l in legs if l["arm"] == "S"]
+        ref = stocks[0]["ids"]
+        if any(l["ids"] != ref for l in stocks[1:]):
+            raise ValueError(f"DFLASH25060ROWS: the stock legs differ on {prompt}")
+        for l in legs:
+            # A drive leg may stop one terminal end-of-generation ID early.
+            if l["ids"] == ref or l["ids"] == ref[:-1]:
+                strict += 1
+            else:
+                raise ValueError(f"DFLASH25060ROWS: leg {l['label']} differs on {prompt}")
+    if strict != len(rows):
+        raise ValueError("DFLASH25060: raw-row parity does not match the receipt")
+    for p in receipt["pairs"]:
+        close(p["managed_tok_s"] / p["plain_tok_s"], p["speedup"], 1e-3, "DFLASH25060 pair")
+    close(receipt["managed_tok_s"] / receipt["plain_tok_s"], receipt["speedup"], 1e-3,
+          "DFLASH25060 pooled")
+    if (
+        sum(p["offered"] for p in receipt["pairs"]) != receipt["offered"]
+        or sum(p["accepted"] for p in receipt["pairs"]) != receipt["accepted"]
+        or sum(p["rounds"] for p in receipt["pairs"]) != receipt["rounds"]
+    ):
+        raise ValueError("DFLASH25060: per-pair draft counts do not sum")
+    ms = receipt["managed_ms_per_round"]
+    round_ms = ms["draft"] + ms["verify"] + ms["commit"]
+    plain_ms = 1000.0 / receipt["plain_tok_s"]
+    if receipt["tokens_per_round"] >= round_ms / plain_ms:
+        raise ValueError("DFLASH25060: the arm would pay; the receipt shows a loss")
+    out.put("df5060.pooled", r2(receipt["speedup"]))
+    out.put("df5060.parity", f"{par['legs']}/{par['legs']}")
+    out.put("df5060.round.ms", r2(round_ms))
+    out.put("df5060.plain.ms", r2(plain_ms))
+    out.put("df5060.round-steps", r2(round_ms / plain_ms))
+    out.put("df5060.tokens-per-round", r2(receipt["tokens_per_round"]))
+
+
+def gb10veto_table(r32, r14, out):
+    """Wall-clock GB10 panel: plain vs static K=3 vs the learned margin veto."""
+    cells = []
+    for tag, header, r in (
+        ("32b", r"\multicolumn{4}{@{}l}{\textit{Qwen3-32B Q4\_K\_M}}", r32),
+        ("14b", r"\multicolumn{4}{@{}l}{\textit{Qwen3-14B Q4\_K\_M (fine-tune)}}", r14),
+    ):
+        arms = r["runs"]
+        if set(arms) != {"g13c", "specsplit", "specveto"} or arms != r["exact_runs"]:
+            raise ValueError(f"GB10VETO {tag}: an arm is not exact or the arms changed")
+        tok = r["pooled_tok_s"]
+        plain, static, veto = tok["g13c"], tok["specsplit"], tok["specveto"]
+        close(static / plain, r["static_over_plain"], 1e-3, f"GB10VETO {tag} static ratio")
+        close(veto / plain, r["veto_over_plain"], 1e-3, f"GB10VETO {tag} veto ratio")
+        close(r["veto_over_plain"] / r["static_over_plain"], r["veto_over_static"], 1e-3,
+              f"GB10VETO {tag} veto-vs-static")
+        for name, v in r["per_prompt"].items():
+            close(v["tok_s"]["specsplit"] / v["tok_s"]["g13c"], v["static_over_plain"], 1e-3,
+                  f"GB10VETO {tag} {name}")
+            close(v["tok_s"]["specveto"] / v["tok_s"]["g13c"], v["veto_over_plain"], 1e-3,
+                  f"GB10VETO {tag} {name}")
+        if min(v["static_over_plain"] for v in r["per_prompt"].values()) <= 1:
+            raise ValueError(f"GB10VETO {tag}: static does not beat plain on every prompt")
+        gates = r["gates"]
+        if gates["1_exact"] is not True or gates["4_veto"] is not False or (
+            gates["prompts_at_or_above_plain"] != "4/4"
+        ):
+            raise ValueError(f"GB10VETO {tag}: the gate record changed; review the prose")
+        par = f"{sum(r['exact_runs'].values())}/{sum(arms.values())}"
+        out.put(f"gb10veto.{tag}.plain", r2(plain))
+        out.put(f"gb10veto.{tag}.static", r2(static))
+        out.put(f"gb10veto.{tag}.veto", r2(veto))
+        out.put(f"gb10veto.{tag}.static-vs-plain", r2(r["static_over_plain"]))
+        out.put(f"gb10veto.{tag}.veto-vs-plain", r2(r["veto_over_plain"]))
+        out.put(f"gb10veto.{tag}.veto-vs-static", r2(r["veto_over_static"]))
+        out.put(f"gb10veto.{tag}.parity", par)
+        cells.append(RULE if tag == "14b" else "")
+        cells.append(header)
+        cells.append(f"Plain decode & {r2(plain)} & -- & {par}")
+        cells.append(
+            f"Static $K=3$ & {r2(static)} & {r2(r['static_over_plain'])}$\\times$ & {par}"
+        )
+        cells.append(
+            f"Learned margin veto & {r2(veto)} & {r2(r['veto_over_plain'])}$\\times$ & {par}"
+        )
+    return table(
+        "lrrr",
+        "Arm & tok/s & vs.\\ plain & Exact",
+        [c for c in cells if c],
+        "Dense Qwen3 on GB10 against plain decode of the same worker: static $K=3$ "
+        "speculation with a \\qmini{} draft, and the same speculation with each round "
+        "first scored by the learned margin veto. Wall-clock ABBA, four held-out "
+        "prompts, four repeats per arm, 96 greedy tokens; every speculative run is "
+        "token-identical to the plain arm.",
+        "tab:gb10veto",
+    )
+
+
 def verifycost_table(gb10_cost, gb10_plain, c5060, metal, cpu, out):
     def row(tag, name, plain, costs):
         cells = [name, ms(plain)]
@@ -796,7 +902,7 @@ def verifycost_table(gb10_cost, gb10_plain, c5060, metal, cpu, out):
     )
 
 
-def exact_table(sv5090, s5060, c5060, multi, out):
+def exact_table(sv5090, s5060, c5060, multi, dense, out):
     cal = sv5090["calibration"]
     cells = []
 
@@ -821,6 +927,16 @@ def exact_table(sv5090, s5060, c5060, multi, out):
         f"{out.values['gb10.exact.ngram8']} & {out.values['gb10.exact.resident']} & "
         f"{out.values['gb10.exact.rollbacks']}"
     )
+    cells.append(
+        f"GB10, sm\\_121 & Qwen3-14B Q4\\_K\\_M & "
+        f"{rows_ok(dense['dense.gb10.14b.rows'], 'GB10DENSEVERIFY')} & -- & -- & --"
+    )
+    cells.append(
+        f"GB10, sm\\_121 & Qwen3-32B Q4\\_K\\_M & "
+        f"{rows_ok(dense['dense.gb10.32b.rows'], 'GB10DENSEVERIFY')} & -- & -- & --"
+    )
+    for key, value in dense.items():
+        out.put(key, value)
     cells.append(RULE)
     stock = []
     for name, cell in multi["results"].items():
@@ -981,6 +1097,11 @@ def tier2_table(ane, m6, thermal, veto, out):
         rf"\addlinespace Offline, logged margins & Margin veto: {v['veto.avoided']} losing rounds avoided, "
         rf"{v['veto.wrong']} winners vetoed, net {v['veto.net']} of {v['veto.heldout']} "
         "held-out rounds",
+        rf"\addlinespace Wall clock, GB10 & Static $K=3$ beats plain at "
+        rf"{v['gb10veto.32b.static-vs-plain']}$\times$ (Qwen3-32B) and "
+        rf"{v['gb10veto.14b.static-vs-plain']}$\times$ (Qwen3-14B), all runs exact; the "
+        rf"learned veto trails static ({v['gb10veto.32b.veto-vs-static']}$\times$, "
+        rf"{v['gb10veto.14b.veto-vs-static']}$\times$) and is not promoted",
     ]
     return table(
         ">{\\raggedright\\arraybackslash}p{0.29\\columnwidth}"
@@ -1012,8 +1133,14 @@ def summary_table(out):
         rf"{v['held.pooled']}$\times$ & {v['held.legs']} legs",
         rf"Split VERIFY, held-out & GB10 & \qwen{{}} & plain worker & "
         rf"{v['gb10.pooled']}$\times$ & {v['gb10.legs']} legs",
+        rf"Static $K=3$, draft model & GB10 & Qwen3-32B & plain worker & "
+        rf"{v['gb10veto.32b.static-vs-plain']}$\times$ & {v['gb10veto.32b.parity']} runs",
+        rf"Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & "
+        rf"{v['gb10veto.14b.static-vs-plain']}$\times$ & {v['gb10veto.14b.parity']} runs",
         rf"MLX draft, Metal verify & M1 Ultra & \qwen{{}} & Metal monolith & "
         rf"{v['gap2c.ratio']}$\times$ & {v['gap2c.exact']} arms",
+        rf"DFlash2 drafter, managed & RTX 5060 Ti & \qwen{{}} & plain worker & "
+        rf"{v['df5060.pooled']}$\times$ & {v['df5060.parity']} legs",
         RULE,
         rf"State bridge, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & receiver alone & "
         rf"{v['xkv.64k.speedup']}$\times$ & {v['xkv.64k.pairs']} pairs",
@@ -1096,8 +1223,10 @@ def render(root, pins):
     out.tables["verifycost"] = verifycost_table(cost, plain, c5060, metal, get("CPUVERIFY"), out)
     s5060 = get("SPLITVERIFY5060")
     out.tables["exact"] = exact_table(
-        get("SPLITVERIFY"), s5060, c5060, get("GAP3CVERIFY"), out
+        get("SPLITVERIFY"), s5060, c5060, get("GAP3CVERIFY"), get("GB10DENSEVERIFY"), out
     )
+    out.tables["gb10veto"] = gb10veto_table(get("GB10VETO32"), get("GB10VETO14"), out)
+    dflash2_5060(get("DFLASH25060"), get("DFLASH25060ROWS"), out)
     out.tables["proof3"] = proof3_table(get("PROOF3"), get("PROOF3CTX8K"), out)
     out.tables["tier2"] = tier2_table(
         get("TIER2ANE"), get("M6LATENCY"), get("M6THERMAL"), get("MARGINVETO"), out

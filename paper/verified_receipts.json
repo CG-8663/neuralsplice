@@ -169,6 +169,47 @@
     "sha256": "56064095b3c644f7d9d276cc49f527ae4589ea49a881a561b14839cd5d4e7e16",
     "note": "DGX Spark GB10 Q4_K_M held-out panel for managed split VERIFY; summarize.py --check recomputes it from raw rows"
   },
+  "GB10DENSEVERIFY": {
+    "note": "GB10 dense Qwen3 VERIFY: MMVQ warp order and KV pad-block fixes take calibration from verify_limit=1 to 4 (prose receipt)",
+    "path": "receipts/2026-12-16-gb10-dense-verify/README.md",
+    "sha256": "0ed95a7cd6c2a2ec75614415d75b22148a9558f4409bc0ad10bc08d1bd5a6ff6",
+    "values": {
+      "dense.gb10.calib-fail": [
+        "27",
+        "27 of 27 rows differ, `verify_limit=1`"
+      ],
+      "dense.gb10.before.32b": [
+        "0.38",
+        "3.39 vs 9.01 tok/s (0.38x)"
+      ],
+      "dense.gb10.before.14b": [
+        "0.49",
+        "9.96 vs 20.13 tok/s (0.49x)"
+      ],
+      "dense.gb10.14b.rows": [
+        "36/36",
+        "Qwen3-14B (prefixes 48, 90, 128, 255) | not run | 36/36 rows bit-identical"
+      ],
+      "dense.gb10.32b.rows": [
+        "36/36",
+        "`test_cuda_verify`, Qwen3-32B | not run | 36/36 rows bit-identical"
+      ],
+      "dense.gb10.admit": [
+        "24",
+        "on every logged start of the panel (24)"
+      ]
+    }
+  },
+  "GB10VETO32": {
+    "note": "GB10 margin-veto ABBA, Qwen3-32B Q4_K_M target + Qwen3-1.7B draft, static K=3 vs learned veto; summarize.py --check recomputes it from raw run reports",
+    "path": "receipts/2026-12-16-gb10-margin-veto/out32/summary.json",
+    "sha256": "10a3fd2f9be40c5fc245e47b412a468fa3417ddcddc50c0034d82e896ae291d1"
+  },
+  "GB10VETO14": {
+    "note": "GB10 margin-veto ABBA, fine-tuned Qwen3-14B Q4_K_M target + Qwen3-1.7B draft, static K=3 vs learned veto; summarize.py --check recomputes it from raw run reports",
+    "path": "receipts/2026-12-16-gb10-margin-veto/out14/summary.json",
+    "sha256": "657226eee8595790a4f81ec7721a8b4d5e97d5f95809cb6b3d567d05e4941762"
+  },
   "PROOF3CTX8K": {
     "path": "receipts/2026-12-15-frozen4q3-rows.jsonl",
     "sha256": "0cbabc403881d139c233538f3e809e1bf894a5c47d5aa09616407a76e7af792b",
@@ -205,6 +246,16 @@
         "119/119 spec rounds lose"
       ]
     }
+  },
+  "DFLASH25060": {
+    "note": "DFlash2 drafter inside the target worker on the managed split-VERIFY path, RTX 5060 Ti: 0.71x plain, lossless against the stock reference",
+    "path": "receipts/2026-12-16-5060ti-dflash2-managed-decode/receipt.json",
+    "sha256": "b978e6886ad3e37aecd101ec6f8071eaf642964348b4b5ad1faeab27e657f4ce"
+  },
+  "DFLASH25060ROWS": {
+    "note": "Raw token IDs behind DFLASH25060",
+    "path": "receipts/2026-12-16-5060ti-dflash2-managed-decode/rows.json",
+    "sha256": "12ca89955d314997bbb092d09d1688abb83797b0b7340069ab5f4d6f0159618c"
   },
   "DFLASH2GB10": {
     "path": "receipts/2026-12-15-dflash2-qwen4-spark.md",
