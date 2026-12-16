@@ -235,3 +235,42 @@ def test_bad_port_is_refused_not_replaced(tmp_path, port):
     result = subprocess.run([BINARY, route, '127.0.0.1', port], capture_output=True, text=True, timeout=5)
     assert result.returncode != 0
     assert f'bad port {port}' in result.stderr
+
+
+def test_proxy_stats_and_startup_never_claim_acceleration(tmp_path):
+    """#12956/#12958: a proxied door must say mode=http-proxy with an explicit
+    acceleration=false and honestly zero spec counters, on the wire and at
+    startup, so nobody reads an HTTP proxy as NeuralSplice-accelerated decode."""
+    if not BINARY.exists():
+        pytest.skip('build splice-engine-door first')
+    route = tmp_path / 'route.json'
+    route.write_text(json.dumps({'engines': {'local': {'url': 'http://127.0.0.1:1', 'model': 'test'}}}))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    log = tmp_path / 'door.log'
+    with log.open('wb') as logf:
+        proc = subprocess.Popen([BINARY, route, '127.0.0.1', str(port)], stdout=logf, stderr=logf)
+        try:
+            for _ in range(100):
+                try:
+                    with socket.create_connection(('127.0.0.1', port), timeout=1):
+                        break
+                except ConnectionRefusedError:
+                    time.sleep(0.02)
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+            conn.request('GET', '/v1/splice/stats')
+            resp = conn.getresponse()
+            assert resp.status == 200
+            stats = json.loads(resp.read())
+            conn.close()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+    assert stats['mode'] == 'http-proxy'
+    assert stats['spec_decode_active'] is False
+    assert stats['acceleration'] is False
+    assert stats['spec'] == {'offered': 0, 'accepted': 0, 'accept_rate': 0.0}
+    startup = log.read_text()
+    assert 'mode=http-proxy' in startup
+    assert 'acceleration=false' in startup

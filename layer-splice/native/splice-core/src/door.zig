@@ -503,6 +503,13 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
         }, null);
     }
     std.debug.print("splice-core door on {s}:{d}\n", .{ cfg.listen, cfg.port });
+    // #12956/#12960/#12958: state the mode at startup the way the engine door
+    // does, so nobody reads a managed door as plain or the reverse.
+    const start_path = pipePath(cfg, session);
+    std.debug.print("splice-core door mode={s}: {s}\n", .{
+        modeLabel(start_path),
+        if (start_path == .plain) "engine-native decode only, no Splice spec-decode active" else "Splice spec-decode active",
+    });
     while (true) {
         if (persist or cfg.native_us_per_token != 0 or host_profile_path != null) {
             // Only the accept thread handles shutdown. Never do I/O in a
@@ -917,20 +924,20 @@ fn runPipelineHooked(
         if (session.alt_target) |at| try driver.resetWorkerKv(at.in_ch);
     }
     chunks[0] = feed_ids;
-    if (cfg.managed) return driver.runManagedPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, spec_k, false, hooks);
-    if (session.mc != null and session.mc.?.cfg.mode != .off) {
-        const result = try driver.runSteeredSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, session.drafter, session.alt_target, session.comp_router, session.mc.?, false, hooks);
-        if (draft_arm) |ix| {
-            const d = session.drafter.?;
-            if (d.proposed != 0) session.comp_router.?.record(.draft, ix, d.draft_us, d.proposed);
-        }
-        return result;
+    switch (pipePath(cfg, session)) {
+        .managed => return driver.runManagedPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, spec_k, false, hooks),
+        .steered => {
+            const result = try driver.runSteeredSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, session.drafter, session.alt_target, session.comp_router, session.mc.?, false, hooks);
+            if (draft_arm) |ix| {
+                const d = session.drafter.?;
+                if (d.proposed != 0) session.comp_router.?.record(.draft, ix, d.draft_us, d.proposed);
+            }
+            return result;
+        },
+        .fixed_k => return driver.runSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, spec_k, session.drafter, cfg.want_logits, false, hooks),
+        // end_last=false: the worker must stay resident for later requests
+        .plain => return driver.runPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, cfg.want_logits, false, hooks),
     }
-    if (cfg.spec_k > 0) {
-        return driver.runSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, spec_k, session.drafter, cfg.want_logits, false, hooks);
-    }
-    // end_last=false: the worker must stay resident for later requests
-    return driver.runPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, cfg.want_logits, false, hooks);
 }
 
 /// Retry a pipeline run around worker crashes. The caller holds Door.mu.
@@ -1210,11 +1217,11 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         // Joshua #12956/#12960: state what actually runs — same predicate as
         // the steering. Spec counters are real either way; the acceleration
         // claim is only true when the steered/fixed-k spec path is taken.
-        const mc_on = sessionMcOn(door.session);
-        const spec_active = mc_on or cfg.spec_k > 0;
+        const serve_path = pipePath(cfg, door.session);
+        const spec_active = serve_path != .plain;
         try b.writer.print(
-            "{{\"mode\":\"{s}\",\"spec_decode_active\":{},\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
-            .{ modeLabel(mc_on, cfg.spec_k), spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
+            "{{\"mode\":\"{s}\",\"spec_decode_active\":{},\"acceleration\":{},\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
+            .{ modeLabel(serve_path), spec_active, spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
         );
         // Per-engine lossless savings + active engine (Joshua #12286).
         try b.writer.writeAll(",\"engines\":[");
@@ -1608,10 +1615,24 @@ fn sessionMcOn(s: anytype) bool {
     return s.mc != null and s.mc.?.cfg.mode != .off;
 }
 
-fn modeLabel(mc_on: bool, spec_k: usize) []const u8 {
+/// Which pipeline runPipelineHooked takes, in the order it tests them. The
+/// stats label, spec_decode_active, acceleration and the startup banner all
+/// read this one decision, so the wire can never disagree with the path that
+/// actually ran (#12956/#12960/#12958). cfg.managed drafts with spec_k
+/// defaulted to 4, so a managed door is never plain even when --spec-k is 0.
+const PipePath = enum { managed, steered, fixed_k, plain };
+
+fn pipePath(cfg: *const Config, s: anytype) PipePath {
+    if (cfg.managed) return .managed;
+    if (sessionMcOn(s)) return .steered;
+    if (cfg.spec_k > 0) return .fixed_k;
+    return .plain;
+}
+
+fn modeLabel(p: PipePath) []const u8 {
     // #12960: the acceleration label is only honest when the door actually
-    // takes a spec path: metacontroller-steered OR fixed-k spec.
-    return if (mc_on or spec_k > 0) "managed-decode" else "managed-plain";
+    // takes a spec path, so it is derived from the path, not from one input.
+    return if (p == .plain) "managed-plain" else "managed-decode";
 }
 
 test "serve mode follows actual steering (#12956/#12960)" {
@@ -1620,21 +1641,28 @@ test "serve mode follows actual steering (#12956/#12960)" {
     const alloc = std.testing.allocator;
     var ch: Channel = undefined;
 
+    const plain_cfg = Config{};
+    const fixed_cfg = Config{ .spec_k = 4 };
+    const managed_cfg = Config{ .managed = true };
+
     // mc on + spec_k=0: the controller still drafts (ngram k=4 default),
     // so the steered-spec gate is taken and the label must say decode.
     var mc = metacontroller.MetaController.init(alloc, .{ .mode = .on });
     defer mc.deinit();
     var mc_session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = &mc };
     try std.testing.expect(sessionMcOn(&mc_session));
-    try std.testing.expectEqualStrings("managed-decode", modeLabel(sessionMcOn(&mc_session), 0));
+    try std.testing.expectEqual(PipePath.steered, pipePath(&plain_cfg, &mc_session));
+    try std.testing.expectEqualStrings("managed-decode", modeLabel(pipePath(&plain_cfg, &mc_session)));
 
     // mc off + spec_k=0: plain engine-native decode, no acceleration.
     var plain_session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = null };
     try std.testing.expect(!sessionMcOn(&plain_session));
-    try std.testing.expectEqualStrings("managed-plain", modeLabel(sessionMcOn(&plain_session), 0));
+    try std.testing.expectEqual(PipePath.plain, pipePath(&plain_cfg, &plain_session));
+    try std.testing.expectEqualStrings("managed-plain", modeLabel(pipePath(&plain_cfg, &plain_session)));
 
     // mc off + spec_k=4: fixed-k spec path (no controller needed).
-    try std.testing.expectEqualStrings("managed-decode", modeLabel(sessionMcOn(&plain_session), 4));
+    try std.testing.expectEqual(PipePath.fixed_k, pipePath(&fixed_cfg, &plain_session));
+    try std.testing.expectEqualStrings("managed-decode", modeLabel(pipePath(&fixed_cfg, &plain_session)));
 
     // mc present but toggled .off: the predicate reads the controller's mode,
     // not just its presence — same plain decode as no controller (wFP r2).
@@ -1642,7 +1670,15 @@ test "serve mode follows actual steering (#12956/#12960)" {
     defer mc_off.deinit();
     var off_session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = &mc_off };
     try std.testing.expect(!sessionMcOn(&off_session));
-    try std.testing.expectEqualStrings("managed-plain", modeLabel(sessionMcOn(&off_session), 0));
+    try std.testing.expectEqualStrings("managed-plain", modeLabel(pipePath(&plain_cfg, &off_session)));
+
+    // --managed-decode with --spec-k 0: runPipelineHooked takes the managed
+    // path and drafts with spec_k defaulted to 4, so the wire must say decode.
+    // The old label read this as managed-plain with spec_decode_active=false
+    // while the door drafted for real (#12958).
+    try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &plain_session));
+    try std.testing.expectEqualStrings("managed-decode", modeLabel(pipePath(&managed_cfg, &plain_session)));
+    try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &mc_session));
 }
 
 test "splitWorkerCmd parses argv and ready file" {
