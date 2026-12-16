@@ -1,0 +1,156 @@
+{
+ "target": "NVIDIA GB10 (DGX Spark), CUDA cc 12.1, sm_121, full offload 42/42, unified memory",
+ "model": "cos401-qwen4-35b-jwcore-r13-Q4_K_M.gguf",
+ "model_sha256": "b68a8213f5c13f30204eb842e45a801b2b2778998eea6ca7b84fd61b5da572ac",
+ "neuralsplice": "main c57d0b8 (opt-in worker; arm B sets LS_Q4_SPLIT_VERIFY=1)",
+ "llama": "clean fb8774a79f7138415cb6d48d5fc85c632bfcdc0f + layer-splice/native/llama-cuda-verify.patch at c57d0b8; stock reference: clean fb8774a7 llama-server",
+ "panel": "held-out 8 prompts x up to 128 tokens, chat template, greedy, --stop-on-eog; order C1 A1 B1 B2 A2 A3 B3 B4 A4",
+ "exactness": {
+  "plain": "36/36",
+  "ngram8": "176/176",
+  "resident": "176/176 rows, 16/16 rollbacks"
+ },
+ "token_parity": "72/72 legs identical to the stock greedy reference",
+ "plain_tok_s": 67.204,
+ "splice_tok_s": 66.923,
+ "plain_flag_on_tok_s": 64.191,
+ "speedup": 0.9958,
+ "c1_vs_a1": 0.9707,
+ "pairs": [
+  {
+   "pair": 1,
+   "plain_tok_s": 66.131,
+   "splice_tok_s": 68.708,
+   "speedup": 1.039
+  },
+  {
+   "pair": 2,
+   "plain_tok_s": 67.102,
+   "splice_tok_s": 60.87,
+   "speedup": 0.9071
+  },
+  {
+   "pair": 3,
+   "plain_tok_s": 68.892,
+   "splice_tok_s": 70.392,
+   "speedup": 1.0218
+  },
+  {
+   "pair": 4,
+   "plain_tok_s": 66.753,
+   "splice_tok_s": 68.584,
+   "speedup": 1.0274
+  }
+ ],
+ "domains": {
+  "coding": {
+   "speedup": 0.9441,
+   "accepted": 40,
+   "offered": 84
+  },
+  "reasoning": {
+   "speedup": 0.9821,
+   "accepted": 28,
+   "offered": 84
+  },
+  "editing": {
+   "speedup": 1.2261,
+   "accepted": 164,
+   "offered": 204
+  },
+  "summarization": {
+   "speedup": 0.9285,
+   "accepted": 72,
+   "offered": 132
+  }
+ },
+ "prompts": {
+  "hcode-1": {
+   "speedup": 0.9526,
+   "n_decode": 128,
+   "accepted": 4,
+   "offered": 36
+  },
+  "hcode-2": {
+   "speedup": 0.9359,
+   "n_decode": 128,
+   "accepted": 36,
+   "offered": 48
+  },
+  "hreason-1": {
+   "speedup": 0.9905,
+   "n_decode": 128,
+   "accepted": 28,
+   "offered": 60
+  },
+  "hreason-2": {
+   "speedup": 0.9736,
+   "n_decode": 128,
+   "accepted": 0,
+   "offered": 24
+  },
+  "hedit-1": {
+   "speedup": 1.0928,
+   "n_decode": 77,
+   "accepted": 24,
+   "offered": 48
+  },
+  "hedit-2": {
+   "speedup": 1.3874,
+   "n_decode": 86,
+   "accepted": 140,
+   "offered": 156
+  },
+  "hsum-1": {
+   "speedup": 0.9821,
+   "n_decode": 90,
+   "accepted": 44,
+   "offered": 72
+  },
+  "hsum-2": {
+   "speedup": 0.8891,
+   "n_decode": 108,
+   "accepted": 28,
+   "offered": 60
+  }
+ },
+ "accepted": 304,
+ "offered": 504,
+ "verify_cost_ms": {
+  "mono (flag unset, n_rs_seq 0)": [
+   13.695,
+   13.638
+  ],
+  "W1": [
+   13.733,
+   13.701
+  ],
+  "W2": [
+   16.737,
+   17.461
+  ],
+  "W3": [
+   31.225,
+   21.668
+  ],
+  "W4": [
+   21.513,
+   21.582
+  ],
+  "cycle 4,1": [
+   42.228,
+   39.261
+  ]
+ },
+ "default_on_bar": {
+  "pooled_min": 1.05,
+  "prompt_min": 0.97,
+  "result": "FAIL",
+  "misses": [
+   "pooled 0.996 < 1.05",
+   "hcode-1 0.953 < 0.97",
+   "hcode-2 0.936 < 0.97",
+   "hsum-2 0.889 < 0.97"
+  ]
+ }
+}
