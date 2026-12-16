@@ -41,6 +41,10 @@ const Engine = struct {
     /// Optional route.json "default_body_fields": keys injected into the
     /// forwarded JSON body when the caller did not supply them (caller wins).
     default_body_fields: ?std.json.ObjectMap = null,
+    /// Optional route.json "authorization": the credential the door sends when
+    /// it probes the engine itself (/v1/models in /v1/splice/engines). Relayed
+    /// requests still use the caller's per-request Authorization header.
+    authorization: ?[]const u8 = null,
 };
 
 pub const Engines = struct {
@@ -68,7 +72,8 @@ pub const Engines = struct {
 };
 
 /// Parse the Python door's route.json: {"engines": {"<name>": {"url": ...,
-/// "model": ..., "aliases": [...], "default_body_fields": {...}, ...}, ...}.
+/// "model": ..., "aliases": [...], "default_body_fields": {...},
+/// "authorization": "...", ...}, ...}.
 /// Unknown keys are ignored; engines without an
 /// http(s) url are skipped (in-process engines have no HTTP surface).
 /// `alloc` must be an arena: the returned Engines borrows the parse's
@@ -113,12 +118,17 @@ pub fn loadEngines(alloc: std.mem.Allocator, route_json: []const u8) !Engines {
         if (ep.object.get("default_body_fields")) |dv| {
             if (dv == .object) defaults = dv.object;
         }
+        var authorization: ?[]const u8 = null;
+        if (ep.object.get("authorization")) |av| {
+            if (av == .string) authorization = try alloc.dupe(u8, av.string);
+        }
         try list.append(alloc, .{
             .name = try alloc.dupe(u8, entry.key_ptr.*),
             .url = try alloc.dupe(u8, std.mem.trimEnd(u8, url, "/")),
             .model = try alloc.dupe(u8, model),
             .aliases = aliases,
             .default_body_fields = defaults,
+            .authorization = authorization,
         });
     }
     return .{ .list = try list.toOwnedSlice(alloc) };
@@ -499,11 +509,20 @@ const Readiness = struct {
 
 /// True when the engine's /v1/models answers 2xx right now: the health rule
 /// discovery and the Python door use (not every OpenAI server has /health).
+/// An auth-protected engine is only healthy for the probe when the route
+/// configured its credential — otherwise the probe's 401 would report a
+/// healthy backend as down.
 fn engineAnswers(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine) bool {
     const uri = std.Uri.parse(v1Url(alloc, engine.url, "models") catch return false) catch return false;
     var client: std.http.Client = .{ .io = io, .allocator = alloc };
     defer client.deinit();
-    var req = client.request(.GET, uri, .{ .redirect_behavior = .not_allowed, .keep_alive = false }) catch return false;
+    var req = client.request(.GET, uri, .{
+        .headers = .{
+            .authorization = if (engine.authorization) |value| .{ .override = value } else .default,
+        },
+        .redirect_behavior = .not_allowed,
+        .keep_alive = false,
+    }) catch return false;
     defer req.deinit();
     req.sendBodiless() catch return false;
     const resp = req.receiveHead(&.{}) catch return false;
