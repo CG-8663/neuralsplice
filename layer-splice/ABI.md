@@ -265,6 +265,9 @@ produce(buf):                        consume():
   hidden-state taps there, which no separate drafter process can. At
   startup the worker decodes one probe with and without the drafter
   attached and exits unless every target logit is bitwise identical.
+  With a drafter on a Qwen4 CUDA target the worker also asks for the
+  calibrated 4-row split VERIFY on its own (`LS_Q4_SPLIT_VERIFY=0`
+  opts out); without one that stays opt-in (`LS_Q4_SPLIT_VERIFY=1`).
   Without a drafter the same worker answers MANAGED with plain steps.
   `splice-core drive|serve --managed-decode [--spec-k K]` drives it with
   one round trip per round instead of a draft RTT, a VERIFY RTT and a

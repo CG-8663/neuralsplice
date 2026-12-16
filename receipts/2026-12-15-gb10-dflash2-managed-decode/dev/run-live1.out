@@ -1,0 +1,10 @@
+ENV LS_Q4_SPLIT_VERIFY=1 B_ENV=unset NO_PIN=1
+NVIDIA GB10, 0 %
+LIVE rc=0
+prompt 0: 128/128 IDs identical, rounds=62 offered=183 accepted=65 verify_rows=245 draft_us=317190 verify_us=1984046 commit_us=135
+prompt 1: 128/128 IDs identical, rounds=50 offered=148 accepted=77 verify_rows=198 draft_us=186816 verify_us=1239419 commit_us=86
+prompt 2: 128/128 IDs identical, rounds=58 offered=173 accepted=69 verify_rows=231 draft_us=216299 verify_us=1401111 commit_us=102
+drive: 128/128 IDs identical, spec 74/148, managed: rounds=53 verify_rows=201 draft_us=193829 verify_us=1320327 commit_us=64
+door: 3 requests, IDs identical, /v1/splice/stats spec={'offered': 392, 'accepted': 192, 'accept_rate': 0.4898} managed={'rounds': 143, 'verify_rows': 535, 'draft_us': 508936, 'verify_us': 3655708, 'commit_us': 186}
+PASS managed decode: 3 prompts x 128 raw IDs identical to the drafter-free serial worker (managed, K=0, plain, rollback, drive, door); offered=504 accepted=211
+RUN_DONE
