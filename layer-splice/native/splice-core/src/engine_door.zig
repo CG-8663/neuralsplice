@@ -386,6 +386,9 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
     // Wiktor #12956: state the mode so nobody reads a plain proxy as
     // NeuralSplice-accelerated decode.
     log.print("engine-door mode=http-proxy: engine-native decode only, no Splice spec-decode active, acceleration=false\n", .{}) catch {};
+    // The log is a 4KB-buffered stdout writer; flush the banner now or an
+    // operator sees nothing until enough access lines fill the buffer.
+    log.flush() catch {};
     while (true) {
         const stream = server.accept(io) catch continue;
         if (connections.fetchAdd(1, .monotonic) >= 32) {
