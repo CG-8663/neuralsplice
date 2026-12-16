@@ -1501,6 +1501,14 @@ test "serve mode follows actual steering (#12956/#12960)" {
 
     // mc off + spec_k=4: fixed-k spec path (no controller needed).
     try std.testing.expectEqualStrings("managed-decode", modeLabel(sessionMcOn(&plain_session), 4));
+
+    // mc present but toggled .off: the predicate reads the controller's mode,
+    // not just its presence — same plain decode as no controller (wFP r2).
+    var mc_off = metacontroller.MetaController.init(alloc, .{ .mode = .off });
+    defer mc_off.deinit();
+    var off_session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = &mc_off };
+    try std.testing.expect(!sessionMcOn(&off_session));
+    try std.testing.expectEqualStrings("managed-plain", modeLabel(sessionMcOn(&off_session), 0));
 }
 
 test "splitWorkerCmd parses argv and ready file" {
