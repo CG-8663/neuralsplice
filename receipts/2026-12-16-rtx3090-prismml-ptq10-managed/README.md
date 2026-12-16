@@ -32,6 +32,6 @@ PTQ1_0 ternary weights on the RTX 3090 (sm_86).
 ## Scope
 
 Lossless (token-exact) managed decode including real draft offers and
-accepts. Not yet a speedup claim: single-row verify costs ~35-41 ms per
-round on this model; multi-row verify and a real draft model (Bonsai
-LoRA / MTP) are the next levers.
+accepts. Not yet a speedup claim: single-row verify costs ~0.6-1.0 s per
+round on this model (verify_us is microseconds in the log); multi-row
+verify and a real draft model (Bonsai LoRA / MTP) are the next levers.
