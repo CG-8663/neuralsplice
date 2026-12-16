@@ -29,6 +29,7 @@
 % Model names carry decimals, which are not measurements.
 \newcommand{\qsmall}{Qwen3-\const{0.6}B}
 \newcommand{\qdraft}{Qwen\const{3.5}-\const{0.8}B}
+\newcommand{\qmini}{Qwen\const{3}-\const{1.7}B}
 % A constant that is not a measurement (a parameter, a version, a threshold).
 \newcommand{\const}[1]{#1}
 \newcommand{\pre}{\preceq}
@@ -74,9 +75,12 @@ drafter gains \rv{frozen3.dflash.vs-ref}\% where history lookup loses
 \rv{frozen3.ngram8.vs-ref}\%, both exact. On a DGX Spark a four-row
 verify costs \rv{cost.gb10.c4} plain steps, yet lookup supplies accepted
 drafts for only \rv{gb10.yield}\% of tokens and the held-out panel pools
-at \rv{gb10.pooled}$\times$. A state bridge lets an MLX decoder inherit
-a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster than its
-own, and loses on a GPU whose own prefill is already fast.
+at \rv{gb10.pooled}$\times$. A draft model behind the same verify is a
+lossless \rv{gb10veto.32b.static-vs-plain}$\times$ on dense Qwen3-32B,
+while the same DFlash2 drafter on a 16\,GB card is exact and slower than
+plain (\rv{df5060.pooled}$\times$). A state bridge lets an MLX decoder
+inherit a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster
+than its own, and loses on a GPU whose own prefill is already fast.
 \end{abstract}
 
 \section{Introduction}
@@ -117,7 +121,7 @@ The paper makes four contributions.
     accepted drafts accounts for the wins and the losses across four
     verifier platforms (Sections~\ref{sec:cost} and~\ref{sec:eval}).
 \end{itemize}
-Table~\ref{tab:summary} lists the measured cells. Four of them lose to
+Table~\ref{tab:summary} lists the measured cells. Five of them lose to
 their control, and each loss is predicted by the cost model: the cut was
 legal, the output was exact, and the arithmetic did not pay.
 
@@ -231,7 +235,15 @@ core executes LSP1 worker plans and owns the round loop
 (Figure~\ref{fig:architecture}). The planner consumes probed
 capabilities and measured transfer and compute costs. The engine's
 native HTTP path stays available, which preserves request features a
-composed route cannot implement and gives every plan a fallback.
+composed route cannot implement and gives every plan a fallback. One
+configuration predicate selects the pipeline a door runs, and the stats
+label, the speculation flag and the startup banner read that same
+expression, so a proxy door never claims acceleration it does not own.
+A managed arm is also never served unmeasured: when the serve path
+discovers a DFlash2 drafter beside a supported target, it races the arm
+against the native winner on a holdout and serves it only when it is
+token-identical and faster; with no native baseline there is no managed
+arm.
 
 \paragraph{Mechanism 1: state movement (XKV).}
 At a prefill and decode boundary a descriptor identifies the model and
@@ -568,11 +580,20 @@ Appendix~\ref{app:cells}.
 \rtab{exact}
 Table~\ref{tab:exact} compares every logit of every batched VERIFY row
 against serial single-row decode on the same device. On \qwen{} each row
-holds \rv{exact.logits-per-row} logits. The patched kernel reproduces
-all \rv{exact.rows.w9} rows through width nine on both \texttt{sm\_120} cards and
+holds \rv{exact.logits-per-row} logits. The patched kernel reproduces all \rv{exact.rows.w9} rows through width nine on both \texttt{sm\_120} cards and
 on GB10, and all \rv{exact.rows.w4} rows through width four on Ampere,
-Ada and Hopper parts with a dense Qwen3 target. Rollbacks restore the
-serial recurrent state bit for bit.
+Ada and Hopper parts with a dense Qwen3 target. On GB10 the same holds
+for the dense Qwen3 targets of Section~\ref{sec:gb10dense}
+(\rv{dense.gb10.14b.rows} and \rv{dense.gb10.32b.rows} rows), whose
+startup calibration first refused all \rv{dense.gb10.calib-fail} rows
+for two reasons: a one-column mat-vec launch on that device table adds
+its terms in a different order, and the KV pad block lets the row at
+position \const{1023} see a longer cache than its serial twin. With both
+fixed, calibration passes on \rv{dense.gb10.admit} logged starts and the
+worker verifies four rows per pass; before the fix it verified serially
+and speculation ran at \rv{dense.gb10.before.32b}$\times$ and
+\rv{dense.gb10.before.14b}$\times$ plain on the probe prompts. Rollbacks
+restore the serial recurrent state bit for bit.
 
 The control is the reason the mechanism exists. With the patch
 disabled, batched rows match serial rows in \rv{exact.stock.5060} cases
@@ -679,9 +700,14 @@ measured, because one ends its turn after a single token in stock. Its
 lookup match length was chosen on these prompts, so it is a ceiling.
 The held-out panel on the same card pools at
 \rv{held.pooled}$\times$, with \rv{held.below} of \rv{held.prompts}
-prompts below plain; that fails the every-prompt gate and the feature
-stays opt-in. A worker that never drafts pays \rv{held.ring.tax}\% for
-the ring.
+prompts below plain (worst \rv{held.prompt-lo}$\times$). The feature
+stays opt-in: promotion to default-on requires a hardware held-out panel
+on that card to pass the shipped bar, every leg token-identical, pooled
+at least \const{1.05}$\times$ plain and every prompt at least
+\const{0.97}$\times$; a replay pre-screen
+(\path{tools/verify_default_bar.py}) checks the bar against committed
+streams and a card's measured costs before any hardware run. A worker
+that never drafts pays \rv{held.ring.tax}\% for the ring.
 
 \rtab{gb10}
 GB10 separates the two factors of Equation~\ref{eq:yield}. Its verifier
@@ -713,9 +739,41 @@ host and the tuning-panel prompts, accepts a fraction between
 prompt. That run is evidence about yield only: the stock engine's
 batched verify returned identical content on
 \rv{dflash2.gb10.identical} prompts, the divergence class of
-Section~\ref{sec:exactness}. The exact measurement of this drafter on
-GB10, behind the parity-gated VERIFY, is the open cell; its RTX 5090
-counterpart is Table~\ref{tab:frozen3}.
+Section~\ref{sec:exactness}. Behind the parity-gated VERIFY the drafter
+is measured on RTX 5090 (Table~\ref{tab:frozen3}, a gain) and, with the
+drafter inside the target worker on the managed split-VERIFY path, on a
+16\,GB RTX 5060 Ti: an interleaved run against the stock engine's own
+greedy replies returns \rv{df5060.parity} identical legs and pools at
+\rv{df5060.pooled}$\times$ plain. The arithmetic is
+Equation~\ref{eq:round}: a round costs \rv{df5060.round.ms}\,ms, about
+\rv{df5060.round-steps} plain steps, and commits
+\rv{df5060.tokens-per-round} tokens on average, so the yield does not
+cover the round.
+
+\subsection{Static speculation on dense Qwen3, and the veto at wall clock}
+\label{sec:gb10dense}
+\rtab{gb10veto}
+Table~\ref{tab:gb10veto} runs the worker's speculation on the two dense
+targets Section~\ref{sec:exactness} admits to width four, with a
+\qmini{} draft offering three drafts per round into one four-row VERIFY,
+wall-clock ABBA over four held-out prompts and four repeats per arm.
+Every speculative run is token-identical to the same worker's plain
+decode, \rv{gb10veto.32b.parity} runs on the 32B and
+\rv{gb10veto.14b.parity} on the 14B; identity to a stock
+\texttt{llama-server} is not claimed. Static speculation is a lossless
+\rv{gb10veto.32b.static-vs-plain}$\times$ on the 32B and
+\rv{gb10veto.14b.static-vs-plain}$\times$ on the 14B, above plain on
+every prompt.
+
+The learned margin veto runs as a third arm, its first wall-clock
+measurement. It clears plain on both targets
+(\rv{gb10veto.32b.veto-vs-plain}$\times$,
+\rv{gb10veto.14b.veto-vs-plain}$\times$) and loses to static in every
+repeat (\rv{gb10veto.32b.veto-vs-static}$\times$,
+\rv{gb10veto.14b.veto-vs-static}$\times$), so it does not earn a
+default. The offline replay of Section~\ref{sec:tier2} says why: the
+veto pays for the rounds it skips, and on panels where most rounds would
+have paid there is little for it to save.
 
 \subsection{Serving loop and Tier 2}
 \label{sec:tier2}
@@ -746,8 +804,10 @@ serving loop the advisory ran on its CPU backend, fired
 Offline on logged margins from a small stand-in pair, a logistic margin
 veto calibrated on \rv{veto.train} rounds avoids \rv{veto.avoided}
 losing rounds and vetoes \rv{veto.wrong} winners on \rv{veto.heldout}
-held-out rounds, net \rv{veto.net}. That is a round count; the Neural
-Engine has not yet been in a serving loop.
+held-out rounds, net \rv{veto.net}. At wall clock on GB10 the margin
+veto trails static speculation on both dense targets
+(Section~\ref{sec:gb10dense}) and is not promoted; the Neural Engine has
+not yet been in a serving loop.
 
 \subsection{State bridge: where it pays and where it loses}
 \label{sec:xkv}
@@ -939,9 +999,15 @@ where rows are serial (\rv{gap2c.ratio}$\times$ on Metal), where the
 receiver is already fast (\rv{xkv3090.48k.speedup}$\times$ on an RTX
 3090), and where the proposer has nothing to offer
 (\rv{gb10.pooled}$\times$ on GB10 with a \rv{cost.gb10.c4}-step
-verifier). The next cells follow from that last result: exact neural
-drafting on GB10, and the pre-registered \qwen{} and \inkling{}
-quartets.
+verifier) or cannot cover the round it pays (\rv{df5060.pooled}$\times$
+on a 16\,GB card). Where the verifier is cheap and the drafter yields,
+the cell closes: a draft model behind the same verify is a lossless
+\rv{gb10veto.32b.static-vs-plain}$\times$ on Qwen3-32B and
+\rv{gb10veto.14b.static-vs-plain}$\times$ on Qwen3-14B, and the learned
+veto that would govern such rounds trails static
+(\rv{gb10veto.32b.veto-vs-static}$\times$,
+\rv{gb10veto.14b.veto-vs-static}$\times$). The pre-registered \qwen{}
+and \inkling{} quartets remain open.
 
 \paragraph{AI use and responsible release.}
 AI assistance drafted and checked parts of the manuscript and tooling;
@@ -1063,6 +1129,9 @@ Registry keys & Measures \\
 \texttt{XKVSAMEHOST}, \texttt{XKV64K}, \texttt{XKV64KNOTE}, \texttt{XKV3090\_16K}, \texttt{XKV3090\_48K}, \texttt{X32}, \texttt{X14} & state bridge (Tables~\ref{tab:xkv}, \ref{tab:xkvlan}) \\
 \texttt{GAP2C}, \texttt{GAP2C\_HQ1}--\texttt{HQ3} & draft and verify across engines (Table~\ref{tab:gap2c}) \\
 \texttt{DFLASH2GB10} & stock drafter acceptance on GB10 \\
+\texttt{GB10DENSEVERIFY} & dense Qwen3 VERIFY exactness on GB10 (Table~\ref{tab:exact}) \\
+\texttt{GB10VETO32}, \texttt{GB10VETO14} & static speculation and the margin veto on dense Qwen3, GB10 (Table~\ref{tab:gb10veto}) \\
+\texttt{DFLASH25060}, \texttt{DFLASH25060ROWS} & managed DFlash2 decode on a 16\,GB card \\
 \bottomrule
 \end{tabularx}
 \caption{Registry keys and the tables they generate.}
