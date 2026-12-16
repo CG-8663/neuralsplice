@@ -1069,12 +1069,14 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
             try b.writer.print("{{\"ready\":true,\"model\":{f}}}", .{std.json.fmt(cfg.model_name, .{})});
             return writeJson(req, .ok, b.written());
         }
-        // Joshua #12956/#12960: label by what actually runs — with spec_k=0
-        // the door does engine-native plain decode, no Splice acceleration.
-        if (cfg.spec_k > 0) {
+        // Joshua #12956/#12960: label by what actually runs — mirror the
+        // runPipelineHooked steering (mc-steered OR fixed-k spec), else the
+        // door does engine-native plain decode, no Splice acceleration.
+        const mc_on = sessionMcOn(door.session);
+        if (mc_on or cfg.spec_k > 0) {
             try b.writer.print("{{\"status\":\"ok\",\"mode\":\"managed-decode\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
         } else {
-            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"managed-plain\",\"spec_decode_active\":false,\"warning\":\"spec_k=0: plain engine-native decode, no managed spec acceleration\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
+            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"managed-plain\",\"spec_decode_active\":false,\"warning\":\"metacontroller off and spec_k=0: plain engine-native decode, no managed spec acceleration\",\"respawn_fails\":{d}}}", .{door.respawn_fails.load(.monotonic)});
         }
         return writeJson(req, .ok, b.written());
     }
@@ -1101,12 +1103,14 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
                 @as(f64, @floatFromInt(door.telem_offered))
         else
             0.0;
-        // Joshua #12956/#12960: state what actually runs. Spec counters are
-        // real either way; the acceleration claim is only true with spec on.
-        const spec_active = cfg.spec_k > 0;
+        // Joshua #12956/#12960: state what actually runs — same predicate as
+        // the steering. Spec counters are real either way; the acceleration
+        // claim is only true when the steered/fixed-k spec path is taken.
+        const mc_on = sessionMcOn(door.session);
+        const spec_active = mc_on or cfg.spec_k > 0;
         try b.writer.print(
             "{{\"mode\":\"{s}\",\"spec_decode_active\":{},\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
-            .{ modeLabel(cfg.spec_k), spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
+            .{ modeLabel(mc_on, cfg.spec_k), spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
         );
         // Per-engine lossless savings + active engine (Joshua #12286).
         try b.writer.writeAll(",\"engines\":[");
@@ -1465,14 +1469,31 @@ test "buffered and streamed usage.completion_tokens count the same ids" {
     try std.testing.expectEqual(@as(usize, 9), buffered.total_tokens);
 }
 
-fn modeLabel(spec_k: usize) []const u8 {
-    // #12960: the acceleration label is only honest when spec decode runs.
-    return if (spec_k > 0) "managed-decode" else "managed-plain";
+fn sessionMcOn(s: anytype) bool {
+    // Mirror runPipelineHooked's steered-spec gate exactly (wFP #74 r2).
+    return s.mc != null and s.mc.?.cfg.mode != .off;
 }
 
-test "serve mode label follows spec_k (#12956/#12960)" {
-    try std.testing.expectEqualStrings("managed-decode", modeLabel(4));
-    try std.testing.expectEqualStrings("managed-plain", modeLabel(0));
+fn modeLabel(mc_on: bool, spec_k: usize) []const u8 {
+    // #12960: the acceleration label is only honest when the door actually
+    // takes a spec path: metacontroller-steered OR fixed-k spec.
+    return if (mc_on or spec_k > 0) "managed-decode" else "managed-plain";
+}
+
+test "serve mode follows actual steering (#12956/#12960)" {
+    // mc on + spec_k=0: the controller still drafts (ngram k=4 default).
+    try std.testing.expectEqualStrings("managed-decode", modeLabel(true, 0));
+    try std.testing.expect(sessionMcOnPredicate(true, 0));
+    // mc off + spec_k=0: plain engine-native decode, no acceleration.
+    try std.testing.expectEqualStrings("managed-plain", modeLabel(false, 0));
+    try std.testing.expect(!sessionMcOnPredicate(false, 0));
+    // mc off + spec_k=4: fixed-k spec path.
+    try std.testing.expectEqualStrings("managed-decode", modeLabel(false, 4));
+    try std.testing.expect(sessionMcOnPredicate(false, 4));
+}
+
+fn sessionMcOnPredicate(mc_on: bool, spec_k: usize) bool {
+    return mc_on or spec_k > 0;
 }
 
 test "splitWorkerCmd parses argv and ready file" {
