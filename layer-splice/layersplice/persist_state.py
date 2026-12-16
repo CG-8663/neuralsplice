@@ -89,6 +89,21 @@ def hardware_profile_path(p, args, env: dict | None = None) -> Path:
     return state_root(env) / f"hwprofile-{fingerprint(*parts)}.json"
 
 
+def admission_path(p, route, args, env: dict | None = None) -> Path:
+    """The Neural Conductor's measured launch decision for this box + model +
+    serve configuration: which arm serves, and the reference it was verified
+    against. Every flag that changes an arm is part of the key."""
+    parts = [
+        os.path.realpath(getattr(args, "model", "") or ""),
+        getattr(p, "arch", ""), getattr(p, "size_bytes", 0), getattr(p, "tokenizer_fp", ""),
+        getattr(route, "engine", ""), getattr(route, "mode", ""), getattr(route, "spec_k", 0),
+        *(getattr(args, name, None) for name in (
+            "metacontroller", "meta_max_k", "spec_k", "draft", "draft_spec", "draft_model",
+            "alt_target", "hot_experts", "n_ctx", "splice_only")),
+    ]
+    return state_root(env) / f"conductor-{fingerprint(*parts)}.json"
+
+
 def host_profile_path(env: dict | None = None) -> Path:
     """Measured RAM/storage bandwidth and power mode for this box.
 

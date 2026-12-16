@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -39,6 +40,9 @@ NPU_DRIVERS: dict[str, tuple[Vendor, str, bool]] = {
 VULKAN_UNIFIED = {"PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU": True, "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU": False}
 NVIDIA_SMI_FREE = ("--query-gpu=memory.free", "--format=csv,noheader,nounits")
 NVIDIA_SMI_QUERY = ("--query-gpu=pci.bus_id,name,memory.total,driver_version", "--format=csv,noheader,nounits")
+# A separate query: a driver that cannot report compute_cap fails the whole query,
+# and that must not cost the inventory the base fields above.
+NVIDIA_SMI_CC = ("--query-gpu=pci.bus_id,compute_cap", "--format=csv,noheader,nounits")
 MACOS_VENDORS: dict[str, Vendor] = {
     "apple": "apple",
     "nvidia": "nvidia",
@@ -60,6 +64,10 @@ class Accelerator:
     bus: str | None = None
     pci_id: str | None = None
     sources: tuple[Source, ...] = ()
+    # CUDA compute capability ("12.0"), as nvidia-smi reports it. NVIDIA only.
+    compute_capability: str | None = None
+    # GPU core count, as system_profiler reports it. Apple only.
+    cores: int | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +190,17 @@ def _add_nvidia_smi(gpus: list[Accelerator], run: CommandRunner, notes: list[str
             driver_version=version,
             dedicated_memory_bytes=int(memory_mib) * 2**20 if memory_mib.isdigit() else None,
         )
+    if not any("nvidia-smi" in gpu.sources for gpu in gpus):
+        return
+    reported = _run_tool(run, [], "nvidia-smi", *NVIDIA_SMI_CC)
+    if not reported:
+        notes.append("nvidia-smi: compute capability unreported")
+    for line in reported.splitlines():
+        bus, _, capability = (field.strip() for field in line.partition(","))
+        address = _pci_address(bus)
+        index = next((i for i, gpu in enumerate(gpus) if address and _pci_address(gpu.bus) == address), None)
+        if index is not None and re.fullmatch(r"\d+\.\d+", capability):
+            gpus[index] = replace(gpus[index], compute_capability=capability)
 
 
 def _vulkan_devices(summary: str) -> list[dict[str, str]]:
@@ -263,6 +282,7 @@ def _macos_gpu(entry: dict[str, str]) -> Accelerator:
         driver_version=f"Metal {metal[1]}" if metal else None,
         unified_memory=True if vendor == "apple" else None,
         sources=("system_profiler",),
+        cores=int(cores) if cores and cores.isdigit() else None,
     )
 
 
@@ -285,6 +305,36 @@ def _macos_accelerators(run: CommandRunner, notes: list[str]) -> list[Accelerato
             )
         )
     return accelerators
+
+
+def accelerator_facts(accelerator: Accelerator) -> dict:
+    """What an accelerator is: the facts that do not change while it is plugged in."""
+    return {
+        "kind": accelerator.kind,
+        "vendor": accelerator.vendor,
+        "name": accelerator.name,
+        "memory_bytes": accelerator.dedicated_memory_bytes,
+        "unified_memory": accelerator.unified_memory,
+        "compute_capability": accelerator.compute_capability,
+        "cores": accelerator.cores,
+    }
+
+
+def hardware_signature(inventory: HostInventory) -> str:
+    """What this machine is, as opposed to how it is running: the CPU, the RAM size
+    and every accelerator with its memory, compute capability and core count.
+
+    The Neural Conductor replays a launch decision only on the hardware it was
+    measured on, so it reads this on every start: an eGPU plugged in, a GPU swapped
+    or a new machine all change it. Power, thermal state and bandwidth are left out:
+    they vary run to run on the same hardware.
+    """
+    identity = {
+        "cpu": inventory.cpu_model,
+        "ram_bytes": inventory.ram_bytes,
+        "accelerators": sorted((accelerator_facts(a) for a in inventory.accelerators), key=json.dumps),
+    }
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def free_model_memory(
