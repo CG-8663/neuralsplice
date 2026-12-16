@@ -1,0 +1,4 @@
+reference: 3 prompts x 64 IDs from the drafter-free serial worker
+prompt 0: 64/64 IDs identical, rounds=63 offered=0 accepted=0 verify_rows=63 draft_us=440 verify_us=37627447 commit_us=20
+prompt 1: 64/64 IDs identical, rounds=37 offered=29 accepted=26 verify_rows=63 draft_us=281 verify_us=38498175 commit_us=39
+prompt 2: 64/64 IDs identical, rounds=63 offered=0 accepted=0 verify_rows=63 draft_us=396 verify_us=41177827 commit_us=13

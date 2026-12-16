@@ -277,6 +277,11 @@ def test_decide_dense_big_no_draft(tmp_path):
 def test_manifest_only_sushi_is_not_a_forward_target(monkeypatch):
     monkeypatch.setenv("LS_SUSHI_BIN", sys.executable)
     assert not ar.probe_engines()["sushi"]["spawnable"]
+def test_prismml_spec_entry_and_spawnable_gate():
+    spec = ar.adapters.SPECS["prismml"]
+    assert spec["bin"] == "ls-worker-prismml"
+    assert spec["gguf"] and spec["verify"]
+    assert not ar.probe_engines()["prismml"]["spawnable"]
 
 
 def test_decide_no_engines(tmp_path):
