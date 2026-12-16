@@ -139,22 +139,28 @@ assert drm_compute_ns(["drm-driver:\taurora\ndrm-client-id:\t7\ndrm-engine-compu
 
 
 def require_gpu(pid, label):
-    """The timed stock pass must run on the GPU: its resident MiB (nvidia-smi), else its DRM compute time."""
+    """The timed stock pass must run on the GPU: its resident MiB (nvidia-smi), else its DRM compute
+    time. Compute time is zero until the server decodes, and a host with an NVIDIA card next to the
+    GPU under test reports 0 MiB for a server on the other device (jw16: RTX 5060 Ti next to the
+    Apple M1 Max under Vulkan). When residency does not prove it, return the DRM check for the
+    caller to run once the first reply is in."""
+    mib = None
     if shutil.which("nvidia-smi"):
         apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
                               capture_output=True, text=True, check=True).stdout
         mib = {int(a): int(b) for a, b in (line.split(",") for line in apps.strip().splitlines())}.get(pid, 0)
-        if mib < STOCK_MIB_MIN:
-            raise AssertionError(f"{label}: stock server holds {mib} MiB on the GPU")
-        return
-    texts = []
-    for fd in Path(f"/proc/{pid}/fdinfo").iterdir():
-        try:
-            texts.append(fd.read_text(errors="replace"))
-        except OSError:
-            pass
-    if drm_compute_ns(texts) <= 0:
-        raise AssertionError(f"{label}: stock server ran no GPU compute (DRM fdinfo)")
+        if mib >= STOCK_MIB_MIN:
+            return None
+    def check():
+        texts = []
+        for fd in Path(f"/proc/{pid}/fdinfo").iterdir():
+            try:
+                texts.append(fd.read_text(errors="replace"))
+            except OSError:
+                pass
+        if drm_compute_ns(texts) <= 0:
+            raise AssertionError(f"{label}: stock server ran no GPU compute (DRM fdinfo; nvidia-smi MiB={mib})")
+    return check
 
 
 def stock_leg(out, label, prompts, verbose):
@@ -181,9 +187,10 @@ def stock_leg(out, label, prompts, verbose):
             time.sleep(1)
         if verbose:
             require_device(log_path.read_text(errors="replace"), label)
+            gpu_check = None
         else:
             # The verbose pass logs "CUDA0 model buffer size = 20164 MiB" for this target; the rest is CUDA_Host.
-            require_gpu(proc.pid, label)
+            gpu_check = require_gpu(proc.pid, label)
         rows = []
         for p in prompts:
             chat = post("/apply-template", {"messages": [{"role": "user", "content": p["text"]}]})["prompt"]
@@ -197,6 +204,9 @@ def stock_leg(out, label, prompts, verbose):
             rows.append({"label": label, "arm": "S", "prompt": p["id"], "domain": p["domain"], "prompt_ids": ids,
                          "ids": reply["tokens"], "text": reply.get("content", ""), "n_decode": t["predicted_n"],
                          "decode_s": t["predicted_ms"] / 1000})
+            if gpu_check is not None:
+                gpu_check()
+                gpu_check = None
         return rows
     finally:
         stop(proc)
