@@ -523,3 +523,23 @@ def test_managed_model_leaves_router_only_routes_alone():
 
     route = {"engines": {"a": {"url": "http://127.0.0.1:1", "model": "m", "slot_dir": "/s"}}}
     assert _managed_model(route, "127.0.0.1") == (None, "the route needs the Router executor (stateful or xkv keys)")
+
+
+@pytest.mark.parametrize("argv", [
+    ["up", "--port", "99999"],
+    ["up", "--port", "0"],
+    ["serve", "route.json", "--port", "70000"],
+    ["up", "model.gguf", "--port", "99999"],
+])
+def test_a_port_outside_1_to_65535_stops_before_anything_starts(argv, tmp_path, monkeypatch, capsys):
+    """`splice up --port 99999` discovered, printed `OpenAI base URL: http://127.0.0.1:99999/v1`
+    and then served on 18092, the port the door fell back to."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "model.gguf").write_bytes(b"GGUF")
+    from hccomposer import cli
+    monkeypatch.setattr(cli.discovery, "discover", lambda *a, **k: pytest.fail("discovery ran"))
+    monkeypatch.setattr(cli.os, "execv", lambda *a: pytest.fail("a door started"))
+    with pytest.raises(SystemExit) as stop:
+        main(argv)
+    assert stop.value.code == 2
+    assert "to 65535" in capsys.readouterr().err

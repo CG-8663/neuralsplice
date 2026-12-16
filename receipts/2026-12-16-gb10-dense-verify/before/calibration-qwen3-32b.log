@@ -1,0 +1,31 @@
+  Device 0: NVIDIA GB10, compute capability 12.1, VMM: yes, VRAM: 124544 MiB
+ls-worker-llamacpp: model=~/models/spark-bench/qwen3-32b.Q4_K_M.gguf layers=0:64 n_layers=64 n_embd=5120 n_vocab=151936
+FAIL prefix=48 width=2 row=0 logit=0 -0x1.fff04p-2 vs -0x1.302afp-1
+FAIL prefix=48 width=2 row=1 logit=0 -0x1.d80ap-6 vs 0x1.0918p-9
+FAIL prefix=48 width=3 row=0 logit=0 -0x1.fff04p-2 vs -0x1.302afp-1
+FAIL prefix=48 width=3 row=1 logit=0 -0x1.d80ap-6 vs 0x1.0918p-9
+FAIL prefix=48 width=3 row=2 logit=0 -0x1.a49aacp+0 vs -0x1.a9603cp+0
+FAIL prefix=48 width=4 row=0 logit=0 -0x1.fff04p-2 vs -0x1.302afp-1
+FAIL prefix=48 width=4 row=1 logit=0 -0x1.d80ap-6 vs 0x1.0918p-9
+FAIL prefix=48 width=4 row=2 logit=0 -0x1.a49aacp+0 vs -0x1.a9603cp+0
+FAIL prefix=48 width=4 row=3 logit=0 -0x1.a8b42cp+0 vs -0x1.aa201p+0
+FAIL prefix=255 width=2 row=0 logit=0 -0x1.10fc24p+0 vs -0x1.186b18p+0
+FAIL prefix=255 width=2 row=1 logit=0 -0x1.3c9d2p-3 vs -0x1.c125ep-3
+FAIL prefix=255 width=3 row=0 logit=0 -0x1.10fc24p+0 vs -0x1.186b18p+0
+FAIL prefix=255 width=3 row=1 logit=0 -0x1.3c9d2p-3 vs -0x1.c125ep-3
+FAIL prefix=255 width=3 row=2 logit=0 -0x1.3f5c6cp+0 vs -0x1.3a0218p+0
+FAIL prefix=255 width=4 row=0 logit=0 -0x1.10fc24p+0 vs -0x1.186b18p+0
+FAIL prefix=255 width=4 row=1 logit=0 -0x1.3c9d2p-3 vs -0x1.c125ep-3
+FAIL prefix=255 width=4 row=2 logit=0 -0x1.3f5c6cp+0 vs -0x1.3a0218p+0
+FAIL prefix=255 width=4 row=3 logit=0 -0x1.c549bp+0 vs -0x1.d1477cp+0
+FAIL prefix=1023 width=2 row=0 logit=0 -0x1.996fap-2 vs -0x1.9d576p-2
+FAIL prefix=1023 width=2 row=1 logit=0 -0x1.545064p+2 vs -0x1.53e84p+2
+FAIL prefix=1023 width=3 row=0 logit=0 -0x1.996fap-2 vs -0x1.9d576p-2
+FAIL prefix=1023 width=3 row=1 logit=0 -0x1.545064p+2 vs -0x1.53e84p+2
+FAIL prefix=1023 width=3 row=2 logit=0 -0x1.75cd1p+1 vs -0x1.73013p+1
+FAIL prefix=1023 width=4 row=0 logit=0 -0x1.996fap-2 vs -0x1.9d576p-2
+FAIL prefix=1023 width=4 row=1 logit=0 -0x1.545064p+2 vs -0x1.53e84p+2
+FAIL prefix=1023 width=4 row=2 logit=0 -0x1.75cd1p+1 vs -0x1.73013p+1
+FAIL prefix=1023 width=4 row=3 logit=0 -0x1.302992p+2 vs -0x1.30b2fp+2
+ls-worker-llamacpp: CUDA full-logit calibration failed
+ls-worker-llamacpp: verify_limit=1

@@ -434,7 +434,9 @@ against serial logits at two prefix lengths before signaling readiness.
 A failed check, unsupported shape or stock CUDA keeps width 1. Set
 `LS_CUDA_VERIFY=0` before startup to disable the patch and force width 1.
 Rebuild older patched backends to pick up the new default.
-The RTX 5060 Ti passed all 36 rows per model on 1.7B, 4B and 14B.
+The RTX 5060 Ti passed all 36 rows per model on 1.7B, 4B and 14B. A DGX Spark GB10 passed all 36 on 14B and 32B
+([receipt](../receipts/2026-12-16-gb10-dense-verify/README.md)); before that receipt's two changes its dense rows
+failed calibration and kept width 1. A dense worker keeps each physical VERIFY inside one 256-cell KV pad block.
 Workers logging `verify_limit=4` can return just the two leading scores
 and IDs per row. The worker keeps that sampler across ordinary greedy
 prefills and request resets. Ambiguous pairs trigger rollback and full-logit

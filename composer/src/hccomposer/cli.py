@@ -537,6 +537,17 @@ def _splice_needs_router(route: Any) -> bool:
     return any(isinstance(spec, dict) and not _ROUTER_ONLY_KEYS.isdisjoint(spec) for spec in engines.values())
 
 
+def _is_model(path: Path) -> bool:
+    """A model directory or a GGUF file, told by its magic and not its name."""
+    try:
+        if path.is_dir():
+            return True
+        with path.open("rb") as file:
+            return file.read(4) == b"GGUF"
+    except OSError:
+        return False
+
+
 def _splice_serve(args: argparse.Namespace) -> int:
     """Stateful and xkv configs need the Router executor; a plain direct
     engine-only route keeps the single-binary door. `splice serve` and
@@ -544,6 +555,12 @@ def _splice_serve(args: argparse.Namespace) -> int:
     if args.spec_url:
         print("splice-engine-door routes by model ID and does not support --spec-url.", file=sys.stderr)
         return 2
+    if _is_model(args.config):
+        # `splice serve MODEL` is `splice up MODEL`: a model is never read as a route file.
+        if args.bind != "127.0.0.1":
+            print("splice: managed decode listens on 127.0.0.1 only; drop --bind.", file=sys.stderr)
+            return 2
+        return _up_model([str(args.config), "--port", str(args.port)])
     try:
         route = json.loads(args.config.read_text())
         models = [e["model"] for e in route["engines"].values() if e.get("model") and e.get("url")]
@@ -589,7 +606,7 @@ def _up_model(argv: Sequence[str]) -> int:
     """A model path gives us the decode loop; existing servers keep their own."""
     parser = argparse.ArgumentParser(prog="splice up")
     parser.add_argument("weights", type=Path, metavar="MODEL")
-    parser.add_argument("--port", type=int, default=18092)
+    parser.add_argument("--port", type=_port, default=18092)
     parser.add_argument("--meta-weights", help="Neural Reflex SPLM weights instead of online adaptation")
     parser.add_argument("--tier2-shm", help="fresh advisory page for a separate Neural Conductor worker")
     parser.add_argument(
@@ -914,6 +931,23 @@ def _lengths(text: str) -> list[int]:
     return [int(part) for part in text.split(",")]
 
 
+def _port(text: str, low: int = 1) -> int:
+    """A listen port, checked before discovery or a door starts: the door is
+    exec'd after the URL is printed, so it cannot be the one to refuse."""
+    try:
+        port = int(text)
+    except ValueError:
+        port = -1
+    if not low <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a port: use {low} to 65535")
+    return port
+
+
+def _port_or_any(text: str) -> int:
+    """0 asks the OS for a free port; the Router executor prints the one it got."""
+    return _port(text, 0)
+
+
 def _bisect(args: argparse.Namespace) -> int:
     """Run xkv/bisect.py through admit.py. Composer does not import xkv."""
     from hccomposer.router import RouteError, _xkv_admit_cli
@@ -974,13 +1008,13 @@ def _parser() -> argparse.ArgumentParser:
     command = commands.add_parser("probe-serve", help="answer link probes from peers")
     command.add_argument("--bind", default="127.0.0.1")
     command.add_argument("--allow", action="append", default=[], metavar="PEER_IP")
-    command.add_argument("--port", type=int, default=linkprobe.DEFAULT_PORT)
+    command.add_argument("--port", type=_port_or_any, default=linkprobe.DEFAULT_PORT)
     command.add_argument("--lifetime-s", type=float, default=600.0)
     command.set_defaults(run=_serve)
 
     command = commands.add_parser("probe-link", help="measure RTT and goodput to a peer running `probe-serve`")
     command.add_argument("host")
-    command.add_argument("--port", type=int, default=linkprobe.DEFAULT_PORT)
+    command.add_argument("--port", type=_port_or_any, default=linkprobe.DEFAULT_PORT)
     command.add_argument("--label")
     command.add_argument("--target-s", type=float, default=0.5)
     command.set_defaults(run=_probe_link)
@@ -1047,14 +1081,14 @@ def _parser() -> argparse.ArgumentParser:
     command = commands.add_parser("route", help="serve OpenAI completions and run each request in its planned mode")
     command.add_argument("config", type=Path, help="route file: the plan, the parity ledger and each engine's server")
     command.add_argument("--bind", default="127.0.0.1")
-    command.add_argument("--port", type=int, default=18090)
+    command.add_argument("--port", type=_port_or_any, default=18090)
     command.set_defaults(run=_route)
 
     commands.add_parser("verify-pr", help="run the contributor checks from a NeuralSplice checkout")
     serve = commands.add_parser("serve", help="start the native OpenAI endpoint from a saved route")
     serve.add_argument("config", type=Path, help="route file: the plan, the parity ledger and each engine's server")
     serve.add_argument("--bind", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=18092)
+    serve.add_argument("--port", type=_port_or_any, default=18092)
     serve.add_argument(
         "--spec-url",
         help=argparse.SUPPRESS,
@@ -1223,7 +1257,7 @@ def _parser() -> argparse.ArgumentParser:
         epilog="To control decoding, use splice up MODEL [--meta-weights FILE] [--tier2-shm PATH].",
     )
     command.add_argument("--bind", default="127.0.0.1")
-    command.add_argument("--port", type=int, default=18092)
+    command.add_argument("--port", type=_port, default=18092)
     _prepare_args(command)
     command.set_defaults(run=_up, lengths=[32, 64, 128], decode_tokens=8)
 
@@ -1249,7 +1283,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="ADDRESS",
         help="a peer address the relay serves besides loopback, such as the router's host; repeat for more",
     )
-    command.add_argument("--port", type=int, default=18091)
+    command.add_argument("--port", type=_port_or_any, default=18091)
     command.set_defaults(run=_slot_relay)
 
     engines = commands.add_parser("engines", help="hardware-aware engine recommendations and opt-in installs")
@@ -1317,8 +1351,11 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) > 1 and argv[0] == "up" and not argv[1].startswith("-"):
-        return _up_model(argv[1:])
+    if argv and argv[0] == "up":
+        # Whatever bare `up` cannot place is a model: `up MODEL --flag` and `up --flag MODEL` both serve it.
+        rest = _parser().parse_known_args(argv)[1]
+        if any(not arg.startswith("-") for arg in rest):
+            return _up_model(argv[1:])
     if argv and argv[0] == "verify-pr":
         tool = Path(__file__).resolve().parents[3] / "tools" / "splice_verify_pr.py"
         if tool.is_file():
@@ -1326,7 +1363,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("splice verify-pr requires a NeuralSplice checkout", file=sys.stderr)
         return 2
     args = _parser().parse_args(argv)
-    return args.run(args)
+    try:
+        return args.run(args)
+    except FileNotFoundError as error:
+        # A missing input file is the user's to fix: one line, no traceback.
+        print(f"splice: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

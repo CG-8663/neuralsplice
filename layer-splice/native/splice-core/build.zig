@@ -96,7 +96,7 @@ pub fn build(b: *std.Build) void {
     for ([_][]const u8{ "src/trace.zig", "src/splm.zig", "src/coherence.zig",
                         "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig",
                         "src/door.zig", "src/engine_door.zig", "src/component_router.zig",
-                        "src/component_profiler.zig", "src/tier2_bridge.zig" }) |src| {
+                        "src/component_profiler.zig", "src/tier2_bridge.zig", "src/listen.zig" }) |src| {
         const tmod = b.createModule(.{
             .root_source_file = b.path(src),
             .target = target,

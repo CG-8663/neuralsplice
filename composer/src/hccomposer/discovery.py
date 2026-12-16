@@ -345,7 +345,13 @@ class TopologyStore:
         self.path = path
 
     def load(self) -> TopologySnapshot:
-        data = json.loads(self.path.read_text())
+        try:
+            data = json.loads(self.path.read_text())
+        except FileNotFoundError:
+            # Readers that start cold (status, render) show this line as is.
+            raise FileNotFoundError(
+                f"no topology snapshot at {self.path}: run `splice up` or `splice discover` first"
+            ) from None
         host = data["host"]
         return TopologySnapshot(
             probed_at=data["probed_at"],

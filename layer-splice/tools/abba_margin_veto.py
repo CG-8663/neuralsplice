@@ -53,7 +53,10 @@ def run_arm(args, bench, prompt_ids, prompt_name, arm, rep, out_dir):
            "--arms", "specsplit" if arm == "specsplit-ng" else arm,
            "--session", f"w7y{prompt_name}r{rep}{arm.replace('-', '')}",
            "--out", out_path]
+    if args.target_gpu_layers is not None:
+        cmd += ["--target-gpu-layers", str(args.target_gpu_layers)]
     if arm in DRAFT_ARMS:
+        cmd += ["--draft-gpu-layers", str(args.draft_gpu_layers)]
         cmd += ["--draft-model", args.draft_model,
                 "--draft-layers", str(args.draft_layers),
                 "--draft-threads", str(args.draft_threads),
@@ -102,6 +105,13 @@ def main():
     ap.add_argument("--prompts", required=True,
                     help="json file: {name: [token ids]}")
     ap.add_argument("--reps", type=int, default=2)
+    ap.add_argument("--arms", default=",".join(ARMS),
+                    help="subset of arms to run; g13c and specveto are "
+                    "always needed (reference and subject)")
+    ap.add_argument("--target-gpu-layers", type=int, default=None,
+                    help="layers of the target on the GPU (default: "
+                    "ls_bench's own default)")
+    ap.add_argument("--draft-gpu-layers", type=int, default=0)
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args()
 
@@ -110,29 +120,32 @@ def main():
     prompts = json.load(open(args.prompts))
     os.makedirs(args.out_dir, exist_ok=True)
 
+    arms = [a for a in ARMS if a in args.arms.split(",")]
+    if not {"g13c", "specveto"} <= set(arms):
+        ap.error("--arms must keep g13c and specveto")
     results = {}
     for rep in range(args.reps):
-        order = ARMS if rep % 2 == 0 else list(reversed(ARMS))
+        order = arms if rep % 2 == 0 else list(reversed(arms))
         for name, ids in prompts.items():
             for arm in order:
                 print(f"[abba] rep{rep} {name} {arm}", flush=True)
                 r = run_arm(args, bench, ids, name, arm, rep, args.out_dir)
                 results.setdefault(name, {}).setdefault(arm, []).append(r)
 
-    summary = {"arms": ARMS, "reps": args.reps,
+    summary = {"arms": arms, "reps": args.reps,
                "n_tokens": args.n_tokens, "prompts": {}}
     parity_ok = True
-    for name, arms in results.items():
+    for name, by_arm in results.items():
         row = {"arms": {}, "parity_0diff": True,
                "specveto_exact": True}
-        ref_runs = arms.get("g13c", [])
+        ref_runs = by_arm.get("g13c", [])
         ref = next((r.get("tokens") for r in ref_runs if r.get("tokens")),
                    None)
         ref_gaps = next(
             (r.get("logit_top2_gaps") for r in ref_runs
              if r.get("logit_top2_gaps")), [])
-        for arm in ARMS:
-            runs = arms.get(arm, [])
+        for arm in arms:
+            runs = by_arm.get(arm, [])
             toks = [r.get("tokens") for r in runs]
             dec = [r["decode_s"] for r in runs if "decode_s" in r]
             tps = [r["decode_tok_s"] for r in runs if "decode_tok_s" in r]
@@ -187,7 +200,7 @@ def main():
     base = {}
     for name, row in summary["prompts"].items():
         v = row["arms"]["specveto"]["decode_tok_s_median"]
-        for arm in ARMS:
+        for arm in arms:
             b = row["arms"][arm]["decode_tok_s_median"]
             if v and b:
                 base.setdefault(arm, []).append(v / b)

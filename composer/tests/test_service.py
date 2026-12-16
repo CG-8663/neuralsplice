@@ -694,3 +694,52 @@ def test_deploy_dir_finds_the_checkout_and_accepts_explicit(tmp_path):
     assert service.deploy_dir(deploy) is None  # no units inside
     (deploy / "splice-frontdoor.service").write_text("#\n")
     assert service.deploy_dir(deploy) == deploy
+
+
+# --- a first user's cold commands: one line each, and the model form works where the README names it ---
+
+def test_serve_with_a_model_starts_managed_decode_instead_of_parsing_it_as_a_route(native_door, tmp_path, capsys):
+    """The README says the first `splice serve` measures the host before the model loads. `splice serve MODEL.gguf`
+    read the whole file as a route and answered `'utf-8' codec can't decode byte 0xa0`."""
+    from hccomposer.cli import main
+
+    door = tmp_path / "splice-door"
+    door.symlink_to("/bin/true")
+    model = tmp_path / "qwen.gguf"
+    model.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\xa0" * 64)
+    assert main(["serve", str(model), "--port", "19191"]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "19191",
+                                 "--metacontroller", "online"]
+    # Managed decode listens on loopback only: refuse another --bind rather than ignore it.
+    assert main(["serve", str(model), "--bind", "0.0.0.0"]) == 2
+    assert "127.0.0.1" in capsys.readouterr().err
+    assert not native_door
+
+
+def test_up_takes_its_model_after_a_flag(native_door, tmp_path):
+    """`splice up --port 19191 MODEL.gguf` answered `unrecognized arguments: MODEL.gguf`."""
+    from hccomposer.cli import main
+
+    door = tmp_path / "splice-door"
+    door.symlink_to("/bin/true")
+    model = tmp_path / "qwen.gguf"
+    model.touch()
+    assert main(["up", "--port", "19191", str(model), "--dry-run"]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "19191",
+                                 "--metacontroller", "online", "--dry-run"]
+
+
+@pytest.mark.parametrize("argv, says", [
+    (["status", "--state", "none.json"], "splice up"),
+    (["render", "--state", "none.json"], "splice up"),
+    (["route", "none.json"], "none.json"),
+    (["plan", "none.json"], "none.json"),
+])
+def test_a_missing_input_is_one_line_not_a_traceback(argv, says, native_door, tmp_path, monkeypatch, capsys):
+    from hccomposer.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    assert main(argv) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("splice: ") and err.count("\n") == 1, err
+    assert says in err
