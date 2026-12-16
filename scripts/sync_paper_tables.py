@@ -46,10 +46,11 @@ FAMILIES = (
     ("Inkling-2-Mini", "Inkling-2-Mini", "_INKLING"),
 )
 # Managed-decode coverage across worker engines (#13295): each key pins one
-# engine's newest verified receipt. ENGPRISMML is optional until its parity
-# receipt lands on main; the row renders pending without it.
+# engine's newest verified receipt. ENGPRISMML is optional; the row renders
+# pending without it. ENGVULKANM1ROWS pins the per-leg IDs behind
+# ENGVULKANM1 so the table can count only the independent decode legs.
 ENGINE_KEYS = (
-    "ENGLLAMA3090", "ENGADAPT5060", "ENGVULKANM1",
+    "ENGLLAMA3090", "ENGADAPT5060", "ENGVULKANM1", "ENGVULKANM1ROWS",
     "ENGMLXCPU", "ENGSTRATA", "ENGPRISMML",
 )
 REQUIRED = {
@@ -1123,18 +1124,19 @@ def tier2_table(ane, m6, thermal, veto, out):
 
 
 def engines_table(root, pins, out, df5060):
-    """Managed-decode coverage across worker engines: newest verified receipt each."""
+    """Token-exact decode coverage across worker engines: newest verified receipt each."""
     rows = []
 
-    def managed_row(key, engine, host, target):
+    def managed_row(key, engine, host, target, parity=None):
         r = verified(root, pins[key])
         par = r["token_parity"]
         if par["legs"] != par["identical"] or par["differing"]:
             raise ValueError(f"{key}: a leg differs from its stock reference")
         close(r["managed_tok_s"] / r["plain_tok_s"], r["speedup"], 1e-3, key)
+        cell = parity if parity is not None else f"{par['legs']}/{par['legs']} legs"
         rows.append(" & ".join((
             engine, host, target,
-            f"{r2(r['speedup'])}$\\times$", f"{par['legs']}/{par['legs']}",
+            f"{r2(r['speedup'])}$\\times$", cell,
         )))
         return r
 
@@ -1165,22 +1167,69 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.adapt5060.plain", v["plain-pooled"])
     out.put("engines.adapt5060.calls", thousands(int(v["calls"].replace(",", ""))))
 
-    r = managed_row("ENGVULKANM1", r"llama.cpp, Vulkan", "M1 Max",
-                    "Qwen4-35B IQ2X-mix")
+    # The receipt's 84 legs include one S0 stock-reference leg per prompt, equal
+    # to the reference by construction; the table counts the 72 independent legs,
+    # re-verified leg-by-leg against the pinned per-leg IDs.
+    leg_rows = verified(root, pins["ENGVULKANM1ROWS"])
+    reference = {}
+    for row in leg_rows:
+        if row.get("label") == "S0":
+            reference[row["prompt"]] = row["ids"]
+    independent = identical = 0
+    for row in leg_rows:
+        if row.get("label") == "S0":
+            continue
+        independent += 1
+        stock = reference.get(row["prompt"], [])
+        ids = row["ids"]
+        # The receipt's rule: a drive leg stops before the end-of-generation
+        # token stock returns, so the leg is a prefix of the stock pass missing
+        # at most that one token.
+        identical += (
+            row["prompt"] in reference
+            and stock[: len(ids)] == ids
+            and len(stock) - len(ids) <= 1
+        )
+    r = managed_row(
+        "ENGVULKANM1", r"llama.cpp, Vulkan", "M1 Max",
+        "Qwen4-35B IQ2X-mix",
+        parity=f"{identical}/{independent} legs",
+    )
+    par = r["token_parity"]
+    if (independent + len(reference) != par["legs"]
+            or identical != par["identical"] - len(reference)):
+        raise ValueError("ENGVULKANM1ROWS: leg counts do not match the receipt")
     out.put("engines.vulkanm1.speedup", r2(r["speedup"]))
     out.put("engines.vulkanm1.managed", r2(r["managed_tok_s"]))
     out.put("engines.vulkanm1.plain", r2(r["plain_tok_s"]))
-    out.put("engines.vulkanm1.parity", f"{r['token_parity']['legs']}/{r['token_parity']['legs']}")
+    out.put("engines.vulkanm1.parity", f"{identical}/{independent}")
+    out.put("engines.vulkanm1.reflegs", str(len(reference)))
 
     # The 5060 Ti DFlash2 loss reuses the DFLASH25060 pin verified above.
     par = df5060["token_parity"]
     rows.append(" & ".join((
         r"llama.cpp, DFlash2", "RTX 5060 Ti", "Qwen4-35B IQ2X-mix",
-        f"{out.values['df5060.pooled']}$\\times$", f"{par['legs']}/{par['legs']}",
+        f"{out.values['df5060.pooled']}$\\times$", f"{par['legs']}/{par['legs']} legs",
     )))
 
-    # Strata: layer-split parity anchor (managed decode token-exact; no speed claim).
+    # Strata: layer-split greedy parity anchor. The receipt carries no draft,
+    # verify or managed fields, and the row must keep saying so: a receipt swap
+    # that adds a managed round has to fail here, not silently upgrade the cell.
     s = verified(root, pins["ENGSTRATA"])
+
+    def managed_marker(node):
+        if isinstance(node, dict):
+            return any(
+                any(m in str(k).lower() for m in ("draft", "verify", "managed", "spec"))
+                or managed_marker(v)
+                for k, v in node.items()
+            )
+        if isinstance(node, list):
+            return any(managed_marker(v) for v in node)
+        return False
+
+    if managed_marker(s):
+        raise ValueError("ENGSTRATA: receipt gained a managed-decode field")
     arms = s["arms"]
     if s["greedy_match"] is not True or len(arms) < 2:
         raise ValueError("ENGSTRATA: greedy arms do not match")
@@ -1188,22 +1237,31 @@ def engines_table(root, pins, out, df5060):
     if any(t != toks[0] for t in toks[1:]) or len(toks[0]) != s["decode_steps"]:
         raise ValueError("ENGSTRATA: arm token streams differ")
     rows.append(" & ".join((
-        "Strata", "GB10", r"Qwen4-35B, 40-layer split", "--",
-        f"{s['decode_steps']}/{s['decode_steps']}",
+        "Strata (greedy parity)", "GB10", r"Qwen4-35B, 40-layer split", "--",
+        f"{s['decode_steps']}/{s['decode_steps']} steps",
     )))
+    if "greedy" not in rows[-1]:
+        raise ValueError("ENGSTRATA: the row must say greedy parity")
     out.put("engines.strata.parity", f"{s['decode_steps']}/{s['decode_steps']}")
 
-    # PrismML: honest cell until its parity receipt lands on main.
+    # PrismML: token-exact managed decode; draft offers fired on one of three
+    # prompts (the pin anchors the offered=0 lines for the other two).
     if "ENGPRISMML" in pins:
         v = verified(root, pins["ENGPRISMML"])
         legs = sum(int(v[f"p{i}"].split("/")[0]) for i in range(3))
         if any(v[f"p{i}"] != "64/64" for i in range(3)):
             raise ValueError("ENGPRISMML: a prompt's IDs differ")
+        drafted = 3 - sum(
+            v.get(f"p{i}-offered") == "offered=0" for i in range(3)
+        )
+        if drafted != 1 or int(v["offered"]) <= 0:
+            raise ValueError("ENGPRISMML: draft coverage changed; review the prose")
         rows.append(" & ".join((
             "PrismML", "RTX 3090", r"Ternary-Bonsai-2.5-27B PTQ1\_0", "--",
-            f"{legs}/{legs}",
+            f"{legs}/{legs} IDs",
         )))
         out.put("engines.prismml.parity", f"{legs}/{legs}")
+        out.put("engines.prismml.drafting", "one")
         out.put("engines.prismml.offered", v["offered"])
         out.put("engines.prismml.accepted", v["accepted"])
     else:
@@ -1223,7 +1281,8 @@ def engines_table(root, pins, out, df5060):
     if "speed" not in m["not_measured"]:
         raise ValueError("ENGMLXCPU: the no-speed-claim note changed")
     rows.append(" & ".join((
-        r"MLX (mlx-lm, oMLX)", "CPU", "tiny Qwen3", "--", r"144/144 $\times$ 2",
+        r"MLX (mlx-lm, oMLX)", "CPU", "tiny Qwen3", "--",
+        r"2 engines, 144/144 IDs each",
     )))
     out.put("engines.mlx.parity", "144/144")
     out.put("engines.mlx.engines", "2")
@@ -1232,12 +1291,14 @@ def engines_table(root, pins, out, df5060):
         "lllrl",
         "Engine & Host & Target & Managed/plain & Parity",
         rows,
-        r"Managed-decode coverage by worker engine, one newest verified receipt per "
-        r"engine. Managed/plain is managed tok/s over plain tok/s on the same host and "
-        r"target; ``--'' marks cells with no measured speed claim, and losses carry the "
-        r"same weight as wins. Parity counts raw token IDs equal to the plain or stock "
-        r"reference. PrismML's verify runs single-row per round on this tree, so its "
-        r"cell carries parity without a speed claim.",
+        r"Token-exact decode coverage by worker engine, one newest verified receipt "
+        r"per engine. Managed/plain is managed tok/s over plain tok/s on the same "
+        r"host and target; ``--'' marks cells with no measured speed claim, and "
+        r"losses carry the same weight as wins. Each Parity cell names its unit: "
+        r"legs, calls, steps or IDs equal to the plain or stock reference. The "
+        r"Strata row is a greedy layer-split parity check with no draft round; "
+        r"the PrismML row's draft offers covered one of its three prompts, with "
+        r"single-row verify per round.",
         "tab:engines",
         wide=True,
     )

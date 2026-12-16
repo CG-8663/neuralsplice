@@ -343,9 +343,14 @@
     }
   },
   "ENGVULKANM1": {
-    "note": "Vulkan split-VERIFY on Apple M1 Max: 0.84x plain measured loss, 84/84 legs token-exact (#124)",
+    "note": "Vulkan split-VERIFY on Apple M1 Max: 0.84x plain measured loss, 84/84 legs token-exact of which 72 are independent decode legs and 12 are the stock-reference S0 legs (#124)",
     "path": "receipts/2026-12-16-m1max-vulkan-split-verify/run/receipt.json",
     "sha256": "468e8aa7bfea80656acaf2507766a3bde5c7c380edabb4b1af4b861831ce288b"
+  },
+  "ENGVULKANM1ROWS": {
+    "note": "Per-leg token IDs behind the Vulkan receipt's 84/84 parity claim; the table counts only the non-S0 independent legs",
+    "path": "receipts/2026-12-16-m1max-vulkan-split-verify/run/rows.json",
+    "sha256": "fefb3d95921df348ce053421e8a2e12125e3a5055a39515ad432c0e70892b577"
   },
   "ENGMLXCPU": {
     "note": "Managed decode through mlx-lm and oMLX workers on CPU: 144/144 ids token-exact each; speed deliberately unmeasured",
@@ -358,7 +363,7 @@
     "sha256": "77e66a05195b4d4c43520c19eb6b0e3d130a497a009df23cdfa7ab6ab290fb0e"
   },
   "ENGPRISMML": {
-    "note": "PrismML PTQ1_0 managed decode on RTX 3090: 3 prompts x 64 IDs token-identical through LSP1_MANAGED rounds; single-row verify, no speedup claim yet (#125)",
+    "note": "PrismML PTQ1_0 managed decode on RTX 3090: 3 prompts x 64 IDs token-identical through LSP1_MANAGED rounds; draft offers on 1 of 3 prompts, single-row verify, no speedup claim yet (#125)",
     "path": "receipts/2026-12-16-rtx3090-prismml-ptq10-managed/managed-live.log",
     "sha256": "cd4efd247c29cc9b3c09635bb7e121ecea54753bc38e20c0780b22cdceda5a95",
     "values": {
@@ -372,6 +377,14 @@
       ],
       "p2": [
         "64/64",
+        "prompt 2: 64/64 IDs identical, rounds=63 offered=0"
+      ],
+      "p0-offered": [
+        "offered=0",
+        "prompt 0: 64/64 IDs identical, rounds=63 offered=0"
+      ],
+      "p2-offered": [
+        "offered=0",
         "prompt 2: 64/64 IDs identical, rounds=63 offered=0"
       ],
       "offered": [

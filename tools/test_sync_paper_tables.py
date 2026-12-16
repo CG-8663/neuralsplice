@@ -84,6 +84,14 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn("48K & 110.52 & 8.12 & 0.07$\\times$ & 4/4 pairs", generated)
         self.assertIn("hq3 & 30.88 & 5.99 & 0 & 59/272", generated)
         self.assertIn("Door, bandit + history lookup & 164.42 & +22.4\\% & 20/20", generated)
+        # Engines table: every parity cell names its unit, and the Strata row
+        # keeps its greedy-parity label so a managed receipt cannot slip in.
+        self.assertIn("88/88 legs", generated)
+        self.assertIn("72/72 legs", generated)
+        self.assertIn("16/16 steps", generated)
+        self.assertIn("192/192 IDs", generated)
+        self.assertIn("2 engines, 144/144 IDs each", generated)
+        self.assertIn("Strata (greedy parity)", generated)
         self.assertIn("hedit-2 & 1.39 & 140/156", generated)
         self.assertIn("pooled & 1.155 & 1.055 & 0.996", generated)
         self.assertIn("Door, Tier 1 & 164.3 & +9.8\\%", generated)
