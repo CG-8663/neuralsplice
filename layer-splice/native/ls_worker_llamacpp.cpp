@@ -124,11 +124,12 @@ static int cuda_verify_limit(ggml_backend_dev_t gpu, const llama_model * model,
 }
 
 #ifdef HAVE_LLAMA_COMMON
-// A drafter may tap the target's graph (DFlash2 reads five hidden-state layers). Admit it
-// only if the target's logits stay bitwise identical with it attached: a prefill, one
+// A drafter may tap the target's graph (DFlash2 reads five hidden-state layers, draft-mtp the
+// final hidden row of every token). Admit it only if the target's logits stay bitwise identical
+// with it attached, in the shapes the worker decodes: a prefill with its output-row rule, one
 // VERIFY-width submit and a single row. Caller owns an empty context.
 static std::vector<float> drafter_probe(llama_context * ctx, llama_batch_ext * batch, int vocab,
-                                        int width, LsDrafter * drafter) {
+                                        int width, bool prefill_all_rows, LsDrafter * drafter) {
     std::vector<float> rows;
     llama_pos pos = 0;
     const int sizes[] = { 48, width, 1 };
@@ -143,7 +144,7 @@ static std::vector<float> drafter_probe(llama_context * ctx, llama_batch_ext * b
             const int idx = llama_batch_ext_add_token(batch, 0, ids[i]);
             if (idx < 0) return {};
             llama_batch_ext_set_pos(batch, idx, &p);
-            llama_batch_ext_set_output_logits(batch, idx, !prefill || i == n - 1);
+            llama_batch_ext_set_output_logits(batch, idx, prefill_all_rows || !prefill || i == n - 1);
         }
         if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) return {};
         if (drafter) drafter->observe(ids.data(), n, pos);
@@ -726,13 +727,13 @@ int main(int argc, char ** argv) {
         if (mparams.load_mtp && draft_model.empty() && llama_model_n_layer_nextn(model) <= 0)
             die("draft-mtp needs a target with a NextN head, or a --draft-model");
         const int width = verify_limit ? verify_limit : draft_n_max + 1;
-        const auto before = drafter_probe(ctx, batch, n_vocab, width, nullptr);
+        const auto before = drafter_probe(ctx, batch, n_vocab, width, !cuda, nullptr);
         try {
             drafter = std::make_unique<LsSpecDrafter>(model, ctx, draft_spec, draft_model, draft_n_max, n_gpu_layers);
         } catch (const std::exception & e) {
             die(e.what());
         }
-        const auto after = drafter_probe(ctx, batch, n_vocab, width, drafter.get());
+        const auto after = drafter_probe(ctx, batch, n_vocab, width, !cuda, drafter.get());
         if (before.empty() || before.size() != after.size() ||
             memcmp(before.data(), after.data(), before.size() * sizeof(float)))
             die("the drafter changes the target's logits: managed decode refused");
@@ -1191,6 +1192,7 @@ int main(int argc, char ** argv) {
                 llama_pos p_i = pos + (llama_pos) i;
                 llama_batch_ext_set_pos(batch, idx, &p_i);
                 // Only the final prompt row is consumed by a whole-model greedy worker.
+                // drafter_probe() mirrors this rule: keep the two in step.
                 llama_batch_ext_set_output_logits(batch, idx, !cuda || !first || !last || component || verify || i == S - 1);
             }
             if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
