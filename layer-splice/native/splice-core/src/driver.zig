@@ -26,7 +26,41 @@ fn nowUs() i128 {
     return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
 }
 
+/// Worker-side counters of one MANAGED round, in the record order lsp1.h fixes.
+pub const ManagedStats = extern struct {
+    offered: u32,
+    accepted: u32,
+    rows: u32,
+    draft_us: u32,
+    verify_us: u32,
+    commit_us: u32,
+
+    /// The reply must be the round it describes: at most k proposals, and one
+    /// target token past every accepted one.
+    fn check(self: ManagedStats, k: usize, emitted: usize) !void {
+        if (self.offered > k or self.accepted > self.offered or emitted != self.accepted + 1 or
+            self.rows < emitted or self.rows > self.offered + 1) return error.ProtocolViolation;
+    }
+};
+
+pub const ManagedTotals = struct {
+    rounds: u64 = 0,
+    rows: u64 = 0,
+    draft_us: u64 = 0,
+    verify_us: u64 = 0,
+    commit_us: u64 = 0,
+
+    pub fn add(self: *ManagedTotals, o: ManagedTotals) void {
+        self.rounds += o.rounds;
+        self.rows += o.rows;
+        self.draft_us += o.draft_us;
+        self.verify_us += o.verify_us;
+        self.commit_us += o.commit_us;
+    }
+};
+
 pub const Stats = struct {
+    managed: ManagedTotals = .{},
     t_prefill_s: f64 = 0,
     t_decode_s: f64 = 0,
     offered: usize = 0,
@@ -1184,6 +1218,67 @@ pub fn runSpecPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *C
     return .{ .tokens = tokens.items, .stats = stats };
 }
 
+/// A MANAGED reply is the token record, acknowledged by MANAGED_DONE, then the counters.
+fn consumeManaged(alloc: std.mem.Allocator, scratch: *std.ArrayList(u32), out: *Channel, k: usize, hooks: *const Hooks) !struct { step: Step, stats: ManagedStats } {
+    try waitFor(out, hooks);
+    const rec = out.peek();
+    const flags = rec.flags;
+    const shape = rec.shape;
+    scratch.clearRetainingCapacity();
+    try scratch.appendSlice(alloc, u32s(rec.payload[0..@intCast(rec.nbytes)]));
+    out.ack();
+    // A worker without the op answers its two-token payload with a plain argmax.
+    const done = mailbox.lsp1.LSP1_MANAGED_DONE;
+    if (flags & done != done) return error.ProtocolViolation;
+    const step = try Step.fromRecord(scratch.items, shape, flags);
+    try waitFor(out, hooks);
+    const tail = out.peek();
+    defer out.ack();
+    const n = mailbox.lsp1.LSP1_MANAGED_STATS;
+    if (tail.shape[1] < n or tail.nbytes < n * 4) return error.ProtocolViolation;
+    const stats = std.mem.bytesToValue(ManagedStats, tail.payload[0 .. n * 4]);
+    try stats.check(k, step.toks.len);
+    return .{ .step = step, .stats = stats };
+}
+
+/// One MANAGED record per round: the worker drafts in process, verifies and
+/// commits. Emitted tokens are target argmaxes, as in runSpecPipeline; the
+/// draft RTT, the VERIFY RTT and the COMMIT collapse into one round trip.
+pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *Channel, chunks: []const []const u32, n_decode: usize, n_draft: usize, end_last: bool, hooks: Hooks) !PipeResult {
+    if (hooks.chunk_pipe != null or hooks.suffix != null) return error.ProtocolViolation;
+    var tokens = std.ArrayList(u32).empty;
+    errdefer tokens.deinit(alloc);
+    var stats = Stats{};
+    const t0 = nowUs();
+    var scratch = std.ArrayList(u32).empty;
+    defer scratch.deinit(alloc);
+    try prefill(alloc, &scratch, drv_in, stage_out, chunks, null, null, &hooks, &stats, &tokens, n_decode);
+    const t1 = nowUs();
+    while (!stats.stopped and tokens.items.len < n_decode) {
+        if (deadlineHit(&hooks)) {
+            if (!end_last) return error.Deadline;
+            stats.stopped_early = true;
+            break;
+        }
+        // Every round adds one target token past the accepted proposals. K = 0 is a plain step.
+        const rem = n_decode - tokens.items.len;
+        const k = if (stats.spec_disabled or stats.abort_streak >= losing_abort_streak) 0 else @min(n_draft, rem - 1);
+        try feed(drv_in, &.{ tokens.items[tokens.items.len - 1], @intCast(k) }, hooks.pieceFlag() | mailbox.lsp1.LSP1_MANAGED, false);
+        const got = try consumeManaged(alloc, &scratch, stage_out, k, &hooks);
+        observeSpecRound(&stats, got.stats.offered, got.stats.accepted);
+        stats.offered += got.stats.offered;
+        stats.managed.add(.{ .rounds = 1, .rows = got.stats.rows, .draft_us = got.stats.draft_us, .verify_us = got.stats.verify_us, .commit_us = got.stats.commit_us });
+        try trimKv(drv_in, try emitBatch(alloc, &hooks, &stats, &tokens, n_decode, got.step, got.step.toks.len, got.stats.offered));
+    }
+    // The last round is not known in advance: END rides an empty COMMIT.
+    if (end_last) try feed(drv_in, &.{0}, FLAG.FLAG_COMMIT, true);
+    stats.t_prefill_s = @as(f64, @floatFromInt(t1 - t0)) / 1e6;
+    stats.t_decode_s = @as(f64, @floatFromInt(nowUs() - t1)) / 1e6;
+    const exact = try alloc.dupe(u32, tokens.items);
+    tokens.deinit(alloc);
+    return .{ .tokens = exact, .stats = stats };
+}
+
 /// Catch up a worker's KV state by feeding any missed token slice in one batched record.
 fn syncWorkerKv(in_ch: *Channel, out_ch: *Channel, missed: []const u32, hooks: *const Hooks) !void {
     if (missed.len == 0) return;
@@ -2218,4 +2313,187 @@ test "two-stage mailbox pipe matches serial chunks and stamps the overlap" {
             try std.testing.expect(early != null and late != null and early.? < late.?);
         }
     }
+}
+
+/// A whole-model target with an in-process drafter that knows the target but
+/// errs on purpose: rounds cycle full accept, a wrong second proposal, no draft.
+const ManagedStage = struct {
+    in_ch: *Channel,
+    out_ch: *Channel,
+    kv: [256]u32 = @splat(0),
+    kv_len: usize = 0,
+    rounds: usize = 0,
+    offered: usize = 0,
+    accepted: usize = 0,
+    /// Report one accepted proposal more than the tokens sent.
+    lie: bool = false,
+    /// Miss the first proposal of every round.
+    hopeless: bool = false,
+    plain_rounds: usize = 0,
+    failed: bool = false,
+
+    fn step(self: *ManagedStage, id: u32) u32 {
+        self.kv[self.kv_len] = id;
+        self.kv_len += 1;
+        return liveNextToken(self.kv[0..self.kv_len]);
+    }
+
+    fn managed(self: *ManagedStage, anchor: u32, k: usize) !void {
+        var draft: [16]u32 = undefined;
+        const base = self.kv_len;
+        var t = self.step(anchor);
+        const n = if (self.rounds % 3 == 2 and !self.hopeless) 0 else k;
+        self.plain_rounds += @intFromBool(k == 0);
+        for (0..n) |i| {
+            draft[i] = if ((self.rounds % 3 == 1 and i == 1) or self.hopeless) t +% 1 else t;
+            t = self.step(t);
+        }
+        // Verify as the wire op would: the argmax after every row of [anchor, draft...].
+        self.kv_len = base;
+        var argmax: [17]u32 = undefined;
+        argmax[0] = self.step(anchor);
+        var m: usize = 0;
+        while (m < n and draft[m] == argmax[m]) : (m += 1) argmax[m + 1] = self.step(draft[m]);
+        self.rounds += 1;
+        self.offered += n;
+        self.accepted += m;
+        _ = try self.out_ch.produce(std.mem.sliceAsBytes(argmax[0 .. m + 1]), .{ 1, @intCast(m + 1), 1 }, mailbox.lsp1.LSP1_MANAGED_DONE, false);
+        const stats = ManagedStats{ .offered = @intCast(n), .accepted = @intCast(m + @intFromBool(self.lie)), .rows = @intCast(m + 1), .draft_us = 3, .verify_us = 5, .commit_us = 7 };
+        _ = try self.out_ch.produce(std.mem.asBytes(&stats), .{ 1, mailbox.lsp1.LSP1_MANAGED_STATS, 1 }, 0, false);
+    }
+
+    fn loop(self: *ManagedStage) void {
+        self.serve() catch {
+            self.failed = true;
+        };
+    }
+
+    fn serve(self: *ManagedStage) !void {
+        var words: [64]u32 = undefined;
+        while (true) {
+            try self.in_ch.wait(8.0);
+            const rec = self.in_ch.peek();
+            const flags = rec.flags;
+            const n: usize = @intCast(rec.nbytes / 4);
+            if (n == 0 or n > words.len) return error.ProtocolViolation;
+            @memcpy(std.mem.sliceAsBytes(words[0..n]), rec.payload[0 .. n * 4]);
+            self.in_ch.ack();
+            if (flags & mailbox.FLAG_COMMIT != 0) {
+                if (words[0] > self.kv_len) return error.ProtocolViolation;
+                self.kv_len -= words[0];
+            } else if (flags & mailbox.lsp1.LSP1_MANAGED != 0) {
+                if (n != 2 or words[1] > 15) return error.ProtocolViolation;
+                try self.managed(words[0], words[1]);
+            } else {
+                var last: u32 = 0;
+                for (words[0..n]) |id| last = self.step(id);
+                _ = try self.out_ch.produce(std.mem.asBytes(&last), .{ 1, 1, 0 }, 0, false);
+            }
+            if (flags & mailbox.FLAG_END != 0) return;
+        }
+    }
+};
+
+const ManagedRun = struct { tokens: []u32, stats: Stats, stage: ManagedStage };
+
+fn runManagedStage(alloc: std.mem.Allocator, tag: u8, k: ?usize, fault: enum { none, lie, hopeless }) !ManagedRun {
+    var sbuf: [48]u8 = undefined;
+    const session = try std.fmt.bufPrint(&sbuf, "mg{d}{c}", .{ std.c.getpid(), tag });
+    var inn = try openLiveChan(alloc, session, "in");
+    defer {
+        inn.ch.close();
+        _ = std.c.unlink(inn.path);
+        alloc.free(inn.path);
+    }
+    var out = try openLiveChan(alloc, session, "out");
+    defer {
+        out.ch.close();
+        _ = std.c.unlink(out.path);
+        alloc.free(out.path);
+    }
+    var stage = ManagedStage{ .in_ch = &inn.ch, .out_ch = &out.ch, .lie = fault == .lie, .hopeless = fault == .hopeless };
+    const thread = try std.Thread.spawn(.{}, ManagedStage.loop, .{&stage});
+    const chunks = [_][]const u32{&.{ 3, 5, 7, 9, 11, 13, 15, 17 }};
+    const hooks = Hooks{ .deadline_us = nowUs() + 8 * std.time.us_per_s };
+    const res = (if (k) |n_draft|
+        runManagedPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, n_draft, true, hooks)
+    else
+        runPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, false, true, hooks)) catch |e| {
+        _ = inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, mailbox.FLAG_COMMIT, true) catch {};
+        thread.join();
+        return e;
+    };
+    thread.join();
+    if (stage.failed) {
+        alloc.free(res.tokens);
+        return error.ProtocolViolation;
+    }
+    return .{ .tokens = res.tokens, .stats = res.stats, .stage = stage };
+}
+
+test "managed rounds emit the plain decode's tokens and report the worker's own counts" {
+    const alloc = std.testing.allocator;
+    const plain = try runManagedStage(alloc, 'p', null, .none);
+    defer alloc.free(plain.tokens);
+    try std.testing.expectEqual(@as(usize, 40), plain.tokens.len);
+    for ([_]usize{ 0, 1, 3, 8 }) |k| {
+        const got = try runManagedStage(alloc, 'm', k, .none);
+        defer alloc.free(got.tokens);
+        try std.testing.expectEqualSlices(u32, plain.tokens, got.tokens);
+        try std.testing.expectEqual(got.stage.offered, got.stats.offered);
+        try std.testing.expectEqual(got.stage.accepted, got.stats.accepted);
+        try std.testing.expectEqual(@as(u64, got.stage.rounds), got.stats.managed.rounds);
+        try std.testing.expectEqual(got.stats.accepted + got.stage.rounds, got.stats.managed.rows);
+        try std.testing.expectEqual(@as(u64, 5 * got.stage.rounds), got.stats.managed.verify_us);
+        // One target token per round plus the prefill token account for every emitted ID.
+        try std.testing.expectEqual(@as(usize, 40), 1 + got.stage.rounds + got.stats.accepted);
+        if (k == 0) try std.testing.expectEqual(@as(usize, 0), got.stats.offered);
+        if (k == 3) try std.testing.expect(got.stats.accepted > 0 and got.stats.accepted < got.stats.offered);
+    }
+    // Two rounds with nothing accepted buy one round without a draft, as in runSpecPipeline.
+    const lost = try runManagedStage(alloc, 'h', 3, .hopeless);
+    defer alloc.free(lost.tokens);
+    try std.testing.expectEqualSlices(u32, plain.tokens, lost.tokens);
+    try std.testing.expectEqual(@as(usize, 0), lost.stats.accepted);
+    try std.testing.expectEqual(@as(usize, 39), lost.stage.rounds);
+    try std.testing.expectEqual(@as(usize, 13), lost.stage.plain_rounds);
+}
+
+test "a managed reply without the ack or with counts that contradict its tokens is refused" {
+    const alloc = std.testing.allocator;
+    try std.testing.expectError(error.ProtocolViolation, runManagedStage(alloc, 'l', 3, .lie));
+
+    // A worker that predates the op decodes {anchor, K} as two tokens and answers a bare argmax.
+    var inn = try openLiveChan(alloc, "mglegacy", "in");
+    defer {
+        inn.ch.close();
+        _ = std.c.unlink(inn.path);
+        alloc.free(inn.path);
+    }
+    var out = try openLiveChan(alloc, "mglegacy", "out");
+    defer {
+        out.ch.close();
+        _ = std.c.unlink(out.path);
+        alloc.free(out.path);
+    }
+    var legacy = LiveStage{ .in_ch = &inn.ch, .out_ch = &out.ch, .hop = false };
+    const thread = try std.Thread.spawn(.{}, liveStageLoop, .{&legacy});
+    const chunks = [_][]const u32{&.{ 3, 5, 7 }};
+    const hooks = Hooks{ .deadline_us = nowUs() + 8 * std.time.us_per_s };
+    try std.testing.expectError(error.ProtocolViolation, runManagedPipeline(alloc, &inn.ch, &out.ch, &chunks, 8, 3, true, hooks));
+    _ = try inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, mailbox.FLAG_COMMIT, true);
+    thread.join();
+
+    const ok = ManagedStats{ .offered = 3, .accepted = 2, .rows = 4, .draft_us = 0, .verify_us = 0, .commit_us = 0 };
+    try ok.check(3, 3);
+    try std.testing.expectError(error.ProtocolViolation, ok.check(2, 3)); // more proposals than K
+    try std.testing.expectError(error.ProtocolViolation, ok.check(3, 4)); // a token no row verified
+    var bad = ok;
+    bad.accepted = 4;
+    try std.testing.expectError(error.ProtocolViolation, bad.check(3, 5));
+    bad = ok;
+    bad.rows = 2;
+    try std.testing.expectError(error.ProtocolViolation, bad.check(3, 3));
+    bad.rows = 5;
+    try std.testing.expectError(error.ProtocolViolation, bad.check(3, 3));
 }

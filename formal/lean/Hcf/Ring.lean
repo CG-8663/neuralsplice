@@ -110,6 +110,43 @@ theorem tie_lossless (step : State → Tok → State) (init : State)
   rw [← h]
   simpa using tie_serial step init (j := j) layout valid (by simpa using Nat.lt_succ_of_le accepted.2.1)
 
+/- LSP1_MANAGED (ls_managed.h): the worker itself submits the anchor and at most
+   three proposals as one VERIFY, then trims the rejected rows. Proposals are
+   capped at verify_limit - 1, so the round is always one physical ubatch. -/
+
+-- The ring covers every managed round without history or replay, and the cache
+-- keeps the anchor plus the accepted proposals: the reply's last token is not
+-- in it and becomes the next anchor.
+theorem managed_keeps (prior : List Tok) (anchor : Tok) {draft : List Tok} {m : Nat}
+    (width : draft.length ≤ 3) (accepted : m ≤ draft.length) :
+    (commit (submit prior (anchor :: draft)) (draft.length - m) false).map logical =
+      some (prior ++ anchor :: draft.take m) := by
+  by_cases full : m = draft.length
+  · subst full
+    simp [commit, (submit_layout prior (anchor :: draft)).1]
+  · have shape : submit prior (anchor :: draft) = ⟨prior, anchor :: draft, draft.length⟩ := by
+      have rows : 0 < draft.length ∧ draft.length ≤ 3 := by omega
+      simp [submit, rows]
+    have some_trim : draft.length - m ≠ 0 := by omega
+    have ring : draft.length - m < 4 ∧ draft.length - m ≤ draft.length := by omega
+    have kept : draft.length + 1 - (draft.length - m) = m + 1 := by omega
+    simp [shape, commit, some_trim, ring, logical, kept]
+
+-- With the acceptance rule of Rollback, what a managed round leaves in the
+-- cache is a prefix of the target's own greedy stream.
+theorem managed_lossless {ref prior draft : List Tok} {anchor : Tok} {m : Nat}
+    (width : draft.length ≤ 3)
+    (accepted : Rollback.Accepts ref (prior ++ [anchor]) draft m) :
+    ∃ kept, (commit (submit prior (anchor :: draft)) (draft.length - m) false).map logical
+        = some kept ∧ kept <+: ref := by
+  refine ⟨prior ++ anchor :: draft.take m, managed_keeps prior anchor width accepted.2.1, ?_⟩
+  simpa using Rollback.accepted_prefix accepted
+
+-- Three proposals, the second rejected: the ring drops two rows, no replay.
+example : (commit (submit [7] [1,2,3,4]) (3-1) false).map logical = some [7,1,2] := by decide
+-- Why the cap: a fourth proposal makes five rows, and the ring cannot trim even one.
+example : (commit (submit [7] [1,2,3,4,5]) 1 false).map logical = none := by decide
+
 -- Four rows may discard three via the ring, never all four. A width-one
 -- tail also forces replay even for a single-row trim.
 example : (commit (submit [7] [1,2,3,4]) 3 false).map logical = some [7,1] := by decide
