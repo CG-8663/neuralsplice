@@ -144,6 +144,24 @@ def _profile_host(args: argparse.Namespace) -> int:
     return 0
 
 
+def _tune(args: argparse.Namespace) -> int:
+    """Re-measure this machine for the Conductor. The model supervisor owns the
+    per-box profile path and the running doors, so it does the work."""
+    binary = shutil.which("splice-door")
+    if not binary:
+        print("splice tune needs the model supervisor: `python -m pip install -e ./layer-splice`.", file=sys.stderr)
+        return 1
+    cmd = [binary, "tune"]
+    if args.host_profile:
+        cmd += ["--host-profile", args.host_profile]
+    try:
+        os.execv(binary, cmd)
+    except OSError as error:
+        print(f"splice: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _engines_tune(args: argparse.Namespace) -> int:
     """Tune policy configs a server exposes as model aliases; save the best lossless one."""
     try:
@@ -544,7 +562,12 @@ def _splice_serve(args: argparse.Namespace) -> int:
                 server.serve_forever()
             return 0
         binary = _engine_door()
-        print(f"OpenAI base URL: http://{args.bind}:{args.port}/v1\nModel: {models[0]}", file=sys.stderr)
+        print(
+            f"OpenAI base URL: http://{args.bind}:{args.port}/v1\nModel: {models[0]}\n"
+            "Routing only: requests go to the engine unchanged, with no drafts and no speedup. "
+            "For managed decode run `splice up MODEL.gguf` (docs/standing-service.md).",
+            file=sys.stderr,
+        )
         os.execv(binary, [binary, str(args.config), args.bind, str(args.port)])
     except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.CalledProcessError) as error:
         print(f"splice: {error}", file=sys.stderr)
@@ -913,6 +936,14 @@ def _parser() -> argparse.ArgumentParser:
         description="NeuralSplice: discover, plan and parity-gate split inference across heterogeneous silicon.",
     )
     commands = parser.add_subparsers(required=True)
+
+    command = commands.add_parser(
+        "tune",
+        help="re-measure this machine (GPU and NPU inventory, RAM, storage, power mode) and hand the profile "
+        "to the running doors",
+    )
+    command.add_argument("--host-profile", default="", help="profile to refresh (default: this box's persisted one)")
+    command.set_defaults(run=_tune)
 
     command = commands.add_parser("profile-host", help="measure this machine's RAM, storage and power mode")
     command.add_argument("--profile-out", type=Path, required=True, help="where to write the host profile")

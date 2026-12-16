@@ -2426,6 +2426,44 @@ test "--mc-state roundtrip preserves bandit arrays" {
     }
 }
 
+test "--mc-state: a checkpoint this build cannot trust starts the bandit cold, and the next save repairs it" {
+    const alloc = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const path = try std.fmt.allocPrint(alloc, "/tmp/mc-state-refuse-{d}.json", .{std.c.getpid()});
+    defer alloc.free(path);
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+
+    const zeros = "[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]";
+    comptime std.debug.assert(OnlineBandit.N_ARMS == 16);
+    const untrusted = [_][]const u8{
+        // A newer schema: its fields may mean something else.
+        "{\"version\":2,\"rounds\":9,\"rew\":" ++ zeros ++ ",\"cnt\":" ++ zeros ++ "}",
+        // No version at all.
+        "{\"rounds\":9,\"rew\":" ++ zeros ++ ",\"cnt\":" ++ zeros ++ "}",
+        // Cut off mid-write by something other than this build's atomic save.
+        "{\"version\":1,\"rounds\":9,\"rew\":[0,0,0",
+        // The wrong number of arms: another build's action space.
+        "{\"version\":1,\"rounds\":9,\"rew\":[1,2,3],\"cnt\":[1,2,3]}",
+        // A negative pull count would make an arm's mean reward change sign.
+        "{\"version\":1,\"rounds\":9,\"rew\":" ++ zeros ++ ",\"cnt\":[-1" ++ zeros[2..] ++ "}",
+        "",
+    };
+    for (untrusted) |text| {
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text });
+        var mc = MetaController.init(alloc, .{ .mode = .online, .mc_state_path = path, .io = io });
+        try std.testing.expectEqual(@as(u64, 0), mc.bandit.rounds);
+        for (mc.bandit.rew, mc.bandit.cnt) |rew, cnt| try std.testing.expect(rew == 0 and cnt == 0);
+        mc.bandit.observe(3, 50.0);
+        mc.deinit(); // saves over the file this build refused
+        var again = MetaController.init(alloc, .{ .mode = .online, .mc_state_path = path, .io = io });
+        defer again.deinit();
+        try std.testing.expectEqual(@as(u64, 1), again.bandit.rounds);
+        try std.testing.expectApproxEqAbs(@as(f32, 50.0), again.bandit.rew[3], 1e-4);
+    }
+}
+
 test "shared GPU tail prices are not a new prompt's opening exploration budget" {
     var mc = MetaController.init(std.testing.allocator, .{
         .mode = .online, .has_drafter = true, .shared_gpu = true, .base_k = 3, .max_k = 3,

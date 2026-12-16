@@ -498,6 +498,19 @@ def test_up_model_with_a_draft_spec_asks_the_supervisor_for_managed_decode(nativ
     assert not native_door
 
 
+def test_tune_hands_over_to_the_supervisor_that_owns_the_profile_path(native_door, tmp_path, capsys):
+    from hccomposer.cli import main
+
+    assert main(["tune"]) == 1  # no supervisor installed: say how to get one
+    assert not native_door and "layer-splice" in capsys.readouterr().err
+    door = tmp_path / "splice-door"
+    door.symlink_to("/bin/true")
+    assert main(["tune"]) == 0
+    assert native_door.pop() == [str(door), "tune"]
+    assert main(["tune", "--host-profile", "mine.json"]) == 0
+    assert native_door.pop() == [str(door), "tune", "--host-profile", "mine.json"]
+
+
 def test_zero_flag_up_measures_local_engine_and_launches_native_door(native_door, monkeypatch, tmp_path, capsys):
     from hccomposer.cli import main
 

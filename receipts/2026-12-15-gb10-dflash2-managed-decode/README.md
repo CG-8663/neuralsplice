@@ -28,7 +28,9 @@ them, from the `rows.json` beside each, or from `dev/`.
   - Run 1 ran at `b856c29`, this branch before it was rebased: #88 merged into main while the run was going. The
     rebase changed the worker source in one place, main's capability advertisement (`"draft":false,"verify":false`).
     Binary hashes: `runtime.sha256`.
-  - Run 2 ran at `74966e9`, a commit of this PR on main `85eed4c`. Binary hashes: `rerun/runtime.sha256`.
+  - Run 2 ran at `74966e9`, a commit of this PR on main `85eed4c`. Binary hashes: `rerun/runtime.sha256`. Main
+    was merged in once more after it (#7, #92, #81, #93); those do not touch the worker, the verify patch,
+    `ls_managed.h` or the door's managed loop (`driver.zig`).
 - Panel: `panel-prompts.json`, 12 new prompts (3 coding, 3 reasoning, 3 editing, 3 prose), committed before the
   drafter or any code path had run on them (`b971afb` here, `3ee9299` before the rebase). Greedy, chat template, up
   to 192 tokens, stop at end of generation. Run 2 is a repeat: the panel was no longer unseen, and nothing was

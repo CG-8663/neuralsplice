@@ -321,6 +321,20 @@ def test_splice_serve_engine_only_route_still_execs_the_door(tmp_path, monkeypat
                       ["/fake/splice-engine-door", str(config), "127.0.0.1", "9"])]
 
 
+def test_splice_serve_says_the_engine_door_only_routes(tmp_path, monkeypatch, capsys):
+    """A first user read the engine door as acceleration: it forwards requests
+    unchanged. The terminal has to say so and name the command that does speculate."""
+    import hccomposer.cli as cli
+    config = tmp_path / "route.json"
+    config.write_text(json.dumps({"engines": {"a": {"url": "http://127.0.0.1:1", "model": "m"}}}))
+    monkeypatch.setattr(cli.os, "execv", lambda binary, argv: None)
+    monkeypatch.setattr(cli, "_engine_door", lambda: "/fake/splice-engine-door")
+    assert cli._splice_serve(_serve_args(config, 9)) == 0
+    said = capsys.readouterr().err
+    assert "Routing only" in said and "no speedup" in said
+    assert "splice up MODEL" in said
+
+
 def test_splice_serve_stateful_route_uses_router_executor(tmp_path, monkeypatch):
     import hccomposer.cli as cli
     (tmp_path / "plan.json").write_text(json.dumps({
