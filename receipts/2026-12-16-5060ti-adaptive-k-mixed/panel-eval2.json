@@ -1,0 +1,44 @@
+{
+ "prompts": [
+  {
+   "name": "e-rust",
+   "cls": "high",
+   "text": "<|im_start|>user\nWrite a Rust function that reads a CSV file of (name, score) rows and returns the average score per name as a HashMap. Include error handling and a unit test. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "e-config-edit",
+   "cls": "high",
+   "text": "<|im_start|>user\nReturn this JSON unchanged except set \"role\" to \"admin\" for the user \"dana\". Output only the JSON.\n{\"users\": [{\"name\": \"ari\", \"role\": \"viewer\", \"teams\": [\"web\", \"ops\"], \"active\": true}, {\"name\": \"bo\", \"role\": \"editor\", \"teams\": [\"data\"], \"active\": true}, {\"name\": \"dana\", \"role\": \"viewer\", \"teams\": [\"web\"], \"active\": false}, {\"name\": \"eli\", \"role\": \"editor\", \"teams\": [\"ops\", \"data\"], \"active\": true}]} /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "e-math",
+   "cls": "high",
+   "text": "<|im_start|>user\nSolve step by step: a rectangle has a perimeter of 46 cm and its length is 5 cm more than twice its width. Find its area. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "e-explain",
+   "cls": "mid",
+   "text": "<|im_start|>user\nExplain the difference between a mutex and a semaphore, with a short example for each. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "e-czech",
+   "cls": "mid",
+   "text": "<|im_start|>user\nNapis basen v cestine o rybari a mesici, deset versu. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "e-vietnamese",
+   "cls": "low",
+   "text": "<|im_start|>user\nTranslate into Vietnamese: The night market smelled of lemongrass and rain, and the old radio played songs nobody under fifty remembered. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "e-cocktails",
+   "cls": "low",
+   "text": "<|im_start|>user\nInvent 12 fictional cocktails with absurd names, unusual ingredients and a one-line tasting note each. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "e-dream",
+   "cls": "low",
+   "text": "<|im_start|>user\nWrite a dreamlike paragraph in which a lighthouse, a violin and a field of glass flowers trade memories. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  }
+ ]
+}

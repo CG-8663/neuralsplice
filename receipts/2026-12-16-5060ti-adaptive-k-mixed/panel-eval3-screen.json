@@ -1,0 +1,44 @@
+{
+ "prompts": [
+  {
+   "name": "f-go",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nWrite a Go HTTP handler that accepts a JSON body {\"name\": string, \"age\": int}, validates it, and responds with a greeting. Include a table-driven test. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "f-csv-edit",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nReturn this CSV unchanged except change Esme's city to York. Output only the CSV.\nid,name,city,score\n1,Ada,Lisbon,412\n2,Bram,Ghent,387\n3,Cleo,Porto,455\n4,Dev,Pune,398\n5,Esme,Leeds,421\n6,Femi,Lagos,376\n7,Gus,Oslo,440\n8,Hana,Kyoto,402\n9,Ivo,Split,389\n10,Jun,Busan,433\n11,Kai,Perth,415\n12,Lia,Turin,397 /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "f-algebra",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nSolve step by step: 3(x - 4) + 2x = 5x - 12 + x. Show each step and check the answer. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "f-docs",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nWrite a README section explaining how to install and run a Python CLI tool named fastgrep with pip, including usage examples. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "f-swahili",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nAndika shairi fupi kwa Kiswahili kuhusu bahari usiku, mistari kumi. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "f-korean",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nTranslate into Korean: The tailor kept every scrap of silk in labelled jars, convinced that one day a coat would need exactly that blue. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "f-sports",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nInvent 10 absurd new sports with names, rules in one sentence and a famous fictional champion for each. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "f-fever",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nDescribe, in vivid run-on sentences, a fever dream about a city made of folded maps and singing bridges. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  }
+ ]
+}

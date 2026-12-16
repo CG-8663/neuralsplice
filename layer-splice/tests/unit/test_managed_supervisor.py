@@ -66,7 +66,7 @@ def test_without_draft_spec_nothing_changes(target, capsys):
     rc, out, _ = _dry_run(capsys, "--model", str(target))
     assert rc == 0
     assert "--managed-decode" not in out["door"]
-    assert _flag(out["door"], "--metacontroller") == "on"
+    assert _flag(out["door"], "--metacontroller") == "adaptive"  # the default with a draft model
     assert len(out["plan"]["stages"]) == 2  # specsplit with the discovered draft
     assert not any("--draft-spec" in stage["argv"] for stage in out["plan"]["stages"])
 

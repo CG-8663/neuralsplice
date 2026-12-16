@@ -1,0 +1,198 @@
+{
+ "00-adaptive": {
+  "mode": "managed-decode",
+  "spec_decode_active": true,
+  "acceleration": true,
+  "uptime_s": 25.7,
+  "requests": 9,
+  "prompt_tokens": 447,
+  "completion_tokens": 1294,
+  "decode_tok_s": 69.78,
+  "spec": {
+   "offered": 686,
+   "accepted": 439,
+   "accept_rate": 0.6399
+  },
+  "engines": [
+   {
+    "arm": 0,
+    "role": "primary",
+    "requests": 9,
+    "prompt_tokens": 447,
+    "completion_tokens": 1285,
+    "decode_tok_s": 141.94,
+    "accept_rate": 0.6399,
+    "native_equiv_us": 0,
+    "saved_us": 0
+   },
+   {
+    "arm": 1,
+    "role": "alternate",
+    "requests": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "decode_tok_s": 0.0,
+    "accept_rate": 0.0,
+    "native_equiv_us": 0,
+    "saved_us": 0
+   },
+   {
+    "arm": 2,
+    "role": "alternate",
+    "requests": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "decode_tok_s": 0.0,
+    "accept_rate": 0.0,
+    "native_equiv_us": 0,
+    "saved_us": 0
+   },
+   {
+    "arm": 3,
+    "role": "alternate",
+    "requests": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "decode_tok_s": 0.0,
+    "accept_rate": 0.0,
+    "native_equiv_us": 0,
+    "saved_us": 0
+   }
+  ],
+  "active_engine": {
+   "arm": 0,
+   "role": "primary"
+  },
+  "engine_switches": 0,
+  "parity": {
+   "probes": 848,
+   "fails": 0
+  },
+  "latency": {
+   "samples": 9,
+   "p50_ms": 2816.2,
+   "p95_ms": 6004.73
+  },
+  "savings": {
+   "native_equiv_us": 0,
+   "splice_decode_us": 18545139,
+   "saved_us": 0,
+   "savings_pct": 0.0
+  },
+  "metacontroller": {
+   "mode": "adaptive",
+   "steps": 848,
+   "mean_k": 0.81,
+   "k_range": [
+    0,
+    3
+   ],
+   "mean_decide_us": 0.9,
+   "monolith_steps": 618,
+   "route_switches": 0,
+   "probes_issued": 28,
+   "kv_host_steps": 0,
+   "kv_evictions": 0,
+   "last_action_id": 0
+  },
+  "respawn_fails": 0
+ },
+ "01-adaptive": {
+  "mode": "managed-decode",
+  "spec_decode_active": true,
+  "acceleration": true,
+  "uptime_s": 25.6,
+  "requests": 9,
+  "prompt_tokens": 447,
+  "completion_tokens": 1294,
+  "decode_tok_s": 70.54,
+  "spec": {
+   "offered": 854,
+   "accepted": 549,
+   "accept_rate": 0.6429
+  },
+  "engines": [
+   {
+    "arm": 0,
+    "role": "primary",
+    "requests": 9,
+    "prompt_tokens": 447,
+    "completion_tokens": 1285,
+    "decode_tok_s": 145.19,
+    "accept_rate": 0.6429,
+    "native_equiv_us": 0,
+    "saved_us": 0
+   },
+   {
+    "arm": 1,
+    "role": "alternate",
+    "requests": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "decode_tok_s": 0.0,
+    "accept_rate": 0.0,
+    "native_equiv_us": 0,
+    "saved_us": 0
+   },
+   {
+    "arm": 2,
+    "role": "alternate",
+    "requests": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "decode_tok_s": 0.0,
+    "accept_rate": 0.0,
+    "native_equiv_us": 0,
+    "saved_us": 0
+   },
+   {
+    "arm": 3,
+    "role": "alternate",
+    "requests": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "decode_tok_s": 0.0,
+    "accept_rate": 0.0,
+    "native_equiv_us": 0,
+    "saved_us": 0
+   }
+  ],
+  "active_engine": {
+   "arm": 0,
+   "role": "primary"
+  },
+  "engine_switches": 0,
+  "parity": {
+   "probes": 738,
+   "fails": 0
+  },
+  "latency": {
+   "samples": 9,
+   "p50_ms": 2686.57,
+   "p95_ms": 6180.51
+  },
+  "savings": {
+   "native_equiv_us": 0,
+   "splice_decode_us": 18343455,
+   "saved_us": 0,
+   "savings_pct": 0.0
+  },
+  "metacontroller": {
+   "mode": "adaptive",
+   "steps": 738,
+   "mean_k": 1.16,
+   "k_range": [
+    0,
+    3
+   ],
+   "mean_decide_us": 0.8,
+   "monolith_steps": 451,
+   "route_switches": 0,
+   "probes_issued": 19,
+   "kv_host_steps": 0,
+   "kv_evictions": 0,
+   "last_action_id": 0
+  },
+  "respawn_fails": 0
+ }
+}

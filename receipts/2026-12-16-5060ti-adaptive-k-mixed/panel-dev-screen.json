@@ -1,0 +1,44 @@
+{
+ "prompts": [
+  {
+   "name": "d-bash",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nWrite a bash script that backs up a directory to a timestamped tar.gz, keeps the last 7 backups, and logs to syslog. Add comments. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "d-yaml",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nConvert this YAML to JSON. Output only JSON.\nserver:\n  host: 0.0.0.0\n  port: 8443\n  tls: {cert: /etc/ssl/a.pem, key: /etc/ssl/a.key}\nworkers: 6\nqueues: [ingest, render, notify]\nlimits: {rps: 250, burst: 500} /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "d-tcp",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nExplain how the TCP three-way handshake works and what SYN cookies protect against. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "d-sql",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nWrite a SQL query that returns the top 5 customers by total order value in 2024, with their email and order count, from tables customers(id,email) and orders(id,customer_id,total,created_at). Explain each clause. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "d-portuguese",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nEscreva um soneto em portugues sobre a chuva numa cidade antiga. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "d-turkish",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nTranslate into Turkish: The beekeeper's notebook recorded the weather, the colour of the pollen and the moods of each hive for forty years. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "d-alien",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nInvent a glossary of 15 words in a fictional alien language, with pronunciation and meaning, one per line. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  },
+  {
+   "name": "d-nonsense",
+   "cls": "candidate",
+   "text": "<|im_start|>user\nWrite a nonsense poem with invented words in the style of Lewis Carroll, about a creature that eats clocks. /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  }
+ ]
+}
