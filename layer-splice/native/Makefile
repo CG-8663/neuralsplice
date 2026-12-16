@@ -48,6 +48,12 @@ test_cuda_verify: test_cuda_verify.cpp cuda_verify.h $(LLAMA_SRC)/include/llama.
 	    -L$(LLAMA_BUILD)/bin -lllama -lggml -lggml-base \
 	    -Wl,-rpath,$(abspath $(LLAMA_BUILD)/bin)
 
+.PHONY: test-aldrise-hooks
+test-aldrise-hooks: test_aldrise_hooks.cpp $(LLAMA_SRC)/src/splice-weight-cache.h \
+                    $(LLAMA_SRC)/ggml/src/ggml-cuda/splice-singleton.h
+	$(CXX) $(CXXFLAGS) -UNDEBUG -I$(LLAMA_SRC)/src -I$(LLAMA_SRC)/ggml/src/ggml-cuda -o test_aldrise_hooks $<
+	./test_aldrise_hooks
+
 # ls-tokenizer: vocab_only tokenizer/detokenizer/chat-template daemon —
 # the /tokenize /detokenize /apply-template surface a llamacpp-route door
 # needs, without a second full llama-server. Links llama-common (jinja chat
@@ -240,6 +246,8 @@ ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_draft_pick test_reflex_price test_strata_worker test_tqllm_worker test_tqllm_fake_worker ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
+	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_aldrise_hooks \
+	    test_draft_pick test_reflex_price test_strata_worker test_tqllm_worker test_tqllm_fake_worker \
+	    ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
 
 .PHONY: all test test-nano clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold ls-worker-tqllm test_tqllm_driver
