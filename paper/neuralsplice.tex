@@ -866,6 +866,9 @@ SamePath~\cite{wang2026samepath}, BitExact LLM~\cite{mao2026bitexact}
 Blaze~\cite{singh2026blaze}, TimelyRT~\cite{bian2026timelyrt}
 & Lean-verified loop lowering; compiler scheduling with logical time
 & Compile-time obligations inside one program. Our proofs cover run-time rollback between separately built engines. \\
+InferGen~\cite{sun2026infergen}
+& Turns a model's training forward pass into incremental inference by deriving state semantics, then lowers to vLLM, SGLang, Transformers or its own runtime without touching the model code
+& Compile-time lowering into a single engine. \sys{} generates nothing: it moves the state an engine already owns across a boundary to a second, separately built engine, and proves the handoff by token identity. It cannot run a model no engine supports, which is InferGen's problem. \\
 FleetRSI~\cite{liu2026fleetrsi}, RedRSI-Serve~\cite{wu2026redrsiserve}
 & Self-optimizing serving loops under a lossless fidelity gate
 & Gate candidate builds against the same engine's frozen outputs. The gate does not reach two independently built engines exchanging state. \\
@@ -923,6 +926,21 @@ is narrower and stricter: which independently built local engines accept
 a typed cut and return the same tokens, and whether the cut is faster
 than either engine alone. KVCC compiles KV optimizations into serving
 backends~\cite{huang2026kvcc}; that layer can feed a translation path.
+
+\paragraph{Generating an engine versus bridging two.}
+InferGen removes the need for per-model engine
+work~\cite{sun2026infergen}. It compiles a model's training forward
+pass into incremental execution, derives the state-management semantics
+itself, and lowers the result to vLLM, SGLang, Transformers or a
+standalone runtime, with no change to the model code. That removes the
+per-model engineering that keeps new architectures waiting on an
+engine. It does not create a boundary: the generated program runs
+inside one engine, and its correctness rests on the compiler's derived
+state semantics. \sys{} assumes the engines exist and asks a different
+question, whether two separately built ones can exchange state without
+changing the tokens. The two are complementary, since a model InferGen
+brings up on a second device is one \sys{} could place a cut across,
+but neither subsumes the other.
 
 \section{Conclusion}
 \sys{} separates the decisions that change placement and work from the
