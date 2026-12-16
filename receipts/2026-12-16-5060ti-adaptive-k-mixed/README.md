@@ -13,7 +13,7 @@ is ABBA (forward, then reversed). Every call's IDs are compared with the plain a
 the same prompt. Learned arms keep their `--mc-state` file across legs, like a long-running
 door; each leg restarts the door, so every learned leg also starts from a restored state.
 `python3 check.py` recomputes every number below from `runs/*/rows.json` and exits 1 on any
-ID mismatch. It exits 0: all 1,628 calls in the 38 runs, development and traced runs included,
+ID mismatch. It exits 0: all 1,788 calls in the 41 runs, development and traced runs included,
 returned plain greedy decoding's IDs for their prompt.
 
 Runs 1-3 and checks 1-2 were built from this branch before it was rebased on main: `3223fd7`
@@ -21,8 +21,11 @@ is the commit "conductor: an adaptive draft-depth policy that learns per box" an
 is "conductor: adaptive prices every depth and copy depth once; default with a draft model";
 check 3 ran them rebased on `8630cfe`, which brought in main's changes to `driver.zig`,
 `door.zig` and `build.zig`; the later rebases brought in only Strata and paper files.
-The review fixes after it ("adaptive re-prices stale depths ...") were checked by unit tests
-only: they re-run one depth in 256 speculative rounds and skip depths a reply cannot carry.
+The review fixes after it are measured in "Second review" below, built on `6ae2a10` as
+`8f4b44d` ("receipts: name the measured commits by subject ...", the tip with "adaptive
+re-prices stale depths ...") and `63d2494` ("adaptive prices outward from its best depth ...").
+The branch was then rebased on `04d42cf`, whose only change under `layer-splice/native` is a
+test string; it also changed `splice serve`'s launch decision (#111), after these serve runs.
 
 Arms: `plain` (spec-k 0, no controller), `k3` (static K=3, no controller), `on` (the default
 policy before this change), `online` (the existing Neural Reflex bandit), `adaptive` (this
@@ -71,6 +74,38 @@ target's four-row batch runs in chunks (`runs/dev6-serve-defaults`: 130.84 tok/s
 acceptance. After rebasing on main (`8630cfe`), `runs/check3-rebased-eval3`: adaptive 167.09,
 K=3 124.57, plain 113.65 tok/s, 16/16 calls equal plain IDs per arm.
 
+## Second review: pricing outward, and `splice serve` admission
+
+`63d2494` prices a cold box's configured depth and then the unpriced neighbours of its best
+priced depth, instead of every depth up to 12, and stops copy depths at the continuation's
+length. `runtime-review2.sha256` hashes both builds. Paired ABBA in one run, `63d2494` against
+`8f4b44d` (`--alt-core`, arms `#old`), fresh state per run:
+
+| tok/s | `63d2494` | `8f4b44d` | static K=3 | plain | IDs = plain |
+|---|---:|---:|---:|---:|---:|
+| `panel-eval3.json`, two blocks (`runs/review2-pair-eval3`) | 153.60 | 153.56 | 122.40 | | 96/96 |
+| `panel-high.json`, one block (`runs/review2-pair-high`) | 172.08 | 172.32 | 145.69 | | 48/48 |
+| serve's holdout prompt, `--spec-k 4`, no cap (`runs/review2-serve-holdout`) | 151.70 | 147.68 | 134.75 | 113.68 | 16/16 |
+
+The change costs nothing on the panels (other lanes loaded the host: load average up to 19,
+so these rates sit below run 3's). `splice serve --spec-k 3` with the draft model then times
+the door against llama-server before it serves (`runs/review2-serve-admission`, one launch
+each, empty state):
+
+| controller | door p50, us/token | door 128-token holdout | llama-server plain p50 / holdout |
+|---|---:|---:|---:|
+| `adaptive`, `63d2494` | 9,623 | 2.02 s | 9,512 / 1.15 s |
+| `adaptive`, `8f4b44d` | 22,241 | 1.81 s | 9,536 / 1.15 s |
+| `on` (the default before this branch) | 21,919 | 1.88 s | 9,460 / 1.13 s |
+
+Pricing every depth from cold cost `8f4b44d` 2.3x on serve's 16-token samples; `63d2494`
+brings the door within 1.2% of llama-server there. Every controller still loses the holdout
+on this route, so on this card `splice serve` hands the port to llama-server with the old
+default and the new one alike. In the harness the same prompt runs 151.70 tok/s. The door
+serve builds differs from the harness's (no `--shared-gpu`, `--watchdog --intervene`, the
+component router), and this branch changes none of that; which difference costs the time was
+not measured.
+
 ## How the panels were spent
 
 Each confirmatory run was registered before it ran (private lab notebook), and a panel a
@@ -94,8 +129,9 @@ policy was tuned on was never used again as held-out evidence.
 
 Other cards and models (the GB10 pair of #100/#109 was not rerun), sampling, concurrent
 requests, prompts longer than these, and the no-drafter (history lookup) path under
-`adaptive`, which `splice serve` does not select by default. Other tenants loaded the host's
-CPUs throughout (load average 14-28); its GPU was otherwise idle.
+`adaptive`, which `splice serve` does not select by default. Why serve's door loses its
+holdout to llama-server on this card. Other tenants loaded the host's CPUs throughout (load
+average 14-28 in runs 1-3); its GPU was otherwise idle.
 
 ## Files
 

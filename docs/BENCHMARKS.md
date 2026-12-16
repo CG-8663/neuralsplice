@@ -454,9 +454,13 @@ legs was faster than every K=3 and `online` leg. All 160 calls returned plain de
 token IDs. A door restarted on its saved state ran 168.65 against 168.54 cold. Two earlier
 panels failed their bars and are kept in the receipt with the two causes they exposed: a
 clamp that stopped drafting on repetitive text, and a round cost learned under a load spike
-that a parked request never re-priced. With `splice serve`'s own defaults (K=4, no depth cap)
-the final policy ran 165.19 tok/s against 95.61 for static K=4 on the same (spent) panel.
-One card and one model pair; `splice serve` now picks `adaptive` for draft-model routes.
+that a parked request never re-priced. With K=4 and no depth cap, as `splice serve` passes
+them, the policy ran 165.19 tok/s against 95.61 for static K=4 on the same (spent) panel.
+`splice serve` now picks `adaptive` for draft-model routes. Before serving it times the door
+against llama-server; on this card the door came within 1.2% of llama-server's per-token
+cost (9,623 against 9,512 us) but lost its 128-token holdout, as the earlier default did, so
+serve still runs llama-server here. The receipt keeps a paired check that the review fixes
+cost nothing (153.60 against 153.56 tok/s on the held-out panel). One card and one model pair.
 
 ## Verify
 
