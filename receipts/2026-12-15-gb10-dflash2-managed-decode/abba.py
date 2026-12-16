@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -44,7 +45,7 @@ for k in ("LS_Q4_SPLIT_VERIFY", "LS_NO_Q4_SPLIT_VERIFY", "LS_CUDA_VERIFY"):
     ENV.pop(k, None)
 # B_ENV="K=V,K=V" adds worker environment to the managed arm only (tuning runs; the receipt run sets none).
 B_ENV = dict(kv.split("=", 1) for kv in os.environ.get("B_ENV", "").split(",") if kv)
-DRAFTER = ["--draft-spec", "draft-dflash2", "--draft-model", str(DRAFT)]
+DRAFTER = shlex.split(os.environ.get("DRAFTER_FLAGS", "")) or ["--draft-spec", "draft-dflash2", "--draft-model", str(DRAFT)]
 ARMS = {
     "A": (["--metacontroller", "off"], [], ENV),
     "B": (["--managed-decode", "--spec-k", str(SPEC_K)], DRAFTER, dict(ENV, **B_ENV)),
@@ -349,7 +350,7 @@ def main():
         "what": "stock llama-server vs NeuralSplice managed decode (LSP1_MANAGED, in-worker DFlash2 drafter)",
         "host": os.uname().nodename, "device": EXPECT_DEVICE, "date_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "commit": git("rev-parse", "HEAD"), "tree_dirty": git("status", "--porcelain", "--untracked-files=no") != "",
-        "model": MODEL.name, "model_sha256": sha256(MODEL), "drafter": DRAFT.name, "drafter_sha256": sha256(DRAFT),
+        "model": MODEL.name, "model_sha256": sha256(MODEL), "drafter": os.environ.get("DRAFTER_NAME", DRAFT.name), "drafter_sha256": sha256(DRAFT) if DRAFT.exists() else None,
         "panel": PANEL.name, "panel_sha256": sha256(PANEL), "prompts": len(prompts), "n_decode": N_DECODE,
         "spec_k": SPEC_K, "pairs": PAIRS, "order": ["S0", "S1", *order, "S2"], "managed_env": B_ENV,
         "runtime_sha256": (R / "logs/runtime.sha256").read_text().split("\n"),
