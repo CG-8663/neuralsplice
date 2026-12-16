@@ -766,7 +766,39 @@ def banner(args, p: auto_router.ModelProfile, r: auto_router.Route,
 NATIVE_HANDOFF = 75
 
 
-def native_commands(args, draft="", *, embedded_mtp=False):
+def find_dflash2_draft(model, roots):
+    """A DFlash2 block drafter GGUF for this target, if one is on disk.
+
+    The drafter is target-specific (arch `dflash`, it reads the trunk's
+    hidden-state taps), so it cannot come from the same-vocab draft scan.
+    Convention: `dflash2-*.gguf` in the model's own directory or a models
+    root; LS_DFLASH2_DRAFT overrides. Only qwen4exp targets get the
+    candidate — the only arch the drafter is proven against.
+    """
+    env = os.environ.get("LS_DFLASH2_DRAFT")
+    if env:
+        return env if os.path.isfile(env) else ""
+    mp = Path(model)
+    dirs = [mp if mp.is_dir() else mp.parent]
+    dirs += [Path(r) for r in roots if r]
+    cands = []
+    seen = set()
+    for d in dirs:
+        if d in seen or not d.is_dir():
+            continue
+        seen.add(d)
+        try:
+            cands += [p for p in d.glob("*.gguf")
+                      if "dflash2" in p.name.lower()]
+        except OSError:
+            continue
+    if not cands:
+        return ""
+    cands.sort(key=lambda p: ("q8_0" not in p.name.lower(), p.name))
+    return str(cands[0])
+
+
+def native_commands(args, draft="", *, embedded_mtp=False, dflash2=""):
     """Only interchangeable local OpenAI servers. Explicit door contracts stay on LSP1."""
     if (getattr(args, "splice_only", False) or args.no_tokenizer or args.tokenizer_url
             or args.meta_trace or getattr(args, "tier2_shm", "") or getattr(args, "hot_experts", 0)
@@ -783,6 +815,9 @@ def native_commands(args, draft="", *, embedded_mtp=False):
                 commands.append([*plain, "--spec-type", "draft-mtp"])
             if draft.endswith(".gguf"):
                 commands.append([*plain, "--spec-type", "draft-simple", "--model-draft", draft])
+            if dflash2:
+                commands.append([*plain, "--spec-type", "draft-dflash2",
+                                 "--model-draft", dflash2, "--spec-draft-n-max", "4"])
         return commands
     mlx = shutil.which("mlx_lm.server")
     commands = [[mlx, *base]] if mlx else []
@@ -852,6 +887,9 @@ def profile_http(core, port, timeout, label, *, native=False):
 
 def fastest_native(core, commands, timeout):
     # Sequential probes: never co-reside competing models or charge one for the other's load.
+    # No LS_Q4_SPLIT_VERIFY set here: the worker defaults split VERIFY on
+    # whenever a drafter flag is attached (#94), and pre-setting the env
+    # leaked it onto a plain winner when a non-dflash2 arm won the probe.
     best = None
     controls = {}
     for cmd in commands:
@@ -952,7 +990,9 @@ def serve(args) -> int:
         print(f"[splice] --draft-spec/--draft-model need the whole model on one llama.cpp worker; "
               f"this model routes {r.mode} on {r.engine}", file=sys.stderr)
         return 2
-    commands = native_commands(args, draft, embedded_mtp=p.arch == "qwen4exp" and p.nextn_layers == 1)
+    dflash2 = find_dflash2_draft(args.model, roots) if p.arch == "qwen4exp" else ""
+    commands = native_commands(args, draft, embedded_mtp=p.arch == "qwen4exp" and p.nextn_layers == 1,
+                               dflash2=dflash2)
     if not r.engine:
         if commands and not args.dry_run:
             winner = fastest_native(core, commands, args.ready_wait)
