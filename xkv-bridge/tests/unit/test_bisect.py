@@ -3,10 +3,15 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from xkv.bisect import TraceError, commit_int64, diagnose, probe_cap, rfc6962_root
+
+# same cwd-independence as test_admit.py: splice_verify_pr drives pytest
+# from the repo root, where the bare relative path cannot resolve
+ADMIT_CLI = str(Path(__file__).resolve().parents[2] / "xkv" / "admit.py")
 
 LAYERS = 40  # Qwen4 trunk. L+2 = 42, ceil(log2(42)) = 6.
 
@@ -76,7 +81,7 @@ def test_rfc6962_promotes_an_odd_leaf_and_the_cli_names_the_stage():
         "right": _trace("metal", list(range(LAYERS + 2)), diverge_at=0),
     })
     proc = subprocess.run(
-        [sys.executable, "xkv/admit.py", "bisect"],
+        [sys.executable, ADMIT_CLI, "bisect"],
         input=body, capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 1
