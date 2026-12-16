@@ -344,7 +344,7 @@ static int ls_strata_serve(Eng & eng,
             for (uint32_t i = 0; i < n; i++) window[i + 1] = (int32_t) drafts[i];
             if (!eng.run(T, window.data(), pos, rows.data())) LS_STRATA_DIE("managed window run failed");
             if (eng.disp_failed()) LS_STRATA_DIE("expert dispatch failed");
-            const ManagedRound r = managed_resolve(drafts.data(), n, (const uint32_t *) rows.data(), (uint32_t) T);
+            const ManagedRound r = managed_resolve(drafts.data(), n, (const uint32_t *) rows.data(), (uint32_t) T, 0);
             if (!r.ok) LS_STRATA_DIE("managed verify left no correction row");
             const int64_t pos0 = pos;
             pending_t = T;
