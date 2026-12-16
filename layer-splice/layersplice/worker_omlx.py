@@ -38,6 +38,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -50,6 +51,35 @@ COMMIT = 16
 DRAFT = 32
 RESET = 128
 UINT32_MAX = 0xFFFFFFFF
+
+# Request bits this worker acts on and echoes. END_OF_SESSION travels apart.
+_OPS = {"COMMIT": COMMIT, "DRAFT": DRAFT, "EXPORT_KV": EXPORT_KV, "RESET": RESET, "VERIFY": VERIFY}
+_IMPLEMENTED = sum(_OPS.values())
+# Requests whose reply a driver waits for, or whose state change it relies on.
+_REFUSED = {"SEND_LOGITS": 2, "NEXT_COMPANION": 64, "EXPERT_PLAN": 16384,
+            "ROOT_SNAP": 0x20000, "ROOT_RESTORE": 0x40000, "ROOT_DROP": 0x80000}
+
+CAPABILITIES = {
+    "engine": "omlx",
+    "worker": os.path.basename(__file__),
+    "whole_model_only": True,
+    "cut_points": {
+        "embed": {"stage": "--first", "in": "u32 [1,S] token ids"},
+        "lm_head": {"stage": "--last", "emits": "argmax u32"},
+        "sample": {"modes": ["greedy-argmax"]},
+        "kv_export": {"chan": "--chan-kv", "flag": "EXPORT_KV"},
+        "kv_import": {"chan": "--chan-kv-in"},
+        # The DRAFT and VERIFY wire ops are implemented (wire_ops). A
+        # managed-decode claim needs a receipt with offered and accepted
+        # counts on lossless parity (#12960); oMLX has none, so neither is
+        # advertised.
+        "draft": False,
+        "verify": False,
+        "commit": {"flag": "COMMIT", "effect": "cache trim, or snapshot restore and replay"},
+    },
+    "wire_ops": sorted(_OPS),
+    "refused_flags": sorted(_REFUSED),
+}
 
 _DTYPE_BYTES = {1: np.float16, 2: np.uint16, 3: np.float32, 4: np.uint32}
 _MX_BITS = {"bfloat16": ("uint16", np.uint16), "float16": ("uint16", np.uint16),
@@ -77,6 +107,20 @@ def _eog_flags(top, stop_ids):
         if int(token) in stop_ids:
             return index << 16
     return 0
+
+
+def _reply_flags(flags, top, stop_ids):
+    """Echo only the ops this worker ran. A driver reads an echoed hint
+    (VERIFY_PREFIX, VERIFY_STABLE, DRAFT_PAIR, DRAFT_ADAPTIVE) as support,
+    and request bits 16..31 would land on the EOG ordinal."""
+    return (flags & _IMPLEMENTED) | _eog_flags(top, stop_ids)
+
+
+def _refuse_unanswerable(flags):
+    """Die on a request the driver would otherwise wait on forever."""
+    asked = sorted(name for name, bit in _REFUSED.items() if flags & bit)
+    if asked:
+        raise RuntimeError(f"worker_omlx does not implement {', '.join(asked)}")
 
 
 def _sha_files(paths):
@@ -199,6 +243,10 @@ class Worker:
                 or not hasattr(self.model.model, "layers"):
             raise RuntimeError(
                 "post-transform model lacks .model.layers; refusing")
+        if self.args.n_layers not in (None, len(self.model.model.layers)):
+            raise RuntimeError(
+                f"--layers 0:{self.args.n_layers} is not the whole model "
+                f"({len(self.model.model.layers)} layers)")
         self.stop_ids = set(
             self.engine._engine.engine.scheduler._get_stop_tokens())
         inner = self.model.model
@@ -231,15 +279,19 @@ class Worker:
 
         a = self.args
         os.makedirs(lsp1py.session_dir(a.session), exist_ok=True)
-        # Producer side: the worker creates chan-out and chan-kv itself;
-        # consumer side: it attaches to the driver-created chan-in/kv-in.
-        self.out = lsp1py.Channel.create(
-            lsp1py.channel_path(a.session, a.chan_out), a.chan_out,
-            a.out_capacity, lsp1py.LSP1_DTYPE_U32, 3)
-        self.kv_out = (lsp1py.Channel.create(
-            lsp1py.channel_path(a.session, a.chan_kv), a.chan_kv,
-            a.kv_capacity, lsp1py.LSP1_DTYPE_BF16, 3)
-            if a.chan_kv else None)
+
+        def producer(name, capacity, dtype):
+            # Under the frozen contract the driver creates every channel, and
+            # creating one again truncates the file it has mapped. The
+            # standalone gate creates none, so the worker makes its own.
+            path = lsp1py.channel_path(a.session, name)
+            if os.path.exists(path):
+                return lsp1py.Channel.open(path, timeout_s=a.attach_timeout)
+            return lsp1py.Channel.create(path, name, capacity, dtype, 3)
+
+        self.out = producer(a.chan_out, a.out_capacity, lsp1py.LSP1_DTYPE_U32)
+        self.kv_out = (producer(a.chan_kv, a.kv_capacity, lsp1py.LSP1_DTYPE_BF16)
+                       if a.chan_kv else None)
         self.kv_in = (lsp1py.Channel.attach(
             a.session, a.chan_kv_in, timeout_s=a.attach_timeout)
             if a.chan_kv_in else None)
@@ -514,6 +566,7 @@ class Worker:
             open(a.ready_file, "w").write("1")
         while True:
             arr, flags, end = _recv(self.inp)
+            _refuse_unanswerable(flags)
             self.counters["records"] += 1
             ids = arr.astype(np.uint32).reshape(-1)
             if flags & RESET and not flags & COMMIT:
@@ -533,7 +586,7 @@ class Worker:
             if flags & DRAFT:
                 out = self._on_draft(ids)
                 _send(self.out, out,
-                      flags=flags | _eog_flags(out, self.stop_ids), end=end)
+                      flags=_reply_flags(flags, out, self.stop_ids), end=end)
                 self.counters["argmaxes_emitted"] += int(out.shape[1])
                 if end:
                     break
@@ -547,7 +600,7 @@ class Worker:
             top = self._ingest([int(x) for x in ids])
             emit = top.reshape(1, -1, 1) if verify \
                 else top[-1:].reshape(1, 1, 1)
-            eflags = flags | _eog_flags(emit, self.stop_ids)
+            eflags = _reply_flags(flags, emit, self.stop_ids)
             _send(self.out, emit, flags=eflags, end=end)
             self.counters["argmaxes_emitted"] += int(emit.shape[1])
             if flags & EXPORT_KV:
@@ -565,7 +618,11 @@ class Worker:
                 json.dump(payload, f, indent=1)
 
 
-def main():
+def parse_args(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if "--capabilities" in argv:
+        print(json.dumps(CAPABILITIES, indent=1))
+        raise SystemExit(0)
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--session", required=True)
@@ -582,7 +639,22 @@ def main():
     ap.add_argument("--out-capacity", type=int, default=64 * 4096)
     ap.add_argument("--kv-capacity", type=int, default=1 << 26)
     ap.add_argument("--attach-timeout", type=float, default=120.0)
-    args = ap.parse_args()
+    # The frozen worker contract (adapters.foreign_cmd). This worker owns the
+    # whole model on one private engine, so only that one shape is accepted.
+    ap.add_argument("--layers", default=None, help="0:N, the whole model")
+    ap.add_argument("--first", action="store_true")
+    ap.add_argument("--last", action="store_true")
+    ap.add_argument("--parts", default="all")
+    args = ap.parse_args(argv)
+    whole = re.fullmatch(r"0:(\d+)", args.layers or "")
+    if args.parts != "all" or (args.layers is not None and not (whole and args.first and args.last)):
+        ap.error("worker_omlx serves the whole model only: --layers 0:N --first --last --parts all")
+    args.n_layers = int(whole.group(1)) if whole else None
+    return args
+
+
+def main():
+    args = parse_args()
     if args.omlx_src:
         sys.path.insert(0, args.omlx_src)
 
