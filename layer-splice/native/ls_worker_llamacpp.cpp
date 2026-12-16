@@ -991,9 +991,10 @@ int main(int argc, char ** argv) {
             if (K > 512 || anchor >= (uint32_t) n_vocab || pos + (llama_pos) K + 1 > n_ctx)
                 die("invalid managed token or position");
             const auto t0 = std::chrono::steady_clock::now();
-            // One target submit per round, or a scalar prefix chain: a rejection then trims
-            // inside the rows the rollback ring holds and the drafter's accept() indexes.
-            const int cap = (int) std::min<uint32_t>(K, verify_limit > 1 ? verify_limit - 1 : K);
+            // One target submit per round, or a chain of them that stops after the first rejection
+            // (scalar rows, or ring-width blocks): a rejection then trims inside the rows the
+            // rollback ring holds and the drafter's accept() indexes.
+            const int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !q4_ring ? verify_limit - 1 : K);
             proposed.resize(cap);
             int n = drafter && cap ? drafter->propose((int32_t) anchor, pos, cap, (int32_t *) proposed.data()) : 0;
             n = std::clamp(n, 0, cap);
@@ -1242,11 +1243,11 @@ int main(int argc, char ** argv) {
                     if (!eog && llama_vocab_is_eog(vocab, vtoks[i]))
                         eog = (uint32_t)(i + 1) << LSP1_EOG_SHIFT;
                 }
-                // Scalar verification knows the first rejection before touching the rejected suffix.
-                if (prefix && end < S && vtoks[base] != ids[end]) {
-                    S = end;
-                    break;
-                }
+                // A chained verification knows the first rejection before it submits the rows behind
+                // it: scalar rows on the wire op, whole blocks in a managed round.
+                if ((prefix || managed) && end < S)
+                    for (int i = base; i < end; ++i)
+                        if (vtoks[i] != ids[i + 1]) S = end;
             }
         }
 #ifdef HAVE_LLAMA_STATE_SEQ
@@ -1268,7 +1269,8 @@ int main(int argc, char ** argv) {
             lsp1_channel * out_now = (component && out2) ? out2 : out;
             if (managed) {
                 const auto t1 = std::chrono::steady_clock::now();
-                const auto r = managed_resolve(proposed.data(), (uint32_t) proposed.size(), vtoks.data(), (uint32_t) S);
+                const auto r = managed_resolve(proposed.data(), (uint32_t) proposed.size(), vtoks.data(), (uint32_t) S,
+                                               (uint32_t) width);
                 if (!r.ok) die("managed verify left no correction row");
                 if (drafter) drafter->accept((int) r.accepted);
                 commit_trim(r.trim);
