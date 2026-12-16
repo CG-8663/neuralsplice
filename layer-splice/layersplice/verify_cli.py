@@ -1,9 +1,10 @@
 """Legacy module invocation; composer owns the `splice` console script."""
 import importlib.util
 import sys
-from pathlib import Path
 
-TOOLS = Path(__file__).resolve().parents[2] / "tools"
+from .checkout import LS_ROOT
+
+TOOLS = LS_ROOT.parent / "tools"
 
 
 def _load(name):

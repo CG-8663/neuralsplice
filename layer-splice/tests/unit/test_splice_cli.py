@@ -365,7 +365,7 @@ class TokenizerDaemon(unittest.TestCase):
 
     def test_find_repo_native_binary(self):
         # no env — the in-repo native/ build wins over PATH
-        native = splice_cli.HERE.parent / "native" / "ls-tokenizer"
+        native = splice_cli.LS_ROOT / "native" / "ls-tokenizer"
         if not native.is_file():
             self.skipTest("native/ls-tokenizer not built here")
         # keep the SPECS llamacpp bin dir from beating the repo build:

@@ -56,12 +56,12 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import adapters, auto_router, persist_state
+from .checkout import LS_ROOT
 
-HERE = Path(__file__).resolve().parent
-XKV = HERE.parents[1] / "xkv-bridge"
-TIER2 = HERE.parent / "tier2-ane"
+XKV = LS_ROOT.parent / "xkv-bridge"
+TIER2 = LS_ROOT / "tier2-ane"
 LLAMA_TARGETS = ("llamacpp", "llamacpp-cpu")
-REPO_SPLICE_CORE = HERE.parent / "native" / "splice-core" / "zig-out" / "bin" / "splice-core"
+REPO_SPLICE_CORE = LS_ROOT / "native" / "splice-core" / "zig-out" / "bin" / "splice-core"
 
 
 def find_splice_core() -> str | None:
@@ -242,7 +242,7 @@ def find_tokenizer() -> tuple[str | None, str | None]:
     # then the in-repo native/ build, then PATH
     spec_bin = adapters.SPECS.get("llamacpp", {}).get("bin", "")
     cands = [os.path.join(os.path.dirname(spec_bin), "ls-tokenizer")]
-    cands.append(str(HERE.parent / "native" / "ls-tokenizer"))
+    cands.append(str(LS_ROOT / "native" / "ls-tokenizer"))
     for c in cands:
         if os.path.isfile(c):
             return c, "ls-tokenizer"
@@ -499,7 +499,7 @@ class Children:
                 print(f"[splice] registry cleanup failed for {name}: {exc}", file=sys.stderr)
 
 
-SPLM_DIR = HERE.parent / "splm"
+SPLM_DIR = LS_ROOT / "splm"
 
 
 def _splm_ok(path: Path) -> bool:
@@ -838,8 +838,7 @@ def exec_native(cmd, port):
 def serve(args) -> int:
     core = find_splice_core()
     if not core:
-        print("splice-core binary not found (SPLICE_CORE_BIN, PATH, or "
-              "native/splice-core/zig-out/bin)", file=sys.stderr)
+        print(f"splice-core binary not found (SPLICE_CORE_BIN, PATH, or {REPO_SPLICE_CORE})", file=sys.stderr)
         return 2
 
     if not args.dry_run:
