@@ -116,6 +116,20 @@ SPECS = {
         "extra": ["--n-ctx", "8192", "--n-gpu-layers", "99"],
         "gguf": True,
     },
+    "prismml": {
+        # PrismML-Eng/llama.cpp (branch `prism`, PTQ1_0/PQ2_0 ternary quants):
+        # the same ls_worker_llamacpp source linked against a PrismML tree —
+        #   make ls-worker-llamacpp LLAMA_SRC=<prismml> \
+        #       LLAMA_BUILD=<prismml>/build-ls
+        # then rename/copy the output to ls-worker-prismml. No upstream patch:
+        # the worker's draft/verify (ngram/mtp/dflash specs) + the door's
+        # LSP1_MANAGED rounds carry lossless managed decode — verified
+        # token-exact on RTX 3090 with Ternary-Bonsai-2.5-27B-PTQ1_0.
+        "bin": "ls-worker-prismml",
+        "extra": ["--n-ctx", "8192", "--n-gpu-layers", "99"],
+        "verify": True,
+        "gguf": True,
+    },
     "mlxserve-native": {
         # mlx-serve (Zig/Metal, ddalcu/mlx-serve): native
         # ls-worker-mlxserve built on a worktree carrying
