@@ -1,0 +1,17 @@
+db95deb8a6e18316504aa0dbfd3f2d6eb0e4996b0ac12b3c7ecc3628859e53d0  $R/layer-splice/native/ls_worker_llamacpp.cpp
+6846f1ac35e4ff38e31e52dbda1ed14a1942ce19b4a199d018fb2f24a5d0d3ec  $R/layer-splice/native/cuda_verify.h
+0ef7a13c1a6cf8d3f0048dac963acf23bc51bd180bd8c2798f84c03c2abac2d0  $R/layer-splice/native/llama-cuda-verify.patch
+fabea4e312eb1a71511b2cfaa53dc8f08af3e38ef1441c99722ddee2d9241bd0  $R/llama-v/build-gb10/bin/libllama.so
+fe2b03da28b8e99cde7f50051b5f158dba6d9047cfcbc1b3a7603adce6b500ba  $R/llama-v/build-gb10/bin/libggml-cuda.so
+3a49f3ec530aa8bab9a34db51ef49e47f9f8dbb67ea6f971cc4fbb32c9931240  $R/layer-splice/native/ls-worker-llamacpp
+dfb48e4af2b0e61617d1c6b760552fd71ed33cdbcfa119179c74badc8dfc60ee  $R/layer-splice/layersplice/ls_bench.py
+103baeb6ae05ffe8e4b9a32d8e8ae40a71b5b743479cc486698bedf8aa841498  $R/layer-splice/tools/abba_margin_veto.py
+40d2131ba9629350e8ba59293940b0746e60ad356d07f7146202a00e93a864da  $R/layer-splice/tools/train_margin_veto.py
+2840036cb8f66dc8f415441d1e0316315e80c209c2b6df950ce32450b97eec20  $R/run.sh
+53541f4fc54795e25f1c1736abbcb01820acb46b5f511991b5a1dabd1c0b8d8d  $R/panel32.sh
+4a371564bc548fe11ebf36a85b4b6f69d19e3a8bb176b02e2423f114c7fae036  $R/summarize.py
+b7526c3e40d95af1630dc2e2e439d2a8b471b899ce8a4312698e62f1c4a19e0b  $R/prompts.json
+e25676b5573fceee70e82fd64af564a6a24cb37b95aee46ce044515f18a2d182  $R/when-free.sh
+efd971561896866f0e910cce52761ca77b1b138090c7f15fe284676d57d1f689  ~/models/spark-bench/qwen3-32b.Q4_K_M.gguf
+d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5  ~/models/gguf/split-harness/Qwen3-1.7B-Q4_K_M.gguf
+3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597  ~/models/gguf/qwen3-4b-2507/Qwen3-4B-Instruct-2507-Q4_K_M.gguf

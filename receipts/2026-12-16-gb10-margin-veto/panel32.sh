@@ -4,7 +4,8 @@
 set -uo pipefail
 R=$HOME/scratch/fable-ns-proof3
 cd "$R" || exit 1
-export OUT=$R/out32
+# 30 GB could not be met with the resident servers loaded; the job runs as the first OOM victim (queue32.sh).
+export OUT=$R/out32 MIN_GB=24
 mkdir -p "$OUT"
 cp "$R"/out/ids-*.json "$OUT"/
 bash run.sh probe || exit 5

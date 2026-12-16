@@ -411,6 +411,20 @@ prompt is slower with the drafter in both runs. On the held-out set of the
 lookup receipt, 1.304x (Swift) and 1.298x (cos401), where history lookup
 measured 0.996x.
 
+## Model draft on dense Qwen3, DGX Spark GB10
+
+[Margin-veto panel on GB10](../receipts/2026-12-16-gb10-margin-veto/README.md):
+a Qwen3-1.7B draft on the same card as the target, K=3, one four-row VERIFY
+per round, through `ls_bench` (the worker protocol, not `splice serve`). Four
+held-out prompts, four repeats, every run token-identical to the same worker's
+plain decode (48 of 48 per target). Qwen3-32B Q4_K_M: 18.70 tok/s against
+10.19 plain (1.84x). A Qwen3-14B Q4_K_M fine-tune: 34.06 against 23.88
+(1.43x). The learned Tier-2 margin veto in front of the same loop was slower
+than the loop alone on both (0.76x and 0.96x of it) and stays opt-in. Before
+[the two dense-verify changes](../receipts/2026-12-16-gb10-dense-verify/README.md)
+GB10 verified dense targets one row at a time, and a K=3 loop with a 4B draft
+ran 0.38x and 0.49x of plain. Other tenants were loaded on the host throughout.
+
 ## Verify
 
 **Exact CUDA VERIFY** is automatic on a patched backend (single Blackwell or GB10 GPU, dense
