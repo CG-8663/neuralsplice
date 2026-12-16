@@ -13,6 +13,9 @@
 // --draft-spec TYPES / --draft-model GGUF attach an in-process drafter (ls_managed.h)
 // to a whole-model worker, which then serves LSP1_MANAGED rounds: draft, VERIFY and
 // COMMIT in one record. Every emitted token is still the target's own argmax.
+// --draft-chain lets a round verify more proposals than one split-VERIFY block holds, in
+// chained blocks. Off by default: on the GB10 it measured slower than one block
+// (receipts/2026-12-16-gb10-dflash2-base-quiet).
 //
 // Requires the layersplice partial-decode patch (llama_ls_set_layer_range).
 
@@ -284,6 +287,7 @@ int main(int argc, char ** argv) {
     std::string chan_tok, chan_out2, chan_kv, chan_kv_in, loaded_file;
     std::string draft_spec, draft_model;
     int draft_n_max = 4;
+    bool draft_chain = false;
     int n_ctx = 16384, n_threads = 0, n_gpu_layers = -1, main_gpu = 0;
     bool expert_heat = false;
     ExpertHeat heat;
@@ -330,6 +334,7 @@ int main(int argc, char ** argv) {
         else if (a == "--draft-spec") draft_spec = need("--draft-spec");
         else if (a == "--draft-model") draft_model = need("--draft-model");
         else if (a == "--draft-n-max") draft_n_max = atoi(need("--draft-n-max"));
+        else if (a == "--draft-chain") draft_chain = true;
         else die("unknown arg");
     }
     if (model_path.empty() || session.empty() || lo < 0)
@@ -829,6 +834,8 @@ int main(int argc, char ** argv) {
     bool compact = verify_limit == CUDA_VERIFY_ROWS && !q4_ring;
     // Dense CUDA VERIFY was calibrated one KV pad block at a time; the Qwen4 ring needs its whole last batch.
     const bool kv_blocks = cuda && !q4_ring;
+    // A managed round may verify more proposals than one ring block holds, in chained blocks.
+    const bool chain = q4_ring && draft_chain;
     llama_sampler * sampler = nullptr;
     auto detach = [&] {
         llama_synchronize(ctx);
@@ -992,9 +999,9 @@ int main(int argc, char ** argv) {
                 die("invalid managed token or position");
             const auto t0 = std::chrono::steady_clock::now();
             // One target submit per round, or a chain of them that stops after the first rejection
-            // (scalar rows, or ring-width blocks): a rejection then trims inside the rows the
-            // rollback ring holds and the drafter's accept() indexes.
-            const int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !q4_ring ? verify_limit - 1 : K);
+            // (scalar rows, or ring-width blocks with --draft-chain): a rejection then trims inside
+            // the rows the rollback ring holds and the drafter's accept() indexes.
+            const int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !chain ? verify_limit - 1 : K);
             proposed.resize(cap);
             int n = drafter && cap ? drafter->propose((int32_t) anchor, pos, cap, (int32_t *) proposed.data()) : 0;
             n = std::clamp(n, 0, cap);
@@ -1244,8 +1251,9 @@ int main(int argc, char ** argv) {
                         eog = (uint32_t)(i + 1) << LSP1_EOG_SHIFT;
                 }
                 // A chained verification knows the first rejection before it submits the rows behind
-                // it: scalar rows on the wire op, whole blocks in a managed round.
-                if ((prefix || managed) && end < S)
+                // it: scalar rows, or whole ring blocks in a chained managed round. A dense VERIFY
+                // split at a KV pad block is one logical submit and always runs to its last row.
+                if ((prefix || (managed && chain)) && end < S)
                     for (int i = base; i < end; ++i)
                         if (vtoks[i] != ids[i + 1]) S = end;
             }
@@ -1270,7 +1278,7 @@ int main(int argc, char ** argv) {
             if (managed) {
                 const auto t1 = std::chrono::steady_clock::now();
                 const auto r = managed_resolve(proposed.data(), (uint32_t) proposed.size(), vtoks.data(), (uint32_t) S,
-                                               (uint32_t) width);
+                                               prefix ? 1u : chain ? (uint32_t) width : 0u);
                 if (!r.ok) die("managed verify left no correction row");
                 if (drafter) drafter->accept((int) r.accepted);
                 commit_trim(r.trim);
