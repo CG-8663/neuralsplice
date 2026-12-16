@@ -36,7 +36,7 @@ def main(core):
         sock.bind(("127.0.0.1", 0))
         addr = f"127.0.0.1:{sock.getsockname()[1]}"
     door = subprocess.Popen([core, "serve", "--session", session, "--listen", addr, "--in", "drv2a",
-                             "--out", "b2drv", "--timeout", "60", "--managed-decode", "--spec-k", "3",
+                             "--out", "b2drv", "--timeout", "60", "--managed-decode", "--spec-k", "3", "--engine", "strata",
                              "--chans", "drv2a:u32:1x2048;b2drv:u32:1x262144"], stderr=subprocess.DEVNULL)
     worker = None
     try:
@@ -63,6 +63,9 @@ def main(core):
             stats = json.load(r)
         spec, managed = stats["spec"], stats["managed"]
         assert stats["requests"] == 3 and managed["rounds"] > 0, stats
+        assert (stats["engine"], stats["mode"]) == ("strata", "managed-decode"), stats
+        with urllib.request.urlopen(f"http://{addr}/health", timeout=10) as r:
+            assert json.load(r)["engine"] == "strata"
         assert 0 < spec["accepted"] < spec["offered"], spec
         assert managed["verify_rows"] == managed["rounds"] + spec["offered"], (spec, managed)
         print(f"test_strata_managed_door: ids == the target's chain over 3 requests (stop on {EOG}); "

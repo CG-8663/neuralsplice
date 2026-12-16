@@ -38,6 +38,9 @@ pub const Config = struct {
     want_logits: bool = false,
     max_tokens_default: usize = 256,
     model_name: []const u8 = "splice",
+    /// The engine whose worker the door drives (adapters.SPECS key, e.g. mlx-lm);
+    /// stats and health name it so each engine's mode and counters are attributable.
+    engine_name: []const u8 = "",
     /// Wall-clock cap per generation request; 0 = no limit.
     timeout_s: f64 = 300,
     /// Enable the coherence watchdog.
@@ -545,8 +548,9 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
     // #12956/#12960/#12958: state the mode at startup the way the engine door
     // does, so nobody reads a managed door as plain or the reverse.
     const start_path = pipePath(cfg, session);
-    std.debug.print("splice-core door mode={s}: {s}\n", .{
+    std.debug.print("splice-core door mode={s} engine={s}: {s}\n", .{
         modeLabel(start_path),
+        if (cfg.engine_name.len > 0) cfg.engine_name else "unnamed",
         if (start_path == .plain) "engine-native decode only, no Splice spec-decode active" else "Splice spec-decode active",
     });
     while (true) {
@@ -1264,9 +1268,9 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         // here while the stats and the banner say decode.
         const hp = pipePath(cfg, door.session);
         if (hp == .plain) {
-            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"{s}\",\"spec_decode_active\":false,\"warning\":\"metacontroller off and spec_k=0: plain engine-native decode, no managed spec acceleration\",\"respawn_fails\":{d}}}", .{ modeLabel(hp), door.respawn_fails.load(.monotonic) });
+            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"{s}\",\"engine\":{f},\"spec_decode_active\":false,\"warning\":\"metacontroller off and spec_k=0: plain engine-native decode, no managed spec acceleration\",\"respawn_fails\":{d}}}", .{ modeLabel(hp), std.json.fmt(cfg.engine_name, .{}), door.respawn_fails.load(.monotonic) });
         } else {
-            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"{s}\",\"respawn_fails\":{d}}}", .{ modeLabel(hp), door.respawn_fails.load(.monotonic) });
+            try b.writer.print("{{\"status\":\"ok\",\"mode\":\"{s}\",\"engine\":{f},\"respawn_fails\":{d}}}", .{ modeLabel(hp), std.json.fmt(cfg.engine_name, .{}), door.respawn_fails.load(.monotonic) });
         }
         return writeJson(req, .ok, b.written());
     }
@@ -1299,8 +1303,8 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         const serve_path = pipePath(cfg, door.session);
         const spec_active = serve_path != .plain;
         try b.writer.print(
-            "{{\"mode\":\"{s}\",\"spec_decode_active\":{},\"acceleration\":{},\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
-            .{ modeLabel(serve_path), spec_active, spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
+            "{{\"mode\":\"{s}\",\"engine\":{f},\"spec_decode_active\":{},\"acceleration\":{},\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
+            .{ modeLabel(serve_path), std.json.fmt(cfg.engine_name, .{}), spec_active, spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
         );
         // Per-engine lossless savings + active engine (Joshua #12286).
         try b.writer.writeAll(",\"engines\":[");

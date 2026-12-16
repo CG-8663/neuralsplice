@@ -687,6 +687,7 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
            "--chans", chans_spec(plan),
            "--listen", f"127.0.0.1:{args.port}",
            "--model", Path(args.model).stem,
+           "--engine", r.engine,
            "--watchdog", "--intervene",
            "--metacontroller", args.metacontroller,
            "--timeout", str(args.timeout),
@@ -1251,6 +1252,11 @@ def serve(args) -> int:
     dflash2 = find_dflash2_draft(args.model, roots) if p.arch == "qwen4exp" else ""
     commands = native_commands(args, draft, embedded_mtp=p.arch == "qwen4exp" and p.nextn_layers == 1,
                                dflash2=dflash2)
+    if r.engine and not r.verify:
+        # The door must never send drafts to a worker that cannot verify them.
+        args.metacontroller = "off"
+        print(f"[splice] {r.engine}: its worker answers no VERIFY, so the door decodes plain "
+              "(mode=managed-plain): not accelerated", file=sys.stderr)
     if not r.engine:
         if tune_only:
             print("[splice] tune: " + "; ".join(r.reasons), file=sys.stderr)

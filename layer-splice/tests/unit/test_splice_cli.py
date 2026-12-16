@@ -19,10 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from layersplice import splice_cli, auto_router
 
 
-def _route(mode="monolith", engine="llamacpp", spec_k=0, drafter=""):
+def _route(mode="monolith", engine="llamacpp", spec_k=0, drafter="", verify=True):
     r = auto_router.Route(mode=mode)
     r.mode = mode
     r.engine = engine
+    r.verify = verify
     r.spec_k = spec_k
     r.serve = {"in": "drv2a", "out": "b2drv", "spec_k": spec_k,
                "drafter": drafter}
@@ -325,6 +326,36 @@ class DoorCmd(unittest.TestCase):
             plan = json.loads(stdout.getvalue())
         self.assertIsNone(plan["tokenizer"])
         self.assertIn(args.tokenizer_url + "/tokenize", plan["door"])
+
+    def _serve_dry(self, route, **kw):
+        args = _args(**kw)
+        err = io.StringIO()
+        with mock.patch.object(splice_cli, "find_splice_core", return_value="/bin/core"), \
+             mock.patch.object(splice_cli, "auto_router") as router, \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+             contextlib.redirect_stderr(err):
+            router.profile_model.return_value = argparse.Namespace(
+                arch="qwen3", is_moe=False, params_total=1., params_active=1.)
+            router.decide.return_value = route
+            router.emit_plan.return_value = _plan()
+            self.assertEqual(splice_cli.serve(args), 0)
+        return json.loads(stdout.getvalue())["door"], err.getvalue()
+
+    def test_door_names_the_engine_it_drives(self):
+        door, _ = self._serve_dry(_route(engine="mlx-lm"), model="/models/qwen3")
+        self.assertEqual(door[door.index("--engine") + 1], "mlx-lm")
+        self.assertEqual(door[door.index("--metacontroller") + 1], "on")
+
+    def test_an_engine_that_cannot_verify_decodes_plain_and_says_so(self):
+        """A worker without VERIFY must never be sent drafts: the door runs plain
+        (mode=managed-plain, spec_decode_active false) and the launch line says why."""
+        door, err = self._serve_dry(_route(engine="phosphene", verify=False),
+                                    model="/models/qwen3", metacontroller="online")
+        self.assertEqual(door[door.index("--metacontroller") + 1], "off")
+        self.assertNotIn("--spec-k", door)
+        self.assertNotIn("--meta-weights", door)
+        self.assertIn("phosphene", err)
+        self.assertIn("not accelerated", err)
 
     def test_tier2_worker_argv_and_env(self):
         args = _args(tier2_shm="/private/t2.shm", tier2_pkg="/pkg/h13",

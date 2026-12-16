@@ -33,6 +33,7 @@ def _route():
     r = auto_router.Route(mode="monolith")
     r.mode = "monolith"
     r.engine = "llamacpp"
+    r.verify = True
     r.spec_k = 0
     r.serve = {"in": "drv2a", "out": "b2drv", "spec_k": 0, "drafter": ""}
     return r

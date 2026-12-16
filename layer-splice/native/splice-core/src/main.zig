@@ -8,6 +8,7 @@
 //   splice-core serve  --session S --chans ... --listen :8000
 //                      [--tokenize-url U] [--detokenize-url U]
 //                      [--template-url U] [--spec-k 4]
+//                      [--engine NAME]  named in /health and /v1/splice/stats
 //   splice-core rtt    --session S [--iters 300] — produce/consume RTT
 //   splice-core plan   --file plan.json — create channels + spawn stages
 //
@@ -119,6 +120,7 @@ pub fn main(init: std.process.Init) !void {
     var intervene = false;
     var timeout_s: f64 = 300;
     var model_name: []const u8 = "splice";
+    var engine_name: []const u8 = "";
     var model_id: ?[]const u8 = null;
     var engine_dir: ?[]const u8 = null;
     var profile_out: ?[]const u8 = null;
@@ -227,6 +229,8 @@ pub fn main(init: std.process.Init) !void {
             timeout_s = try std.fmt.parseFloat(f64, val.get(&i, args));
         } else if (std.mem.eql(u8, a, "--model")) {
             model_name = val.get(&i, args);
+        } else if (std.mem.eql(u8, a, "--engine")) {
+            engine_name = val.get(&i, args);
         } else if (std.mem.eql(u8, a, "--model-id")) {
             model_id = val.get(&i, args);
         } else if (std.mem.eql(u8, a, "--engine-dir")) {
@@ -568,6 +572,7 @@ pub fn main(init: std.process.Init) !void {
         var cfg = door.Config{ .tokenize_url = tok_url, .detokenize_url = detok_url, .template_url = tmpl_url, .spec_k = spec_k, .want_logits = want_logits, .timeout_s = timeout_s, .watchdog = watchdog, .intervene = intervene, .model_name = model_name, .session_name = session, .chans = chans, .worker_cmd = worker_cmd, .respawn_wait_s = respawn_wait, .respawn_max = respawn_max };
         cfg.native_us_per_token = native_us;
         cfg.managed = managed;
+        cfg.engine_name = engine_name;
         // The door re-reads the host profile on USR1. This is the door's own
         // setting, so it is set whenever --host-profile is given, including
         // with --metacontroller off (where there is no controller to hold it).
