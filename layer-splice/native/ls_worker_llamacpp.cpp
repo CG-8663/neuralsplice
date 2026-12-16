@@ -720,6 +720,9 @@ int main(int argc, char ** argv) {
     const bool cpu_only = n_gpu_layers == 0 || !llama_supports_gpu_offload();
     // CPU repack switches GEMV to GEMM at 4 rows.
     const auto cuda = cpu_only ? nullptr : ggml_backend_dev_by_name("CUDA0");
+    // A GPU prefill asks for its last row's logits only, as llama-server does. All rows would also make llama
+    // take a Vulkan prompt's 4-row checkpoint tail for a Qwen4 VERIFY and run it in the split mode.
+    const bool prompt_all_rows = !cuda && (cpu_only || !ggml_backend_dev_by_name("Vulkan0"));
     int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
     // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
     if (snap_state) verify_limit = 1;
@@ -739,13 +742,13 @@ int main(int argc, char ** argv) {
         if (mparams.load_mtp && draft_model.empty() && llama_model_n_layer_nextn(model) <= 0)
             die("draft-mtp needs a target with a NextN head, or a --draft-model");
         const int width = verify_limit ? verify_limit : draft_n_max + 1;
-        const auto before = drafter_probe(ctx, batch, n_vocab, width, !cuda, nullptr);
+        const auto before = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, nullptr);
         try {
             drafter = std::make_unique<LsSpecDrafter>(model, ctx, draft_spec, draft_model, draft_n_max, n_gpu_layers);
         } catch (const std::exception & e) {
             die(e.what());
         }
-        const auto after = drafter_probe(ctx, batch, n_vocab, width, !cuda, drafter.get());
+        const auto after = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, drafter.get());
         if (before.empty() || before.size() != after.size() ||
             memcmp(before.data(), after.data(), before.size() * sizeof(float)))
             die("the drafter changes the target's logits: managed decode refused");
@@ -1215,7 +1218,7 @@ int main(int argc, char ** argv) {
                 llama_batch_ext_set_pos(batch, idx, &p_i);
                 // Only the final prompt row is consumed by a whole-model greedy worker.
                 // drafter_probe() mirrors this rule: keep the two in step.
-                llama_batch_ext_set_output_logits(batch, idx, !cuda || !first || !last || component || verify || i == S - 1);
+                llama_batch_ext_set_output_logits(batch, idx, prompt_all_rows || !first || !last || component || verify || i == S - 1);
             }
             if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
                 die("llama_process failed");
