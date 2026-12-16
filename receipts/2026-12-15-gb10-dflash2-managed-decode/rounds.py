@@ -2,6 +2,7 @@
 """Per-round trace of managed decode on one resident worker: what each K costs and accepts.
 
     rounds.py REFERENCE.json OUT.json [K ...]     default K: 3 2 1 0
+    rounds.py --stats OUT.json                    per-K cost and how many rounds accept at least j proposals
 
 REFERENCE.json is an abba.py panel's reference.json (prompt IDs and stock token IDs). Every pass must
 reproduce the stock IDs; the trace holds one [offered, accepted, rows, draft_us, verify_us, commit_us]
@@ -13,10 +14,7 @@ from pathlib import Path
 import sys
 
 HOME = Path.home()
-R = Path(os.environ.get("R", HOME / "scratch/fable-ns-proof2"))
-NATIVE = R / "ns/layer-splice/native"
-sys.path.insert(0, str(NATIVE))
-import test_managed_live as live
+NATIVE = Path(__file__).resolve().parents[2] / "layer-splice/native"
 
 
 class Args:
@@ -27,6 +25,8 @@ class Args:
 def main():
     refs, out_path = json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2]).resolve()
     os.chdir(NATIVE)  # test_managed_live starts ./ls-worker-llamacpp
+    sys.path.insert(0, str(NATIVE))
+    import test_managed_live as live
     ks = [int(k) for k in sys.argv[3:]] or [3, 2, 1, 0]
     draft = os.environ.get("DRAFT", str(HOME / "scratch/wAY-q4/dflash2-Q8_0.gguf"))
     spec = os.environ.get("DRAFT_SPEC", "draft-dflash2")  # draft-mtp runs on the target's own NextN head
@@ -53,10 +53,31 @@ def main():
     out_path.write_text(json.dumps(trace))
 
 
+def stats(trace):
+    """Per K: rounds, mean draft and verify ms, tokens per round, and s_j = share of rounds accepting >= j."""
+    out = {}
+    for k in sorted({key.split("/")[0] for key in trace}, key=int):
+        rs = [r for key, rows in trace.items() if key.split("/")[0] == k for r in rows]
+        n = len(rs)
+        out[k] = {"rounds": n, "draft_ms": round(sum(r[3] for r in rs) / n / 1e3, 2),
+                  "verify_ms": round(sum(r[4] for r in rs) / n / 1e3, 2),
+                  "tokens_per_round": round(sum(r[1] for r in rs) / n + 1, 3),
+                  "survive": [round(sum(r[1] >= j for r in rs) / n, 3) for j in range(1, int(k) + 1)]}
+    return out
+
+
+_t = stats({"2/a": [[2, 2, 3, 1000, 4000, 0], [2, 0, 3, 3000, 6000, 0]], "0/a": [[0, 0, 1, 0, 2000, 0]]})
+assert _t["2"] == {"rounds": 2, "draft_ms": 2.0, "verify_ms": 5.0, "tokens_per_round": 2.0, "survive": [0.5, 0.5]}
+assert _t["0"]["survive"] == [] and _t["0"]["verify_ms"] == 2.0
+
+
 def live_eog(ref):
     """abba.py's rule: a stock pass shorter than the cap ended on the end-of-generation token."""
     return len(ref["ids"]) < int(os.environ.get("N_DECODE", 192))
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--stats"]:
+        print(json.dumps(stats(json.loads(Path(sys.argv[2]).read_text())), indent=1))
+    else:
+        main()

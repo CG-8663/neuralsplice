@@ -1,0 +1,231 @@
+{
+ "what": "stock llama-server vs NeuralSplice managed decode (LSP1_MANAGED, in-worker DFlash2 drafter)",
+ "host": "gn100-7f30",
+ "device": "GB10",
+ "date_utc": "2026-12-16T04:00:28Z",
+ "commit": "2029aef3942206e069d8371d5064301e26fc80e1",
+ "tree_dirty": false,
+ "model": "cos401-qwen4-35b-jwcore-r13-Q4_K_M.gguf",
+ "model_sha256": "b68a8213f5c13f30204eb842e45a801b2b2778998eea6ca7b84fd61b5da572ac",
+ "drafter": "dflash2-Q8_0.gguf",
+ "drafter_sha256": "1e439e77bc50babc765e0797434f5b30856005e05d64ad2ce21759bc5409704a",
+ "panel": "heldout-prompts.json",
+ "panel_sha256": "8362f07f433b1e1fd12df90de3e6fd963f0b8f8037b973b9105ca1ba7e020cc2",
+ "prompts": 8,
+ "n_decode": 192,
+ "spec_k": 3,
+ "pairs": [
+  {
+   "pair": 1,
+   "plain_tok_s": 70.61,
+   "managed_tok_s": 91.61,
+   "speedup": 1.2975,
+   "offered": 1264,
+   "accepted": 677,
+   "rounds": 448,
+   "accept_len": 1.511,
+   "tokens_per_round": 2.511
+  }
+ ],
+ "order": [
+  "S0",
+  "S1",
+  "A1",
+  "B1",
+  "S2"
+ ],
+ "managed_env": {
+  "LS_Q4_SPLIT_VERIFY": "1"
+ },
+ "runtime_sha256": [
+  "026267a4e635e1c871040cae84bdfdf1ed770299360cf5d3673e799f1d3435a5  ns/layer-splice/native/llama-cuda-verify.patch",
+  "75b265e069085afebc4b45bbe0d0e57bdffcc505e88ac9ede0b461d376e38e2a  llama-v/build-ls/bin/libllama.so",
+  "6250e82156edbd8229aad5b0b5fa5b390f313bbece1890cf07c542809e816405  llama-v/build-ls/bin/libllama-common.so",
+  "31ca91f6b416c210da3a01cc9f5bb21edc0efe18b466f9429becfb2b293dd24d  llama-v/build-ls/bin/libggml-cuda.so",
+  "c350398f5c35dc3cba9793f165b537f1702327f2467fb7f502adf7371b76ac8e  llama-v/build-ls/bin/llama-tokenize",
+  "de410c5cf663e205f708470ad0e9ac7e1cb87f7b30a47069d17178f88a5a744b  ns/layer-splice/native/ls-worker-llamacpp",
+  "098ee6cfe35a98a296f5c3d4d8cad883a7252ea5ed767e0fcc0f90c466217909  ns/layer-splice/native/test_cuda_verify",
+  "8f3816601259dfef2b2bc1f5baf95cde4b52660298b86759786195a8e9187532  ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
+  "076906791c7401d9e3672e6e9afc892950913c30ecd760d22b79e9563392d9f5  llama-s/build/bin/llama-server",
+  ""
+ ],
+ "sampling": "greedy, chat template, stop at end of generation",
+ "token_parity": {
+  "legs": 40,
+  "identical": 40,
+  "differing": [],
+  "rule": "raw token IDs equal to the first stock llama-server pass; a drive leg stops before the end-of-generation token stock returns"
+ },
+ "stock_tok_s": 65.59,
+ "plain_tok_s": 70.61,
+ "managed_tok_s": 91.61,
+ "speedup": 1.2975,
+ "offered": 1264,
+ "accepted": 677,
+ "rounds": 448,
+ "accept_len": 1.511,
+ "tokens_per_round": 2.511,
+ "speedup_vs_stock": 1.3968,
+ "plain_vs_stock": 1.0765,
+ "managed_ms_per_round": {
+  "draft": 3.56,
+  "verify": 23.785,
+  "commit": 0.002
+ },
+ "domains": {
+  "coding": {
+   "plain_tok_s": 70.85,
+   "managed_tok_s": 88.91,
+   "speedup": 1.2549,
+   "offered": 444,
+   "accepted": 223,
+   "rounds": 159,
+   "accept_len": 1.403,
+   "tokens_per_round": 2.403
+  },
+  "editing": {
+   "plain_tok_s": 69.42,
+   "managed_tok_s": 99.09,
+   "speedup": 1.4274,
+   "offered": 171,
+   "accepted": 105,
+   "rounds": 58,
+   "accept_len": 1.81,
+   "tokens_per_round": 2.81
+  },
+  "reasoning": {
+   "plain_tok_s": 71.35,
+   "managed_tok_s": 98.16,
+   "speedup": 1.3758,
+   "offered": 403,
+   "accepted": 239,
+   "rounds": 143,
+   "accept_len": 1.671,
+   "tokens_per_round": 2.671
+  },
+  "summarization": {
+   "plain_tok_s": 69.72,
+   "managed_tok_s": 80.88,
+   "speedup": 1.1601,
+   "offered": 246,
+   "accepted": 110,
+   "rounds": 88,
+   "accept_len": 1.25,
+   "tokens_per_round": 2.25
+  }
+ },
+ "per_prompt": {
+  "hcode-1": {
+   "plain_tok_s": 70.46,
+   "managed_tok_s": 101.21,
+   "speedup": 1.4365,
+   "offered": 201,
+   "accepted": 122,
+   "rounds": 69,
+   "accept_len": 1.768,
+   "tokens_per_round": 2.768,
+   "stock_tok_s": 69.11,
+   "tokens": 192,
+   "median_leg_speedup": 1.4365
+  },
+  "hcode-2": {
+   "plain_tok_s": 71.24,
+   "managed_tok_s": 79.27,
+   "speedup": 1.1127,
+   "offered": 243,
+   "accepted": 101,
+   "rounds": 90,
+   "accept_len": 1.122,
+   "tokens_per_round": 2.122,
+   "stock_tok_s": 69.83,
+   "tokens": 192,
+   "median_leg_speedup": 1.1127
+  },
+  "hreason-1": {
+   "plain_tok_s": 71.46,
+   "managed_tok_s": 105.32,
+   "speedup": 1.4739,
+   "offered": 192,
+   "accepted": 124,
+   "rounds": 67,
+   "accept_len": 1.851,
+   "tokens_per_round": 2.851,
+   "stock_tok_s": 50.11,
+   "tokens": 192,
+   "median_leg_speedup": 1.4739
+  },
+  "hreason-2": {
+   "plain_tok_s": 71.24,
+   "managed_tok_s": 91.91,
+   "speedup": 1.2901,
+   "offered": 211,
+   "accepted": 115,
+   "rounds": 76,
+   "accept_len": 1.513,
+   "tokens_per_round": 2.513,
+   "stock_tok_s": 70.29,
+   "tokens": 192,
+   "median_leg_speedup": 1.2901
+  },
+  "hedit-1": {
+   "plain_tok_s": 68.75,
+   "managed_tok_s": 86.61,
+   "speedup": 1.2598,
+   "offered": 93,
+   "accepted": 45,
+   "rounds": 32,
+   "accept_len": 1.406,
+   "tokens_per_round": 2.406,
+   "stock_tok_s": 70.61,
+   "tokens": 77,
+   "median_leg_speedup": 1.2598
+  },
+  "hedit-2": {
+   "plain_tok_s": 70.03,
+   "managed_tok_s": 113.76,
+   "speedup": 1.6243,
+   "offered": 78,
+   "accepted": 60,
+   "rounds": 26,
+   "accept_len": 2.308,
+   "tokens_per_round": 3.308,
+   "stock_tok_s": 70.16,
+   "tokens": 86,
+   "median_leg_speedup": 1.6243
+  },
+  "hsum-1": {
+   "plain_tok_s": 69.93,
+   "managed_tok_s": 89.37,
+   "speedup": 1.2781,
+   "offered": 102,
+   "accepted": 54,
+   "rounds": 36,
+   "accept_len": 1.5,
+   "tokens_per_round": 2.5,
+   "stock_tok_s": 70.52,
+   "tokens": 90,
+   "median_leg_speedup": 1.2781
+  },
+  "hsum-2": {
+   "plain_tok_s": 69.54,
+   "managed_tok_s": 74.95,
+   "speedup": 1.0777,
+   "offered": 144,
+   "accepted": 56,
+   "rounds": 52,
+   "accept_len": 1.077,
+   "tokens_per_round": 2.077,
+   "stock_tok_s": 70.38,
+   "tokens": 108,
+   "median_leg_speedup": 1.0777
+  }
+ },
+ "min_prompt_speedup": 1.0777,
+ "legs_tok_s": {
+  "S0": 55.02,
+  "S1": 61.95,
+  "A1": 70.61,
+  "B1": 91.61,
+  "S2": 69.68
+ }
+}

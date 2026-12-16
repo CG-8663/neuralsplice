@@ -1,0 +1,8 @@
+K=3 hcode-1: 192 IDs identical, rounds=69 accepted=122 draft_ms=3.32 verify_ms=24.37
+K=3 hcode-2: 192 IDs identical, rounds=85 accepted=106 draft_ms=3.26 verify_ms=24.61
+K=3 hreason-1: 192 IDs identical, rounds=65 accepted=126 draft_ms=3.16 verify_ms=23.80
+K=3 hreason-2: 192 IDs identical, rounds=84 accepted=107 draft_ms=3.16 verify_ms=23.93
+K=3 hedit-1: 116 IDs identical, rounds=44 accepted=71 draft_ms=3.17 verify_ms=23.87
+K=3 hedit-2: 102 IDs identical, rounds=30 accepted=71 draft_ms=3.15 verify_ms=24.47
+K=3 hsum-1: 110 IDs identical, rounds=44 accepted=65 draft_ms=3.33 verify_ms=25.61
+K=3 hsum-2: 192 IDs identical, rounds=87 accepted=104 draft_ms=3.19 verify_ms=24.26
