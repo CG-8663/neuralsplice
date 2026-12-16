@@ -36,7 +36,6 @@ pub const Config = struct {
     /// One LSP1_MANAGED record per round: the worker drafts in process.
     managed: bool = false,
     want_logits: bool = false,
-    max_tokens_default: usize = 256,
     model_name: []const u8 = "splice",
     /// The engine whose worker the door drives (adapters.SPECS key, e.g. mlx-lm);
     /// stats and health name it so each engine's mode and counters are attributable.
@@ -115,6 +114,12 @@ fn templatePayload(alloc: std.mem.Allocator, req: ChatReq, reply: ?[]const u8) !
     if (reply) |text| try b.writer.print(",\"content\":{f}", .{std.json.fmt(text, .{})});
     try b.writer.writeAll("}");
     return b.written();
+}
+
+/// What the client asked to generate. Unset means until the model stops or the
+/// context is full, as OpenAI and llama-server read it: admit() caps it.
+fn asked(req: ChatReq) usize {
+    return req.max_completion_tokens orelse req.max_tokens orelse std.math.maxInt(usize);
 }
 
 /// Tokens this request may generate, or null when the prompt leaves no room.
@@ -1395,7 +1400,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     const started = nowUs();
     const ids = chatIds(alloc, io, client, cfg, parsed) catch
         return writeJson(req, .bad_request, "{\"error\":\"cannot resolve prompt to token ids (send prompt_token_ids or configure --tokenize-url)\"}");
-    const n_asked = parsed.max_completion_tokens orelse parsed.max_tokens orelse cfg.max_tokens_default;
+    const n_asked = asked(parsed);
     const req_id = epochSec();
 
     if (n_asked == 0 or ids.len == 0)
@@ -2147,6 +2152,12 @@ test "a prompt is admitted only with room to generate, and never past the contex
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
+    // No max_tokens is OpenAI's and llama-server's "until the model stops or the context is full";
+    // the door used to cut every such reply at 256 tokens with finish_reason "length".
+    try std.testing.expectEqual(@as(?usize, 504), admit(8, asked(try chatReq(arena.allocator(), "{\"prompt\":\"hi\"}")), 512));
+    try std.testing.expectEqual(@as(?usize, 40), admit(8, asked(try chatReq(arena.allocator(), "{\"max_tokens\":40}")), 512));
+    try std.testing.expectEqual(@as(?usize, 7), admit(8, asked(try chatReq(arena.allocator(), "{\"max_tokens\":40,\"max_completion_tokens\":7}")), 512));
+
     const said = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), try contextError(arena.allocator(), 20000, 8192), .{});
     const err = said.object.get("error").?.object;
     try std.testing.expectEqualStrings("context_length_exceeded", err.get("code").?.string);
