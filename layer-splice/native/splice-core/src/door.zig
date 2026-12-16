@@ -679,7 +679,7 @@ fn handleConn(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *D
         // Reuse tokenizer connections during this generation, not across idle clients.
         var client: std.http.Client = .{ .io = io, .allocator = alloc };
         defer client.deinit();
-        route(a, io, cfg, door, &client, @constCast(&req)) catch return;
+        route(a, io, cfg, door, &client, @constCast(&req), stream.socket.handle) catch return;
         _ = arena.reset(.free_all);
         if (!req.head.keep_alive) return;
     }
@@ -694,6 +694,22 @@ fn contextError(alloc: std.mem.Allocator, n_prompt: usize, n_ctx: usize) ![]cons
         "{{\"error\":{{\"message\":\"the prompt is {d} tokens and the context is {d}: shorten it, or serve with `splice up MODEL --n-ctx N`\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}}}",
         .{ n_prompt, n_ctx },
     );
+}
+
+/// True once the client closed its end. Pipelined bytes mean it is still there. A
+/// half-closed client counts as gone, as llama-server's is_socket_alive reads it.
+fn peerGone(fd: std.posix.socket_t) bool {
+    var fds = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
+    if ((std.posix.poll(&fds, 0) catch return false) == 0) return false;
+    if (fds[0].revents & (std.posix.POLL.ERR | std.posix.POLL.NVAL) != 0) return true;
+    var byte: [1]u8 = undefined;
+    const n = std.c.recv(fd, &byte, 1, std.c.MSG.PEEK | std.c.MSG.DONTWAIT);
+    return n == 0 or (n < 0 and std.c.errno(n) != .AGAIN and std.c.errno(n) != .INTR);
+}
+
+/// The operator's log says why a request ended without an answer.
+fn clientGone() void {
+    std.debug.print("door: the client closed the connection; decoding stopped\n", .{});
 }
 
 fn writeJson(req: *std.http.Server.Request, status: std.http.Status, body: []const u8) !void {
@@ -773,6 +789,13 @@ const TextSink = struct {
     /// Keep the text back from the stream: a reply that may be a tool call is
     /// sent once, parsed, when it is complete.
     hold: bool = false,
+    /// The client's connection: a reply nobody waits for stops decoding.
+    peer: ?std.posix.socket_t = null,
+
+    fn gone(ctx: *anyopaque) bool {
+        const self: *TextSink = @ptrCast(@alignCast(ctx));
+        return peerGone(self.peer.?);
+    }
 
     fn needsPieces(self: *const TextSink) bool {
         return self.bw != null or self.stops.len != 0 or self.cfg.detokenize_url == null;
@@ -883,11 +906,14 @@ fn runPipelineHooked(
     ids: []const u32,
     n_max: usize,
     sink: ?*const driver.StepSink,
+    cancel: ?driver.Cancel,
     deadline_us: i128,
     root: ?RootReq,
     ev: ?*RootEvidence,
     sampled: ?sampling.Request,
 ) !driver.PipeResult {
+    // A client that left while queued behind another request costs no decode at all.
+    if (cancel) |c| if (c.gone(c.ctx)) return error.ClientGone;
     var chunks = [_][]const u32{ids};
     const spec_k = if (cfg.spec_k > 0) cfg.spec_k else 4;
     var wd: ?coherence.Watchdog = null;
@@ -922,6 +948,7 @@ fn runPipelineHooked(
         .watch = if (wd) |*w| w else null,
         .intervene = cfg.intervene,
         .deadline_us = if (cfg.timeout_s > 0) deadline_us else null,
+        .cancel = cancel,
     };
     // Bound every produce on this attempt's deadline: a dead consumer
     // leaves the slot un-acked, and an unbounded produce would park
@@ -1029,15 +1056,17 @@ fn runPipelineHooked(
 fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, ids: []const u32, n_max: usize, text: *TextSink, root: ?RootReq, ev: ?*RootEvidence, sampled: ?sampling.Request) !driver.PipeResult {
     const sink = driver.StepSink{ .ctx = text, .emit = TextSink.emit };
     const use_sink = text.needsPieces();
+    const cancel: ?driver.Cancel = if (text.peer != null) .{ .ctx = text, .gone = TextSink.gone } else null;
     var attempt: usize = 0;
     while (true) {
         // each attempt gets the full request budget: a respawned worker's
         // model reload must not be charged against the failed attempt's
         // deadline
         const deadline = nowUs() + @as(i128, @intFromFloat(cfg.timeout_s * 1e6));
-        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, deadline, root, ev, sampled) catch |e| {
+        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, cancel, deadline, root, ev, sampled) catch |e| {
             // A disconnected session has no healthy channel to restart into: refuse at once.
-            if (e == error.Stop or e == error.Detokenize or e == error.NoHealthyEngine) return e;
+            // A client that hung up stopped the decode between rounds: the worker is idle and sound.
+            if (e == error.Stop or e == error.Detokenize or e == error.NoHealthyEngine or e == error.ClientGone) return e;
             // A late component reply cannot cross requests. Sink errors above consumed the reply.
             if (door.session.comp_router) |r| {
                 if (r.armCount(.sampler) != 0 or r.armCount(.draft) != 0) {
@@ -1059,7 +1088,7 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
             }
             // The worker is about to be killed: its own log will not say why.
             std.debug.print("door: request failed ({s}); restarting the worker\n", .{@errorName(e)});
-            if (retryable) text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat, .hold = text.hold };
+            if (retryable) text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat, .hold = text.hold, .peer = text.peer };
             while (attempt < cfg.respawn_max) {
                 attempt += 1;
                 const backoff_ns = @min(
@@ -1371,7 +1400,7 @@ fn statsJson(door: *Door, alloc: std.mem.Allocator) ![]const u8 {
     return b.written();
 }
 
-fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, client: *std.http.Client, req: *std.http.Server.Request) !void {
+fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, client: *std.http.Client, req: *std.http.Server.Request, peer: std.posix.socket_t) !void {
     const path = req.head.target;
     const ready = std.mem.eql(u8, path, "/v1/splice/ready");
     if (req.head.method == .GET and (ready or std.mem.eql(u8, path, "/health"))) {
@@ -1475,13 +1504,14 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     }
     var rev: RootEvidence = .{};
     const root_ev: ?*RootEvidence = if (root != null) &rev else null;
-    var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat };
+    var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat, .peer = peer };
     const tools: ?ChatReq = if (is_chat and parsed.messages != null and offersTools(parsed)) parsed else null;
     if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root, tools, sampled);
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
     const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, &sink, root, root_ev, sampled) catch |e| switch (e) {
+        error.ClientGone => return clientGone(),
         error.Timeout, error.Deadline => return writeJson(req, .gateway_timeout, "{\"error\":\"deadline\"}"),
         error.Detokenize => return writeJson(req, .bad_gateway, "{\"error\":\"detokenize\"}"),
         else => return writeJson(req, .internal_server_error, "{\"error\":\"pipeline\"}"),
@@ -1536,7 +1566,8 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
-    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink, root, null, sampled) catch {
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink, root, null, sampled) catch |e| {
+        if (e == error.ClientGone) return clientGone();
         // mid-stream failure: terminal error frame, then DONE
         bw.writer.writeAll("data: {\"error\":{\"message\":\"pipeline\",\"type\":\"server_error\"}}\n\n") catch {};
         bw.writer.writeAll("data: [DONE]\n\n") catch {};
@@ -1981,6 +2012,44 @@ test "a reply that lands after a streamed request failed never reaches the next 
     // The next request must read a reply channel that reply cannot reach.
     try std.testing.expectError(error.Timeout, w.session.stage_out.wait(0.02));
     try std.testing.expectEqual(1, try w.spawnCount(a));
+}
+
+/// A connected socket pair: the door's end and the client's.
+fn clientPair() ![2]std.c.fd_t {
+    var fds: [2]std.c.fd_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return error.SocketPair;
+    return fds;
+}
+
+test "a client is gone once it closed its end, not while it waits or sends" {
+    const fds = try clientPair();
+    defer _ = std.c.close(fds[0]);
+    try std.testing.expect(!peerGone(fds[0]));
+    // A keep-alive client may already have sent its next request.
+    try std.testing.expectEqual(@as(isize, 3), std.c.write(fds[1], "GET", 3));
+    try std.testing.expect(!peerGone(fds[0]));
+    var got: [3]u8 = undefined;
+    try std.testing.expectEqual(@as(isize, 3), std.c.read(fds[0], &got, 3));
+    _ = std.c.close(fds[1]);
+    try std.testing.expect(peerGone(fds[0]));
+}
+
+test "a client that hung up is not decoded for, and the worker is not restarted" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: SilentWorker = undefined;
+    try w.init(a);
+    defer w.deinit();
+    // The client gave up while its request waited behind another one.
+    const fds = try clientPair();
+    defer _ = std.c.close(fds[0]);
+    _ = std.c.close(fds[1]);
+    var sink = TextSink{ .alloc = a, .io = std.testing.io, .client = &w.client, .cfg = &w.cfg, .id = 1, .stops = &.{}, .peer = fds[0] };
+    try std.testing.expectError(error.ClientGone, driveWithRecovery(&w.door, a, std.testing.io, &w.cfg, &.{ 1, 2, 3 }, 4, &sink, null, null, null));
+    // No record went to the worker, so there is no round in flight and nothing to restart.
+    try std.testing.expectEqual(0, try w.spawnCount(a));
+    try std.testing.expectError(error.Timeout, w.session.drv_in.wait(0.02));
 }
 
 test "a buffered request that runs out of time is answered 504 once, not re-run" {
