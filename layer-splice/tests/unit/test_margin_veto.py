@@ -96,3 +96,44 @@ def test_a_truncated_file_is_refused(tmp_path):
     path.write_text('{"version": 1, "type": "margin-veto-logreg", "w": [0.1,')
     with pytest.raises(ValueError):
         MarginVeto.load(path)
+
+
+def _train_files(trainer, monkeypatch, tmp_path, files):
+    """files: one list of (feats, emitted) per calibration prompt; every round costs 30 ms, a plain step 10 ms."""
+    paths = []
+    for i, rounds in enumerate(files):
+        path = tmp_path / f"rounds-{i}.jsonl"
+        path.write_text("".join(json.dumps({"feats": f, "t_round_ms": 30.0, "emitted": e, "offered": 3,
+                                            "matched": e - 1}) + "\n" for f, e in rounds))
+        paths.append(str(path))
+    out = tmp_path / "veto.json"
+    monkeypatch.setattr(sys, "argv", ["train_margin_veto.py", "--rounds", *paths, "--mono-ms", "10",
+                                      "--label", "wallclock", "--out", str(out)])
+    trainer.main()
+    return MarginVeto.load(out), json.loads(out.read_text())["calib"]
+
+
+def test_a_gate_whose_rounds_all_pay_never_vetoes(trainer, tmp_path, monkeypatch):
+    # #100's sweep always kept a threshold, so it vetoed at least 2 % of rounds that every one paid.
+    files = [[([1.0, 0.1 * (i % 9), 0, 0, 0, i % 7, 0, 0], 4) for i in range(30)] for _ in range(2)]
+    veto, calib = _train_files(trainer, monkeypatch, tmp_path, files)
+    assert not any(veto.decide(f) for rounds in files for f, _ in rounds)
+    assert calib["pred_veto_rate"] == 0
+
+
+def test_a_loss_only_one_prompt_shows_is_not_learned(trainer, tmp_path, monkeypatch):
+    # Prompt 0 loses every round, the others win every round, and a margin feature tells the prompts apart.
+    # Fitted on all four the gate would veto prompt 0; held out, prompt 0 is never predicted, so no veto ships.
+    files = [[([1.0, 0.5, 0, 0, 0.5, 5.0 * k + 0.01 * i, 1.0, 0], 1 if k == 0 else 4) for i in range(20)]
+             for k in range(4)]
+    veto, calib = _train_files(trainer, monkeypatch, tmp_path, files)
+    assert not any(veto.decide(f) for rounds in files for f, _ in rounds)
+    assert calib["threshold_from"] == "out-of-fold"
+
+
+def test_a_loss_every_prompt_shows_is_still_vetoed(trainer, tmp_path, monkeypatch):
+    # Low rolling match rate loses in every prompt: held out or not, the gate vetoes those rounds and only those.
+    files = [[([1.0, 0.1 if i % 2 else 0.9, 0, 0, 0, 0, 0, 0], 1 if i % 2 else 4) for i in range(20)]
+             for _ in range(4)]
+    veto, _calib = _train_files(trainer, monkeypatch, tmp_path, files)
+    assert all(veto.decide(f) == (e == 1) for rounds in files for f, e in rounds)
