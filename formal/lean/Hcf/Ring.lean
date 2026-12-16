@@ -112,7 +112,9 @@ theorem tie_lossless (step : State → Tok → State) (init : State)
 
 /- LSP1_MANAGED (ls_managed.h): the worker itself submits the anchor and at most
    three proposals as one VERIFY, then trims the rejected rows. Proposals are
-   capped at verify_limit - 1, so the round is always one physical ubatch. -/
+   capped at verify_limit - 1, so the round is one physical ubatch. With
+   --draft-chain a wider draft goes in blocks of at most four rows and the chain
+   stops after the block that holds the first rejection (`chain_keeps`). -/
 
 -- The ring covers every managed round without history or replay, and the cache
 -- keeps the anchor plus the accepted proposals: the reply's last token is not
@@ -141,6 +143,30 @@ theorem managed_lossless {ref prior draft : List Tok} {anchor : Tok} {m : Nat}
         = some kept ∧ kept <+: ref := by
   refine ⟨prior ++ anchor :: draft.take m, managed_keeps prior anchor width accepted.2.1, ?_⟩
   simpa using Rollback.accepted_prefix accepted
+
+-- A chained round. `prior` is everything before the last block, earlier blocks
+-- included. A block is submitted only behind rows that all matched, so its own
+-- first row is kept (managed_resolve refuses any other row count): the ring
+-- covers the trim, again without history or replay.
+theorem chain_keeps (prior : List Tok) {block : List Tok} {keep : Nat}
+    (width : block.length ≤ 4) (first : 0 < keep) (kept : keep ≤ block.length) :
+    (commit (submit prior block) (block.length - keep) false).map logical =
+      some (prior ++ block.take keep) := by
+  by_cases full : keep = block.length
+  · subst full
+    simp [commit, (submit_layout prior block).1]
+  · have shape : submit prior block = ⟨prior, block, block.length - 1⟩ := by
+      have rows : 1 < block.length ∧ block.length ≤ 4 := by omega
+      simp [submit, rows]
+    have some_trim : block.length - keep ≠ 0 := by omega
+    have ring : block.length - keep < 4 ∧ block.length - keep ≤ block.length - 1 := by omega
+    have len : block.length - (block.length - keep) = keep := by omega
+    simp [shape, commit, some_trim, ring, logical, len]
+
+-- Seven proposals in two blocks, the sixth rejected: the second block drops two rows.
+example : (commit (submit [7,1,2,3] [4,5,6,8]) 2 false).map logical = some [7,1,2,3,4,5] := by decide
+-- A one-row tail block (four proposals) is only submitted when its row matched: nothing to trim.
+example : (commit (submit [7,1,2,3] [4]) 0 false).map logical = some [7,1,2,3,4] := by decide
 
 -- Three proposals, the second rejected: the ring drops two rows, no replay.
 example : (commit (submit [7] [1,2,3,4]) (3-1) false).map logical = some [7,1,2] := by decide
