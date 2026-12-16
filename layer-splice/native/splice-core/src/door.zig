@@ -1481,19 +1481,26 @@ fn modeLabel(mc_on: bool, spec_k: usize) []const u8 {
 }
 
 test "serve mode follows actual steering (#12956/#12960)" {
-    // mc on + spec_k=0: the controller still drafts (ngram k=4 default).
-    try std.testing.expectEqualStrings("managed-decode", modeLabel(true, 0));
-    try std.testing.expect(sessionMcOnPredicate(true, 0));
-    // mc off + spec_k=0: plain engine-native decode, no acceleration.
-    try std.testing.expectEqualStrings("managed-plain", modeLabel(false, 0));
-    try std.testing.expect(!sessionMcOnPredicate(false, 0));
-    // mc off + spec_k=4: fixed-k spec path.
-    try std.testing.expectEqualStrings("managed-decode", modeLabel(false, 4));
-    try std.testing.expect(sessionMcOnPredicate(false, 4));
-}
+    // Real Session values: the label derives from the same sessionMcOn
+    // predicate runPipelineHooked steers on, not a test-local copy (wFP r2).
+    const alloc = std.testing.allocator;
+    var ch: Channel = undefined;
 
-fn sessionMcOnPredicate(mc_on: bool, spec_k: usize) bool {
-    return mc_on or spec_k > 0;
+    // mc on + spec_k=0: the controller still drafts (ngram k=4 default),
+    // so the steered-spec gate is taken and the label must say decode.
+    var mc = metacontroller.MetaController.init(alloc, .{ .mode = .on });
+    defer mc.deinit();
+    var mc_session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = &mc };
+    try std.testing.expect(sessionMcOn(&mc_session));
+    try std.testing.expectEqualStrings("managed-decode", modeLabel(sessionMcOn(&mc_session), 0));
+
+    // mc off + spec_k=0: plain engine-native decode, no acceleration.
+    var plain_session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = null };
+    try std.testing.expect(!sessionMcOn(&plain_session));
+    try std.testing.expectEqualStrings("managed-plain", modeLabel(sessionMcOn(&plain_session), 0));
+
+    // mc off + spec_k=4: fixed-k spec path (no controller needed).
+    try std.testing.expectEqualStrings("managed-decode", modeLabel(sessionMcOn(&plain_session), 4));
 }
 
 test "splitWorkerCmd parses argv and ready file" {
