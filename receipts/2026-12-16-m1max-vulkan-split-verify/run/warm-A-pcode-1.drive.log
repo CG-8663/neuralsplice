@@ -1,0 +1,4 @@
+chan drv2a dtype=4 cap=8192
+chan b2drv dtype=4 cap=1048576
+tokens: 760 1156 6587 264 32671 709 421 78161 48142 26126 13 6558 728 3165 424 15060
+prefill 7.036s  decode 0.563s (28.4 tok/s)

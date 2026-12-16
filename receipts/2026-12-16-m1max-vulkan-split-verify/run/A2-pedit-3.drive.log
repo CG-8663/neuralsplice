@@ -1,0 +1,4 @@
+chan drv2a dtype=4 cap=8192
+chan b2drv dtype=4 cap=1048576
+tokens:
+prefill 7.156s  decode 0.000s (0.0 tok/s)

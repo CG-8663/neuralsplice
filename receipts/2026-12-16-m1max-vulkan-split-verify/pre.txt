@@ -1,0 +1,14 @@
+2026-12-16T18:54:11Z
+183f8cee-b552-4a4e-a1e0-a2409800814f
+ 12:54:11 up  3:33,  2 users,  load average: 0.26, 0.45, 0.63
+Mem:              62          15          20           3          32          47
+Swap:              7           0           7
+/dev/nvme0n1p6  473G  452G   16G  97% /
+tmpfs           3.0G  2.2G  842M  73% /dev/shm
+baab1b276429c3c7146dc6b130ea4312f5439fdac6ac34b5ecedbc35a9d45cd0  /home/joshuawarren/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf
+a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac  /home/joshuawarren/models/Qwen4-35B-A3B-Dflash2/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf
+PAIRS=2
+SPEC_K=3
+2026-12-16T19:22:07Z
+Mem:              62          14          21           3          32          47
+Swap:              7           0           7

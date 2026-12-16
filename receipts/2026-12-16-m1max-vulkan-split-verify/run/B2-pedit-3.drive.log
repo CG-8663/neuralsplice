@@ -1,0 +1,5 @@
+chan drv2a dtype=4 cap=8192
+chan b2drv dtype=4 cap=1048576
+tokens:
+prefill 35.266s  decode 0.000s (0.0 tok/s)
+managed: rounds=0 verify_rows=0 draft_us=0 verify_us=0 commit_us=0 drafted=0

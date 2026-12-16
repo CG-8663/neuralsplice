@@ -248,7 +248,8 @@ def run_one(out, label, arm, prompt, prompt_ids, n_decode):
 
 
 def pooled(sel):
-    return sum(r["n_decode"] for r in sel) / sum(r["decode_s"] for r in sel)
+    s = sum(r["decode_s"] for r in sel)
+    return sum(r["n_decode"] for r in sel) / s if s else 0
 
 
 def seconds(sel):
@@ -259,16 +260,20 @@ def fastest(sel):
     """Each prompt's fastest leg. A co-tenant only ever slows a leg, so this is the least disturbed one."""
     best = {}
     for r in sel:
-        if r["prompt"] not in best or r["decode_s"] / r["n_decode"] < best[r["prompt"]]["decode_s"] / best[r["prompt"]]["n_decode"]:
+        if r["prompt"] not in best or rate(r) < rate(best[r["prompt"]]):
             best[r["prompt"]] = r
     return list(best.values())
+
+
+def rate(r):
+    return r["decode_s"] / r["n_decode"] if r["n_decode"] else 0
 
 
 def arm_stats(a, b):
     """Plain vs managed over one selection of rows. speedup is plain seconds over managed seconds."""
     rounds = sum(r["rounds"] for r in b)
     return {"plain_tok_s": round(pooled(a), 2), "managed_tok_s": round(pooled(b), 2),
-            "speedup": round(seconds(a) / seconds(b), 4),
+            "speedup": round(seconds(a) / seconds(b), 4) if seconds(b) else 0,
             "offered": sum(r["offered"] for r in b), "accepted": sum(r["accepted"] for r in b), "rounds": rounds,
             # accepted draft tokens per round, and target tokens emitted per round (accepted + 1)
             "accept_len": round(sum(r["accepted"] for r in b) / rounds, 3) if rounds else 0,
@@ -291,10 +296,10 @@ def summarize(out):
         per_prompt[p]["stock_tok_s"] = round(pooled([r for r in s if r["prompt"] == p]), 2)
         per_prompt[p]["tokens"] = next(r["n_decode"] for r in a if r["prompt"] == p)
         # Secondary: the median leg of each arm, which one contended leg cannot move.
-        mid = {arm: statistics.median(r["n_decode"] / r["decode_s"] for r in sel if r["prompt"] == p) for arm, sel in (("A", a), ("B", b))}
-        per_prompt[p]["median_leg_speedup"] = round(mid["B"] / mid["A"], 4)
-        per_prompt[p]["fastest_leg_speedup"] = round(pooled(fastest([r for r in b if r["prompt"] == p])) /
-                                                     pooled(fastest([r for r in a if r["prompt"] == p])), 4)
+        mid = {arm: statistics.median(r["n_decode"] / r["decode_s"] if r["decode_s"] else 0 for r in sel if r["prompt"] == p) for arm, sel in (("A", a), ("B", b))}
+        per_prompt[p]["median_leg_speedup"] = round(mid["B"] / mid["A"], 4) if mid["A"] else 0
+        fb, fa = pooled(fastest([r for r in b if r["prompt"] == p])), pooled(fastest([r for r in a if r["prompt"] == p]))
+        per_prompt[p]["fastest_leg_speedup"] = round(fb / fa, 4) if fa else 0
     domains = sorted({r["domain"] for r in rows})
     b_us = {k: sum(r[k] for r in b) for k in ("draft_us", "verify_us", "commit_us")}
     receipt = dict(meta, **{

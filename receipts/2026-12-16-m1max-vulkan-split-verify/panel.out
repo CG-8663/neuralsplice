@@ -1,0 +1,101 @@
+META {"commit": "2ce2926671113a12f19adc9678ab29af050cb28d", "tree_dirty": true, "model": "cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf", "drafter": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf", "order": ["S0", "S1", "A1", "B1", "B2", "A2", "S2"], "managed_env": {}}
+REFERENCE pcode-1:192 pcode-2:192 pcode-3:192 preason-1:192 preason-2:192 preason-3:192 pedit-1:29 pedit-2:192 pedit-3:1 pprose-1:192 pprose-2:192 pprose-3:192
+{"label": "S0", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.048765}
+{"label": "S0", "arm": "S", "prompt": "pcode-2", "domain": "coding", "n_decode": 192, "decode_s": 7.053229}
+{"label": "S0", "arm": "S", "prompt": "pcode-3", "domain": "coding", "n_decode": 192, "decode_s": 7.052071}
+{"label": "S0", "arm": "S", "prompt": "preason-1", "domain": "reasoning", "n_decode": 192, "decode_s": 7.048844}
+{"label": "S0", "arm": "S", "prompt": "preason-2", "domain": "reasoning", "n_decode": 192, "decode_s": 7.05132}
+{"label": "S0", "arm": "S", "prompt": "preason-3", "domain": "reasoning", "n_decode": 192, "decode_s": 7.044122000000001}
+{"label": "S0", "arm": "S", "prompt": "pedit-1", "domain": "editing", "n_decode": 29, "decode_s": 1.038454}
+{"label": "S0", "arm": "S", "prompt": "pedit-2", "domain": "editing", "n_decode": 192, "decode_s": 7.046336}
+{"label": "S0", "arm": "S", "prompt": "pedit-3", "domain": "editing", "n_decode": 1, "decode_s": 1e-06}
+{"label": "S0", "arm": "S", "prompt": "pprose-1", "domain": "prose", "n_decode": 192, "decode_s": 7.03502}
+{"label": "S0", "arm": "S", "prompt": "pprose-2", "domain": "prose", "n_decode": 192, "decode_s": 7.0378419999999995}
+{"label": "S0", "arm": "S", "prompt": "pprose-3", "domain": "prose", "n_decode": 192, "decode_s": 7.042021}
+{"label": "S1", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.052895}
+{"label": "S1", "arm": "S", "prompt": "pcode-2", "domain": "coding", "n_decode": 192, "decode_s": 7.057579}
+{"label": "S1", "arm": "S", "prompt": "pcode-3", "domain": "coding", "n_decode": 192, "decode_s": 7.067189999999999}
+{"label": "S1", "arm": "S", "prompt": "preason-1", "domain": "reasoning", "n_decode": 192, "decode_s": 7.06334}
+{"label": "S1", "arm": "S", "prompt": "preason-2", "domain": "reasoning", "n_decode": 192, "decode_s": 7.062884}
+{"label": "S1", "arm": "S", "prompt": "preason-3", "domain": "reasoning", "n_decode": 192, "decode_s": 7.06082}
+{"label": "S1", "arm": "S", "prompt": "pedit-1", "domain": "editing", "n_decode": 29, "decode_s": 1.040565}
+{"label": "S1", "arm": "S", "prompt": "pedit-2", "domain": "editing", "n_decode": 192, "decode_s": 7.060311}
+{"label": "S1", "arm": "S", "prompt": "pedit-3", "domain": "editing", "n_decode": 1, "decode_s": 1e-06}
+{"label": "S1", "arm": "S", "prompt": "pprose-1", "domain": "prose", "n_decode": 192, "decode_s": 7.044652}
+{"label": "S1", "arm": "S", "prompt": "pprose-2", "domain": "prose", "n_decode": 192, "decode_s": 7.0528699999999995}
+{"label": "S1", "arm": "S", "prompt": "pprose-3", "domain": "prose", "n_decode": 192, "decode_s": 7.051667}
+{"prefill_s": 7.053, "decode_s": 7.012, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 7.272, "decode_s": 7.031, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pcode-2", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 5.869, "decode_s": 7.017, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pcode-3", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 6.941, "decode_s": 7.022, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "preason-1", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 6.992, "decode_s": 7.014, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "preason-2", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 7.045, "decode_s": 7.012, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "preason-3", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 7.124, "decode_s": 1.036, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pedit-1", "n_decode": 28, "domain": "editing"}
+{"prefill_s": 7.067, "decode_s": 7.018, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pedit-2", "n_decode": 192, "domain": "editing"}
+{"prefill_s": 7.134, "decode_s": 0.0, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pedit-3", "n_decode": 0, "domain": "editing"}
+{"prefill_s": 5.824, "decode_s": 7.002, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pprose-1", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 5.824, "decode_s": 7.001, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pprose-2", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 5.822, "decode_s": 7.014, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pprose-3", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 35.149, "decode_s": 7.91, "accepted": 26, "offered": 84, "rounds": 165, "verify_rows": 249, "draft_us": 495207, "verify_us": 7410218, "commit_us": 195, "drafted": 28, "label": "B1", "arm": "B", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 35.422, "decode_s": 8.117, "accepted": 15, "offered": 72, "rounds": 176, "verify_rows": 248, "draft_us": 425004, "verify_us": 7686403, "commit_us": 293, "drafted": 24, "label": "B1", "arm": "B", "prompt": "pcode-2", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 34.011, "decode_s": 8.385, "accepted": 37, "offered": 122, "rounds": 154, "verify_rows": 276, "draft_us": 724233, "verify_us": 7655943, "commit_us": 352, "drafted": 41, "label": "B1", "arm": "B", "prompt": "pcode-3", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 35.104, "decode_s": 8.324, "accepted": 64, "offered": 174, "rounds": 127, "verify_rows": 301, "draft_us": 1079184, "verify_us": 7237108, "commit_us": 787, "drafted": 58, "label": "B1", "arm": "B", "prompt": "preason-1", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 35.321, "decode_s": 9.178, "accepted": 56, "offered": 194, "rounds": 135, "verify_rows": 329, "draft_us": 1187666, "verify_us": 7985086, "commit_us": 890, "drafted": 65, "label": "B1", "arm": "B", "prompt": "preason-2", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 35.334, "decode_s": 8.211, "accepted": 45, "offered": 128, "rounds": 146, "verify_rows": 274, "draft_us": 780821, "verify_us": 7423550, "commit_us": 515, "drafted": 44, "label": "B1", "arm": "B", "prompt": "preason-3", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 35.316, "decode_s": 1.148, "accepted": 16, "offered": 36, "rounds": 12, "verify_rows": 48, "draft_us": 212916, "verify_us": 934700, "commit_us": 94, "drafted": 12, "label": "B1", "arm": "B", "prompt": "pedit-1", "n_decode": 28, "domain": "editing"}
+{"prefill_s": 35.314, "decode_s": 8.828, "accepted": 56, "offered": 184, "rounds": 135, "verify_rows": 319, "draft_us": 1117260, "verify_us": 7704678, "commit_us": 725, "drafted": 62, "label": "B1", "arm": "B", "prompt": "pedit-2", "n_decode": 192, "domain": "editing"}
+{"prefill_s": 35.379, "decode_s": 0.0, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "B1", "arm": "B", "prompt": "pedit-3", "n_decode": 0, "domain": "editing"}
+{"prefill_s": 34.173, "decode_s": 8.481, "accepted": 44, "offered": 144, "rounds": 147, "verify_rows": 291, "draft_us": 848598, "verify_us": 7627452, "commit_us": 325, "drafted": 48, "label": "B1", "arm": "B", "prompt": "pprose-1", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 34.078, "decode_s": 8.133, "accepted": 2, "offered": 45, "rounds": 189, "verify_rows": 234, "draft_us": 269999, "verify_us": 7849032, "commit_us": 342, "drafted": 15, "label": "B1", "arm": "B", "prompt": "pprose-2", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 34.032, "decode_s": 8.193, "accepted": 43, "offered": 126, "rounds": 148, "verify_rows": 274, "draft_us": 741682, "verify_us": 7446030, "commit_us": 425, "drafted": 42, "label": "B1", "arm": "B", "prompt": "pprose-3", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 35.21, "decode_s": 7.958, "accepted": 26, "offered": 84, "rounds": 165, "verify_rows": 249, "draft_us": 498703, "verify_us": 7451367, "commit_us": 472, "drafted": 28, "label": "B2", "arm": "B", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 35.43, "decode_s": 8.157, "accepted": 15, "offered": 72, "rounds": 176, "verify_rows": 248, "draft_us": 430775, "verify_us": 7717115, "commit_us": 357, "drafted": 24, "label": "B2", "arm": "B", "prompt": "pcode-2", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 34.153, "decode_s": 8.399, "accepted": 37, "offered": 122, "rounds": 154, "verify_rows": 276, "draft_us": 724218, "verify_us": 7668364, "commit_us": 431, "drafted": 41, "label": "B2", "arm": "B", "prompt": "pcode-3", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 35.159, "decode_s": 8.25, "accepted": 64, "offered": 174, "rounds": 127, "verify_rows": 301, "draft_us": 1029787, "verify_us": 7212152, "commit_us": 450, "drafted": 58, "label": "B2", "arm": "B", "prompt": "preason-1", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 35.305, "decode_s": 8.296, "accepted": 39, "offered": 125, "rounds": 152, "verify_rows": 277, "draft_us": 745175, "verify_us": 7545371, "commit_us": 347, "drafted": 42, "label": "B2", "arm": "B", "prompt": "preason-2", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 35.221, "decode_s": 9.192, "accepted": 94, "offered": 281, "rounds": 97, "verify_rows": 378, "draft_us": 1740190, "verify_us": 7446416, "commit_us": 1152, "drafted": 95, "label": "B2", "arm": "B", "prompt": "preason-3", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 35.193, "decode_s": 1.143, "accepted": 16, "offered": 36, "rounds": 12, "verify_rows": 48, "draft_us": 211899, "verify_us": 931175, "commit_us": 62, "drafted": 12, "label": "B2", "arm": "B", "prompt": "pedit-1", "n_decode": 28, "domain": "editing"}
+{"prefill_s": 35.185, "decode_s": 8.392, "accepted": 44, "offered": 143, "rounds": 147, "verify_rows": 290, "draft_us": 848922, "verify_us": 7538308, "commit_us": 352, "drafted": 48, "label": "B2", "arm": "B", "prompt": "pedit-2", "n_decode": 192, "domain": "editing"}
+{"prefill_s": 35.266, "decode_s": 0.0, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "B2", "arm": "B", "prompt": "pedit-3", "n_decode": 0, "domain": "editing"}
+{"prefill_s": 33.984, "decode_s": 8.518, "accepted": 44, "offered": 144, "rounds": 147, "verify_rows": 291, "draft_us": 848194, "verify_us": 7659175, "commit_us": 341, "drafted": 48, "label": "B2", "arm": "B", "prompt": "pprose-1", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 34.14, "decode_s": 8.127, "accepted": 2, "offered": 45, "rounds": 189, "verify_rows": 234, "draft_us": 269351, "verify_us": 7851155, "commit_us": 411, "drafted": 15, "label": "B2", "arm": "B", "prompt": "pprose-2", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 34.109, "decode_s": 8.471, "accepted": 14, "offered": 81, "rounds": 177, "verify_rows": 258, "draft_us": 498111, "verify_us": 7965953, "commit_us": 609, "drafted": 27, "label": "B2", "arm": "B", "prompt": "pprose-3", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 7.118, "decode_s": 7.024, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 7.184, "decode_s": 7.028, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "pcode-2", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 5.811, "decode_s": 7.041, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "pcode-3", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 6.85, "decode_s": 7.014, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "preason-1", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 6.986, "decode_s": 7.004, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "preason-2", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 7.033, "decode_s": 7.036, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "preason-3", "n_decode": 192, "domain": "reasoning"}
+{"prefill_s": 7.046, "decode_s": 1.036, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "pedit-1", "n_decode": 28, "domain": "editing"}
+{"prefill_s": 7.098, "decode_s": 7.038, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "pedit-2", "n_decode": 192, "domain": "editing"}
+{"prefill_s": 7.156, "decode_s": 0.0, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "pedit-3", "n_decode": 0, "domain": "editing"}
+{"prefill_s": 5.85, "decode_s": 6.999, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "pprose-1", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 5.714, "decode_s": 7.009, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "pprose-2", "n_decode": 192, "domain": "prose"}
+{"prefill_s": 5.781, "decode_s": 7.011, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A2", "arm": "A", "prompt": "pprose-3", "n_decode": 192, "domain": "prose"}
+{"label": "S2", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.068709}
+{"label": "S2", "arm": "S", "prompt": "pcode-2", "domain": "coding", "n_decode": 192, "decode_s": 7.077315}
+{"label": "S2", "arm": "S", "prompt": "pcode-3", "domain": "coding", "n_decode": 192, "decode_s": 7.067879}
+{"label": "S2", "arm": "S", "prompt": "preason-1", "domain": "reasoning", "n_decode": 192, "decode_s": 7.059311}
+{"label": "S2", "arm": "S", "prompt": "preason-2", "domain": "reasoning", "n_decode": 192, "decode_s": 7.064963}
+{"label": "S2", "arm": "S", "prompt": "preason-3", "domain": "reasoning", "n_decode": 192, "decode_s": 7.079065}
+{"label": "S2", "arm": "S", "prompt": "pedit-1", "domain": "editing", "n_decode": 29, "decode_s": 1.03648}
+{"label": "S2", "arm": "S", "prompt": "pedit-2", "domain": "editing", "n_decode": 192, "decode_s": 7.0744229999999995}
+{"label": "S2", "arm": "S", "prompt": "pedit-3", "domain": "editing", "n_decode": 1, "decode_s": 1e-06}
+{"label": "S2", "arm": "S", "prompt": "pprose-1", "domain": "prose", "n_decode": 192, "decode_s": 7.049709}
+{"label": "S2", "arm": "S", "prompt": "pprose-2", "domain": "prose", "n_decode": 192, "decode_s": 7.044575}
+{"label": "S2", "arm": "S", "prompt": "pprose-3", "domain": "prose", "n_decode": 192, "decode_s": 7.049669}
+Traceback (most recent call last):
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-16-gb10-dflash2-base-quiet/panel.py", line 78, in <module>
+    rc = base.main()
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-15-gb10-dflash2-managed-decode/abba.py", line 385, in main
+    receipt = summarize(out)
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-15-gb10-dflash2-managed-decode/abba.py", line 289, in summarize
+    per_prompt = {p: arm_stats([r for r in a if r["prompt"] == p], [r for r in b if r["prompt"] == p]) for p in prompts}
+                     ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-15-gb10-dflash2-managed-decode/abba.py", line 270, in arm_stats
+    return {"plain_tok_s": round(pooled(a), 2), "managed_tok_s": round(pooled(b), 2),
+                                 ~~~~~~^^^
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-15-gb10-dflash2-managed-decode/abba.py", line 251, in pooled
+    return sum(r["n_decode"] for r in sel) / sum(r["decode_s"] for r in sel)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ZeroDivisionError: division by zero

@@ -1,0 +1,6 @@
+chan drv2a dtype=4 cap=8192
+chan b2drv dtype=4 cap=1048576
+tokens: 760 1156 6587 264 32671 709 421 78161 48142 26126 13 6558 728 3165 424 15060
+prefill 35.146s  decode 0.622s (25.7 tok/s)
+spec: 8/18 drafts accepted
+managed: rounds=7 verify_rows=25 draft_us=107214 verify_us=514144 commit_us=30 drafted=6

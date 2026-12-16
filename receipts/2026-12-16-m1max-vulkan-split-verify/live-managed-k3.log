@@ -1,0 +1,7 @@
+reference: 3 prompts x 128 IDs from the drafter-free serial worker
+prompt 0: 128/128 IDs identical, rounds=69 offered=205 accepted=58 verify_rows=274 draft_us=825312 verify_us=5289422 commit_us=436
+prompt 1: 128/128 IDs identical, rounds=66 offered=197 accepted=61 verify_rows=263 draft_us=787897 verify_us=5085994 commit_us=449
+prompt 2: 128/128 IDs identical, rounds=69 offered=203 accepted=58 verify_rows=272 draft_us=821998 verify_us=5274848 commit_us=444
+drive: 128/128 IDs identical, spec 59/192, managed: rounds=68 verify_rows=260 draft_us=769819 verify_us=5110808 commit_us=413 drafted=64
+door: 3 requests, IDs identical, /v1/splice/stats spec={'offered': 495, 'accepted': 145, 'accept_rate': 0.2929} managed={'rounds': 236, 'drafted': 165, 'verify_rows': 731, 'draft_us': 1973584, 'verify_us': 15562141, 'commit_us': 1005}
+PASS managed decode: 3 prompts x 128 raw IDs identical to the drafter-free serial worker (managed, K=0, plain, rollback, drive, door); offered=605 accepted=177
