@@ -1,0 +1,12 @@
+COST pass=1 arm=mono ALT_COST pattern=1 ms_per_cycle=13.695 rows=1
+COST pass=1 arm=1 ALT_COST pattern=1 ms_per_cycle=13.733 rows=1
+COST pass=1 arm=2 ALT_COST pattern=2 ms_per_cycle=16.737 rows=2
+COST pass=1 arm=3 ALT_COST pattern=3 ms_per_cycle=31.225 rows=3
+COST pass=1 arm=4 ALT_COST pattern=4 ms_per_cycle=21.513 rows=4
+COST pass=1 arm=4,1 ALT_COST pattern=4,1 ms_per_cycle=42.228 rows=5
+COST pass=2 arm=4,1 ALT_COST pattern=4,1 ms_per_cycle=39.261 rows=5
+COST pass=2 arm=4 ALT_COST pattern=4 ms_per_cycle=21.582 rows=4
+COST pass=2 arm=3 ALT_COST pattern=3 ms_per_cycle=21.668 rows=3
+COST pass=2 arm=2 ALT_COST pattern=2 ms_per_cycle=17.461 rows=2
+COST pass=2 arm=1 ALT_COST pattern=1 ms_per_cycle=13.701 rows=1
+COST pass=2 arm=mono ALT_COST pattern=1 ms_per_cycle=13.638 rows=1

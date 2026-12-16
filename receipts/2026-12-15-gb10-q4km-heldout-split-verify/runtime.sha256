@@ -1,0 +1,8 @@
+026267a4e635e1c871040cae84bdfdf1ed770299360cf5d3673e799f1d3435a5  $R/ns/layer-splice/native/llama-cuda-verify.patch
+09b0312d03d79201dd34c57d378beaaf5fd742fd345a6ca34d425f98ccc2ddd5  $R/llama-v/build-ls/bin/libllama.so
+dd6fc00e02b3ae9c4a83de797f147b417174b3e95114fbe26f892b4ab9301160  $R/llama-v/build-ls/bin/libggml-cuda.so
+08c4c712b9b7bff6f4f73efd0393937ef8bad9d28b44dfeb97f8611e182a072e  $R/ns/layer-splice/native/ls-worker-llamacpp
+13ca9da7c40411125df40fcf5e27da69702dbf0e749fe95b49aa2e27d846b3b7  $R/ns/layer-splice/native/test_cuda_verify
+f67d05d6a046aadc55bdb5e3e851709bd1133f45a6c16ad54cd885144b7dae07  $R/ns/layer-splice/native/splice-core/zig-out/bin/splice-core
+379ec59500ca4636fd35ad8ab1664d3c9ae1bb9e62d05b79deb96955776b6888  $R/llama-s/build/bin/llama-server
+4cc4cac6841ad04beecc4a1d4de16943d11f1a9da97d7c5aa17125b84f05bccd  $R/verify-cost
