@@ -955,7 +955,8 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
         // deadline
         const deadline = nowUs() + @as(i128, @intFromFloat(cfg.timeout_s * 1e6));
         return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, deadline, root, ev) catch |e| {
-            if (e == error.Stop or e == error.Detokenize) return e;
+            // A disconnected session has no healthy channel to restart into: refuse at once.
+            if (e == error.Stop or e == error.Detokenize or e == error.NoHealthyEngine) return e;
             // A late component reply cannot cross requests. Sink errors above consumed the reply.
             if (door.session.comp_router) |r| {
                 if (r.armCount(.sampler) != 0 or r.armCount(.draft) != 0) {
@@ -963,11 +964,21 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
                     return e;
                 }
             }
-            const retryable = !text.streamed;
-            if (!retryable or cfg.worker_cmd == null or attempt >= cfg.respawn_max) return e;
+            // A failed round may still be in flight, and its late reply would be read as the
+            // next request's: the worker restarts even when this request cannot be re-run.
+            // A request that ran out of time would only run out again (504 once, as documented).
+            const retryable = !text.streamed and e != error.Timeout and e != error.Deadline;
+            if (cfg.worker_cmd == null) return e;
+            if (attempt >= cfg.respawn_max) {
+                // No attempt left to spend, but the worker that failed still holds a round in
+                // flight. Replace its channel before the error leaves, or its late reply is
+                // read as the next request's.
+                hygieneRestart(door, alloc, io);
+                return e;
+            }
             // The worker is about to be killed: its own log will not say why.
             std.debug.print("door: request failed ({s}); restarting the worker\n", .{@errorName(e)});
-            text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat };
+            if (retryable) text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat, .hold = text.hold };
             while (attempt < cfg.respawn_max) {
                 attempt += 1;
                 const backoff_ns = @min(
@@ -978,7 +989,12 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
                 respawnWorker(door, alloc, io) catch |err| {
                     _ = door.respawn_fails.fetchAdd(1, .monotonic);
                     std.debug.print("door: worker restart {d}/{d} failed ({s})\n", .{ attempt, cfg.respawn_max, @errorName(err) });
-                    if (attempt == cfg.respawn_max) return err;
+                    if (attempt == cfg.respawn_max) {
+                        // The restart failed after killing the old worker: the door's handles
+                        // still map the unlinked channels, and a child it spawned may be alive.
+                        hygieneRestart(door, alloc, io);
+                        return err;
+                    }
                     continue;
                 };
                 // A respawned worker carries no parked image.
@@ -986,9 +1002,29 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
                 door.session.root_owner = null;
                 break;
             }
+            if (!retryable) return e;
             continue;
         };
     }
+}
+
+/// Replace a failed worker's channel when its request is being returned as an
+/// error and no retry attempt is left. The worker that failed still has a round
+/// in flight: without this, its late reply lands on the reply channel and the
+/// next request reads it as its own. This spends no retry attempt. If the
+/// replacement itself fails, the session is marked disconnected, so the next
+/// request is refused instead of reading a channel a dead worker may still
+/// write to.
+fn hygieneRestart(door: *Door, alloc: std.mem.Allocator, io: std.Io) void {
+    respawnWorker(door, alloc, io) catch |err| {
+        _ = door.respawn_fails.fetchAdd(1, .monotonic);
+        std.debug.print("door: cleanup restart failed ({s}); marking the session disconnected\n", .{@errorName(err)});
+        door.session.disconnected.store(true, .release);
+        return;
+    };
+    // A respawned worker carries no parked image.
+    door.session.root_digest = null;
+    door.session.root_owner = null;
 }
 
 const WorkerCmd = struct {
@@ -1763,6 +1799,143 @@ test "failed respawn leaves resident mailbox mappings usable" {
         try std.testing.expectEqualStrings("test", &data);
     }
 }
+
+/// A door whose worker never answers: every request runs out of time. Each
+/// replacement worker logs one line to `spawns` and stays up past the test.
+const SilentWorker = struct {
+    session: Session,
+    cfg: Config,
+    door: Door,
+    client: std.http.Client,
+    /// The first worker's handle on the reply channel, as it was before any restart.
+    old_out: *Channel,
+    spawns: []const u8,
+
+    fn init(self: *SilentWorker, a: std.mem.Allocator) !void {
+        const name = try std.fmt.allocPrint(a, "silent-{d}-{d}", .{ std.c.getpid(), nowUs() });
+        var buf: [mailbox.lsp1.LSP1_PATH_MAX]u8 = undefined;
+        const dir = try a.dupe(u8, try mailbox.sessionDir(&buf, name));
+        const spec = "drv2a:u32:1x64;b2drv:u32:1x64";
+        try mailbox.createChannelsSpec(a, name, spec);
+        self.spawns = try std.fmt.allocPrint(a, "{s}/spawns", .{dir});
+        self.session = .{
+            .drv_in = try mailbox.attachNamed(a, name, "drv2a", 1),
+            .stage_out = try mailbox.attachNamed(a, name, "b2drv", 1),
+        };
+        self.old_out = try mailbox.attachNamed(a, name, "b2drv", 1);
+        self.cfg = .{
+            .session_name = name,
+            .worker_cmd = try std.fmt.allocPrint(a, "/bin/sh -c 'echo x >> {s} && touch {s}/ready && exec sleep 3' --chan-in drv2a --ready-file {s}/ready", .{ self.spawns, dir, dir }),
+            .chans = spec,
+            .respawn_wait_s = 5,
+            .timeout_s = 0.05,
+        };
+        self.client = .{ .allocator = a, .io = std.testing.io };
+        self.door = .{ .io = std.testing.io, .cfg = &self.cfg, .session = &self.session };
+    }
+
+    fn deinit(self: *SilentWorker) void {
+        self.old_out.close();
+        var buf: [mailbox.lsp1.LSP1_PATH_MAX]u8 = undefined;
+        const dir = mailbox.sessionDir(&buf, self.cfg.session_name) catch return;
+        std.Io.Dir.cwd().deleteTree(std.testing.io, dir) catch {};
+    }
+
+    fn request(self: *SilentWorker, a: std.mem.Allocator, streamed: bool) !void {
+        return self.requestPrompt(a, streamed, &.{ 1, 2, 3 });
+    }
+
+    /// `ids` is the prompt. One longer than the input channel holds makes the first
+    /// produce fail with RecordTooBig before it waits, with no worker involved.
+    fn requestPrompt(self: *SilentWorker, a: std.mem.Allocator, streamed: bool, ids: []const u32) !void {
+        var sink = TextSink{ .alloc = a, .io = std.testing.io, .client = &self.client, .cfg = &self.cfg, .id = 1, .stops = &.{}, .streamed = streamed };
+        _ = try driveWithRecovery(&self.door, a, std.testing.io, &self.cfg, ids, 4, &sink, null, null);
+    }
+
+    fn spawnCount(self: *SilentWorker, a: std.mem.Allocator) !usize {
+        const text = std.Io.Dir.cwd().readFileAlloc(std.testing.io, self.spawns, a, .limited(4096)) catch |e|
+            return if (e == error.FileNotFound) 0 else e;
+        return std.mem.count(u8, text, "\n");
+    }
+};
+
+test "a reply that lands after a streamed request failed never reaches the next request" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: SilentWorker = undefined;
+    try w.init(a);
+    defer w.deinit();
+    // The client already has stream bytes, so the request cannot be re-run.
+    if (w.request(a, true)) |_| return error.TestUnexpectedResult else |_| {}
+    // The first worker finishes its round late and answers on the channel it was given.
+    _ = try w.old_out.produce(std.mem.asBytes(&@as(u32, 7)), .{ 1, 1, 1 }, 0, false);
+    // The next request must read a reply channel that reply cannot reach.
+    try std.testing.expectError(error.Timeout, w.session.stage_out.wait(0.02));
+    try std.testing.expectEqual(1, try w.spawnCount(a));
+}
+
+test "a buffered request that runs out of time is answered 504 once, not re-run" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: SilentWorker = undefined;
+    try w.init(a);
+    defer w.deinit();
+    const failed = if (w.request(a, false)) |_| return error.TestUnexpectedResult else |e| e;
+    try std.testing.expect(failed == error.Timeout or failed == error.Deadline);
+    // One restart drops the round still in flight; re-running it would only time out again.
+    try std.testing.expectEqual(1, try w.spawnCount(a));
+}
+
+test "a retry-exhausted failure leaves no round in flight for the next request" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: SilentWorker = undefined;
+    try w.init(a);
+    defer w.deinit();
+    // A retryable failure that needs no worker: the input channel holds 64 tokens and the
+    // prompt has one more, so the first produce fails before it ever waits. RecordTooBig
+    // is not one of the errors that returns before the retry accounting.
+    w.cfg.respawn_max = 0;
+    const too_long: [65]u32 = @splat(1);
+    const failed = if (w.requestPrompt(a, false, &too_long)) |_| return error.TestUnexpectedResult else |e| e;
+    try std.testing.expectEqual(error.RecordTooBig, failed);
+    // The first worker's own handle on the reply channel the door read when the error left.
+    // It finishes its round late and answers on the channel it was given.
+    _ = try w.old_out.produce(std.mem.asBytes(&@as(u32, 7)), .{ 1, 1, 1 }, 0, false);
+    // The next request must read a reply channel that reply cannot reach.
+    try std.testing.expectError(error.Timeout, w.session.stage_out.wait(0.02));
+    // The cleanup restart spends no attempt: exactly one replacement.
+    try std.testing.expectEqual(1, try w.spawnCount(a));
+}
+
+test "a final restart that fails leaves the session refused, not reading a dead worker's channel" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: SilentWorker = undefined;
+    try w.init(a);
+    defer w.deinit();
+    // One retry, and the restart it depends on never becomes ready: the replacement's
+    // command does not touch the ready file, so the wait for it times out.
+    w.cfg.respawn_max = 1;
+    w.cfg.respawn_wait_s = 0.2;
+    var buf: [mailbox.lsp1.LSP1_PATH_MAX]u8 = undefined;
+    const dir = try a.dupe(u8, try mailbox.sessionDir(&buf, w.cfg.session_name));
+    w.cfg.worker_cmd = try std.fmt.allocPrint(a, "/bin/sh -c 'echo x >> {s}/spawns && exec sleep 3' --chan-in drv2a --ready-file {s}/ready", .{ dir, dir });
+    const too_long: [65]u32 = @splat(1);
+    const failed = if (w.requestPrompt(a, false, &too_long)) |_| return error.TestUnexpectedResult else |e| e;
+    // The request fails because its last restart failed, not with the round's own error.
+    try std.testing.expectEqual(error.WorkerNotReady, failed);
+    // The cleanup restart cannot succeed either, so the session is marked disconnected:
+    // the next request is refused instead of reading a channel a dead worker may write to.
+    try std.testing.expect(w.session.disconnected.load(.acquire));
+    const refused = if (w.requestPrompt(a, false, &.{ 1, 2, 3 })) |_| return error.TestUnexpectedResult else |e| e;
+    try std.testing.expectEqual(error.NoHealthyEngine, refused);
+}
+
 
 test "Darwin worker matching excludes environment and sibling channels" {
     const data = "\x05\x00\x00\x00/bin/w\x00\x00w\x00--session\x00s 1\x00--chan-in\x00a\x00--chan-in\x00b\x00";
