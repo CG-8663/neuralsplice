@@ -1,0 +1,6 @@
+{
+ "A": "managed worker, LS_MANAGED_REFLEX=0 (ceiling every round)",
+ "B": "managed worker, default (reflex on)",
+ "spec_k": 4,
+ "b_worker_flags": []
+}

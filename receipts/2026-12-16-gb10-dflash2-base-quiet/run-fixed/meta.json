@@ -1,0 +1,41 @@
+{
+ "what": "stock llama-server vs NeuralSplice managed decode (LSP1_MANAGED, in-worker DFlash2 drafter)",
+ "host": "gb10-host",
+ "device": "GB10",
+ "date_utc": "2026-12-16T11:52:10Z",
+ "commit": "f9c6fb5e0533ce43357ed3856e4a3d1fcb89f091",
+ "tree_dirty": false,
+ "model": "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+ "model_sha256": "d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433",
+ "drafter": "dflash2-Q8_0.gguf",
+ "drafter_sha256": "1e439e77bc50babc765e0797434f5b30856005e05d64ad2ce21759bc5409704a",
+ "panel": "panel-prompts.json",
+ "panel_sha256": "6cc229efb6951555ef527f3a960fc8e9d511caf484a5c7bc89e8c02bb30a2558",
+ "prompts": 12,
+ "n_decode": 192,
+ "spec_k": 4,
+ "pairs": 2,
+ "order": [
+  "S0",
+  "S1",
+  "A1",
+  "B1",
+  "B2",
+  "A2",
+  "S2"
+ ],
+ "managed_env": {},
+ "runtime_sha256": [
+  "0ef7a13c1a6cf8d3f0048dac963acf23bc51bd180bd8c2798f84c03c2abac2d0  ns/layer-splice/native/llama-cuda-verify.patch",
+  "35368a9802407182552b6e0132abe26d42b0b80d9571d9ceec9528f0c4519d5b  llama-v/build-ls/bin/libllama.so",
+  "9867501ad7d97c62c9b01231bc1ab9ef90c3e03c0e435f6ddab47c8843b9dd05  llama-v/build-ls/bin/libllama-common.so",
+  "d8671ca7486d67d70b135c53dbff2504311ac5473392080228de630ba24450e3  llama-v/build-ls/bin/libggml-cuda.so",
+  "00dd9ac4309fdd29c19078fe2dfbe43cbaf313ac4a0f81450f749a64fa42bff9  llama-v/build-ls/bin/llama-tokenize",
+  "85eb567e385040713fdb809d6db4dd48124ef0f9441c310e220a4743ac20c27a  ns/layer-splice/native/ls-worker-llamacpp",
+  "08d48fd80f9a6bb9233acbe75d1aa6d8a3bc738b2b834947d6143737435d120b  ns/layer-splice/native/test_cuda_verify",
+  "b6e67db066eba761ea56be4ff8ef03a01b5c06b0ce7b5ad51853d6a349935501  ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
+  "e7d1d3c729c8429d72826591dbc1ba3c81f4583b67fb76c8a974e79222a6ca6f  llama-s/build/bin/llama-server",
+  ""
+ ],
+ "sampling": "greedy, chat template, stop at end of generation"
+}

@@ -9,13 +9,16 @@ struct ManagedRound {
     bool ok;
 };
 
-// argmax[i] follows row i of [anchor, draft...]. Fewer than offered + 1 rows is a
-// scalar prefix verify, which must have stopped on the mismatch itself.
+// argmax[i] follows row i of [anchor, draft...]. The rows are submitted width at a time
+// (0: all at once) and the chain must stop after the block that holds the first rejection,
+// so the rows to trim sit inside the last submit. Width 1 is the scalar prefix verify.
 static inline ManagedRound managed_resolve(const uint32_t * draft, uint32_t offered,
-                                           const uint32_t * argmax, uint32_t rows) {
+                                           const uint32_t * argmax, uint32_t rows, uint32_t width) {
     uint32_t m = 0;
     while (m < offered && m < rows && draft[m] == argmax[m]) ++m;
-    const bool ok = rows > m && rows <= offered + 1 && (rows == offered + 1 || rows == m + 1);
+    uint32_t want = offered + 1;
+    if (width && (m / width + 1) * width < want) want = (m / width + 1) * width;
+    const bool ok = rows == want;
     return { m, m + 1, ok ? rows - m - 1 : 0, ok };
 }
 

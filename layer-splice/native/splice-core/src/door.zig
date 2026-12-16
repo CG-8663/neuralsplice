@@ -1285,8 +1285,8 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         if (cfg.managed) {
             const m = door.telem_managed;
             try b.writer.print(
-                ",\"managed\":{{\"rounds\":{d},\"verify_rows\":{d},\"draft_us\":{d},\"verify_us\":{d},\"commit_us\":{d}}}",
-                .{ m.rounds, m.rows, m.draft_us, m.verify_us, m.commit_us },
+                ",\"managed\":{{\"rounds\":{d},\"drafted\":{d},\"verify_rows\":{d},\"draft_us\":{d},\"verify_us\":{d},\"commit_us\":{d}}}",
+                .{ m.rounds, m.drafted, m.rows, m.draft_us, m.verify_us, m.commit_us },
             );
         }
         const saved_us = native_equiv_us -| door.telem_decode_us;

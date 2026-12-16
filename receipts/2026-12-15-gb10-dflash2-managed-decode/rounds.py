@@ -19,7 +19,7 @@ NATIVE = Path(__file__).resolve().parents[2] / "layer-splice/native"
 
 class Args:
     target = os.environ.get("MODEL", str(HOME / "models/gguf/Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf"))
-    n_ctx, n_gpu_layers, worker = 4096, 99, []
+    n_ctx, n_gpu_layers, worker = 4096, 99, os.environ.get("WORKER_FLAGS", "").split()  # e.g. --draft-n-max 7
 
 
 def main():
