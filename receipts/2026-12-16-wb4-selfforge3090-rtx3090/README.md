@@ -19,25 +19,34 @@ same settings (n_ctx 4096, f16 KV, fa on, ngl 99, batch 512, threads 8, greedy).
   (GPU freed to 12 MiB) and restored by an EXIT trap; post-run local and failover
   both 200, unit active.
 
-## Results (48 greedy decode tokens per leg, 409-token prompt, legs A B B A)
-| arm | legs tok/s | median tok/s |
-|---|---|---|
-| A stock llama-server direct | 97.47, 98.12 | **97.8** |
-| B xkv-bridge managed (import decode) | 91.92, 92.54 | **92.2** |
+## Results (48 greedy decode tokens per leg, 409-token prompt, legs A B B A, 2 legs per arm)
+The two arms measure **different boundaries**, so their headline numbers are **not a
+same-statistic speed ratio** and are reported side by side, not as a win/loss:
 
-Managed-vs-stock decode ratio: **0.943** (managed import decode is ~6% slower than
-stock direct decode on the same GPU — expected: the import path replays the KV
-through the XKV state round-trip; the win of the managed path is disagg, not
-same-host decode).
+| arm | boundary | 2 legs | mean (= median for n=2) |
+|---|---|---|---|
+| A stock llama-server direct | llama-server `predicted_per_second` (10.2 ms/tok, through the HTTP slot loop) | 97.47, 98.12 tok/s | **97.8 tok/s** |
+| B xkv-bridge managed (import decode) | 47 tokens / sum of per-step `step_ms` (includes the one-time step-0) | 91.92, 92.54 tok/s | **92.2 tok/s** |
+
+Arm B step breakdown (per leg): step 0 is a one-time **102.8 ms / 89.0 ms**; excluding
+step 0 the same legs give **112.6 / 109.8 tok/s**; median step **8.75 ms = 114 tok/s**;
+steady steps 4+ average **118.3 / 117.0 tok/s (~8.5 ms/tok)**. So managed steady-state
+decode runs at roughly 8.5 ms/tok versus stock's 10.2 ms/tok, with a one-time ~90-100 ms
+first-step cost on the managed arm. The import itself (KV replay through the XKV state
+round-trip) is untimed in this receipt.
 
 ## Parity (programmatic, never hand-diffed; raw legs in `legA1/A2/B1/B2.json`, `export.json`)
-- Managed path **LOSSLESS**: export vs import token ids equal 48/48 on both B legs;
-  logit margins bit-exact (max abs diff **0.0**, shift-1 aligned because import
-  supplies the first token).
+- Managed path **LOSSLESS**: B1 == B2 == export token ids 48/48; logit margins bit-exact
+  (max abs diff **0.0** across all 47 shift-1-aligned values, because import supplies
+  the first token).
 - Stock server repeatable (A1 == A2, 48/48); managed repeatable (B1 == B2, 48/48).
-- Stock vs managed diverge at **step 0** on a **0.0273-logit near-tie**
-  (server picks 3601, managed picks 760) — cross-process prefill numerics, not a
-  decode-path defect; both arms deterministic across repeats.
+- Stock vs managed **diverge at step 0 and produce different continuations**: 48/48
+  positions differ (first diff at 0) in both A-vs-B pairs. The step-0 divergence is
+  **consistent with a flat step-0 distribution** (managed step-0 top-2 margin 0.0273 in
+  `export.json`; stock chosen token 3601 logprob -2.29) — the stock leg logged top-1
+  only, so this is not proof of a stock runner-up near-tie; cross-process prefill
+  numerics is the plausible mechanism, not a decode-path defect; both arms
+  deterministic across their 2 legs.
 
 ## Cleanup
 - Staged model scratch `/mnt/qnap-cold/wB4-selfforge-3090` and `/tmp/wb4-sf3090`
