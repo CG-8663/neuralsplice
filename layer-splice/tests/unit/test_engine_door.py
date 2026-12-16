@@ -187,6 +187,14 @@ def test_upstream_limits(door, stream):
     assert status == 502 and json.loads(body)['error']
 
 
+def test_a_request_with_an_image_or_a_long_transcript_is_forwarded(door):
+    """The door refused any body over 1 MiB with `body read`: one base64
+    screenshot, or an agent's transcript, is larger than that."""
+    assert request(door, prompt='x' * (2 << 20)) == (200, b'{"ok":true}')
+    status, body = request(door, prompt='x' * (33 << 20))
+    assert status == 413 and '32 MiB' in json.loads(body)['error']['message']
+
+
 def test_mode_labels_http_proxy(door):
     """Joshua #12956: the engine door is an HTTP proxy only — health, stats,
     and the startup log must say mode=http-proxy with spec-decode inactive,
@@ -202,11 +210,3 @@ def test_mode_labels_http_proxy(door):
     assert stats['spec_decode_active'] is False
     assert stats['spec']['offered'] == 0 and stats['spec']['accepted'] == 0
     assert any(e['name'] == 'local' and e['model'] == 'test' for e in stats['engines'])
-
-
-def test_a_request_with_an_image_or_a_long_transcript_is_forwarded(door):
-    """The door refused any body over 1 MiB with `body read`: one base64
-    screenshot, or an agent's transcript, is larger than that."""
-    assert request(door, prompt='x' * (2 << 20)) == (200, b'{"ok":true}')
-    status, body = request(door, prompt='x' * (33 << 20))
-    assert status == 413 and '32 MiB' in json.loads(body)['error']['message']
