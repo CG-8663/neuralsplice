@@ -38,10 +38,23 @@ jobs:
           node-version: "24"
       - name: unpack pinned squeal
         run: bash tools/ci-squeal-install.sh
+      - name: cache pip downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('composer/pyproject.toml', 'layer-splice/pyproject.toml', 'spec-fabric/pyproject.toml', 'xkv-bridge/pyproject.toml') }}
+          restore-keys: pip-${{ runner.os }}-
+      - name: cache lane venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('composer/pyproject.toml', 'layer-splice/pyproject.toml', 'spec-fabric/pyproject.toml', 'xkv-bridge/pyproject.toml') }}
       - name: install lanes + test deps
         run: |
-          python3 -m venv .venv
-          .venv/bin/pip install -e ./composer -e ./layer-splice -e ./spec-fabric -e ./xkv-bridge pytest numpy
+          if [ ! -x .venv/bin/python ]; then
+            python3 -m venv .venv
+            .venv/bin/pip install -e ./composer -e ./layer-splice -e ./spec-fabric -e ./xkv-bridge pytest pytest-xdist numpy
+          fi
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: build lsp1 mailbox (tests link the shared lib)
         run: make -C layer-splice/native
