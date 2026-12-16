@@ -1,0 +1,106 @@
+0.00.055.369 I srv  llama_server: initializing ...
+0.00.055.402 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.058.116 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.062.388 I srv    load_model: loading model '/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf'
+0.04.310.920 I cmn          init: llama threadpool init, n_threads = 32
+0.04.447.609 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 4096, kv_unified = 'false'
+0.04.453.028 W srv          init: chat template supports preserving reasoning, it is enabled by default (may use more tokens, disable via --no-reasoning-preserve)
+0.04.453.115 I srv  server_run_i: model loaded
+0.04.455.182 I srv  server_on_li: listening on http://127.0.0.1:18477
+0.05.382.214 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.05.382.305 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.07.429.004 I slot print_timing: id  0 | task 0 | prompt eval time =     376.82 ms /    74 tokens (    5.09 ms per token,   196.38 tokens per second)
+0.07.429.014 I slot print_timing: id  0 | task 0 |        eval time =    1669.81 ms /   192 tokens (    8.74 ms per token,   114.38 tokens per second)
+0.07.429.015 I slot print_timing: id  0 | task 0 |       total time =    2046.63 ms /   266 tokens
+0.07.429.023 I slot print_timing: id  0 | task 0 |    graphs reused =        189
+0.07.429.024 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.07.429.088 I slot      release: id  0 | task 0 | stop processing: n_tokens = 265, truncated = 0
+0.07.434.101 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.138 (> 0.100 thold), f_keep = 0.060
+0.07.479.209 I slot launch_slot_: id  0 | task 194 | processing task, is_child = 0
+0.09.292.324 I slot print_timing: id  0 | task 194 | prompt eval time =     129.25 ms /   116 tokens (    1.11 ms per token,   897.50 tokens per second)
+0.09.292.335 I slot print_timing: id  0 | task 194 |        eval time =    1683.82 ms /   192 tokens (    8.82 ms per token,   113.43 tokens per second)
+0.09.292.336 I slot print_timing: id  0 | task 194 |       total time =    1813.07 ms /   308 tokens
+0.09.292.338 I slot print_timing: id  0 | task 194 |    graphs reused =        377
+0.09.292.338 I slot print_timing: id  0 | task 194 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.09.292.379 I slot      release: id  0 | task 194 | stop processing: n_tokens = 307, truncated = 0
+0.09.297.162 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.239 (> 0.100 thold), f_keep = 0.052
+0.09.341.786 I slot launch_slot_: id  0 | task 388 | processing task, is_child = 0
+0.11.126.234 I slot print_timing: id  0 | task 388 | prompt eval time =     111.12 ms /    67 tokens (    1.66 ms per token,   602.95 tokens per second)
+0.11.126.242 I slot print_timing: id  0 | task 388 |        eval time =    1673.29 ms /   192 tokens (    8.76 ms per token,   114.15 tokens per second)
+0.11.126.243 I slot print_timing: id  0 | task 388 |       total time =    1784.41 ms /   259 tokens
+0.11.126.243 I slot print_timing: id  0 | task 388 |    graphs reused =        565
+0.11.126.244 I slot print_timing: id  0 | task 388 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.11.126.271 I slot      release: id  0 | task 388 | stop processing: n_tokens = 258, truncated = 0
+0.11.131.508 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.203 (> 0.100 thold), f_keep = 0.062
+0.11.173.332 I slot launch_slot_: id  0 | task 582 | processing task, is_child = 0
+0.12.949.680 I slot print_timing: id  0 | task 582 | prompt eval time =     110.30 ms /    79 tokens (    1.40 ms per token,   716.20 tokens per second)
+0.12.949.695 I slot print_timing: id  0 | task 582 |        eval time =    1665.99 ms /   192 tokens (    8.72 ms per token,   114.65 tokens per second)
+0.12.949.695 I slot print_timing: id  0 | task 582 |       total time =    1776.30 ms /   271 tokens
+0.12.949.697 I slot print_timing: id  0 | task 582 |    graphs reused =        753
+0.12.949.698 I slot print_timing: id  0 | task 582 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.12.949.736 I slot      release: id  0 | task 582 | stop processing: n_tokens = 270, truncated = 0
+0.12.962.495 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.225 (> 0.100 thold), f_keep = 0.059
+0.13.011.459 I slot launch_slot_: id  0 | task 776 | processing task, is_child = 0
+0.14.805.877 I slot print_timing: id  0 | task 776 | prompt eval time =     107.98 ms /    71 tokens (    1.52 ms per token,   657.51 tokens per second)
+0.14.805.891 I slot print_timing: id  0 | task 776 |        eval time =    1686.36 ms /   192 tokens (    8.83 ms per token,   113.26 tokens per second)
+0.14.805.892 I slot print_timing: id  0 | task 776 |       total time =    1794.35 ms /   263 tokens
+0.14.805.894 I slot print_timing: id  0 | task 776 |    graphs reused =        941
+0.14.805.895 I slot print_timing: id  0 | task 776 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.14.805.933 I slot      release: id  0 | task 776 | stop processing: n_tokens = 262, truncated = 0
+0.14.811.815 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.208 (> 0.100 thold), f_keep = 0.061
+0.14.860.472 I slot launch_slot_: id  0 | task 970 | processing task, is_child = 0
+0.16.663.450 I slot print_timing: id  0 | task 970 | prompt eval time =     120.94 ms /    77 tokens (    1.57 ms per token,   636.67 tokens per second)
+0.16.663.461 I slot print_timing: id  0 | task 970 |        eval time =    1681.62 ms /   192 tokens (    8.80 ms per token,   113.58 tokens per second)
+0.16.663.462 I slot print_timing: id  0 | task 970 |       total time =    1802.56 ms /   269 tokens
+0.16.663.463 I slot print_timing: id  0 | task 970 |    graphs reused =       1129
+0.16.663.464 I slot print_timing: id  0 | task 970 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.16.663.504 I slot      release: id  0 | task 970 | stop processing: n_tokens = 268, truncated = 0
+0.16.668.446 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.170 (> 0.100 thold), f_keep = 0.060
+0.16.714.097 I slot launch_slot_: id  0 | task 1164 | processing task, is_child = 0
+0.18.503.260 I slot print_timing: id  0 | task 1164 | prompt eval time =     119.19 ms /    94 tokens (    1.27 ms per token,   788.69 tokens per second)
+0.18.503.270 I slot print_timing: id  0 | task 1164 |        eval time =    1669.92 ms /   192 tokens (    8.74 ms per token,   114.38 tokens per second)
+0.18.503.271 I slot print_timing: id  0 | task 1164 |       total time =    1789.11 ms /   286 tokens
+0.18.503.272 I slot print_timing: id  0 | task 1164 |    graphs reused =       1317
+0.18.503.273 I slot print_timing: id  0 | task 1164 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.18.503.316 I slot      release: id  0 | task 1164 | stop processing: n_tokens = 285, truncated = 0
+0.18.508.191 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.167 (> 0.100 thold), f_keep = 0.056
+0.18.557.642 I slot launch_slot_: id  0 | task 1358 | processing task, is_child = 0
+0.20.315.106 I slot print_timing: id  0 | task 1358 | prompt eval time =     112.46 ms /    96 tokens (    1.17 ms per token,   853.62 tokens per second)
+0.20.315.116 I slot print_timing: id  0 | task 1358 |        eval time =    1644.96 ms /   192 tokens (    8.61 ms per token,   116.11 tokens per second)
+0.20.315.117 I slot print_timing: id  0 | task 1358 |       total time =    1757.42 ms /   288 tokens
+0.20.315.119 I slot print_timing: id  0 | task 1358 |    graphs reused =       1505
+0.20.315.119 I slot print_timing: id  0 | task 1358 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.20.315.161 I slot      release: id  0 | task 1358 | stop processing: n_tokens = 287, truncated = 0
+0.20.319.859 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.144 (> 0.100 thold), f_keep = 0.056
+0.20.361.378 I slot launch_slot_: id  0 | task 1552 | processing task, is_child = 0
+0.21.440.263 I slot print_timing: id  0 | task 1552 | prompt eval time =     117.06 ms /   111 tokens (    1.05 ms per token,   948.26 tokens per second)
+0.21.440.354 I slot print_timing: id  0 | task 1552 |        eval time =     961.78 ms /   113 tokens (    8.59 ms per token,   116.45 tokens per second)
+0.21.440.356 I slot print_timing: id  0 | task 1552 |       total time =    1078.83 ms /   224 tokens
+0.21.440.357 I slot print_timing: id  0 | task 1552 |    graphs reused =       1616
+0.21.440.358 I slot print_timing: id  0 | task 1552 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.21.440.411 I slot      release: id  0 | task 1552 | stop processing: n_tokens = 223, truncated = 0
+0.21.445.824 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.372 (> 0.100 thold), f_keep = 0.072
+0.21.493.111 I slot launch_slot_: id  0 | task 1667 | processing task, is_child = 0
+0.23.239.062 I slot print_timing: id  0 | task 1667 | prompt eval time =      99.94 ms /    43 tokens (    2.32 ms per token,   430.25 tokens per second)
+0.23.239.071 I slot print_timing: id  0 | task 1667 |        eval time =    1645.96 ms /   192 tokens (    8.62 ms per token,   116.04 tokens per second)
+0.23.239.071 I slot print_timing: id  0 | task 1667 |       total time =    1745.90 ms /   235 tokens
+0.23.239.072 I slot print_timing: id  0 | task 1667 |    graphs reused =       1806
+0.23.239.073 I slot print_timing: id  0 | task 1667 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.23.239.099 I slot      release: id  0 | task 1667 | stop processing: n_tokens = 234, truncated = 0
+0.23.243.342 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.327 (> 0.100 thold), f_keep = 0.068
+0.23.285.599 I slot launch_slot_: id  0 | task 1861 | processing task, is_child = 0
+0.25.011.261 I slot print_timing: id  0 | task 1861 | prompt eval time =      93.03 ms /    49 tokens (    1.90 ms per token,   526.68 tokens per second)
+0.25.011.277 I slot print_timing: id  0 | task 1861 |        eval time =    1632.58 ms /   192 tokens (    8.55 ms per token,   116.99 tokens per second)
+0.25.011.278 I slot print_timing: id  0 | task 1861 |       total time =    1725.61 ms /   241 tokens
+0.25.011.280 I slot print_timing: id  0 | task 1861 |    graphs reused =       1996
+0.25.011.281 I slot print_timing: id  0 | task 1861 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.25.011.317 I slot      release: id  0 | task 1861 | stop processing: n_tokens = 240, truncated = 0
+0.25.015.631 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.364 (> 0.100 thold), f_keep = 0.067
+0.25.052.956 I slot launch_slot_: id  0 | task 2055 | processing task, is_child = 0
+0.26.771.081 I slot print_timing: id  0 | task 2055 | prompt eval time =      88.01 ms /    44 tokens (    2.00 ms per token,   499.95 tokens per second)
+0.26.771.092 I slot print_timing: id  0 | task 2055 |        eval time =    1630.07 ms /   192 tokens (    8.53 ms per token,   117.17 tokens per second)
+0.26.771.093 I slot print_timing: id  0 | task 2055 |       total time =    1718.07 ms /   236 tokens
+0.26.771.094 I slot print_timing: id  0 | task 2055 |    graphs reused =       2186
+0.26.771.095 I slot print_timing: id  0 | task 2055 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.26.771.134 I slot      release: id  0 | task 2055 | stop processing: n_tokens = 235, truncated = 0
+0.26.772.681 I srv    operator(): operator(): cleaning up before exit...

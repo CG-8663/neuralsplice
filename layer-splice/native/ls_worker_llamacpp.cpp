@@ -365,7 +365,7 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_TOP2
     cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
 #endif
-    // Qwen4 split VERIFY (llama-cuda-verify.patch, sm_120): batched rows are bit-exact, and a COMMIT inside
+    // Qwen4 split VERIFY (llama-cuda-verify.patch; measured sm_86, sm_120, sm_121): batched rows are bit-exact, and a COMMIT inside
     // the last VERIFY rolls back through a 3-row ring instead of snapshot replay. Default with an in-worker
     // drafter (q4_split_wanted; receipts/2026-12-15-gb10-dflash2-managed-decode). Opt-in without one
     // (LS_Q4_SPLIT_VERIFY=1): with history lookup, held-out coding and reasoning ran 0.98-0.99x plain

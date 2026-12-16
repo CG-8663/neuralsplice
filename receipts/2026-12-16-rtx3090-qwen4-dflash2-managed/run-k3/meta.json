@@ -1,0 +1,42 @@
+{
+ "what": "stock llama-server vs NeuralSplice managed decode (LSP1_MANAGED, in-worker DFlash2 drafter)",
+ "host": "jarvis-ml",
+ "device": "RTX 3090",
+ "date_utc": "2026-12-16T15:41:26Z",
+ "commit": "a12158439e96b885df60204fe6e9090f893b063c",
+ "tree_dirty": false,
+ "model": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+ "model_sha256": "6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033",
+ "drafter": "dflash2-Q8_0.gguf",
+ "drafter_sha256": "1e439e77bc50babc765e0797434f5b30856005e05d64ad2ce21759bc5409704a",
+ "panel": "panel-prompts.json",
+ "panel_sha256": "6cc229efb6951555ef527f3a960fc8e9d511caf484a5c7bc89e8c02bb30a2558",
+ "prompts": 12,
+ "n_decode": 192,
+ "spec_k": 3,
+ "pairs": 2,
+ "order": [
+  "S0",
+  "S1",
+  "A1",
+  "B1",
+  "B2",
+  "A2",
+  "S2"
+ ],
+ "managed_env": {},
+ "runtime_sha256": [
+  "d1926a4c5abf307b686c8e5049a6f7625fbcdc27cffc37775734aff82c105a74  ns/layer-splice/native/llama-cuda-verify.patch",
+  "7ca00edc527bb40b510db993e7140240921ef8d214d8e1ac7f704d6a562ff5f2  llama-v/build/bin/libllama.so",
+  "962e520eb15c04861ef1e8d9de7539aaee92d0566436b010c88c4f1589f81dfb  llama-v/build/bin/libllama-common.so",
+  "7e4924349b7590b27e5ef5517ebe3965e6f8173cb0c32374386123ba93b41783  llama-v/build/bin/libggml-cuda.so",
+  "4b4a94d4266b6171798a4e4412f2c172e6b2727b494f306887654e762655f40d  llama-v/build/bin/llama-tokenize",
+  "1193b1b6e8b1ad550b93d35b56df8907f84dc9ea768f93a734a30298f02df9c7  ns/layer-splice/native/ls-worker-llamacpp",
+  "ea8ab12150d5c2d4413732146c5447f655de84433b4306bdcaa79baebceeb213  ns/layer-splice/native/test_cuda_verify",
+  "1e572567ca39344240f47f35519721472b292d8ac3a6d1f30d2f96dfed756e1d  verify-cost",
+  "2bf1bf6dd9dd3e2cebe637d53d120713a6b64bdd466b7067b68a09e172bfc64a  ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
+  "a337e346fd9b81dc26f3b5631b9c555d2e8291d1664ef188715020ab58b01b9e  $HOME/scratch/wFE-ampere.oAkNXPwd/stock-bin/llama-server",
+  ""
+ ],
+ "sampling": "greedy, chat template, stop at end of generation"
+}

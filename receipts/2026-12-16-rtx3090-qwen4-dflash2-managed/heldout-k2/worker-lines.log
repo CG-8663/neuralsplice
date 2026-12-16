@@ -1,0 +1,462 @@
+== A1-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A1-hcode-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A1-hedit-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A1-hedit-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A1-hreason-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A1-hreason-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A1-hsum-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 22387 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A1-hsum-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A2-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A2-hcode-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A2-hedit-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A2-hedit-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A2-hreason-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A2-hreason-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A2-hsum-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A2-hsum-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A3-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A3-hcode-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A3-hedit-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A3-hedit-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A3-hreason-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A3-hreason-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A3-hsum-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A3-hsum-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A4-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A4-hcode-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A4-hedit-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A4-hedit-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A4-hreason-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A4-hreason-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A4-hsum-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== A4-hsum-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== B1-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 8959 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B1-hcode-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 8959 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B1-hedit-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 8959 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B1-hedit-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 8959 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B1-hreason-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 8959 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B1-hreason-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 8959 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B1-hsum-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 8959 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B1-hsum-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23109 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 8933 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B2-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23099 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B2-hcode-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B2-hedit-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B2-hedit-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B2-hreason-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B2-hreason-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B2-hsum-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B2-hsum-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B3-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B3-hcode-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B3-hedit-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B3-hedit-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B3-hreason-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B3-hreason-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B3-hsum-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B3-hsum-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B4-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B4-hcode-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B4-hedit-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B4-hedit-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B4-hreason-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B4-hreason-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B4-hsum-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== B4-hsum-2.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 21653 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 7487 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged
+== warm-A-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=1
+== warm-B-hcode-1.worker.log (matching lines only)
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 23125 MiB free
+load_tensors: offloaded 42/42 layers to GPU
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: model=/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
+ls-worker-llamacpp: verify_limit=4
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090) (0000:01:00.0) - 8959 MiB free
+load_tensors: offloaded 6/6 layers to GPU
+ls-worker-llamacpp: in-worker drafter admitted, 6 target logit rows bitwise unchanged

@@ -1,0 +1,5 @@
+2026-12-16T15:14:43Z
+f5b8591e-cd2e-47e7-9ec4-17f01002cba5
+-rw------- 1 joshuawarren joshuawarren 15537914144 Dec 14 00:57 /opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+pid, used_gpu_memory [MiB], process_name
+758024, 3052 MiB, $HOME/.local/share/mise/installs/node/22.22.0/bin/node
