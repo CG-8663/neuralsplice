@@ -6,19 +6,19 @@ Long prompts are a prefill problem. The engine that decodes well is often not th
 
 ## The result
 
-One 16-inch M1 Max laptop running Linux, with a 16 GB RTX 5060 Ti attached as an eGPU. llama.cpp prefills on the CUDA card, the KV cache streams over loopback, and MLX decodes on the same host. The baseline is MLX doing its own prefill and decode. Model: Qwen3-0.6B in bf16, a matched pair with identical effective weights on both sides.
+One 16-inch M1 Max laptop running Linux, with a 16 GB RTX 5060 Ti attached as an eGPU. llama.cpp prefills on the CUDA card and the KV cache streams over loopback. The decode device differs per row: the 16K and 48K rows decode with mlx-omarchy on the RTX 5060 Ti (CUDA), while the 64K row decodes with mlx-omarchy on the Apple iGPU (Vulkan), its local legs chunked with `LOCAL_STEP=512` because of the Asahi ~4 GiB window. The baseline is MLX doing its own prefill and decode on the same device as that row's bridge leg. Model: Qwen3-0.6B in bf16, a matched pair with identical effective weights on both sides.
 
-| Prompt | Bridge | MLX alone | Speedup | Token parity |
-|---|---:|---:|---:|---|
-| 16K | 10.26 s | 45.23 s | 4.4x | Exact, 24 of 24 |
-| 48K | 41.60 s | 251.13 s | 6.0x | One greedy tie-flip, resynchronized on the next token |
-| 64K | 47.48 s | 339.90 s | 7.16x | Exact in all 4 ABBA pairs, zero ties |
+| Prompt | Decode device | Bridge | MLX alone | Speedup | Token parity |
+|---|---|---:|---:|---:|---|
+| 16K | RTX 5060 Ti, mlx-omarchy CUDA | 10.26 s | 45.23 s | 4.4x | Exact, 24 of 24 |
+| 48K | RTX 5060 Ti, mlx-omarchy CUDA | 41.60 s | 251.13 s | 6.0x | One greedy tie-flip, resynchronized on the next token |
+| 64K | Apple iGPU, mlx-omarchy Vulkan (`LOCAL_STEP=512`) | 47.48 s | 339.90 s | 7.16x | Exact in all 4 ABBA pairs, zero ties |
 
-Times are total wall seconds for the prompt plus 24 greedy tokens.
+Times are total wall seconds for the prompt plus 24 greedy tokens. The 16K and 48K rows are single-run qualification measurements on the RTX 5060 Ti (one card, one model, one prompt family); only the 64K row is a paired ABBA measurement.
 
 The 64K row is the strongest. It ran as an ABBA sequence (bridge, local, local, bridge) with the top five logits captured on every generated token. Both bridge legs matched both local legs token for token, and the smallest top-1 to top-2 margin on either path was 0.32 logits. The prefill node held 9,298 MiB of VRAM on the 16 GB card, and each handoff carried about 7.5 GB of KV.
 
-The speedup widens with length because MLX's own prefill grew roughly quadratically on this hardware, from 41 seconds at 16K to 241 seconds at 48K, while the bridge's cost is dominated by the CUDA prefill and the export.
+The speedup widens with length, but note the baselines are on different decode devices: on the RTX 5060 Ti, MLX's own prefill grew roughly quadratically, from 41 seconds at 16K to 241 seconds at 48K, while the bridge's cost is dominated by the CUDA prefill and the export. The 64K baseline (339.90 s) is MLX on the Apple iGPU, so the 7.16x there is not directly comparable to the two CUDA-card rows.
 
 At 48K the two paths disagreed on one token. The local run sat on an exact 0.0 logit tie between its top two candidates, the bridge run preferred the same top candidate by 0.039 logits, and the streams matched again on the next step. The KV payload itself verified lossless. Under a strict bit-exact reading that row is not exact, and the table says so.
 
