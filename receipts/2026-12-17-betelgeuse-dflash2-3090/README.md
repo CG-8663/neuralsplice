@@ -6,7 +6,10 @@
 > plain at 119.50 tok/s and DFlash2 at 109.37 tok/s — a loss, not a speedup.
 > The comparison was not an interleaved warmed ABBA. This receipt is kept for
 > provenance only; no paper table, README row, or doc may cite its speedup.
-
+> A second 12-prompt position-controlled panel in the same regime,
+> `receipts/2026-12-17-betelgeuse-dflash2-3090-panel/`, measured a **0.87x**
+> ratio of decode medians (88.58 vs 102.21 tok/s), byte-identical on 12/12
+> prompts: the token-exactness finding stands, the speed claim does not.
 
 Engine: Betelgeuse-AI/Betelgeuse `bel-server` **0.10.0** (commit `c4a4d2fb0e77171046e83e90717ae90d179ae30a`,
 CUDA 13 backend, `supported_gpu_architectures: ["sm_86"]` per `build-info.json`). Card: RTX 3090 24 GB,

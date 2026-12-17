@@ -1,0 +1,14 @@
+[
+  {"id": "code_retry_backoff", "prompt": "Write a Python function that retries an HTTP GET with exponential backoff and jitter, honoring a Retry-After header when present. Include type hints and a short docstring."},
+  {"id": "code_lru_ttl", "prompt": "Implement a small LRU cache in Python with a per-entry TTL, using only the standard library. Show one usage example."},
+  {"id": "prose_editorial", "prompt": "Write a 200-word editorial paragraph arguing that local-first software is a durability strategy, not a nostalgia project. Use plain declarative sentences."},
+  {"id": "prose_incident", "prompt": "Draft a post-incident summary for a 40-minute outage caused by a stale DNS record. Structure: what happened, root cause, what we changed, what we will verify next time."},
+  {"id": "reasoning_counterfactual", "prompt": "If TCP had been designed with message boundaries instead of a byte stream, name two concrete ways HTTP/1.1 would look different today. Answer in two short paragraphs."},
+  {"id": "reasoning_tradeoff", "prompt": "A team must choose between a monorepo and per-service repositories for 12 services. Give three decision criteria and the choice each one favors."},
+  {"id": "data_sql", "prompt": "Given tables orders(id, user_id, total, created_at) and refunds(order_id, amount), write a SQL query returning the top 10 users by net spend (orders minus refunds) in the last 90 days."},
+  {"id": "data_jsonschema", "prompt": "Write a JSON Schema for a deployment manifest requiring fields name (string), replicas (integer 1-32), env (enum: dev, stage, prod), and an optional secrets array of strings."},
+  {"id": "math_probability", "prompt": "A bag has 4 red and 6 blue marbles. Two are drawn without replacement. Show the calculation for the probability both are the same color."},
+  {"id": "retrieval_summary", "prompt": "Summarize in exactly three bullet points: a program that batches disk writes traded a 15% throughput gain for a worst-case 200 ms commit delay, and the fix was a bounded queue that flushed early under load."},
+  {"id": "code_parse_kv", "prompt": "Write a Python parser for lines of the form 'key=value; key2 = value2 ;' that tolerates extra whitespace and reports a line number on malformed input."},
+  {"id": "instruction_constrained", "prompt": "Explain the difference between a semaphore and a mutex to a junior engineer in exactly two sentences, then give one example where a semaphore is the wrong choice."}
+]

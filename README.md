@@ -135,11 +135,13 @@ table above.
 | Strata own MTP K=1 | RTX 5060 Ti | Qwen4-35B-A3B Compact | 1.42x | 12/12 prompts IDENTICAL |
 | MLX own MTP, K=2 | M1 Max | Qwen4-35B-A3B oQ4e-mtp | 1.35x | **not token-exact (0/12 identical)** |
 | Betelgeuse + DFlash2, sm_120 source build | RTX 5060 Ti | Qwen4-35B-A3B Q4_K_M | 0.94x | byte-identical |
+| Betelgeuse + Sagittarius-A DFlash2 | RTX 3090 | Qwen4-35B-A3B IQ3_XXS | 0.87x | byte-identical, 12/12 prompts |
 
 Run data: [GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md) ·
 [5060 Ti Strata MTP](receipts/2026-12-17-strata-qwen4-compact-5060ti/README.md) ·
 [MLX own-MTP](receipts/2026-12-17-m1-max-mlx-qwen4-mtp/README.md) ·
-[Betelgeuse RTX 5060 Ti](receipts/2026-12-17-betelgeuse-dflash2-5060ti/README.md)
+[Betelgeuse RTX 5060 Ti](receipts/2026-12-17-betelgeuse-dflash2-5060ti/README.md) ·
+[Betelgeuse RTX 3090 12-prompt panel](receipts/2026-12-17-betelgeuse-dflash2-3090-panel/README.md)
 
 ## Quickstart (4 steps)
 

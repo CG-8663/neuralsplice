@@ -1,4 +1,9 @@
 {
+  "BETELGEUSE3090": {
+    "note": "Betelgeuse 0.10.0 bel-server own DFlash2 (Sagittarius-A drafter) on RTX 3090, Qwen4-35B-A3B GSQ-RCO IQ3_XXS CPU-expert regime: sequential verify byte-identical on 12/12 unseen prompts, 0.87x ratio of decode medians (88.58 vs 102.21 tok/s) across a position-controlled panel; an earlier one-prompt 2.69x figure was a cold-vs-warm artifact; batched verify not bitwise; no NeuralSplice worker",
+    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090-panel/summary.json",
+    "sha256": "619c0453dc1d55e1e78c65be0e2ec5b3e21a83bc5c76d1c74a5adfd0131b9fc4"
+  },
   "C14": {
     "path": "layer-splice/receipts/2026-12-13-public-cuda-14b.json",
     "sha256": "1bb53e73c0f862f540442e95874e95ce65adba7f830d0449f031d0404b83d2b9"

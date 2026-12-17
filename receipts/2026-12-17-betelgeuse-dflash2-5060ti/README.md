@@ -32,10 +32,12 @@ reuse of the cached prefix).
 
 ## Reading
 
-This is a measured loss, kept on purpose. The 3090's 2.69x came from the
-CPU-expert regime: a 37 GB IQ3_XXS target that does not fit in 24 GB, so expert
-weights live in host RAM and the sequential-verify draft path amortizes that
-offload. Here the 33.5 GB Q4_K_M target also exceeds the 16 GB card — the server
+This is a measured loss, kept on purpose. Note on the comparison baseline: the
+3090's 2.69x single-prompt figure did not survive a 12-prompt ABBA panel in the
+same CPU-expert regime (matched median 0.87x — see
+`receipts/2026-12-17-betelgeuse-dflash2-3090-panel/`); the earlier number was a
+cold-vs-warm artifact, so CPU-expert offload alone does not make DFlash2 pay.
+Here the 33.5 GB Q4_K_M target also exceeds the 16 GB card — the server
 logs `tensor overrides to CPU are used with mmap` (partial offload) — yet
 draft+verify still costs more than it returns at single-slot decode on sm_120.
 Acceptance was high (76.6%), so the loss is in the verify path cost, not draft
