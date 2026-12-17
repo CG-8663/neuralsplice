@@ -299,13 +299,14 @@ index 5a4a610..c7759d2 100644
      };
  
 +    // Verify rows must reduce like single-row MMVQ. Some tables give the
-+    // ncols_dst==1 launch a different warp count than the batched 2-4 column
-+    // launch (GB10 promotes K-quants to 2x warps), which changes the K
++    // ncols_dst==1 launch a different warp count than the batched multi-column
++    // launch (GB10 promotes K-quants to 2x warps; the GENERIC table drops from
++    // 4 warps at 1-4 columns to 2 warps at 5-8), which changes the K
 +    // reduction order; split only those into ncols_dst==1 launches. Where
 +    // the configs already match the batched kernel is bit-identical and the
-+    // extra launches would be pure cost. Dense verify needs the split on the GB10 table too.
++    // extra launches would be pure cost.
 +    if (!has_ids && ncols_dst > 1 && ncols_dst <= 8 && nsamples_x == 1 && nsamples_dst == 1 &&
-+        (ggml_cuda_splice_q4() || (table_id == MMVQ_PARAMETERS_GB10 && ggml_cuda_splice_verify())) &&
++        (ggml_cuda_splice_q4() || ggml_cuda_splice_verify()) &&
 +        fusion.x_bias == nullptr && fusion.gate == nullptr &&
 +        fusion.gate_bias == nullptr && fusion.x_scale == nullptr && fusion.gate_scale == nullptr &&
 +        fusion.shared_up == nullptr &&
@@ -358,7 +359,7 @@ index 09891d0..4e0b3cd 100644
 -    if (is_neox && !is_mrope && nchannels == 1 && nsamples == 1 && ncols <= 8 * WARP_SIZE) {
 +    // Keep the scalar RMS reduction tree for small NEOX verify batches.
 +    if (is_neox && !is_mrope && nsamples == 1 && ncols <= 8 * WARP_SIZE &&
-+        (nchannels == 1 || (nchannels <= 4 && ncols == 128 && ggml_cuda_splice_verify()))) {
++        (nchannels == 1 || (nchannels <= 8 && ncols == 128 && ggml_cuda_splice_verify()))) {
          launch_block(std::integral_constant<int, 256>{}, std::false_type{});
      } else if (ncols <= 2 * WARP_SIZE) {
          launch_block(std::integral_constant<int, WARP_SIZE>{}, std::true_type{});
@@ -367,7 +368,7 @@ index 09891d0..4e0b3cd 100644
      } else if (ncols <= 8 * WARP_SIZE) {
 -        if (nchannels == 1 && nsamples == 1) {
 +        if (nsamples == 1 &&
-+                (nchannels == 1 || (is_imrope && ncols == 256 && nchannels <= 4 && ggml_cuda_splice_q4()))) {
++                (nchannels == 1 || (is_imrope && ncols == 256 && nchannels <= 8 && ggml_cuda_splice_q4()))) {
              launch_block(std::integral_constant<int, 256>{}, std::true_type{});
          } else {
              launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});
