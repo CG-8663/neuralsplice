@@ -500,6 +500,9 @@ MANAGED_DECODE_RECEIPTS = {
     "llama.cpp": (
         "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json",
         "offered", "accepted"),
+    "Strata": (
+        "layer-splice/receipts/strata-managed-mtp-gb10.json",
+        "offered", "accepted"),
 }
 
 

@@ -138,10 +138,10 @@ static void print_capabilities() {
     printf("cap=norm_tail %s\n",          cap_state(patched));
     printf("cap=kv_export %s\n",          cap_state(patched));
     printf("cap=kv_import %s\n",          cap_state(patched));
-    /* Draft claims need a managed receipt (offered/accepted
-     * + lossless parity). The NextN managed round is wired (--mtp); this
-     * line flips supported on the first live gate run with real counters. */
-    printf("cap=draft %s\n",              eng ? "stub (NextN managed rounds with --mtp; managed receipt pending)" : "stub");
+    /* Joshua #12960: draft claims need a managed receipt (offered/accepted
+     * + lossless parity). The NextN managed round is wired (--mtp) and
+     * receipted: layer-splice/receipts/strata-managed-mtp-gb10.json. */
+    printf("cap=draft %s\n",              eng ? "supported (NextN managed rounds with --mtp; receipt layer-splice/receipts/strata-managed-mtp-gb10.json)" : "stub");
     printf("cap=verify %s\n",             eng ? "supported (per-row argmax record)" : "stub");
     printf("cap=commit_trim %s\n",        eng ? "supported within the last window" : "stub");
     printf("cap=hop %s\n",                cap_state(patched));
@@ -601,7 +601,12 @@ struct LsStrata {
     // overwrites, draft_long from the last committed row for proposals.
     bool mtp_prefill(int T, const int32_t * next, int64_t pos0) {
 #if LS_STRATA_ENGINE
-        return !mtp_on || mtp.prefill(ver.final_R_all(), next, T, pos0, err);
+        if (!mtp_on) return true;
+        if (!mtp.prefill(ver.final_R_all(), next, T, pos0, err)) {
+            fprintf(stderr, "ls-worker-strata: mtp prefill: %s\n", err.c_str());
+            return false;
+        }
+        return true;
 #else
         (void) T; (void) next; (void) pos0;
         return true;
@@ -745,8 +750,11 @@ int main(int argc, char ** argv) {
                   native_path.empty() ? nullptr : native_path.c_str(),
                   ple_path.empty() ? nullptr : ple_path.c_str(),
                   mtp_path.c_str(), expert_vram_mib, expert_profile.c_str(),
-                  lo, hi, first, last, parts, n_ctx, n_threads, main_gpu))
+                  lo, hi, first, last, parts, n_ctx, n_threads, main_gpu)) {
+        if (!eng.err.empty())
+            fprintf(stderr, "ls-worker-strata: engine open: %s\n", eng.err.c_str());
         die("engine open failed");
+    }
     if (hi < 0) hi = (int) eng.n_layers;
 
     fprintf(stderr, "ls-worker-strata: model=%s layers=%d:%d wire_d=%lld n_vocab=%lld max_t=%d\n",

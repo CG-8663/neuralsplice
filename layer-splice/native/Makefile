@@ -80,9 +80,42 @@ ls-tokenizer: ls_tokenizer.cpp
 # strata_ls_* API for the component split). Override on the command line.
 STRATA_SRC   ?= $(HOME)/src/strata/engine
 STRATA_BUILD ?= $(STRATA_SRC)/build
-# the engine ships as objects/tests today; strata-ls-porting.txt adds a
-# strata_engine static lib the worker links (plus the CUDA runtime).
-STRATA_LIBS  ?= -lstrata_engine -lcudart
+# CUDA toolkit for the engine SDK headers/libs (cuda_runtime.h gates
+# LS_STRATA_ENGINE; without it the worker builds engine-free by design).
+CUDA_HOME  ?= /usr/local/cuda
+STRATA_CUDA_INC := $(if $(wildcard $(CUDA_HOME)/include/cuda_runtime.h),-I$(CUDA_HOME)/include)
+STRATA_CUDA_LIB := $(if $(wildcard $(CUDA_HOME)/lib64/libcudart.so),-L$(CUDA_HOME)/lib64 -Xlinker -rpath -Xlinker $(CUDA_HOME)/lib64)
+
+# A non-default -DSTRATA_GEOMETRY build writes geometry_selected.hpp under
+# <build>/strata_geometry; without it on the include path the worker compiles
+# the default (flash_next) shape and refuses every other pack's geometry.
+STRATA_GEO_INC := $(if $(wildcard $(abspath $(STRATA_BUILD))/strata_geometry/strata/core/geometry_selected.hpp),-I$(abspath $(STRATA_BUILD))/strata_geometry)
+
+# The engine's public headers change member layout under its build defines
+# (STRATA_WITH_LOOP on the q4_lite geometry inserts Verifier members;
+# STRATA_VERIFY_MAX_T sets the window cap). Compiling the worker without the
+# same -D set misreads every member after the first #ifdef block: out-of-line
+# calls still run, but inline accessors like final_R_all() return garbage and
+# managed rounds die on a null R_rows. Scrape the DEFINES the engine's core
+# objects were built with (verify.cpp carries the fullest set every strata TU
+# shares); STRATA_DEFINES overrides for hand-rolled builds.
+STRATA_DEFINES ?= $(shell \
+    d=$$(awk '/build CMakeFiles\/strata_engine\.dir\/src\/core\/verify\.cpp\.o:/{f=1} f&&/^  DEFINES = /{sub(/^  DEFINES = /,""); print; exit}' \
+        "$(abspath $(STRATA_BUILD))/build.ninja" 2>/dev/null); \
+    if [ -z "$$d" ]; then \
+        d=$$(awk '/build [^ ]*src\/core\/verify\.cpp\.o:/{f=1} f&&/^  DEFINES = /{sub(/^  DEFINES = /,""); print; exit}' \
+            "$(abspath $(STRATA_BUILD))/build.ninja" 2>/dev/null); \
+    fi; \
+    if [ -z "$$d" ]; then \
+        d=$$(sed -n 's/^CXX_DEFINES = //p' \
+            "$(abspath $(STRATA_BUILD))/CMakeFiles/strata_engine.dir/flags.make" 2>/dev/null | head -1); \
+    fi; \
+    printf '%s' "$$d")
+
+# Engine builds ship one archive per module plus the CUDA libs they were
+# configured against; link every libstrata_*.a present, else the legacy pair.
+STRATA_LIBS_AUTO := -lstrata_engine $(filter-out -lstrata_engine,$(patsubst $(abspath $(STRATA_BUILD))/lib%.a,-l%,$(sort $(wildcard $(abspath $(STRATA_BUILD))/libstrata_*.a)))) -lcudart -lcublas -lcublasLt
+STRATA_LIBS  ?= $(if $(wildcard $(abspath $(STRATA_BUILD))/libstrata_engine.a),$(STRATA_LIBS_AUTO),-lstrata_engine -lcudart)
 
 # strata-ls partial-decode patch presence: -DHAVE_STRATA_LS unlocks the
 # strata_ls_* calls (parts split, KV export/import, seq trims); without it the
@@ -92,9 +125,9 @@ HAVE_STRATA_LS := $(shell grep -c strata_ls_set_parts $(STRATA_SRC)/include/stra
 ls-worker-strata: CXXFLAGS += $(if $(filter-out 0,$(HAVE_STRATA_LS)),-DHAVE_STRATA_LS,)
 
 ls-worker-strata: ls_worker_strata.cpp ls_strata_worker.h lsp1.o lsp1.h
-	$(CXX) $(CXXFLAGS) -I$(STRATA_SRC)/include -o $@ \
+	$(CXX) $(CXXFLAGS) $(STRATA_DEFINES) $(STRATA_CUDA_INC) $(STRATA_GEO_INC) -I$(STRATA_SRC)/include -o $@ \
 	    ls_worker_strata.cpp lsp1.o \
-	    -L$(STRATA_BUILD) $(STRATA_LIBS) \
+	    -L$(STRATA_BUILD) $(STRATA_CUDA_LIB) $(STRATA_LIBS) \
 	    -Wl,-rpath,$(abspath $(STRATA_BUILD))
 
 # Engine backends implement ls_engine.h; LS_BACKEND picks the object.
