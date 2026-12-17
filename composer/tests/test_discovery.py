@@ -29,7 +29,7 @@ HOST = HostInventory(
 
 
 def _server(models=("test-model",), props: dict | None = None, down: bool = False,
-            owned_by: str | None = None):
+            owned_by: str | None = None, telemetry: dict | None = None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             reply: Any = None
@@ -44,6 +44,8 @@ def _server(models=("test-model",), props: dict | None = None, down: bool = Fals
                 reply = {"data": entries}
             elif self.path == "/props" and props is not None:
                 reply = props
+            elif self.path == "/betelgeuse/telemetry" and telemetry is not None:
+                reply = telemetry
             else:
                 self.send_error(404)
                 return
@@ -103,6 +105,27 @@ def test_probe_endpoint_unreachable():
 def test_detect_family_llamacpp(llamacpp):
     engine = discovery.probe_endpoint(llamacpp, clock=__import__("time").perf_counter, now=NOW)
     assert engine.family == "llamacpp"
+
+
+@pytest.fixture
+def betelgeuse():
+    yield from _server(
+        props={"default_generation_settings": {"n_predict": 128}},
+        telemetry={"schema_version": 1, "server": {"state": "idle", "version": "0.10.0"}},
+    )
+
+
+def test_detect_family_betelgeuse(betelgeuse):
+    """Betelgeuse answers /props exactly like llama.cpp; only its
+    /betelgeuse/telemetry endpoint separates the families."""
+    engine = discovery.probe_endpoint(betelgeuse, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.family == "betelgeuse"
+
+
+def test_betelgeuse_port_watched():
+    assert "betelgeuse" in discovery.ENGINE_PORTS
+    # :8080 is shared with llamacpp — identity comes from the probe, not the port
+    assert 8080 in discovery.ENGINE_PORTS["betelgeuse"]
 
 
 def test_detect_family_generic(live):

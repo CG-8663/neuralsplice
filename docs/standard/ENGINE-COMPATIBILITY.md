@@ -20,6 +20,7 @@ OECP-1 was designed directly from the internal codebases of the inference engine
 | **ROCm/plasm** | C/HIP/ASM (`/dev/kfd`, AMD RDNA4/CDNA) | L0 + L1 (`managed_round`) + L2 | ~100 LOC | ~220 LOC | ~250 LOC | **Skip L3** (monolithic ASM) | `window_only` or `native_truncate` inside DFlash2 block verify |
 | **vLLM** | Python/CUDA (v1 engine) | L0 + L2 (`KVConnector`) + L1 | ~100 LOC | ~280 LOC | ~150 LOC | Optional (`residual_split_pair`) | `native_truncate` (paged block table / slot refcounts) |
 | **SGLang** | Python/CUDA (`ModelRunner` + `RadixCache`) | L0 + L1 + L2 | ~100 LOC | ~260 LOC | ~180 LOC | Built-in `ReplayHandoff` (`residual_split_pair`) | `native_truncate` (`RadixCache` prefix tree) |
+| **Betelgeuse** | C++ (`llama.cpp` fork, CUDA SM86 Tier-1) | L0 + L1 + L2 (BasinKV-aware) | ~120 LOC | ~280 LOC | ~250 LOC | Optional | Same as `llama.cpp`; BasinKV host tier needs explicit residency metadata on export |
 
 ---
 
@@ -226,6 +227,29 @@ NeuralSplice currently maintains two large patches (`llama-ls-partial.patch` acr
 - **L1 (~260 LOC):** Add UDS/SHM OECP session handler driving `ModelRunner` + `RadixCache` (`checkpoint_create`/`commit_rewind`) + `managed_round` over EAGLE/MTP/SoloSpec.
 - **L2 (~180 LOC):** Add an `OecpDisaggBackend` exporting/importing `token_to_kv_pool` via `OecpStateDescriptor` + `cuda_ipc` / `XKV1` (already proven in `sglang_backend.py`'s `kv_export_records`/`kv_import`).
 - **L3 (~180 LOC, optional):** Map existing `ReplayHandoff` 1:1 onto OECP-1 `carrier_layout: "residual_split_pair"` (`[2,S,D]` pending / `[3,S,D]` written).
+
+---
+
+### 11. `Betelgeuse` (`Betelgeuse-AI/Betelgeuse`)
+
+**Existing internal primitives:**
+- **llama.cpp fork (MIT)** — inherits the full `llama.cpp` C API surface (`llama_decode`, `llama_memory_seq_rm`, `llama_state_seq_*`, `common/speculative.*`) and the derived HTTP server (`/props`, `/v1/models`, `/metrics`, OpenAI-compatible on `127.0.0.1:8080` via `betelgeuse serve` / raw `bel-server`).
+- **Native DFlash2 draft path** — `src/models/dflash2.cpp`, `--spec-type draft-dflash2` with the published `Betelgeuse-AI/sagittarius-a` MXFP4 GGUF drafter (212 MB, 5 draft blocks, file type 15) for Qwen4-35B-A3B, plus `draft-mtp`, `draft-dspark`, `draft-dflash`, and `ngram-*` spec types in `tools/server/README.md`.
+- **BasinKV** — host-backed NVFP4 KV cache (`-ctk nvfp4 -ctv nvfp4 --kv-host-mib/--kv-hot-mib`): elastic NVFP4 history with direct-to-host migration, i.e. KV already lives split across a GPU hot tier and host memory.
+- **Unified VMM expert bank** — permanent + dynamic expert slots per ten-layer group (`src/llama-moe-cache.{h,cpp}`; the validated profile uses 1000 permanent + 327 dynamic slots) with SM86-tuned kernels.
+- **Validated target** — Qwen4-35B-A3B GGUF (UD-IQ4_XS, GSQ-RCO IQ3_XXS) on Linux x86-64 CUDA 13.3 SM86 (release Tier 1); Inkling 2 Mini native safetensors is also SM86-only.
+
+**Exact gaps:**
+- No `/.well-known/oecp` or `/v1/oecp/*` surface; `/betelgeuse/telemetry` is the only machine-readable runtime endpoint and is dashboard telemetry, not a capability document.
+- No L1 session transport — `bel-server` is HTTP-only like stock `llama-server`.
+- BasinKV residency split means an L2 export must describe the hot/host tier boundary; NVFP4 KV needs dequantize-or-refuse semantics on the canonical side.
+- Published binaries are SM86-only; other SKUs are compile-only CI artifacts, so capability reporting must be per-build honest.
+
+**Exact OECP-1 path:**
+- **L0 (~120 LOC):** Same handler shape as `llama.cpp` on the inherited server; report GGUF `weight_quant`, startup-calibrated `greedy_batched_exact_max_width` (upstream does *not* claim batched DFlash2 verify bitwise-identical — calibrate, do not assume), and `native_drafters: ["dflash2", "mtp", "dspark", "dflash", "ngram-*"]`.
+- **L1 (~280 LOC):** Share the `oecp_llama` binary session shim over `libllama` + `libcommon`; `verify_batch` + `commit_rewind` via `llama_memory_seq_rm`, `managed_round` over the DFlash2 draft path.
+- **L2 (~250 LOC, BasinKV-aware):** Export hot-tier KV plus host-tier residency descriptors, or dequantize NVFP4 to the canonical layout; BasinKV's existing host backing makes it a natural `XKV1`/prefill-peer candidate.
+- **L3 (optional):** Map the unified VMM expert bank onto `expert_prefetch_hint`.
 
 ---
 

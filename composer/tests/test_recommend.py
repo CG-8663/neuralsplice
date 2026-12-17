@@ -215,6 +215,30 @@ def test_plasm_hint_silent_without_quantified_gain():
     assert recommend.hint_line(recs) is None
 
 
+def test_betelgeuse_recommended_on_ampere_qwen4exp():
+    """RTX 30-series (SM86) is Betelgeuse's published Tier-1 target and
+    Qwen4-35B-A3B classifies as qwen4exp — the pair it is built for."""
+    recs = recommend.recommendations(nvidia_host(), ["llamacpp"], "qwen4exp")
+    assert "betelgeuse" in [r.engine for r in recs]
+
+
+def test_betelgeuse_skipped_off_ampere_and_unsupported_families():
+    # GB10 is blackwell — the published binary is SM86-only
+    recs = recommend.recommendations(cuda_host(), ["llamacpp"], "qwen4exp")
+    assert "betelgeuse" not in [r.engine for r in recs]
+    # ampere hardware, but a family Betelgeuse does not accelerate
+    recs = recommend.recommendations(nvidia_host(), ["llamacpp"], "qwen38")
+    assert "betelgeuse" not in [r.engine for r in recs]
+
+
+def test_betelgeuse_registered_and_catalogued():
+    assert "betelgeuse" in recommend.ENGINE_CATALOG
+    plan = recommend.plan_install("betelgeuse")
+    assert plan["kind"] == "manual"
+    assert plan["verify_port"] == 8080
+    assert any("Betelgeuse-AI/Betelgeuse" in s for s in plan["manual_steps"])
+
+
 def test_plan_install_plasm_manual():
     plan = recommend.plan_install("plasm")
     assert plan["kind"] == "manual"
