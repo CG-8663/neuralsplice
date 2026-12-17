@@ -145,7 +145,7 @@ assert drm_compute_ns(["drm-driver:\taurora\ndrm-client-id:\t7\ndrm-engine-compu
 def require_gpu(pid, label):
     """The timed stock pass must run on the GPU: its resident MiB (nvidia-smi), else its DRM compute
     time. Compute time is zero until the server decodes, and a host with an NVIDIA card next to the
-    GPU under test reports 0 MiB for a server on the other device (m1max-host: RTX 5060 Ti next to the
+    GPU under test reports 0 MiB for a server on the other device (m1-max: RTX 5060 Ti next to the
     Apple M1 Max under Vulkan). When residency does not prove it, return the DRM check for the
     caller to run once the first reply is in."""
     mib = None

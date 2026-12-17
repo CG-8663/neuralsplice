@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # M1 Max Vulkan: Qwen4 batched VERIFY exactness (every logit vs serial) and W-row cost. One GPU lock for the whole run.
-# m1max-host is shared: refuse without headroom, and kill our own probe if the host stalls on memory (PSI full avg10 > 50 for 30 s).
+# m1-max is shared: refuse without headroom, and kill our own probe if the host stalls on memory (PSI full avg10 > 50 for 30 s).
 set -uo pipefail
 R=$HOME/scratch/opus-ns-3090-apple
 M=${MODEL:-$HOME/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf}

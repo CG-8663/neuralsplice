@@ -1,6 +1,6 @@
 {
  "what": "PrismML llama-server vs NeuralSplice managed decode (in-worker DFlash2 drafter)",
- "host": "gn100-7f30",
+ "host": "dgx-spark",
  "device": "GB10",
  "date_utc": "2026-12-17T12:12:43Z",
  "commit": "751851bf-prismml-fork",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# m1max-host M1 Max: test_managed_live.py at the given K values (the managed worker vs the drafter-free serial worker, raw IDs).
+# m1-max M1 Max: test_managed_live.py at the given K values (the managed worker vs the drafter-free serial worker, raw IDs).
 #   vk-live.sh "3 --draft-n-max 3" "7 --draft-n-max 7 --draft-chain"   (K, then the worker flags)
 set -uo pipefail
 R=${R:-/dev/shm/opus-ns-apple-vfy}

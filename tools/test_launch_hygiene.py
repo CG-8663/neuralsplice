@@ -22,6 +22,11 @@ _INTERNAL = "|".join(
         r"Joshua" r"\s+#",
         r"Wiktor" r"\s+#",
         r"\bw" r"[789]" r"[0-9a-z]\b",  # lane token family
+        r"\bwg" r"[0-9]",  # workgroup tokens
+        r"(?-i:\bw" r"[A-Z]" r"[0-9A-Z]{1,2}\b)",  # lettered lane tokens
+        r"\bm1" r"max",  # lab host alias family
+        r"gn100" r"-7f30",
+        r"m2-" r"linux-" r"lan",
         r"jw1" r"6\w*",  # lab host prefix
         r"jarvis" r"-ml",
         r"mac" r"studio",

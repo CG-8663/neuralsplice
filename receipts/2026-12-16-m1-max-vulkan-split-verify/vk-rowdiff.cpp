@@ -1,5 +1,5 @@
 // For every row r of one W-row batch: the first graph node whose row-r output differs from serial single-row decode at
-// the same position (vk-firstdiff of ../2026-12-16-m1max-vulkan-verify-exactness compares row 0 of a 2-row batch only).
+// the same position (vk-firstdiff of ../2026-12-16-m1-max-vulkan-verify-exactness compares row 0 of a 2-row batch only).
 // cb_eval runs the graph node by node, so fusion differences are out of its reach.
 // usage: vk-rowdiff MODEL PREFIX W     (Qwen4 runs the split VERIFY mode when LS_Q4_SPLIT_VERIFY=1)
 #include "llama.h"

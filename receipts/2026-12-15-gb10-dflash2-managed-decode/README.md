@@ -16,7 +16,7 @@ them, from the `rows.json` beside each, or from `dev/`.
 
 ## Setup
 
-- Hardware: NVIDIA GB10 (DGX Spark, host `gn100-7f30`), unified memory, full offload 42/42.
+- Hardware: NVIDIA GB10 (DGX Spark, host `dgx-spark`), unified memory, full offload 42/42.
 - Target: `Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf` (36 GB, `general.name` "Swift Qwen4 G31 Merged", a merge of
   Qwen4-35B-A3B, not the base model), sha256 `397f98f0...3af0`.
 - Drafter: `dflash2-Q8_0.gguf`, the public Qwen4-35B-A3B DFlash2 drafter (`general.name` "RadixArk Dflash2",

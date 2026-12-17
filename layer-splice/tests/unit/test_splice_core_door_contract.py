@@ -35,7 +35,7 @@ def _free_port() -> int:
 def _core_args(meta: str) -> list:
     return [
         CORE, "serve",
-        "--session", "wg4-contract",
+        "--session", "door-contract",
         "--in", "w2d", "--out", "d2w",
         "--chans", "d2w:u32:1x64;w2d:fp32:1x64",
         "--listen", f"127.0.0.1:{_free_port()}",

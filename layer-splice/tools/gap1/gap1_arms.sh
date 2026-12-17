@@ -19,7 +19,7 @@ D=${WROOT:-$HOME/agent}
 mkdir -p "$D/traces" "$D/state" "$D/logs" "$D/splm"
 
 NAME=$2; PORT=$3; MODE=$4; K=$5; EXTRA=${6:-}
-S="wg3_${NAME}_$(date +%H%M%S)"
+S="gap1_${NAME}_$(date +%H%M%S)"
 WEIGHTS=""; STATE=""; TIER2=""; TRACE=""
 for kv in $EXTRA; do
   case "$kv" in

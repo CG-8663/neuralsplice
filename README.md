@@ -66,7 +66,7 @@ the same as wins. Decode tok/s unless noted.
 Receipts: [xkv-bridge long context](docs/benchmarking-and-parity.md) ·
 [GB10 margin veto](receipts/2026-12-16-gb10-margin-veto/README.md) ·
 [GB10 llama.cpp](receipts/2026-12-17-gb10-llamacpp-dflash2-managed/README.md) ·
-[M1 Max Vulkan managed](receipts/2026-12-16-m1max-ngram-managed/README.md) ·
+[M1 Max Vulkan managed](receipts/2026-12-16-m1-max-ngram-managed/README.md) ·
 [RTX 3090 managed](receipts/2026-12-16-rtx3090-qwen4-dflash2-managed/README.md) ·
 [5060 Ti ngram managed](receipts/2026-12-16-5060ti-ngram-managed/README.md) ·
 [GB10 PrismML](receipts/2026-12-17-gb10-prismml-dflash2-managed/README.md) ·
@@ -88,7 +88,7 @@ table above.
 
 Receipts: [GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md) ·
 [5060 Ti Strata MTP](receipts/2026-12-17-strata-qwen4-compact-5060ti/README.md) ·
-[MLX own-MTP](receipts/2026-12-17-m1max-mlx-qwen4-mtp/README.md) ·
+[MLX own-MTP](receipts/2026-12-17-m1-max-mlx-qwen4-mtp/README.md) ·
 [Betelgeuse RTX 5060 Ti](receipts/2026-12-17-betelgeuse-dflash2-5060ti/README.md)
 
 ## Quickstart (4 steps)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent sandrune v0.4.0 leg 1 on m1max-host-linux: run bench --compare-stock twice, with the Apple GPU pinned.
+# agent sandrune v0.4.0 leg 1 on m1-max-linux: run bench --compare-stock twice, with the Apple GPU pinned.
 # Usage: bench.sh <pair-number>   (writes logs/bench-pair<N>.log and logs/guard-pair<N>.txt)
 set -euo pipefail
 W=$HOME/scratch/agent-sandrune-040

@@ -62,10 +62,10 @@ M_MLX_PARITY = Measured(
     "receipts/2026-12-16-mlx-family-managed-door-cpu/summary.json")
 M_M1_NGRAM = Measured(
     "llamacpp", "Apple M1 Max (Linux, Vulkan)", "ngram-simple, Qwen4-35B IQ2X-mix", 1.141, "ENGNGM1MAX",
-    "receipts/2026-12-16-m1max-ngram-managed/receipt.json")
+    "receipts/2026-12-16-m1-max-ngram-managed/receipt.json")
 M_M1_VULKAN = Measured(
     "llamacpp", "Apple M1 Max (Linux, Vulkan)", "split VERIFY, Qwen4-35B IQ2X-mix", 0.84, "ENGVULKANM1",
-    "receipts/2026-12-16-m1max-vulkan-split-verify/run/receipt.json")
+    "receipts/2026-12-16-m1-max-vulkan-split-verify/run/receipt.json")
 
 
 @dataclass(frozen=True)

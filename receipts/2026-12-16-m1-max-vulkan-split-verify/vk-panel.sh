@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# m1max-host M1 Max (Vulkan): live managed gate (K=7, chained VERIFY blocks), then a panel ABBA (S0 S1, ABBA pairs, S2) with the
+# m1-max M1 Max (Vulkan): live managed gate (K=7, chained VERIFY blocks), then a panel ABBA (S0 S1, ABBA pairs, S2) with the
 # public DFlash2 drafter: S = stock llama-server, A = plain worker, B = managed worker. Every leg must return S's IDs.
 # Apple ICD only (the B60 eGPU is never opened), one GPU lock for the whole run, refuse without memory headroom.
 set -uo pipefail
-[[ $(hostname) == m1max-host-linux ]] || exit 9
+[[ $(hostname) == m1-max-linux ]] || exit 9
 export R=${R:-/dev/shm/opus-ns-apple-vfy}
 export MODEL=${MODEL:-$HOME/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf}
 export DRAFT=${DRAFT:-$HOME/models/Qwen4-35B-A3B-Dflash2/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf}

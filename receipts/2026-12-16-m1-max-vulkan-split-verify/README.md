@@ -1,6 +1,6 @@
 # Apple M1 Max (Vulkan): Qwen4 split VERIFY admitted, managed decode lossless at 0.84x plain
 
-Date: 2026-12-16. Host: m1max-host-linux, built-in Apple M1 Max GPU through the aurora (asahi) ICD only —
+Date: 2026-12-16. Host: m1-max-linux, built-in Apple M1 Max GPU through the aurora (asahi) ICD only —
 `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/asahi_icd.aarch64.json`, so the Arc Pro B60 eGPU and the
 RTX 5060 Ti on the same host were never opened. One `m1-gpu.lock` for the whole run.
 
@@ -19,7 +19,7 @@ the public DFlash2 drafter runs managed decode against it:
 - **Speed is a loss on this GPU**: pooled managed 22.94 tok/s vs plain 27.36 tok/s vs stock 27.22
   (`speedup` 0.8387, pairs 0.8383/0.8391, fastest legs 0.8521). `managed_ms_per_round` is
   draft 5.1 ms + verify 50.0 ms: one round commits 1.26 tokens at ~55 ms, about 1.5 plain
-  decodes. Consistent with `receipts/2026-12-16-m1max-vulkan-verify-exactness` ("lossless but not
+  decodes. Consistent with `receipts/2026-12-16-m1-max-vulkan-verify-exactness` ("lossless but not
   faster") — the load-time calibration keeps the mode off here; this run forced it on to prove
   exactness.
 - `pedit-3` decodes zero tokens in the A and B arms (the prompt ends generation immediately), so its
@@ -38,7 +38,7 @@ the public DFlash2 drafter runs managed decode against it:
 
 `run/meta.json` records `commit: 2ce29266`, `tree_dirty: true`: the /dev/shm bundle checkout carried
 the uncommitted `abba.py` GPU-proof edit (deferred DRM-fdinfo compute check when `nvidia-smi` cannot
-prove residency — m1max-host's 5060 Ti reports 0 MiB for the Apple server). That edit is committed on this
+prove residency — m1-max's 5060 Ti reports 0 MiB for the Apple server). That edit is committed on this
 branch, and `ls_worker_llamacpp.cpp`, `test_cuda_verify.cpp` and `llama-cuda-verify.patch` are
 byte-identical between the tested tree and this head, so the binaries match what this PR ships.
 `formal/lean/verify_pin.py` digests are updated at this head; the pinned Lean model (NeuralSplice/Ring)

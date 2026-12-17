@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# m1max-host M1 Max: clean llama.cpp fb8774a7 + llama-cuda-verify.patch (Vulkan) and a clean stock tree, the worker, the probes
+# m1-max M1 Max: clean llama.cpp fb8774a7 + llama-cuda-verify.patch (Vulkan) and a clean stock tree, the worker, the probes
 # and splice-core. Everything builds in RAM (/dev/shm): the disk was under its 15G floor, and this lane adds nothing to it.
 set -euo pipefail
 R=${R:-/dev/shm/opus-ns-apple-vfy}
 rev=fb8774a79f7138415cb6d48d5fc85c632bfcdc0f
 N=$R/ns/layer-splice/native
-D=$R/ns/receipts/2026-12-16-m1max-vulkan-split-verify
+D=$R/ns/receipts/2026-12-16-m1-max-vulkan-split-verify
 export ZIG_GLOBAL_CACHE_DIR=$R/zig-cache ZIG_LOCAL_CACHE_DIR=$R/zig-local
 mkdir -p "$R/logs"
 shm_mb() { df -BM --output=avail /dev/shm | tail -1 | tr -dc 0-9; }
 disk_mb() { df -BM --output=avail "$HOME" | tail -1 | tr -dc 0-9; }
-# a patched tree with its build is 626M, the stock tree 691M (measured on m1max-host)
+# a patched tree with its build is 626M, the stock tree 691M (measured on m1-max)
 [ "$(shm_mb)" -ge 1000 ] || { echo "REFUSED /dev/shm $(shm_mb)M"; exit 3; }
 disk0=$(disk_mb)
 
@@ -33,7 +33,7 @@ nice -n 10 cmake --build "$R/llama-s/build" --target llama-server -j "${JOBS:-6}
 
 B=$R/llama-v/build
 make -C "$N" LLAMA_SRC="$R/llama-v" LLAMA_BUILD="$B" liblsp1.so ls-worker-llamacpp test_cuda_verify > "$R/logs/make.log" 2>&1 || { tail -30 "$R/logs/make.log"; echo BUILD_FAILED; exit 1; }
-for t in vk-dense-probe vk-rowdiff vk-mmv-cols ../2026-12-16-m1max-vulkan-verify-exactness/verify-cost; do
+for t in vk-dense-probe vk-rowdiff vk-mmv-cols ../2026-12-16-m1-max-vulkan-verify-exactness/verify-cost; do
     g++ -O2 -std=c++17 -I"$N" -I"$R/llama-v/include" -I"$R/llama-v/ggml/include" "$D/$t.cpp" -o "$R/$(basename "$t")" \
         -L"$B/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$B/bin"
 done

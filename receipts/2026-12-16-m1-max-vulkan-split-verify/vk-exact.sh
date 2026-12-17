@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# m1max-host M1 Max: every logit of batched rows vs serial decode, stock dispatch (control) vs the Vulkan split VERIFY mode.
+# m1-max M1 Max: every logit of batched rows vs serial decode, stock dispatch (control) vs the Vulkan split VERIFY mode.
 #   dense Qwen3-0.6B: vk-dense-probe (--off = control); Qwen4: test_cuda_verify --resident --kv-blocks, LS_Q4_SPLIT_VERIFY unset/1.
-# One GPU lock for the whole run, the Apple ICD only (the B60 eGPU is never opened). m1max-host is shared: refuse without
+# One GPU lock for the whole run, the Apple ICD only (the B60 eGPU is never opened). m1-max is shared: refuse without
 # headroom and kill our own probe if the host stalls on memory (PSI full avg10 > 50 for 30 s).
 set -uo pipefail
 R=${R:-/dev/shm/opus-ns-apple-vfy}

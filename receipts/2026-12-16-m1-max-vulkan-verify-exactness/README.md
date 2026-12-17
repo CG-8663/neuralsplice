@@ -1,6 +1,6 @@
 # Apple M1 Max (Linux, Vulkan): why managed decode is lossless but not faster on Apple Silicon
 
-Date: 2026-12-16. Host: m1max-host (MacBook Pro 16-inch, M1 Max, 64 GB), Linux 7.3.0-6-2-egpu-ARCH. Vulkan device
+Date: 2026-12-16. Host: m1-max (MacBook Pro 16-inch, M1 Max, 64 GB), Linux 7.3.0-6-2-egpu-ARCH. Vulkan device
 `Apple M1 Max (G13C C0)`, Mesa 26.3.0-devel Borealis (Honeykrisp), ICD pinned to `asahi_icd.aarch64.json`.
 llama.cpp `fb8774a7` + `layer-splice/native/llama-cuda-verify.patch` (its llama-side hunks; no CUDA), built with
 `-DGGML_VULKAN=ON` (`vk-build.sh`).

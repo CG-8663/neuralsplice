@@ -12,7 +12,7 @@ PINS = {
     "layer-splice/native/ls_worker_llamacpp.cpp": "7a88d2c7069f426f2ecfea5e9dc261241cdf642ab6173f9560c0e22cbc4a73f9",
     "layer-splice/native/econ_gate.h": "110368b4f8a1e77c75cfc7203e6e301395e52e8175727bf586d4d836a1b9d4a2",
     "layer-splice/native/cuda_verify.h": "e9d0dcf7bced402c7732093ef81a2d31b57bc1b75ae4d34bd3650e8e7ae4441e",
-    "layer-splice/native/llama-cuda-verify.patch": "8ff767183e34cac70da6c13a72cdecb58417a24db6ede7641e1a84ca54dd0807",
+    "layer-splice/native/llama-cuda-verify.patch": "5023e4fb94931dd00ccf15d82692df79301f9ffc4db9ade067e7e04289b87772",
 }
 
 if __name__ == "__main__":

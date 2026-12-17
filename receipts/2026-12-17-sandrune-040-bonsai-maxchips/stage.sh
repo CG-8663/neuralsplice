@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent sandrune v0.4.0 leg 1 on m1max-host-linux: clone, build, download model, record identity.
+# agent sandrune v0.4.0 leg 1 on m1-max-linux: clone, build, download model, record identity.
 # Everything lives under $W and is removed at the end. No system package, no ICD change.
 set -euo pipefail
 W=$HOME/scratch/agent-sandrune-040

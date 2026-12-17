@@ -1,4 +1,4 @@
-# ngram-simple managed decode on RTX 5060 Ti (m1max-host, CUDA)
+# ngram-simple managed decode on RTX 5060 Ti (m1-max, CUDA)
 
 Managed decode with the `ngram-simple` self-speculative drafter (target's own
 token history — zero draft-model memory) against the stock llama.cpp server on

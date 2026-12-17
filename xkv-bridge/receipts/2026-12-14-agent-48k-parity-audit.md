@@ -2,11 +2,11 @@
 
 Reproduces and classifies the `tokens_equal=false` caveat recorded in agent's
 same-host qualification receipt (`2026-12-14-agent-real-pair-qualification.md`,
-PR #3 branch) on the m1max-host loopback pair (llama.cpp CUDA prefill -> XKV f16 ->
+PR #3 branch) on the m1-max loopback pair (llama.cpp CUDA prefill -> XKV f16 ->
 mlx-omarchy CUDA decode, RTX 5060 Ti 16GB, Qwen3-0.6B bf16 matched pair,
 content hash `6d04e0dd…6543c`).
 
-## Setup (m1max-host-linux)
+## Setup (m1-max-linux)
 
 - Prefill node: `xkv_llama_tool_cuda serve` (hc-v7 build against
   `~/llama-cpp-ergo/build-sm120`) via `LlamaServe`, env

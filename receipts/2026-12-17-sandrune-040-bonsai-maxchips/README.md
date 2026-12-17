@@ -64,7 +64,7 @@ on-arm prefill. One figure is noisier: M4 Max off-arm `pp512` is 173.49 ± 0.15 
 
 | | M1 Max | M4 Max |
 |---|---|---|
-| host | `m1max-host-linux` | `clempe-apple-macbookpro` |
+| host | `m1-max-linux` | `clempe-apple-macbookpro` |
 | chip | `Apple M1 Max (G13C C0)` | `Apple M4 Max (G16C B1)` |
 | kernel | `7.3.0-6-2-egpu-ARCH` | `7.3.0-11-1.1-ARCH` |
 | boot ID | `183f8cee-b552-4a4e-a1e0-a2409800814f` | `ddd2a0a3-f058-473b-b90f-e99b019f9027` |

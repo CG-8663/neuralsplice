@@ -14,7 +14,7 @@ No Remnic impact: remnic :4318 answered throughout (401 baseline, unchanged).
 - `xkv_llama_tool` built vs /opt/rtx3090-host/llama.cpp (c1d0e7a00 v0.3.0):
   export smoke OK on Qwen3.8-27B-UD-Q3_K_XL (64 tokens, state 159 MB).
 - Harness import OK (`cmp_pair`, `tie_audit` from PR #33 script).
-- Prompts: wg5-p16k.u32 (16384), wg5-p48k.u32 (49152), qwen3.8 cfg.
+- Prompts: xkv-p16k.u32 (16384), xkv-p48k.u32 (49152), qwen3.8 cfg.
 - Audit unit test: 6 passed.
 
 ## Blocker A (SOLVED): state-format drift

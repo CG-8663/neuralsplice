@@ -10,8 +10,8 @@
     ],
     "branch": "agent/prefix-residency-16k-64k",
     "raw_artifacts": [
-      "m1max-host:RESULT-48k.json",
-      "m1max-host:RESULT-64k-remote.json",
+      "m1-max:RESULT-48k.json",
+      "m1-max:RESULT-64k-remote.json",
       "xkv-bridge/receipts/2026-12-14-agent-64k-abba-samehost/RESULT-64k-abba.json (in-tree)"
     ],
     "note": "raw logit dumps live on the measurement host scratch, not in this repository; this JSON distills the reviewed md receipt verbatim"

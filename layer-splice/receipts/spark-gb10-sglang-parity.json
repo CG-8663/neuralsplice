@@ -1,7 +1,7 @@
 {
   "receipt": "SGLang LayerSplice parity on NVIDIA GB10 (spark)",
   "harness": "layer-splice/tests/spark_sglang_parity.py",
-  "host": "spark / gn100-7f30, NVIDIA GB10, 121.63 GiB VRAM",
+  "host": "spark / dgx-spark, NVIDIA GB10, 121.63 GiB VRAM",
   "container": "lmsysorg/sglang:qwen4 (SGLang 0.5.24.dev1+gcd1dc28 editable at /sgl-workspace/sglang, torch 2.14.1+cu130, python 3.12)",
   "model": "Qwen3-0.6B (Qwen3ForCausalLM, 28 layers, n_embd=1024), snapshot c1899de2",
   "config": {

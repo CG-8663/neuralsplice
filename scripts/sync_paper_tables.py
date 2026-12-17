@@ -1254,7 +1254,7 @@ def tier2_table(ane, m6, thermal, veto, out):
     out.put("ane.iters", lat["iterations"])
     out.put("ane.windows", par["samples"])
     out.put("ane.max-logit-diff", f"{par['max_abs_logit_diff']:.3f}")
-    out.put("ane.poll-ns", f"{ane['hardware']['shm_poll_hosts']['aarch64_m1max_ns_per_poll']:.1f}")
+    out.put("ane.poll-ns", f"{ane['hardware']['shm_poll_hosts']['aarch64_m1_max_ns_per_poll']:.1f}")
     out.put("m6.single", f"{m6['arms_us']['ane0_serial']:.1f}")
     out.put("m6.dual", f"{m6['arms_us']['ane_split_dual']:.1f}")
     out.put("m6.call-ms", f"{m6['per_call_split_ms']['wall_avg']:.3f}")

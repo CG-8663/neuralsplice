@@ -1,5 +1,5 @@
 #!/bin/bash
-# agent NS-MLX Qwen4-35B-A3B MTP bench driver (m1max-host, prod omarchy-mlx venv).
+# agent NS-MLX Qwen4-35B-A3B MTP bench driver (m1-max, prod omarchy-mlx venv).
 set -uo pipefail
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/asahi_icd.aarch64.json
 export HF_HUB_OFFLINE=1

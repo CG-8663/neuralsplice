@@ -22,9 +22,9 @@ sweep_one () {  # name port mode k extra
     --n 24 --out "$D/oracle/$name.json" 2>&1 | tail -1
   echo "=== $name done rc=$? $(date +%H:%M:%S)"
   kill "$door" 2>/dev/null
-  pkill -f "[s]plice-core serve --session wg3_$name" 2>/dev/null
+  pkill -f "[s]plice-core serve --session gap1_$name" 2>/dev/null
   # scope worker kills to this arm's session (no global worker pkill)
-  pkill -f "[l]s-worker-llamacpp.*wg3_$name" 2>/dev/null
+  pkill -f "[l]s-worker-llamacpp.*gap1_$name" 2>/dev/null
   sleep 2
 }
 

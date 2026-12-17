@@ -411,7 +411,7 @@ index bc9d80a..d8f7b77 100644
      GGML_ASSERT(ne11 == 1 || ne12 * ne13 == 1);
 -    bool batch_n = ne11 > 1;
 +    // Verify rows: a few types' n-column kernels round differently from their one-column kernel (measured on the
-+    // Apple M1 Max with receipts/2026-12-16-m1max-vulkan-split-verify/vk-mmv-cols.cpp: only Q2_K and Q3_K; every
++    // Apple M1 Max with receipts/2026-12-16-m1-max-vulkan-split-verify/vk-mmv-cols.cpp: only Q2_K and Q3_K; every
 +    // MUL_MAT_ID is exact). Run their one-column kernel with the columns as batches (A broadcast over them); a fused
 +    // bias is read at the batch's d_offset, so it stays per column. Other devices: the worker's calibration decides.
 +    const bool splice_cols = ne11 > 1 && ggml_vk_splice_rows(ne11) && !swap_inputs &&

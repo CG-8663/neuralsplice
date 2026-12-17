@@ -15,7 +15,7 @@ pass () {  # name port  (mono is always arm A for the parity anchor)
   local d1=$!
   local extra=""; local mode=off; local k=0
   case "$name" in
-    learned) mode=on;  k=4; extra="weights=$D/splm/splm-v2.bin trace=1 tier2=$D/tier2-wg3.sock" ;;
+    learned) mode=on;  k=4; extra="weights=$D/splm/splm-v2.bin trace=1 tier2=$D/tier2-gap1.sock" ;;
     ngram)   mode=on;  k=4; extra="weights=$D/splm/force-13.bin" ;;
     bandit)  mode=online; k=2; extra="state=$D/state/final-bandit.json" ;;
     k1)      mode=off; k=1 ;;
@@ -28,7 +28,7 @@ pass () {  # name port  (mono is always arm A for the parity anchor)
   if [ "$name" = "learned" ]; then
     sleep 10
     ( cd "$D/src/tier2-ane" && OMP_NUM_THREADS=2 nohup "$PY" -m tier2_ane.worker \
-      --shm "$D/tier2-wg3.sock" --pkg artifacts/h13 --backend cpu \
+      --shm "$D/tier2-gap1.sock" --pkg artifacts/h13 --backend cpu \
       --cadence-ms 20 >> "$D/logs/tier2-worker.log" 2>&1 & echo $! > "$D/tier2.pid" )
     sleep 3
     t2=$(cat "$D/tier2.pid" 2>/dev/null || true)
@@ -43,12 +43,12 @@ pass () {  # name port  (mono is always arm A for the parity anchor)
   echo "=== pass $name rc=$? done $(date +%H:%M:%S)"
   [ -n "${t2:-}" ] && kill "$t2" 2>/dev/null
   kill "$d1" "$d2" 2>/dev/null
-  pkill -f "[s]plice-core serve --session wg3_mono" 2>/dev/null
-  pkill -f "[s]plice-core serve --session wg3_$name" 2>/dev/null
+  pkill -f "[s]plice-core serve --session gap1_mono" 2>/dev/null
+  pkill -f "[s]plice-core serve --session gap1_$name" 2>/dev/null
   # scope worker kills to THIS pass's sessions: a global worker pkill
   # would take down other lanes' resident doors (review finding, agent)
-  pkill -f "[l]s-worker-llamacpp.*wg3_mono" 2>/dev/null
-  pkill -f "[l]s-worker-llamacpp.*wg3_$name" 2>/dev/null
+  pkill -f "[l]s-worker-llamacpp.*gap1_mono" 2>/dev/null
+  pkill -f "[l]s-worker-llamacpp.*gap1_$name" 2>/dev/null
   sleep 3
 }
 
