@@ -1,0 +1,4 @@
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = Apple M4 Max (G16C B1) (Borealis) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 0 | matrix cores: KHR_coopmat
+Available devices:
+  Vulkan0: Apple M4 Max (G16C B1) (17683 MiB, 12655 MiB free)

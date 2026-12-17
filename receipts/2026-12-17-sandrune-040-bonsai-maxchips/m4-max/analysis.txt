@@ -1,0 +1,10 @@
+M4-Max legs=4 model=3.803 GB  peak=546 GB/s
+leg            arm           pp16          pp512           tg64  tg64 GB/s  % peak
+bench-pair1    ON    148.38±1.79   216.38±0.37    47.89±0.10      182.1   33.4%
+bench-pair1    OFF    42.91±0.06   173.49±0.15    33.67±0.04      128.1   23.5%
+bench-pair2    ON    149.76±0.31   216.75±0.15    47.41±0.07      180.3   33.0%
+bench-pair2    OFF    42.99±0.09   166.72±2.74    33.24±0.25      126.4   23.2%
+
+ON/OFF mean ratio: tg64 1.424x   pp512 1.273x   pp16 3.471x
+run-to-run spread: ON tg64 1.01%  OFF tg64 1.29%  ON pp512 0.17%  OFF pp512 4.06%
+MEAN ON tg64 47.65  OFF tg64 33.45  ON pp512 216.56  OFF pp512 170.11

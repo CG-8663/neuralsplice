@@ -251,6 +251,18 @@ protocol overhead; Vulkan state import added another 4.27 s. At these
 rates the split cannot beat Radeon by increasing output length: both
 use the same decoder.
 
+[sandrune v0.4.0 on Bonsai-27B Q1_0, M1 Max against M4 Max](../receipts/2026-12-17-sandrune-040-bonsai-maxchips/README.md)
+compares sandrune's Vulkan kernels on against off inside one binary
+(`sandrune bench --compare-stock`), not against upstream llama.cpp. With
+the kernels on, decode rose from **33.41 to 47.65 tok/s** across the two
+machines: 1.426× for 1.365× the memory bandwidth at the same 32 GPU cores.
+The kernels-off arm rose 3.365×, from 9.94 to 33.45 tok/s, more than the
+bandwidth ratio explains. sandrune's own gain is therefore **3.36× on the
+M1 Max and 1.43× on the M4 Max**: most of it is recovering how slowly the
+generic kernels run on the older chip. On this model and quant, decode
+follows bandwidth rather than core count. One 1.58-bit ternary model was
+measured, which is the lightest-weights case; a 4-bit model was not.
+
 The [two-host Qwen3-4B trial](../xkv-bridge/receipts/2026-12-13-5060ti-m2-q8.json)
 compared local MLX with CUDA prefill and Q8_0 KV transfer over 2.5 GbE.
 At 16,382 input tokens, the first token reached the decode engine 11.62×
