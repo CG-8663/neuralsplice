@@ -42,16 +42,18 @@ def _dry_run(capsys, *argv):
     return rc, (json.loads(said.out) if rc == 0 else None), said.err
 
 
-def test_adaptive_is_allowed_on_the_draft_spec_path(target, capsys):
-    """--draft-spec + --metacontroller adaptive passes the gate and lands on
-    both the door/worker argv, instead of exiting 2."""
-    rc, out, err = _dry_run(capsys, "--model", str(target),
-                            "--draft-spec", "ngram-simple,draft-mtp",
-                            "--metacontroller", "adaptive")
-    assert rc == 0, err
-    assert out is not None
-    assert "--draft-spec ngram-simple,draft-mtp" in _flag(out["door"], "--worker-cmd")
-    assert _flag(out["door"], "--metacontroller") == "adaptive"
+def test_adaptive_is_refused_on_the_draft_spec_path(target, capsys):
+    """--draft-spec + --metacontroller adaptive still exits 2 before anything
+    loads: splice-core's managed gate refuses the pair at startup
+    (main.zig: managed and meta_mode != .off), so the CLI says so first."""
+    with pytest.raises(SystemExit) as stop:
+        splice_cli.main(["serve", "--model", str(target),
+                         "--draft-spec", "ngram-simple,draft-mtp",
+                         "--metacontroller", "adaptive", "--dry-run"])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err
+    assert "--metacontroller adaptive" in err
+    assert "replaces" in err
 
 
 def test_static_k_policies_stay_refused_on_the_draft_spec_path(target, capsys):
@@ -80,14 +82,17 @@ def test_mc_state_without_a_learning_policy_is_refused_on_the_draft_spec_path(ta
     assert "online or adaptive" in capsys.readouterr().err
 
 
-def test_adaptive_carries_mc_state_on_the_draft_spec_path(target, capsys):
+def test_mc_state_is_refused_with_adaptive_on_the_draft_spec_path(target, capsys):
     """--mc-state is checkpointed learned state: it needs a learning policy,
-    and adaptive is now one of the two allowed answers on this path."""
-    rc, out, err = _dry_run(capsys, "--model", str(target),
-                            "--draft-spec", "ngram-simple",
-                            "--metacontroller", "adaptive", "--mc-state", "/tmp/mc.json")
-    assert rc == 0, err
-    assert out is not None
+    but no controller mode survives managed decode - the gate refuses the
+    pair before anything loads."""
+    with pytest.raises(SystemExit) as stop:
+        splice_cli.main(["serve", "--model", str(target),
+                         "--draft-spec", "ngram-simple",
+                         "--metacontroller", "adaptive",
+                         "--mc-state", "/tmp/mc.json", "--dry-run"])
+    assert stop.value.code == 2
+    assert "replaces" in capsys.readouterr().err
 
 
 def test_tune_seeds_the_component_profile_for_a_model(target, tmp_path, monkeypatch, capsys):

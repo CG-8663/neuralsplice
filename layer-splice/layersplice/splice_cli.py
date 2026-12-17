@@ -1568,15 +1568,14 @@ def main(argv=None) -> int:
     if args.cmd == "serve":
         managed = bool(managed_flags(args))
         if managed:
-            # Managed decode replaces the host-side draft workers and the static
-            # policies that steer them, but not the learning policies: the worker
-            # owns the drafter (its verify width is the K), and an adaptive host
-            # policy reads acceptance and round costs to raise or lower the depth
-            # it asks the worker for. Static on/online keep being refused: they
-            # pin the K the worker already derives from its verify width.
+            # splice-core refuses --managed-decode beside these; say so before
+            # anything loads. The worker owns the drafter and the K: splice-core
+            # starts with the contract check at main.zig's managed gate, so no
+            # controller mode (adaptive included) may ride along until the door
+            # grows a host-steered K path.
             replaced = [flag for flag, given in (
                 ("--metacontroller " + str(args.metacontroller),
-                 args.metacontroller not in (None, "off", "adaptive")),
+                 args.metacontroller not in (None, "off")),
                 ("--draft", args.draft), ("--meta-weights", args.meta_weights), ("--alt-target", args.alt_target),
                 ("--hot-experts", args.hot_experts), ("--tier2-shm", args.tier2_shm), ("--tier2-pkg", args.tier2_pkg),
                 ("--component-profile", args.component_profile),
