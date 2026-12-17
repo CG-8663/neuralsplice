@@ -64,6 +64,7 @@ REQUIRED = {
     "TIER2ANE", "M6LATENCY", "M6THERMAL", "GB10DENSEVERIFY", "GB10VETO32",
     "GB10VETO14", "DFLASH25060", "DFLASH25060ROWS", "VROWS3090",
     "STRATAWIN", "STRATAWIN3090", "STRATAK1", "STRATAK2", "STRATAK3", "PLACE5060",
+    "MLXQ4MTP",
 }
 
 
@@ -1523,6 +1524,74 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.mlx.parity", "144/144")
     out.put("engines.mlx.engines", "2")
 
+    # MLX own MTP on the checkpoint's MTP head, measured on its engine with
+    # no NeuralSplice worker: parallel to the Strata own-MTP row. The receipt
+    # carries every arm's per-prompt ids, so parity is re-counted here against
+    # mlx-lm's own plain decode rather than trusted from a summary field. The
+    # plain2 determinism arm must reproduce plain on every prompt.
+    if "MLXQ4MTP" in pins:
+        q = verified(root, pins["MLXQ4MTP"])
+        if q.get("gen") != 192 or "oQ4e-mtp" not in str(q.get("model", "")):
+            raise ValueError("MLXQ4MTP: panel shape or target changed")
+        qrows = q.get("rows")
+        qarms = q.get("arms")
+        if not isinstance(qrows, list) or not isinstance(qarms, dict):
+            raise ValueError("MLXQ4MTP: receipt lost its per-prompt rows")
+        spec_ks = sorted(
+            int(a[3:]) for a in qarms if a.startswith("mtp") and a[3:].isdigit())
+        if not spec_ks or "plain2" not in qarms:
+            raise ValueError("MLXQ4MTP: expected plain/plain2/mtp<K> arms")
+        by_arm = {}
+        for r in qrows:
+            by_arm.setdefault(r["arm"], {})[r["prompt"]] = r
+        plain_ids = {p: r["ids"] for p, r in by_arm["plain"].items()}
+        for p, r in by_arm["plain2"].items():
+            if r["ids"] != plain_ids.get(p):
+                raise ValueError(f"MLXQ4MTP {p}: plain2 does not reproduce plain")
+        best = None
+        for k in spec_ks:
+            arm = f"mtp{k}"
+            ident = 0
+            for p, r in by_arm[arm].items():
+                if r["ids"] == plain_ids.get(p):
+                    ident += 1
+                else:
+                    fd = next(
+                        (i for i, (u, v) in enumerate(zip(r["ids"], plain_ids[p]))
+                         if u != v),
+                        min(len(r["ids"]), len(plain_ids[p])))
+                    if r.get("first_diff") != fd:
+                        raise ValueError(
+                            f"MLXQ4MTP {p} {arm}: first_diff record is wrong")
+            n = len(by_arm[arm])
+            if n == 0:
+                raise ValueError(f"MLXQ4MTP {arm}: no prompts recorded")
+            speed = qarms[arm].get("speedup_vs_plain")
+            if speed is None:
+                raise ValueError(f"MLXQ4MTP {arm}: no speedup recorded")
+            if best is None or speed > best[1]:
+                best = (arm, speed, ident, n, k)
+        arm, speed, ident, n, k = best
+        entry = qarms[arm]
+        managed = entry["decode_tok_s_median"]
+        plain_med = qarms["plain"]["decode_tok_s_median"]
+        close(managed / plain_med, float(speed), 1e-3, "MLXQ4MTP ratio")
+        rows.append(" & ".join((
+            r"MLX (own MTP, no worker)", "M1 Max",
+            rf"Qwen4-35B-A3B oQ4e-mtp, $K={k}$",
+            rf"{r2(speed)}$\times$", f"{ident}/{n} prompts",
+        )))
+        if "no worker" not in rows[-1]:
+            raise ValueError("MLXQ4MTP: the row must say no worker took part")
+        out.put("engines.mlxmtp.speedup", r2(speed))
+        out.put("engines.mlxmtp.managed", r2(managed))
+        out.put("engines.mlxmtp.plain", r2(plain_med))
+        out.put("engines.mlxmtp.parity", f"{ident}/{n}")
+        out.put("engines.mlxmtp.spec-k", str(k))
+        for kk in spec_ks:
+            out.put(f"engines.mlxmtp.k{kk}.speedup",
+                    r2(qarms[f'mtp{kk}']["speedup_vs_plain"]))
+
     return table(
         "lllrl",
         "Engine & Host & Target & Managed/plain & Parity",
@@ -1538,7 +1607,12 @@ def engines_table(root, pins, out, df5060):
         r"The second is the engine's own MTP speculation at $K=1$, identical to "
         r"Strata's plain decode on every prompt: no NeuralSplice worker took part, so "
         r"it is not managed decode. The PrismML row's draft offers covered one of "
-        r"its three prompts, with single-row verify per round.",
+        r"its three prompts, with single-row verify per round. The MLX row is "
+        r"the same kind of engine-native speculation on the Qwen4-35B-A3B "
+        r"oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, "
+        r"counted per prompt against mlx-lm's own plain decode; prompts that "
+        r"diverge are counted in the Parity cell rather than hidden, and no "
+        r"NeuralSplice worker took part, so it is not managed decode.",
         "tab:engines",
         wide=True,
     )

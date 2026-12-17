@@ -1079,7 +1079,14 @@ greedy token-parity anchor across its layer split and, outside the door,
 speculation on the RTX 5060 Ti at \rv{engines.stratamtp.parity}
 prompts identical to its plain decode; the MLX family proves
 \rv{engines.mlx.parity} identical IDs through each of
-\rv{engines.mlx.engines} workers with speed deliberately unmeasured. The
+\rv{engines.mlx.engines} workers on CPU, and, also outside the door,
+the same engine's own MTP speculation on the Qwen4-35B-A3B
+oQ4e-mtp checkpoint on an M1 Max measures
+\rv{engines.mlxmtp.speedup}$\times$ plain
+(\rv{engines.mlxmtp.managed} against \rv{engines.mlxmtp.plain}
+tok/s, $K=\rv{engines.mlxmtp.spec-k}$) at
+\rv{engines.mlxmtp.parity} prompt parity, with no NeuralSplice
+worker taking part. The
 PrismML PTQ1\_0 arm proves \rv{engines.prismml.parity} token-identical IDs
 across three prompts on the RTX 3090, with draft offers on
 \rv{engines.prismml.drafting} of them
