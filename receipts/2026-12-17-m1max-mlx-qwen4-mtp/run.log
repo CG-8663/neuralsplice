@@ -1,0 +1,363 @@
+[ple-gate] keys=384 park=True
+[transformers] You are using a model of type `qwen4_moe` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+LOAD_S 165.9
+MTP_DRAFT yes
+pcode-1 plain decode_tok_s=25.359 accepted=0/0 sha=3afaedea08a4
+pcode-1 plain2 decode_tok_s=25.117 accepted=0/0 sha=3afaedea08a4
+pcode-1 mtp1 decode_tok_s=29.913 accepted=95/192 sha=397cf20651f2
+pcode-1 mtp2 decode_tok_s=34.203 accepted=118/192 sha=397cf20651f2
+pcode-1 mtp3 decode_tok_s=34.414 accepted=126/192 sha=397cf20651f2
+pcode-1 plain2-vs-plain identical
+PARITY-DIFF pcode-1 mtp1 first_diff=35
+PARITY-DIFF pcode-1 mtp2 first_diff=35
+PARITY-DIFF pcode-1 mtp3 first_diff=35
+pcode-2 mtp3 decode_tok_s=31.425 accepted=120/192 sha=209e3500eb20
+pcode-2 mtp2 decode_tok_s=33.368 accepted=116/192 sha=209e3500eb20
+pcode-2 mtp1 decode_tok_s=28.506 accepted=92/192 sha=209e3500eb20
+pcode-2 plain2 decode_tok_s=24.772 accepted=0/0 sha=7cc50cfaf916
+pcode-2 plain decode_tok_s=24.653 accepted=0/0 sha=7cc50cfaf916
+pcode-2 plain2-vs-plain identical
+PARITY-DIFF pcode-2 mtp1 first_diff=25
+PARITY-DIFF pcode-2 mtp2 first_diff=25
+PARITY-DIFF pcode-2 mtp3 first_diff=25
+pcode-3 plain decode_tok_s=24.856 accepted=0/0 sha=4c94b8df9180
+pcode-3 plain2 decode_tok_s=24.763 accepted=0/0 sha=4c94b8df9180
+pcode-3 mtp1 decode_tok_s=28.486 accepted=92/192 sha=63dcbd2acd4b
+pcode-3 mtp2 decode_tok_s=32.382 accepted=113/192 sha=63dcbd2acd4b
+pcode-3 mtp3 decode_tok_s=30.441 accepted=117/192 sha=63dcbd2acd4b
+pcode-3 plain2-vs-plain identical
+PARITY-DIFF pcode-3 mtp1 first_diff=28
+PARITY-DIFF pcode-3 mtp2 first_diff=28
+PARITY-DIFF pcode-3 mtp3 first_diff=28
+preason-1 mtp3 decode_tok_s=33.22 accepted=124/192 sha=c43af8c3eaad
+preason-1 mtp2 decode_tok_s=34.037 accepted=117/192 sha=c43af8c3eaad
+preason-1 mtp1 decode_tok_s=29.242 accepted=94/192 sha=c43af8c3eaad
+preason-1 plain2 decode_tok_s=24.656 accepted=0/0 sha=1407d2b19b1e
+preason-1 plain decode_tok_s=24.697 accepted=0/0 sha=1407d2b19b1e
+preason-1 plain2-vs-plain identical
+PARITY-DIFF preason-1 mtp1 first_diff=21
+PARITY-DIFF preason-1 mtp2 first_diff=21
+PARITY-DIFF preason-1 mtp3 first_diff=21
+preason-2 plain decode_tok_s=24.622 accepted=0/0 sha=04f57a25b700
+preason-2 plain2 decode_tok_s=24.698 accepted=0/0 sha=04f57a25b700
+preason-2 mtp1 decode_tok_s=26.84 accepted=86/192 sha=96c034077063
+preason-2 mtp2 decode_tok_s=28.481 accepted=103/192 sha=96c034077063
+preason-2 mtp3 decode_tok_s=26.633 accepted=106/192 sha=96c034077063
+preason-2 plain2-vs-plain identical
+PARITY-DIFF preason-2 mtp1 first_diff=29
+PARITY-DIFF preason-2 mtp2 first_diff=29
+PARITY-DIFF preason-2 mtp3 first_diff=29
+preason-3 mtp3 decode_tok_s=32.618 accepted=122/192 sha=11923c171f8f
+preason-3 mtp2 decode_tok_s=33.534 accepted=118/192 sha=11923c171f8f
+preason-3 mtp1 decode_tok_s=29.113 accepted=94/192 sha=11923c171f8f
+preason-3 plain2 decode_tok_s=24.43 accepted=0/0 sha=a6689ba2ce25
+preason-3 plain decode_tok_s=24.158 accepted=0/0 sha=a6689ba2ce25
+preason-3 plain2-vs-plain identical
+PARITY-DIFF preason-3 mtp1 first_diff=161
+PARITY-DIFF preason-3 mtp2 first_diff=161
+PARITY-DIFF preason-3 mtp3 first_diff=161
+pedit-1 plain decode_tok_s=24.363 accepted=0/0 sha=4159d054e8dc
+pedit-1 plain2 decode_tok_s=24.359 accepted=0/0 sha=4159d054e8dc
+pedit-1 mtp1 decode_tok_s=28.239 accepted=91/192 sha=f09d67f9d5a1
+pedit-1 mtp2 decode_tok_s=32.844 accepted=116/192 sha=f09d67f9d5a1
+pedit-1 mtp3 decode_tok_s=32.453 accepted=122/192 sha=f09d67f9d5a1
+pedit-1 plain2-vs-plain identical
+PARITY-DIFF pedit-1 mtp1 first_diff=39
+PARITY-DIFF pedit-1 mtp2 first_diff=39
+PARITY-DIFF pedit-1 mtp3 first_diff=39
+pedit-2 mtp3 decode_tok_s=33.4 accepted=125/192 sha=ea7c40e5d362
+pedit-2 mtp2 decode_tok_s=33.571 accepted=117/192 sha=ea7c40e5d362
+pedit-2 mtp1 decode_tok_s=28.711 accepted=94/192 sha=ea7c40e5d362
+pedit-2 plain2 decode_tok_s=24.081 accepted=0/0 sha=67410947106b
+pedit-2 plain decode_tok_s=24.207 accepted=0/0 sha=67410947106b
+pedit-2 plain2-vs-plain identical
+PARITY-DIFF pedit-2 mtp1 first_diff=1
+PARITY-DIFF pedit-2 mtp2 first_diff=1
+PARITY-DIFF pedit-2 mtp3 first_diff=1
+pedit-3 plain decode_tok_s=24.208 accepted=0/0 sha=c02b61704e8f
+pedit-3 plain2 decode_tok_s=24.348 accepted=0/0 sha=c02b61704e8f
+pedit-3 mtp1 decode_tok_s=27.097 accepted=88/192 sha=20cbe610f49d
+pedit-3 mtp2 decode_tok_s=28.869 accepted=105/192 sha=20cbe610f49d
+pedit-3 mtp3 decode_tok_s=27.613 accepted=110/192 sha=20cbe610f49d
+pedit-3 plain2-vs-plain identical
+PARITY-DIFF pedit-3 mtp1 first_diff=52
+PARITY-DIFF pedit-3 mtp2 first_diff=52
+PARITY-DIFF pedit-3 mtp3 first_diff=52
+pprose-1 mtp3 decode_tok_s=20.923 accepted=84/192 sha=b70cfc596f99
+pprose-1 mtp2 decode_tok_s=22.105 accepted=78/192 sha=b70cfc596f99
+pprose-1 mtp1 decode_tok_s=23.036 accepted=68/192 sha=b70cfc596f99
+pprose-1 plain2 decode_tok_s=24.089 accepted=0/0 sha=2c3719086c0f
+pprose-1 plain decode_tok_s=24.416 accepted=0/0 sha=2c3719086c0f
+pprose-1 plain2-vs-plain identical
+PARITY-DIFF pprose-1 mtp1 first_diff=17
+PARITY-DIFF pprose-1 mtp2 first_diff=17
+PARITY-DIFF pprose-1 mtp3 first_diff=17
+pprose-2 plain decode_tok_s=24.239 accepted=0/0 sha=792c5cf8361f
+pprose-2 plain2 decode_tok_s=24.279 accepted=0/0 sha=792c5cf8361f
+pprose-2 mtp1 decode_tok_s=25.679 accepted=80/192 sha=48e9ef9f2f3d
+pprose-2 mtp2 decode_tok_s=27.244 accepted=99/192 sha=48e9ef9f2f3d
+pprose-2 mtp3 decode_tok_s=25.634 accepted=103/192 sha=48e9ef9f2f3d
+pprose-2 plain2-vs-plain identical
+PARITY-DIFF pprose-2 mtp1 first_diff=89
+PARITY-DIFF pprose-2 mtp2 first_diff=89
+PARITY-DIFF pprose-2 mtp3 first_diff=89
+pprose-3 mtp3 decode_tok_s=26.88 accepted=108/192 sha=b965c47d02fd
+pprose-3 mtp2 decode_tok_s=28.496 accepted=104/192 sha=b965c47d02fd
+pprose-3 mtp1 decode_tok_s=26.785 accepted=86/192 sha=b965c47d02fd
+pprose-3 plain2 decode_tok_s=24.559 accepted=0/0 sha=bfb40d5cf5ef
+pprose-3 plain decode_tok_s=24.33 accepted=0/0 sha=bfb40d5cf5ef
+pprose-3 plain2-vs-plain identical
+PARITY-DIFF pprose-3 mtp1 first_diff=5
+PARITY-DIFF pprose-3 mtp2 first_diff=5
+PARITY-DIFF pprose-3 mtp3 first_diff=5
+{
+  "plain": {
+    "decode_tok_s_median": 24.416,
+    "decode_tok_s_all": [
+      24.158,
+      24.207,
+      24.208,
+      24.239,
+      24.33,
+      24.363,
+      24.416,
+      24.622,
+      24.653,
+      24.697,
+      24.856,
+      25.359
+    ],
+    "prompts": 12
+  },
+  "plain2": {
+    "decode_tok_s_median": 24.559,
+    "decode_tok_s_all": [
+      24.081,
+      24.089,
+      24.279,
+      24.348,
+      24.359,
+      24.43,
+      24.559,
+      24.656,
+      24.698,
+      24.763,
+      24.772,
+      25.117
+    ],
+    "prompts": 12
+  },
+  "mtp1": {
+    "decode_tok_s_median": 28.486,
+    "decode_tok_s_all": [
+      23.036,
+      25.679,
+      26.785,
+      26.84,
+      27.097,
+      28.239,
+      28.486,
+      28.506,
+      28.711,
+      29.113,
+      29.242,
+      29.913
+    ],
+    "prompts": 12,
+    "parity": "0/12",
+    "draft_accept_share": 0.4601,
+    "first_diffs": [
+      {
+        "prompt": "pcode-1",
+        "first_diff": 35
+      },
+      {
+        "prompt": "pcode-2",
+        "first_diff": 25
+      },
+      {
+        "prompt": "pcode-3",
+        "first_diff": 28
+      },
+      {
+        "prompt": "preason-1",
+        "first_diff": 21
+      },
+      {
+        "prompt": "preason-2",
+        "first_diff": 29
+      },
+      {
+        "prompt": "preason-3",
+        "first_diff": 161
+      },
+      {
+        "prompt": "pedit-1",
+        "first_diff": 39
+      },
+      {
+        "prompt": "pedit-2",
+        "first_diff": 1
+      },
+      {
+        "prompt": "pedit-3",
+        "first_diff": 52
+      },
+      {
+        "prompt": "pprose-1",
+        "first_diff": 17
+      },
+      {
+        "prompt": "pprose-2",
+        "first_diff": 89
+      },
+      {
+        "prompt": "pprose-3",
+        "first_diff": 5
+      }
+    ],
+    "speedup_vs_plain": 1.1667
+  },
+  "mtp2": {
+    "decode_tok_s_median": 32.844,
+    "decode_tok_s_all": [
+      22.105,
+      27.244,
+      28.481,
+      28.496,
+      28.869,
+      32.382,
+      32.844,
+      33.368,
+      33.534,
+      33.571,
+      34.037,
+      34.203
+    ],
+    "prompts": 12,
+    "parity": "0/12",
+    "draft_accept_share": 0.566,
+    "first_diffs": [
+      {
+        "prompt": "pcode-1",
+        "first_diff": 35
+      },
+      {
+        "prompt": "pcode-2",
+        "first_diff": 25
+      },
+      {
+        "prompt": "pcode-3",
+        "first_diff": 28
+      },
+      {
+        "prompt": "preason-1",
+        "first_diff": 21
+      },
+      {
+        "prompt": "preason-2",
+        "first_diff": 29
+      },
+      {
+        "prompt": "preason-3",
+        "first_diff": 161
+      },
+      {
+        "prompt": "pedit-1",
+        "first_diff": 39
+      },
+      {
+        "prompt": "pedit-2",
+        "first_diff": 1
+      },
+      {
+        "prompt": "pedit-3",
+        "first_diff": 52
+      },
+      {
+        "prompt": "pprose-1",
+        "first_diff": 17
+      },
+      {
+        "prompt": "pprose-2",
+        "first_diff": 89
+      },
+      {
+        "prompt": "pprose-3",
+        "first_diff": 5
+      }
+    ],
+    "speedup_vs_plain": 1.3452
+  },
+  "mtp3": {
+    "decode_tok_s_median": 31.425,
+    "decode_tok_s_all": [
+      20.923,
+      25.634,
+      26.633,
+      26.88,
+      27.613,
+      30.441,
+      31.425,
+      32.453,
+      32.618,
+      33.22,
+      33.4,
+      34.414
+    ],
+    "prompts": 12,
+    "parity": "0/12",
+    "draft_accept_share": 0.5933,
+    "first_diffs": [
+      {
+        "prompt": "pcode-1",
+        "first_diff": 35
+      },
+      {
+        "prompt": "pcode-2",
+        "first_diff": 25
+      },
+      {
+        "prompt": "pcode-3",
+        "first_diff": 28
+      },
+      {
+        "prompt": "preason-1",
+        "first_diff": 21
+      },
+      {
+        "prompt": "preason-2",
+        "first_diff": 29
+      },
+      {
+        "prompt": "preason-3",
+        "first_diff": 161
+      },
+      {
+        "prompt": "pedit-1",
+        "first_diff": 39
+      },
+      {
+        "prompt": "pedit-2",
+        "first_diff": 1
+      },
+      {
+        "prompt": "pedit-3",
+        "first_diff": 52
+      },
+      {
+        "prompt": "pprose-1",
+        "first_diff": 17
+      },
+      {
+        "prompt": "pprose-2",
+        "first_diff": 89
+      },
+      {
+        "prompt": "pprose-3",
+        "first_diff": 5
+      }
+    ],
+    "speedup_vs_plain": 1.2871
+  }
+}
