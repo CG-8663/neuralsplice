@@ -669,20 +669,51 @@ fit the recorded cells: the RTX 5060 Ti DFlash2 round emits
 \rv{df5060.tokens-per-round} tokens against a \rv{vrows.5060df.ratio}-step
 VERIFY and loses.
 
-Scope. The line describes \qwen{} on the RTX 5060 Ti and RTX 3090. GB10
-sits below it: its four-row VERIFY costs \rv{cost.gb10.c4} steps where
-the line predicts \rv{vrows.pred4}, so the line neither explains nor
-limits the GB10 cells. The Metal and CPU rows of
-Table~\ref{tab:verifycost} are structural losses of another kind, and
-dense models are not covered. We do not know why the cost is affine in
-rows. An account in which each extra row reads more expert weights
-predicts a cost that follows memory bandwidth, but one extra row costs a
-similar absolute time on three cards with different memory systems
-(\rv{vrows.abs.3090}, \rv{vrows.abs.5060} and \rv{vrows.abs.gb10}\,ms on
-the RTX 3090, RTX 5060 Ti and GB10; serving rounds for the first, the
-four-row microbenchmark for the other two), so that account is at best
-incomplete. Per-row expert-overlap counts or achieved-bandwidth numbers
-would settle it; the registry has neither.
+Scope. The line describes the llama.cpp split-VERIFY path on \qwen{}
+on the RTX 5060 Ti and RTX 3090. GB10 sits below it: its four-row
+VERIFY costs \rv{cost.gb10.c4} steps where the line predicts
+\rv{vrows.pred4}, so the line neither explains nor limits the GB10
+cells. The Metal and CPU rows of Table~\ref{tab:verifycost} are
+structural losses of another kind, and dense models are not covered. We
+do not know why the cost is affine in rows, and the comparison below
+argues against the simplest account, that each extra row costs more
+weight bytes.
+
+\rtab{stratawin}
+\rtab{strataspec}
+The same card under another engine. Strata serves the Compact build of
+\qwen{} on the same RTX 5060 Ti with every routed expert
+(\rv{strata.resident}\,\% of them) on the card. Its plain step is
+\rv{strata.step}\,ms, and a four-row VERIFY window costs \rv{strata.c4}
+plain steps (Table~\ref{tab:stratawin}) against the llama.cpp
+\rv{cost.5060.c4}. The Strata curve is affine too,
+$\rv{strata.a} + \rv{strata.b}\,r$ with a largest residual of
+\rv{strata.resid}\,\%: about \rv{strata.b} of a plain step per extra
+row where the llama.cpp line has \rv{vrows.b}. On this curve a free
+drafter that is always right reaches \rv{strata.ceil.k1}$\times$,
+\rv{strata.ceil.k2}$\times$ and \rv{strata.ceil.k3}$\times$ at depths
+one to three, against \rv{vrows.ceil.k1}$\times$,
+\rv{vrows.ceil.k2}$\times$ and \rv{vrows.ceil.k3}$\times$ for the
+llama.cpp line. A smaller weight footprint does not explain the cheaper
+rows: Strata keeps \rv{strata.gib}\,GiB resident on the card (trunk and
+experts) and the llama.cpp build \rv{place.5060.gib}\,GiB. The two
+builds differ in quantization and kernels together, so this compares
+engines; it does not isolate either factor.
+
+Strata's own MTP speculation, on the twelve prompts of the llama.cpp
+ngram panel, reaches \rv{sp.k1.x}$\times$ at depth one,
+\rv{sp.k2.x}$\times$ at two and \rv{sp.k3.x}$\times$ at three
+(Table~\ref{tab:strataspec}). All \rv{sp.k1.n} prompts are identical to
+Strata's plain decode at every depth, and the first draft is accepted
+with probability \rv{sp.k1.acc1}. A round costs more than its window:
+per drafted token the difference is \rv{strata.over.k1},
+\rv{strata.over.k2} and \rv{strata.over.k3}\,ms at the three depths.
+That cost, with acceptance falling at later steps
+(Table~\ref{tab:strataspec}), is why the speedup falls as the depth
+grows. Two limits apply. Identical here means identical to
+Strata's own greedy decode, not to the llama.cpp stock reference, and no
+NeuralSplice worker took part: this is the engine's speculation, and
+managed decode through a Strata worker is not measured.
 
 \subsection{Policy and depth}
 \label{sec:policy}

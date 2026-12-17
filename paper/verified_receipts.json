@@ -338,6 +338,17 @@
       ]
     }
   },
+  "PLACE5060": {
+    "note": "Stock llama-server load log of the 5060 Ti ngram receipt: weights resident on the card",
+    "path": "receipts/2026-12-16-5060ti-ngram-managed/S0.server.log",
+    "sha256": "0b34abd99c8239565cedac42106062b807b25e7a320f40f13f44cdbb251ff964",
+    "values": {
+      "place.5060.gpu": [
+        "6875.09",
+        "CUDA0 model buffer size =  6875.09 MiB"
+      ]
+    }
+  },
   "PROOF2": {
     "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/panel3-summary.json",
     "sha256": "e5a887238630a723367f8ddf7ff5a6f7676e06c49cd5f19b222ec5dcf1dc9195"
@@ -364,6 +375,158 @@
     "note": "wFP PR #31: Qwen4-35B-A3B split VERIFY width 4 + ring, RTX 5060 Ti sm_120, 1.117x pooled, 64/64 parity, default-on",
     "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json",
     "sha256": "a591c6f81c13fcbc5aa88f074561220416a59142f766fc55da655d29e398b58d"
+  },
+  "STRATAK1": {
+    "note": "Strata native MTP speculation, K=1, RTX 5060 Ti, 12 held-out prompts x 192 tokens, each identical to Strata plain decode",
+    "path": "receipts/2026-12-17-strata-qwen4-compact-5060ti/panel-k1.log",
+    "sha256": "aa1a770b2a727ad3a47737cca7da29ec727d9837bfdf37106f1ead783c446453",
+    "values": {
+      "sp.k1.acc1": [
+        "0.766",
+        "step1 0.766"
+      ],
+      "sp.k1.n": [
+        "12",
+        "12 / 12 prompts identical"
+      ],
+      "sp.k1.plain": [
+        "91.25",
+        "plain 91.25 tok/s"
+      ],
+      "sp.k1.spec": [
+        "129.56",
+        "spec K=1 129.56 tok/s"
+      ],
+      "sp.k1.tpr": [
+        "1.77",
+        "1.77 tokens/round"
+      ],
+      "sp.k1.x": [
+        "1.42",
+        "(x1.42)"
+      ]
+    }
+  },
+  "STRATAK2": {
+    "note": "Strata native MTP speculation, K=2, RTX 5060 Ti, 12 held-out prompts x 192 tokens, each identical to Strata plain decode",
+    "path": "receipts/2026-12-17-strata-qwen4-compact-5060ti/panel-k2.log",
+    "sha256": "98197cf605d86cf0351f98f8804c8055b0fb985a90e6e90d7995f4fa269fb3ca",
+    "values": {
+      "sp.k2.acc1": [
+        "0.739",
+        "step1 0.739"
+      ],
+      "sp.k2.acc2": [
+        "0.660",
+        "step2 0.660"
+      ],
+      "sp.k2.n": [
+        "12",
+        "12 / 12 prompts identical"
+      ],
+      "sp.k2.plain": [
+        "93.42",
+        "plain 93.42 tok/s"
+      ],
+      "sp.k2.spec": [
+        "123.46",
+        "spec K=2 123.46 tok/s"
+      ],
+      "sp.k2.tpr": [
+        "2.24",
+        "2.24 tokens/round"
+      ],
+      "sp.k2.x": [
+        "1.32",
+        "(x1.32)"
+      ]
+    }
+  },
+  "STRATAK3": {
+    "note": "Strata native MTP speculation, K=3, RTX 5060 Ti, 12 held-out prompts x 192 tokens, each identical to Strata plain decode",
+    "path": "receipts/2026-12-17-strata-qwen4-compact-5060ti/panel-k3.log",
+    "sha256": "abafc4c81f2c3bf175b8369d0af125f9f5851e6cc5e0cb899c991943e79fe6b5",
+    "values": {
+      "sp.k3.acc1": [
+        "0.738",
+        "step1 0.738"
+      ],
+      "sp.k3.acc2": [
+        "0.644",
+        "step2 0.644"
+      ],
+      "sp.k3.acc3": [
+        "0.477",
+        "step3 0.477"
+      ],
+      "sp.k3.n": [
+        "12",
+        "12 / 12 prompts identical"
+      ],
+      "sp.k3.plain": [
+        "93.51",
+        "plain 93.51 tok/s"
+      ],
+      "sp.k3.spec": [
+        "107.94",
+        "spec K=3 107.94 tok/s"
+      ],
+      "sp.k3.tpr": [
+        "2.47",
+        "2.47 tokens/round"
+      ],
+      "sp.k3.x": [
+        "1.15",
+        "(x1.15)"
+      ]
+    }
+  },
+  "STRATAWIN": {
+    "note": "Strata q4-lite verify-window cost on the RTX 5060 Ti, Qwen4-35B-A3B Compact, every routed expert on the card (--bench-window, 20 windows each)",
+    "path": "receipts/2026-12-17-strata-qwen4-compact-5060ti/bench-window.log",
+    "sha256": "a3a722a90e662a75973a58ad1cac985ed602a7011e6bf03ec41afbc37dcca34c",
+    "values": {
+      "strata.experts": [
+        "8.00",
+        "trunk 2.11 GiB, experts 8.00 GiB"
+      ],
+      "strata.ms.w1": [
+        "10.024",
+        "bench: plain decode step 10.024 ms"
+      ],
+      "strata.ms.w2": [
+        "11.878",
+        "bench: window N=2: 11.878 ms per window"
+      ],
+      "strata.ms.w3": [
+        "14.758",
+        "bench: window N=3: 14.758 ms per window"
+      ],
+      "strata.ms.w4": [
+        "17.775",
+        "bench: window N=4: 17.775 ms per window"
+      ],
+      "strata.ms.w5": [
+        "19.706",
+        "bench: window N=5: 19.706 ms per window"
+      ],
+      "strata.ms.w6": [
+        "22.641",
+        "bench: window N=6: 22.641 ms per window"
+      ],
+      "strata.ms.w8": [
+        "28.871",
+        "bench: window N=8: 28.871 ms per window"
+      ],
+      "strata.resident": [
+        "100.0",
+        "(100.0 % of the experts)"
+      ],
+      "strata.trunk": [
+        "2.11",
+        "trunk 2.11 GiB, experts 8.00 GiB"
+      ]
+    }
   },
   "TIER2ANE": {
     "note": "Tier-2 advisory model on Apple Neural Engine (M1 Max): latency, decision agreement with CPU fp32, zero GPU jobs",

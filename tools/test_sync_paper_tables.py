@@ -13,7 +13,7 @@ X32 = "xkv-bridge/receipts/2026-12-13-public-32b-vulkan.json"
 HQ3 = "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/hq3.json"
 TABLES = (
     "cuda", "engines", "exact", "frozen3", "gap2c", "gaps", "gb10", "gb10veto",
-    "heldout", "panels", "proof3", "summary", "tier2", "verifycost", "verifyrows", "xkv", "xkvlan",
+    "heldout", "panels", "proof3", "summary", "tier2", "verifycost", "verifyrows", "stratawin", "strataspec", "xkv", "xkvlan",
 )
 PAPER = (
     "\\documentclass{article}\n\\input{receipts}\n\\begin{document}\n"

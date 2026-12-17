@@ -1,0 +1,57 @@
+# args: --gen 192 --ple-io ram --mtp PACKS/Qwen4-35B-A3B-MTP.strata --spec 1
+2026-12-17T00:53:28
+strata-q4-lite: note: VRAM reserve 1000 -> 1219 MiB for the MTP drafter (prefill chunk 512, context 8192, 1 slot)
+strata: the PLE table (10.7 GiB) was not locked in RAM: this program may lock only 0.0 GiB (RLIMIT_MEMLOCK). It still works, with the table's pages faulted in but reclaimable; the lock was measured up to 6% faster in decode (#4671). In a systemd service set LimitMEMLOCK=infinity, elsewhere run `ulimit -l unlimited`
+PLE table: the lock in RAM failed (): reading rows from the drive
+model Qwen4-35B-A3B-Compact tier compact format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table IQ4_NL: 160003086 rows
+q4lite: mixers state arena 243.1 MiB for 1 slot(s)
+q4lite tier: the placement starts from the usage profile HOME/.strata/q4lite-usage/Qwen4-35B-A3B-Compact.strata.bin (28980 tokens)
+q4lite tier: slab size classes (bytes: on the card / all): 720896: 6560 / 6560; 868352: 2576 / 2576; 1392640: 784 / 784; 1654784: 320 / 320;
+q4lite tier: 8189 of 8189 MiB of experts on the card (100.0 % of the experts), the rest in pinned RAM; floor 1219 MiB, 21.7 s
+experts: 10240 in VRAM (8.00 GiB), 0 in pinned host memory (0.00 GiB), ranked by STRP profile; card free before 12.61 GiB (elastic)
+kv: 0.16 of 0.16 GiB mapped under 20 pools (virtual, grows with the context)
+tier: 4095 of 4095 chunks of experts on the card (100.0 % of the experts), 0 chunks given to the KV, 0 taken back
+q4lite: trunk 2.11 GiB, experts 8.00 GiB, 40 layers, load 5.4 s, packed S8 copies 1.44 GiB, embed_tokens on the host
+MTP: weights 203 MiB (fp32), experts 254 MiB, scratch + KV 258 MiB, load 1.3 s
+prompt 0 (74 tokens): prefill 0.09 s; plain decode 192 tokens 2.07 s (92.49 tok/s)
+  spec K=1: 192 tokens, 104 rounds (1.84 tok/round), decode 1.39 s (137.21 tok/s; verify 13.4 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 0.837 (87/104)
+prompt 1 (116 tokens): prefill 0.14 s; plain decode 192 tokens 2.06 s (92.72 tok/s)
+  spec K=1: 192 tokens, 105 rounds (1.82 tok/round), decode 1.44 s (132.52 tok/s; verify 13.6 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.09 s -> IDENTICAL
+  acceptance per step: step1 0.810 (85/105)
+prompt 2 (67 tokens): prefill 0.09 s; plain decode 192 tokens 2.10 s (91.02 tok/s)
+  spec K=1: 192 tokens, 114 rounds (1.68 tok/round), decode 1.58 s (121.01 tok/s; verify 13.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 0.675 (77/114)
+prompt 3 (79 tokens): prefill 0.13 s; plain decode 192 tokens 2.09 s (91.25 tok/s)
+  spec K=1: 192 tokens, 97 rounds (1.97 tok/round), decode 1.30 s (146.95 tok/s; verify 13.3 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 0.959 (93/97)
+prompt 4 (71 tokens): prefill 0.10 s; plain decode 192 tokens 2.10 s (90.77 tok/s)
+  spec K=1: 192 tokens, 114 rounds (1.68 tok/round), decode 1.57 s (121.70 tok/s; verify 13.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 0.675 (77/114)
+prompt 5 (77 tokens): prefill 0.09 s; plain decode 192 tokens 2.09 s (91.42 tok/s)
+  spec K=1: 192 tokens, 100 rounds (1.91 tok/round), decode 1.36 s (140.47 tok/s; verify 13.5 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 0.900 (90/100)
+prompt 6 (94 tokens): prefill 0.11 s; plain decode 192 tokens 2.08 s (91.75 tok/s)
+  spec K=1: 192 tokens, 99 rounds (1.93 tok/round), decode 1.31 s (145.51 tok/s; verify 13.3 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.08 s -> IDENTICAL
+  acceptance per step: step1 0.929 (92/99)
+prompt 7 (96 tokens): prefill 0.12 s; plain decode 192 tokens 2.09 s (91.24 tok/s)
+  spec K=1: 192 tokens, 101 rounds (1.89 tok/round), decode 1.37 s (139.44 tok/s; verify 13.5 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.08 s -> IDENTICAL
+  acceptance per step: step1 0.881 (89/101)
+prompt 8 (111 tokens): prefill 0.13 s; plain decode 192 tokens 2.10 s (90.90 tok/s)
+  spec K=1: 192 tokens, 110 rounds (1.74 tok/round), decode 1.52 s (125.84 tok/s; verify 13.7 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.09 s -> IDENTICAL
+  acceptance per step: step1 0.727 (80/110)
+prompt 9 (43 tokens): prefill 0.12 s; plain decode 192 tokens 2.10 s (90.80 tok/s)
+  spec K=1: 192 tokens, 123 rounds (1.55 tok/round), decode 1.71 s (111.77 tok/s; verify 13.9 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.12 s -> IDENTICAL
+  acceptance per step: step1 0.553 (68/123)
+prompt 10 (49 tokens): prefill 0.14 s; plain decode 192 tokens 2.12 s (90.20 tok/s)
+  spec K=1: 192 tokens, 114 rounds (1.68 tok/round), decode 1.57 s (121.42 tok/s; verify 13.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.13 s -> IDENTICAL
+  acceptance per step: step1 0.675 (77/114)
+prompt 11 (44 tokens): prefill 0.13 s; plain decode 192 tokens 2.11 s (90.52 tok/s)
+  spec K=1: 192 tokens, 114 rounds (1.68 tok/round), decode 1.57 s (121.80 tok/s; verify 13.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.12 s -> IDENTICAL
+  acceptance per step: step1 0.675 (77/114)
+SUMMARY: 12 / 12 prompts identical; plain 91.25 tok/s, spec K=1 129.56 tok/s (x1.42); 1.77 tokens/round; acceptance per step: step1 0.766
+usage tracking: 113 rounds, 0 swaps, 100.0 % of the routed experts were on the card (first round 100.0 %, now 100.0 %)
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+rc=0
+2026-12-17T00:54:43
