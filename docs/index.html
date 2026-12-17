@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>NeuralSplice — a two-tier AI inside your AI</title>
+<meta name="description" content="NeuralSplice sits in front of the inference engines you already run — llama.cpp, Strata, oMLX, mlx-serve — on one OpenAI port, and speeds up every call losslessly." />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=Mona+Sans:ital,wdth,wght@0,75..125,300..900;1,75..125,300..900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+/* Nameplate direction — 80% Bone, 15% Iron, ≤5% accents */
+:root {
+  --bone: #FFFFFF;  --bone-2: #ECECEA;  --bone-deep: #D5D5D2;
+  --iron: #1A1D1A;  --iron-2: #3D413D;  --iron-3: #6E6F69;  --iron-4: #9A9A92;
+  --beacon: #1B3A4D; --beacon-ink: #102A38; --beacon-tint: #D8E1E5;
+  --ember: #C84A1F;  --ember-ink: #8E3210; --ember-tint: #F5DDD0;
+  --font-display: "Bricolage Grotesque", "Inter Tight", system-ui, sans-serif;
+  --font-sans: "Mona Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: var(--font-sans); font-size: 16px; line-height: 1.5;
+  color: var(--iron-2); background: var(--bone);
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+::selection { background: var(--ember-tint); color: var(--iron); }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 700; color: var(--iron); margin: 0; }
+h2 { font-size: 32px; line-height: 1.18; }
+p { margin: 0 0 .8em; text-wrap: pretty; }
+a { color: var(--beacon); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover { color: var(--beacon-ink); }
+code, pre { font-family: var(--font-mono); font-size: 12px; }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+/* mono caps labels */
+.label {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 500;
+  letter-spacing: .14em; text-transform: uppercase; color: var(--iron-3);
+}
+.label--ember { color: var(--ember); }
+.label--beacon { color: var(--beacon); }
+
+/* masthead */
+.mast {
+  border-bottom: 1.5px solid var(--iron);
+  display: flex; align-items: baseline; justify-content: space-between;
+  padding: 18px 0 14px; flex-wrap: wrap; gap: 12px;
+}
+.mast__mark {
+  font-family: var(--font-display); font-weight: 700; font-stretch: 75%;
+  font-size: 24px; letter-spacing: .08em; text-transform: uppercase; color: var(--iron);
+}
+.mast__nav { display: flex; gap: 18px; }
+.mast__nav a {
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--iron-2); text-decoration: none;
+}
+.mast__nav a:hover { color: var(--ember); }
+
+/* hero */
+.hero { padding: 72px 0 56px; border-bottom: 1.5px solid var(--iron); }
+.nameplate {
+  font-family: var(--font-display); font-weight: 700; font-stretch: 75%;
+  font-size: clamp(56px, 11vw, 132px); line-height: .88; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--iron); margin: 14px 0 20px;
+}
+.hero__lede { font-size: 19px; max-width: 46em; color: var(--iron-2); }
+.hero__lede strong { color: var(--iron); font-weight: 600; }
+.hero__actions { display: flex; gap: 12px; margin-top: 28px; flex-wrap: wrap; }
+.btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-family: var(--font-sans); font-weight: 500; font-size: 14px; line-height: 1;
+  padding: 12px 18px; border-radius: 2px; border: 1.5px solid var(--ink, var(--iron));
+  background: var(--iron); color: var(--bone); text-decoration: none; white-space: nowrap;
+  transition: transform 80ms ease, background 200ms ease;
+}
+.btn:hover { transform: translateY(-1px); }
+.btn-ghost { background: transparent; color: var(--iron); }
+.btn-ghost:hover { background: var(--iron); color: var(--bone); }
+.btn-ember { background: var(--ember); border-color: var(--ember); }
+.btn-ember:hover { background: var(--ember-ink); border-color: var(--ember-ink); }
+
+/* stat strip */
+.stats {
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  border-bottom: 1.5px solid var(--iron);
+}
+.stat { padding: 22px 20px 20px; border-right: 1px solid var(--bone-2); }
+.stat:last-child { border-right: 0; }
+.stat__num {
+  font-family: var(--font-display); font-weight: 700; font-size: 40px;
+  line-height: 1; color: var(--iron); font-variant-numeric: tabular-nums;
+}
+.stat__num em { font-style: normal; font-size: 22px; color: var(--ember); }
+.stat__cap { margin-top: 8px; }
+
+/* sections */
+section { padding: 64px 0; border-bottom: 1.5px solid var(--iron); }
+.sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 28px; flex-wrap: wrap; }
+.sec-head h2 { flex: 0 0 auto; }
+.sec-head .label { flex: 1 1 auto; text-align: right; }
+
+/* plates / cards */
+.plate {
+  position: relative; background: var(--bone);
+  border: 1.5px solid var(--iron); border-radius: 2px;
+  box-shadow: 3px 3px 0 var(--iron);
+  padding: 24px 22px 22px;
+}
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+
+/* tier diagram */
+.tiers { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px; }
+.tier { padding: 24px 22px 22px; }
+.tier h3 { font-size: 24px; margin: 8px 0 10px; }
+.tier .spec {
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: .08em;
+  color: var(--ember); text-transform: uppercase; margin-bottom: 10px;
+}
+.tier--conductor .spec { color: var(--beacon); }
+.route {
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.8;
+  background: var(--iron); color: var(--bone); border-radius: 2px;
+  padding: 20px 18px; overflow-x: auto; white-space: pre;
+}
+.route .dim { color: var(--iron-4); }
+.route .hot { color: var(--ember-tint); }
+
+/* tables */
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+caption { text-align: left; margin-bottom: 12px; }
+th, td { text-align: left; padding: 10px 14px 10px 0; border-bottom: 1px solid var(--bone-2); vertical-align: top; }
+th {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 500;
+  letter-spacing: .14em; text-transform: uppercase; color: var(--iron-3);
+  border-bottom: 1.5px solid var(--iron);
+}
+td { font-size: 14px; color: var(--iron-2); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td strong { color: var(--iron); font-weight: 600; }
+tr.win td { color: var(--iron); }
+tr.win td:first-child { border-left: 3px solid var(--ember); padding-left: 11px; }
+
+/* callout */
+.callout {
+  border-left: 3px solid var(--ember); padding: 4px 0 4px 18px;
+  font-size: 14px; color: var(--iron-3); margin-top: 20px;
+}
+
+/* quickstart */
+.steps { counter-reset: step; display: grid; gap: 16px; }
+.step { display: grid; grid-template-columns: 44px 1fr; gap: 16px; align-items: start; }
+.step__n {
+  font-family: var(--font-display); font-weight: 700; font-size: 24px;
+  width: 44px; height: 44px; border: 1.5px solid var(--iron); border-radius: 2px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--bone); box-shadow: 3px 3px 0 var(--ember);
+}
+.step p { margin: 6px 0 0; font-size: 14px; }
+.step code {
+  display: block; background: var(--iron); color: var(--bone);
+  padding: 10px 12px; border-radius: 2px; margin-top: 8px; overflow-x: auto;
+  white-space: pre;
+}
+
+/* tags */
+.tag {
+  display: inline-flex; font-family: var(--font-mono); font-size: 11px; font-weight: 500;
+  letter-spacing: .08em; text-transform: uppercase; padding: 4px 10px;
+  border: 1px solid var(--iron); border-radius: 2px; color: var(--iron); text-decoration: none;
+}
+.tag-ember { border-color: var(--ember); color: var(--ember); }
+.tag-beacon { border-color: var(--beacon); color: var(--beacon); }
+.tags { display: flex; gap: 8px; flex-wrap: wrap; }
+
+footer { padding: 40px 0 56px; }
+footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: baseline; }
+
+@media (max-width: 800px) {
+  .stats { grid-template-columns: 1fr 1fr; }
+  .stat:nth-child(2n) { border-right: 0; }
+  .tiers, .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  section { padding: 44px 0; }
+  .hero { padding: 48px 0 40px; }
+}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header class="mast">
+    <span class="mast__mark">NeuralSplice</span>
+    <nav class="mast__nav">
+      <a href="#how">How it works</a>
+      <a href="#numbers">Numbers</a>
+      <a href="#engines">Engines</a>
+      <a href="#quickstart">Quickstart</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <span class="label label--ember">v1.0 · Apache-2.0 · OpenAI-compatible :18092</span>
+    <h1 class="nameplate">Neural&shy;Splice</h1>
+    <p class="hero__lede">
+      <strong>A two-tier AI inside your AI.</strong> Neural Reflex reacts in
+      microseconds on host CPU to hardware drift and bad drafts. Neural Conductor
+      runs on an idle NPU to steer the run. NeuralSplice sits in front of the
+      engines you already run — llama.cpp, Strata, oMLX, mlx-serve — and speeds
+      up every call <strong>losslessly</strong>: the real model checks every
+      draft, so responses are identical, not approximated.
+    </p>
+    <div class="hero__actions">
+      <a class="btn btn-ember" href="#quickstart">30-second quickstart</a>
+      <a class="btn btn-ghost" href="../layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json">Raw held-out receipt</a>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="stat__num">+22<em>%</em></div>
+      <div class="stat__cap label">tokens/s vs plain server · RTX 5090 held-out</div>
+    </div>
+    <div class="stat">
+      <div class="stat__num">2,560<em>/2,560</em></div>
+      <div class="stat__cap label">greedy token IDs identical · 20/20 calls</div>
+    </div>
+    <div class="stat">
+      <div class="stat__num">0.4<em>µs</em></div>
+      <div class="stat__cap label">avg Neural Reflex decision on host CPU</div>
+    </div>
+    <div class="stat">
+      <div class="stat__num">12</div>
+      <div class="stat__cap label">engines with committed parity receipts</div>
+    </div>
+  </div>
+
+  <section id="how">
+    <div class="sec-head">
+      <h2>Not another inference engine</h2>
+      <span class="label">route · draft · verify</span>
+    </div>
+    <pre class="route">your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──fastest route──▶ llama.cpp / Strata / oMLX / mlx-serve
+                        │
+                        └── live counters: GET /v1/splice/stats</pre>
+    <div class="tiers" style="margin-top:24px">
+      <div class="plate tier">
+        <span class="label">Tier 1 · shipped</span>
+        <h3>Neural Reflex</h3>
+        <div class="spec">CPU · under 5 µs · averaged 0.3–0.5 µs</div>
+        <p>The spinal reflex arc: it senses latency drift, contention and bad
+        drafts in microseconds and steers around them — on any single GPU or
+        laptop, zero clustering. It proposes tokens from the prompt's own
+        history; the target model checks every guess in batch and discards the
+        first wrong one and everything after it.</p>
+      </div>
+      <div class="plate tier tier--conductor">
+        <span class="label label--beacon">Tier 2 · optional · experimental</span>
+        <h3>Neural Conductor</h3>
+        <div class="spec">NPU/ANE sidecar · under 1 ms async · 0% GPU/VRAM</div>
+        <p>The conductor watching the orchestra: an idle NPU reads serving
+        telemetry and entropy trajectories off the GPU to advise on reasoning
+        loops, active experts and phase handoffs — and can tell Reflex to stop
+        speculating without making the model wait for a prediction.</p>
+      </div>
+    </div>
+    <div class="plate">
+      <span class="label">Shared memory across engines</span>
+      <p style="margin-top:12px"><strong><code>xkv-bridge</code></strong> converts the
+      live KV cache between layouts and precisions on compatible parity-gated
+      split routes, so a second GPU or machine can join mid-run.
+      <a href="../formal/lean/">Lean 4 proofs</a> and a
+      <a href="../formal/SpecFabricRollback.tla">TLA+ model</a> check the rollback
+      rules that keep rejected guesses out of the answer.</p>
+    </div>
+  </section>
+
+  <section id="numbers">
+    <div class="sec-head">
+      <h2>Held-out numbers, with the losses kept</h2>
+      <span class="label">frozen prompts · forward + reverse order</span>
+    </div>
+    <table>
+      <caption class="label">Qwen3-14B Q4_K_M · one RTX 5090 · 320 calls · ten held-out prompts</caption>
+      <thead>
+        <tr><th>Arm</th><th class="num">Tokens/s</th><th class="num">Exact responses</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Plain llama-server</td><td class="num">134</td><td class="num">20/20</td></tr>
+        <tr><td>Native draft-simple</td><td class="num">136</td><td class="num">8/20</td></tr>
+        <tr><td>NeuralSplice K=0 (no speculation)</td><td class="num">139</td><td class="num">20/20</td></tr>
+        <tr><td>Best fixed model draft, K=1</td><td class="num">149</td><td class="num">20/20</td></tr>
+        <tr><td>Native ngram-simple, N=M=3</td><td class="num">156</td><td class="num">12/20</td></tr>
+        <tr class="win"><td><strong>Neural Reflex, history lookup</strong></td><td class="num"><strong>164</strong></td><td class="num"><strong>20/20</strong></td></tr>
+      </tbody>
+    </table>
+    <p class="callout">
+      Native speculative controls ran unmodified and <strong>diverged</strong> —
+      faster numbers that answer differently. Every NeuralSplice arm matched all
+      2,560 reference token IDs. The Reflex decision loop averaged
+      0.3–0.5&nbsp;µs on host CPU, excluding history search.
+      <a href="BENCHMARKS.md">Full methodology, controls and limits</a> ·
+      <a href="../layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json">raw calls + token IDs</a>
+    </p>
+    <div class="grid-3" style="margin-top:24px">
+      <div class="plate">
+        <span class="label label--beacon">Tier 2 proof</span>
+        <p style="margin-top:10px"><strong>2.63×</strong> — shipped 64-step Neural
+        Conductor on M1 Max ANE vs the fastest tested CPU configuration
+        (327 vs 859 µs median, 2,681 paired windows). Caught 5/7 events early;
+        zero false alarms on 39 clean captures.</p>
+      </div>
+      <div class="plate">
+        <span class="label label--ember">Where it doesn't win yet</span>
+        <p style="margin-top:10px">On an M2 Max CPU-only run the online route
+        lost to plain overall (25 vs 26 tok/s) — it only won the edit task. A
+        two-host KV split beat Apple alone but lost to CUDA alone. The honest
+        table stays in <a href="BENCHMARKS.md">BENCHMARKS.md</a>; promotion gates
+        refuse, not fudge.</p>
+      </div>
+      <div class="plate">
+        <span class="label">Fail-closed design</span>
+        <p style="margin-top:10px">If speculation stops paying, Reflex drops to
+        K=0 and the door hands the port to the standalone server that won the
+        startup bake-off. No proxy stays in the way; worst case is the engine
+        you already had.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="engines">
+    <div class="sec-head">
+      <h2>Engines with committed parity receipts</h2>
+      <span class="label"><a href="../layer-splice/ENGINE-MATRIX.md">full matrix →</a></span>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Engine</th><th>Platforms</th><th>Tier</th><th>Receipt</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>llama.cpp</strong></td><td>CUDA · Vulkan · CPU</td><td>Tier-1 live CI</td><td>RTX 5060 Ti ABBA, 128/128 IDs</td></tr>
+        <tr><td><strong>omarchy-mlx</strong></td><td>macOS · Linux/Vulkan</td><td>Tier-1 live CI</td><td>split parity, greedy bit-exact</td></tr>
+        <tr><td><strong>mlx-serve</strong></td><td>macOS Metal</td><td>Tier-1 live CI</td><td>R10 monolith + split seams</td></tr>
+        <tr><td><strong>vLLM</strong></td><td>Linux CUDA</td><td>Tier-1 live CI</td><td>R5 layer-range, 12/12 greedy</td></tr>
+        <tr><td><strong>SGLang</strong></td><td>Linux CUDA</td><td>Tier-1 live CI</td><td>R6 bitwise-equal hidden records</td></tr>
+        <tr><td>Strata</td><td>CUDA</td><td>experimental</td><td>16/16 token-identical 2-way split, GB10</td></tr>
+        <tr><td>ik_llama.cpp</td><td>CUDA · CPU</td><td>experimental</td><td>token-identical 3-stage split</td></tr>
+        <tr><td>sandrune</td><td>Apple-Silicon Linux/Vulkan</td><td>experimental</td><td>R8, 8/8 greedy on 3 arms</td></tr>
+        <tr><td>Ollama</td><td>all</td><td>experimental</td><td>token-identical 2-stage split</td></tr>
+        <tr><td>splash</td><td>macOS Metal</td><td>experimental</td><td>8/8 split vs monolith, M1 Ultra</td></tr>
+        <tr><td>Phosphene</td><td>macOS Apple Silicon</td><td>experimental</td><td>R9, 8/8 greedy both arms</td></tr>
+        <tr><td>emmy</td><td>Linux CUDA</td><td>experimental</td><td>R7 bitwise-equal hidden 12/12</td></tr>
+      </tbody>
+    </table>
+    <p class="callout">Tier-1 adapters are covered by live CI. Experimental means
+    a committed, named-hardware parity receipt — never a production-readiness
+    claim.</p>
+  </section>
+
+  <section id="quickstart">
+    <div class="sec-head">
+      <h2>30 seconds in</h2>
+      <span class="label label--ember">the one rule: never stop after step 2</span>
+    </div>
+    <div class="steps">
+      <div class="step">
+        <div class="step__n">1</div>
+        <div>
+          <span class="label">Install</span>
+          <code>python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer</code>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step__n">2</div>
+        <div>
+          <span class="label">Start an engine with your model</span>
+          <code>splice engines recommend   # pick one · splice engines install · start it</code>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step__n">3</div>
+        <div>
+          <span class="label">Start managed decode with your model</span>
+          <code>splice up MODEL.gguf   # binds http://127.0.0.1:18092 — point your client at :18092/v1</code>
+          <p>Bare <code style="display:inline;padding:2px 6px;margin:0">splice up</code>
+          only proxies — an engine not under managed decode gives you zero speedup.
+          Confirm with <code style="display:inline;padding:2px 6px;margin:0">splice doctor</code>:
+          <code style="display:inline;padding:2px 6px;margin:0">requests &gt; 0</code> and
+          <code style="display:inline;padding:2px 6px;margin:0">spec.offered &gt; 0</code>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="row">
+      <span class="mast__mark" style="font-size:16px">NeuralSplice</span>
+      <div class="tags">
+        <a class="tag tag-ember" href="../README.md">README</a>
+        <a class="tag" href="BENCHMARKS.md">Benchmarks</a>
+        <a class="tag" href="../layer-splice/ENGINE-MATRIX.md">Engine matrix</a>
+        <a class="tag" href="EXTENDING.md">Add an adapter</a>
+        <a class="tag tag-beacon" href="../LICENSE">Apache-2.0</a>
+      </div>
+    </div>
+    <p class="label" style="margin-top:24px">Built by <a href="https://joshuawarren.com">Joshua Warren</a> · every number above links to a committed, replayable receipt · experimental results are not guarantees</p>
+  </footer>
+</div>
+
+</body>
+</html>
