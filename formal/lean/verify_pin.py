@@ -9,7 +9,7 @@ PINS = {
     "layer-splice/layersplice/spec_verify_batch.py": "77269b06a0eb7c80a4e5ea39a41f5e419de454b740d17b76788976fe0b0db7ff",
     "layer-splice/native/splice-core/src/driver.zig": "9c669917c915b696d3fa3c8f2a7c02cde8b1f9b1e253e5111c6601b7aaa1e6be",
     "layer-splice/layersplice/ls_bench.py": "9253dea0f2e8ac726cda138402f74b3abec49a40432c5efa4b31ac08eed12d1b",
-    "layer-splice/native/ls_worker_llamacpp.cpp": "7a88d2c7069f426f2ecfea5e9dc261241cdf642ab6173f9560c0e22cbc4a73f9",
+    "layer-splice/native/ls_worker_llamacpp.cpp": "122e19d0fba03e5ea53cb092e201933bac9d1e5181269721d5fd849454cc30e7",
     "layer-splice/native/econ_gate.h": "110368b4f8a1e77c75cfc7203e6e301395e52e8175727bf586d4d836a1b9d4a2",
     "layer-splice/native/cuda_verify.h": "e9d0dcf7bced402c7732093ef81a2d31b57bc1b75ae4d34bd3650e8e7ae4441e",
     "layer-splice/native/llama-cuda-verify.patch": "5023e4fb94931dd00ccf15d82692df79301f9ffc4db9ade067e7e04289b87772",
