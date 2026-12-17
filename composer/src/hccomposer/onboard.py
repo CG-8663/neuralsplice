@@ -235,7 +235,8 @@ def _steps(family: str, hw: recommend.HwClass, which: Which) -> dict[str, Any]:
                  "put build/bin/llama-server on your PATH (or set LS_LLAMA_SERVER_BIN)"]
     elif kind != "manual" and commands and not which(commands[0][0]):
         tool = commands[0][0]
-        steps = [f"first, {TOOL_HINTS.get(tool, f'install {tool}')}", "then run: " + " ".join(commands[0]) +
+        run_all = " && ".join(" ".join(c) for c in commands)
+        steps = [f"first, {TOOL_HINTS.get(tool, f'install {tool}')}", "then run: " + run_all +
                  "  (or re-run `splice init --install`)"]
         kind, commands = "manual", []
     return {"kind": kind, "commands": commands, "steps": steps,

@@ -150,9 +150,18 @@ def test_llamacpp_with_homebrew_is_one_automated_command():
 
 
 def test_pip_engine_without_pipx_says_how_to_get_pipx_first():
-    got = plan_for("macos-apple-silicon")["engines"][1]["get"]  # oMLX installs through pipx
+    got = plan_for("nvidia-ampere", partner="vllm")["engines"][1]["get"]
     assert got["kind"] == "manual" and "pipx" in got["steps"][0]
-    assert "pipx install omlx" in got["steps"][1]
+    assert "pipx install vllm" in got["steps"][1]
+
+
+def test_brew_engine_without_brew_prints_every_command_in_order():
+    # oMLX ships no PyPI package: Homebrew tap + install. The manual fallback
+    # must show both commands, not just the first.
+    got = plan_for("macos-apple-silicon")["engines"][1]["get"]  # oMLX installs through Homebrew
+    assert got["kind"] == "manual" and "Homebrew" in got["steps"][0]
+    assert "brew tap jundot/omlx https://github.com/jundot/omlx" in got["steps"][1]
+    assert "brew install jundot/omlx/omlx" in got["steps"][1]
 
 
 def test_manual_engines_carry_pinned_upstream_steps():
@@ -277,7 +286,9 @@ def test_install_yes_runs_the_automated_command_then_reports_the_rest(monkeypatc
     monkeypatch.setattr("shutil.which", lambda n: f"/bin/{n}" if n in ("brew", "pipx") else None)
     monkeypatch.setattr(recommend, "_default_runner", lambda argv, timeout_s: ran.append(list(argv)))
     code = _cli(monkeypatch, "macos-apple-silicon", {}, ["--install", "--yes"])
-    assert ran == [["brew", "install", "llama.cpp"], ["pipx", "install", "omlx"]]
+    assert ran == [["brew", "install", "llama.cpp"],
+                   ["brew", "tap", "jundot/omlx", "https://github.com/jundot/omlx"],
+                   ["brew", "install", "jundot/omlx/omlx"]]
     assert code == 0
     assert "Both engines are present" in capsys.readouterr().out
 
