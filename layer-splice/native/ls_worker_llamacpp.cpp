@@ -1396,6 +1396,10 @@ int main(int argc, char ** argv) {
             if (history.size() == (size_t) pos) {
                 const size_t hmax = std::min(history.size(), (size_t) S);
                 while (lcp_len < hmax && history[lcp_len] == ids[lcp_len]) lcp_len++;
+                /* A prompt fully covered by retained history leaves zero
+                   tail tokens to ingest, so no fresh logits exist for the
+                   reply — keep all but the last token. */
+                if (S > 0 && lcp_len >= (size_t) S) lcp_len = (size_t) S - 1;
             }
             if (lcp_dense) {
                 if (lcp_len) {

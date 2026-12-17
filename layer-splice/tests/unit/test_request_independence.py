@@ -104,6 +104,46 @@ def test_request2_identical_after_request1(tmp_path):
         f"request-2 KV contaminated by request-1: {b_after_a} != {b_alone}")
 
 
+def _run_sequence(requests, tmp_path, tag):
+    """Spawn a worker, run (prompt, n_decode) requests with resets between,
+    return the emitted ids per request."""
+    p, w_in, r_out, log = _spawn(f"{tag}{os.getpid()}", tmp_path)
+    try:
+        results = []
+        for i, (ids, n) in enumerate(requests):
+            if i:
+                _reset(w_in)
+            results.append(_request(w_in, r_out, ids, n))
+        return results
+    finally:
+        p.kill()
+        p.wait(timeout=15)
+        log.close()
+
+
+@need
+def test_request2_identical_prompt_after_reset(tmp_path):
+    """Req2 == Req1 prompt: retained history covers it whole, so the LCP
+    path must still ingest the last token for fresh logits."""
+    seq = [(REQ_A, N_DECODE), (REQ_A, N_DECODE)]
+    after = _run_sequence(seq, tmp_path, "reqident")
+    fresh = _run_sequence(seq[:1], tmp_path, "reqidentf")
+    assert after[1] == fresh[0], (
+        f"repeated prompt after RESET diverged: {after[1]} != {fresh[0]}")
+
+
+@need
+def test_request2_prefix_of_history_after_reset(tmp_path):
+    """Req2 is a strict prefix of retained history: same full-coverage LCP
+    edge, must not emit a stale token."""
+    prefix = REQ_A[:4]
+    seq = [(REQ_A, N_DECODE), (prefix, N_DECODE)]
+    after = _run_sequence(seq, tmp_path, "reqpref")
+    fresh = _run_sequence(seq[1:], tmp_path, "reqpreff")
+    assert after[1] == fresh[0], (
+        f"prefix prompt after RESET diverged: {after[1]} != {fresh[0]}")
+
+
 @need
 def test_reset_sentinel_survives_roundtrip(tmp_path):
     """COMMIT 0xFFFFFFFF must not kill the worker, and decode resumes."""
