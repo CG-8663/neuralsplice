@@ -1,0 +1,18 @@
+
+--- SANDRUNE ON (full Honeykrisp + push_desc + cache) (wall=15.55s | peak_sys=108.1W peak_hp=83.8W | file=3.54 GiB) ---
+| model                          |       size |     params | backend    | ngl |  fa |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | --: | --------------: | -------------------: |
+| qwen35 27B Q1_0                |   3.53 GiB |    26.90 B | Vulkan     |  99 |   1 |            pp16 |        149.76 ± 0.31 |
+| qwen35 27B Q1_0                |   3.53 GiB |    26.90 B | Vulkan     |  99 |   1 |           pp512 |        216.75 ± 0.15 |
+| qwen35 27B Q1_0                |   3.53 GiB |    26.90 B | Vulkan     |  99 |   1 |            tg64 |         47.41 ± 0.07 |
+
+build: 0988f87 (1)
+
+--- SANDRUNE KERNELS OFF (same binary: AGX tuning, Q1_0 popcnt/SB8, MMID, push_desc, UMA fadvise, coopmat disabled) (wall=20.34s | peak_sys=121.4W peak_hp=95.0W | file=3.54 GiB) ---
+| model                          |       size |     params | backend    | ngl |  fa |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | --: | --------------: | -------------------: |
+| qwen35 27B Q1_0                |   3.53 GiB |    26.90 B | Vulkan     |  99 |   1 |            pp16 |         42.99 ± 0.09 |
+| qwen35 27B Q1_0                |   3.53 GiB |    26.90 B | Vulkan     |  99 |   1 |           pp512 |        166.72 ± 2.74 |
+| qwen35 27B Q1_0                |   3.53 GiB |    26.90 B | Vulkan     |  99 |   1 |            tg64 |         33.24 ± 0.25 |
+
+build: 0988f87 (1)

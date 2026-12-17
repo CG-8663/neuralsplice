@@ -1,0 +1,5 @@
+a07ebb3dd42ff03a6733499a51a2a3a19ff2321826e886fb394d8e3572b31c72  src/tools/sandrune/sandrune
+3911aa427175d865c140fb90e32505d13be4984c9ac893e903c5508b3e5e256c  build-sandrune/bin/llama-bench
+cc14276f9a2ce47a819919622cfa27084c97672165a0bf4fbc0a1a259ee0d0df  build-sandrune/bin/libggml-vulkan.so
+cc14276f9a2ce47a819919622cfa27084c97672165a0bf4fbc0a1a259ee0d0df  build-sandrune/bin/libggml-vulkan.so.1
+cc14276f9a2ce47a819919622cfa27084c97672165a0bf4fbc0a1a259ee0d0df  build-sandrune/bin/libggml-vulkan.so.1.2.0

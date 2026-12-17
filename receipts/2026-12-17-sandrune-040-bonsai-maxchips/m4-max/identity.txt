@@ -1,0 +1,8 @@
+utc_start=2026-12-17T12:39:19Z who=root work=/var/tmp/wfy-sandrune-040
+host=clempe-apple-macbookpro kernel=7.3.0-11-1.1-ARCH boot_id=ddd2a0a3-f058-473b-b90f-e99b019f9027
+disk_free_before=126G
+mesa=mesa-aurora 1:26.3.0_devel.20261201.234660.a47a8a6766b-1
+head=0988f87195ce0c43df9a7b27baa4bbca307abaa6 expect=0988f87195ce tag=v0.4.0 dirty=0
+spirv_headers=4965431 tag=vulkan-sdk-1.4.363.0
+build_rc=0 bin=build-sandrune/bin/llama-bench
+utc_end=2026-12-17T12:43:40Z disk_free_after=123G
