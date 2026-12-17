@@ -48,6 +48,12 @@ DEFAULT_PAIR = {
 }
 
 
+@pytest.fixture(autouse=True)
+def no_build_dirs(monkeypatch):
+    """A developer's own ~/llama.cpp must not change what these tests see."""
+    monkeypatch.setattr(onboard, "BUILD_DIRS", ())
+
+
 @pytest.fixture
 def no_tools(monkeypatch):
     """A fresh machine: no engine on PATH, no Homebrew, nothing serving."""
@@ -394,3 +400,59 @@ def test_init_partner_through_the_cli(monkeypatch, capsys, no_tools):
     assert _cli(monkeypatch, "intel-xe2", {}, ["--partner", "tensorfold"]) == 2
     err = capsys.readouterr().err
     assert "'tensorfold' is not listed for intel-xe" in err and "omarchy-mlx" in err
+
+
+# ----------------------------------------- installed, but not on PATH ---
+
+def _fake_llama_build(root):
+    """A llama.cpp checkout built the way our own build steps say: <dir>/build/bin/llama-server."""
+    binary = root / "llama.cpp" / "build" / "bin" / "llama-server"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    return binary
+
+
+def test_llamacpp_built_but_not_on_path_is_installed_not_missing(tmp_path):
+    """Found on a real RTX 3090 host: llama-server lived in /opt/<host>/llama.cpp/build/bin, off PATH,
+    and `splice init` told its owner to build llama.cpp again."""
+    binary = _fake_llama_build(tmp_path)
+    nothing = lambda url: type("E", (), {"healthy": False, "family": "x"})()  # noqa: E731
+    found = onboard.detect_engines(lambda n: None, nothing, env={}, build_dirs=[str(tmp_path / "*" / "build" / "bin")])
+    assert found == {"llamacpp": "installed"}
+    plan = onboard.build_plan(HOSTS["nvidia-ampere"], found, which=lambda n: None,
+                              build_dirs=[str(tmp_path / "*" / "build" / "bin")])
+    got = plan["engines"][0]
+    assert (got["status"], got["path"], got["on_path"], got["get"]) == ("installed", str(binary), False, None)
+
+
+def test_a_directory_without_an_executable_llama_server_is_not_found(tmp_path):
+    binary = _fake_llama_build(tmp_path)
+    binary.chmod(0o644)
+    nothing = lambda url: type("E", (), {"healthy": False, "family": "x"})()  # noqa: E731
+    assert onboard.detect_engines(lambda n: None, nothing, env={},
+                                  build_dirs=[str(tmp_path / "*" / "build" / "bin"), "/no/such/dir/*"]) == {}
+
+
+def test_off_path_binary_is_named_and_used_in_the_launch_line(tmp_path):
+    binary = _fake_llama_build(tmp_path)
+    dirs = [str(tmp_path / "*" / "build" / "bin")]
+    plan = onboard.build_plan(HOSTS["macos-apple-silicon"], {"llamacpp": "installed", "omlx": "installed"},
+                              which=lambda n: "/bin/omlx" if n == "omlx" else None, build_dirs=dirs)
+    text = onboard.render(plan)
+    assert f"llama.cpp: installed (not on PATH: {binary})" in text
+    assert f"{binary} -m MODEL.gguf --port 8080" in text
+    assert "oMLX: installed" in text and "not on PATH: /bin/omlx" not in text
+
+
+def test_on_path_engines_print_exactly_as_before():
+    plan = plan_for("macos-apple-silicon", {"llamacpp": "installed", "omlx": "installed"}, which=lambda n: f"/bin/{n}")
+    text = onboard.render(plan)
+    assert "llama.cpp: installed, oMLX: installed" in text and "not on PATH" not in text
+    assert all(e["on_path"] for e in plan["engines"])
+
+
+def test_running_server_with_no_known_binary_prints_no_path():
+    plan = plan_for("nvidia-ampere", {"llamacpp": "running", "tensorfold": "running"})
+    assert all(e["path"] is None for e in plan["engines"])
+    assert "not on PATH" not in onboard.render(plan)

@@ -12,6 +12,7 @@ and is left as it was.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import shutil
@@ -158,6 +159,10 @@ AUTO_ON: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {
     ("tensorfold", "apple-silicon"): (("brew", "install", "ashhart/tensorfold/tensorfold"),),
 }
 
+# Where a build of llama.cpp leaves llama-server, in the checkout our own build steps name. An install off PATH is
+# common (a service unit calls the binary by full path), and an engine found there is installed, not missing.
+BUILD_DIRS = ("~/llama.cpp/build/bin", "/opt/llama.cpp/build/bin", "/opt/*/llama.cpp/build/bin")
+
 # Tools an automated install needs first, and how to get them: no install path ends at "command not found".
 TOOL_HINTS = {
     "brew": "install Homebrew from https://brew.sh (macOS and Linux)",
@@ -184,13 +189,36 @@ def _which(name: str) -> str | None:
     return shutil.which(name)  # looked up per call so a test (or a PATH change) is seen
 
 
+def _off_path(family: str, build_dirs: Sequence[str]) -> str | None:
+    """An executable of `family` in a conventional build directory (llama.cpp only), else None."""
+    if family != PORTABLE:
+        return None
+    for pattern in build_dirs:
+        for directory in sorted(glob.glob(os.path.expanduser(pattern))):
+            for name in BINARIES[family]:
+                candidate = os.path.join(directory, name)
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                    return candidate
+    return None
+
+
+def _locate(family: str, which: Which, build_dirs: Sequence[str]) -> tuple[str | None, bool]:
+    """(path of the engine's binary, whether PATH finds it); (None, False) when no binary is known."""
+    for name in BINARIES.get(family, ()):
+        if found := which(name):
+            return found, True
+    return _off_path(family, build_dirs), False
+
+
 def detect_engines(which: Which = _which, probe: Probe | None = None,
-                   env: Mapping[str, str] | None = None) -> dict[str, str]:
+                   env: Mapping[str, str] | None = None, build_dirs: Sequence[str] | None = None) -> dict[str, str]:
     """family -> "running" | "installed". Running wins: a server that answers is the strongest evidence."""
     env = os.environ if env is None else env
+    build_dirs = BUILD_DIRS if build_dirs is None else build_dirs
     found: dict[str, str] = {}
     for family, names in BINARIES.items():
-        if any(which(n) for n in names) or (family == PORTABLE and env.get("LS_LLAMA_SERVER_BIN")):
+        if (any(which(n) for n in names) or _off_path(family, build_dirs)
+                or (family == PORTABLE and env.get("LS_LLAMA_SERVER_BIN"))):
             found[family] = "installed"
     probe = probe or (lambda url: discovery.probe_endpoint(
         url, clock=time.perf_counter, now=lambda: datetime.now(UTC)))
@@ -243,7 +271,8 @@ def _steps(family: str, hw: recommend.HwClass, which: Which) -> dict[str, Any]:
 
 
 def build_plan(host: HostInventory, found: Mapping[str, str], *, model: str = "",
-               which: Which = _which, partner: str = "") -> dict[str, Any]:
+               which: Which = _which, partner: str = "",
+               build_dirs: Sequence[str] | None = None) -> dict[str, Any]:
     hw = recommend.classify_host(host)
     family = recommend.classify_model(model) if model else "*"
     wf = recommend.detect_weight_format(model) if model else None
@@ -262,10 +291,13 @@ def build_plan(host: HostInventory, found: Mapping[str, str], *, model: str = ""
     pair = fits[0] if fits else None
     managed = (pair.managed if pair else ("prism" if fmt == "ptq1-ternary" else PORTABLE))
     chosen = [managed] + ([pair.partner] if pair else [])
+    build_dirs = BUILD_DIRS if build_dirs is None else build_dirs
     engines = []
     for fam in chosen:
         status = found.get(fam, "missing")
+        path, on_path = _locate(fam, which, build_dirs) if status != "missing" else (None, False)
         engines.append({"family": fam, "title": recommend.ENGINE_CATALOG[fam].title, "status": status,
+                        "path": path, "on_path": on_path,
                         "get": None if status != "missing" else _steps(fam, hw, which)})
     ready = bool(pair) and all(e["status"] != "missing" for e in engines)
     measured = [m for m in (pair.measured if pair else ()) if m.engine in chosen or m.managed]
@@ -303,7 +335,9 @@ def render(plan: Mapping[str, Any]) -> str:
     fmt = "" if mod["weight_format"] == "unknown" else f", {mod['weight_format']} weights"
     out.append("  Model     " + (f"{mod['given']} ({mod['family']} family{fmt})" if mod["given"]
                                  else "not given; pass --model PATH_OR_ID to pick the pair that can serve it"))
-    out.append("  Engines   " + ", ".join(f"{e['title']}: {e['status']}" for e in plan["engines"]))
+    out.append("  Engines   " + ", ".join(
+        f"{e['title']}: {e['status']}" + (f" (not on PATH: {e['path']})" if e["path"] and not e["on_path"] else "")
+        for e in plan["engines"]))
     pair = plan["pair"]
     if pair:
         out += [f"  Pair      {plan['engines'][0]['title']} + {plan['engines'][1]['title']}  [{pair['basis']}]",
@@ -346,7 +380,10 @@ def render(plan: Mapping[str, Any]) -> str:
         for e in plan["engines"]:
             launch = recommend.ENGINE_CATALOG[e["family"]].install
             if launch and launch.launch and e["status"] == "installed":
-                out.append(f"    {launch.launch}")
+                command = launch.launch
+                if e["path"] and not e["on_path"]:  # off PATH: name the binary where it is
+                    command = command.replace(os.path.basename(e["path"]), e["path"], 1)
+                out.append(f"    {command}")
         out.append("    splice up MODEL.gguf     # managed decode, then check: splice doctor")
     for alt in plan["alternatives"]:
         scope = "/".join(alt["formats"] or alt["families"]).replace("*", "any model")
