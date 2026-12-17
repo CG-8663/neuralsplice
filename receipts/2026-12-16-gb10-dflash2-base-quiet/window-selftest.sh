@@ -4,7 +4,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 c=p2v2-window-selftest
-export SGLANG=$c LOCK=/tmp/p2v2-window-selftest.lock HEALTH=http://127.0.0.1:8098/health MIN_GB=1 NEED_GB=1
+export SGLANG=$c LOCK=p2v2-window-selftest.lock HEALTH=http://127.0.0.1:8098/health MIN_GB=1 NEED_GB=1
 image=$(docker inspect -f '{{.Config.Image}}' sglang-decision)
 docker rm -f "$c" > /dev/null 2>&1
 docker run -d --name "$c" --entrypoint sleep "$image" 3600 > /dev/null || { echo "SELFTEST_SETUP_FAILED"; exit 2; }

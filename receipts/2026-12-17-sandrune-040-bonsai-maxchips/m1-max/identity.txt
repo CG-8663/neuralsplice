@@ -1,5 +1,5 @@
 utc_start=2026-12-17T12:16:11Z
-host=jw16-linux kernel=7.3.0-6-2-egpu-ARCH boot_id=183f8cee-b552-4a4e-a1e0-a2409800814f
+host=m1max-host-linux kernel=7.3.0-6-2-egpu-ARCH boot_id=183f8cee-b552-4a4e-a1e0-a2409800814f
 disk_free_before=22G
 head=0988f87195ce0c43df9a7b27baa4bbca307abaa6 expect=0988f87195ce tag=v0.4.0 dirty=0
 build_rc=0 bin=build-sandrune/bin/llama-bench

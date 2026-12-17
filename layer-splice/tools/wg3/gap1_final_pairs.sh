@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# wG3 final pairwise ABBA under the RAM guard: mono anchor + one comparator
+# agent final pairwise ABBA under the RAM guard: mono anchor + one comparator
 # per pass (2 doors = 4 workers resident max). Heldout split only.
 set -uo pipefail
-D=${WROOT:-$HOME/wG3}
+D=${WROOT:-$HOME/agent}
 PY=${PY:-$HOME/.local/venvs/splice/bin/python}
-ABBA=${ABBA:-$HOME/wG3/real_prose_abba.py}
+ABBA=${ABBA:-$HOME/agent/real_prose_abba.py}
 N=${N:-30}
 mkdir -p "$D/final"
 
 pass () {  # name port  (mono is always arm A for the parity anchor)
   local name=$1 port=$2
   echo "=== pass mono+$name $(date +%H:%M:%S)"
-  nohup "${LAUNCHER:-$HOME/wG3-arms2.sh}" arm mono 8411 off 0 >> "$D/logs/arm-mono.log" 2>&1 &
+  nohup "${LAUNCHER:-$HOME/agent-arms2.sh}" arm mono 8411 off 0 >> "$D/logs/arm-mono.log" 2>&1 &
   local d1=$!
   local extra=""; local mode=off; local k=0
   case "$name" in
@@ -21,7 +21,7 @@ pass () {  # name port  (mono is always arm A for the parity anchor)
     k1)      mode=off; k=1 ;;
     k3)      mode=off; k=3 ;;
   esac
-  nohup "${LAUNCHER:-$HOME/wG3-arms2.sh}" arm "$name" "$port" "$mode" "$k" "$extra" \
+  nohup "${LAUNCHER:-$HOME/agent-arms2.sh}" arm "$name" "$port" "$mode" "$k" "$extra" \
     >> "$D/logs/arm-$name.log" 2>&1 &
   local d2=$!
   local t2=""
@@ -46,7 +46,7 @@ pass () {  # name port  (mono is always arm A for the parity anchor)
   pkill -f "[s]plice-core serve --session wg3_mono" 2>/dev/null
   pkill -f "[s]plice-core serve --session wg3_$name" 2>/dev/null
   # scope worker kills to THIS pass's sessions: a global worker pkill
-  # would take down other lanes' resident doors (review finding, wF0)
+  # would take down other lanes' resident doors (review finding, agent)
   pkill -f "[l]s-worker-llamacpp.*wg3_mono" 2>/dev/null
   pkill -f "[l]s-worker-llamacpp.*wg3_$name" 2>/dev/null
   sleep 3

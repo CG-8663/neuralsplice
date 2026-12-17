@@ -6,7 +6,7 @@ component arms, metacontroller and alt-target (native/splice-core/src/main.zig,
 "the worker owns the drafter: a second one would only desync"). These tests
 boot the real binary with the exact flag pairs, so the CLI gate can never
 drift away from the door's actual contract the way the adaptive relaxation
-on wH4/rsi-links did.
+on agent/rsi-links did.
 
 Skipped unless a splice-core binary is found (SPLICE_CORE_BIN, PATH, or the
 repo build at layer-splice/native/splice-core/zig-out/bin/splice-core).

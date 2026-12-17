@@ -103,7 +103,7 @@ public:
         // The id at the goal is the last replayed row's greedy id. When no row is
         // replayed, the goal is the start of record i, whose id the record kept.
         // Never seed it from token_ (the live cursor): a boundary trim must pin
-        // the id at the cursor to the record it lands on (w71 #23).
+        // the id at the cursor to the record it lands on (agent #23).
         uint32_t at_goal = cut_token_[i];
         for (uint32_t p = cuts_[i]; p < goal; ++i) {
             const uint32_t a = cuts_[i];

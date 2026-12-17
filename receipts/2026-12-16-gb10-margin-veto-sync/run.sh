@@ -26,7 +26,7 @@ foreign() { nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | gre
 gpu_window() {
     # Another benchmark on the card voids both; the exclusive window must be held (window.sh writes its holder).
     [ -z "$(foreign)" ] || { echo "REFUSED foreign GPU job: $(foreign)"; exit 3; }
-    [ "$(head -1 /tmp/spark-gpu.lock)" != free ] || { echo "REFUSED /tmp/spark-gpu.lock is not held"; exit 3; }
+    [ "$(head -1 spark-gpu.lock)" != free ] || { echo "REFUSED spark-gpu.lock is not held"; exit 3; }
     [ "$(avail_gb)" -ge "$MIN_GB" ] || { echo "REFUSED MemAvailable=$(avail_gb)GB < $MIN_GB"; exit 3; }
     nvidia-smi --query-gpu=name,utilization.gpu --format=csv,noheader
 }
@@ -62,8 +62,8 @@ calib)  # the veto arm with a gate that never vetoes, a plain probe step every 8
         bench $p specveto "$OUT/ids-$p.json" --veto-file "$OUT/veto-never.json" --veto-log "$OUT/rounds-$p.jsonl" --veto-probe-every 8
         echo "CALIB $p rc=$? rounds=$(wc -l < "$OUT/rounds-$p.jsonl" 2>/dev/null)"
         # A worker that kept verify_limit=1 verifies each draft alone: its rounds would teach the gate to veto all.
-        grep -h "verify_limit" "/tmp/ls-tgt-specveto-o3${p}specveto.log" | tee -a "$OUT/admission-calib.txt"
-        grep -q "verify_limit=4" "/tmp/ls-tgt-specveto-o3${p}specveto.log" || { echo "ADMIT_FAILED $p"; exit 5; }
+        grep -h "verify_limit" "ls-tgt-specveto-o3${p}specveto.log" | tee -a "$OUT/admission-calib.txt"
+        grep -q "verify_limit=4" "ls-tgt-specveto-o3${p}specveto.log" || { echo "ADMIT_FAILED $p"; exit 5; }
     done ;;
 train)  # no GPU
     python3 "$K/layer-splice/tools/train_margin_veto.py" --rounds "$OUT"/rounds-cal-*.jsonl --label probe --out "$OUT/veto.json"

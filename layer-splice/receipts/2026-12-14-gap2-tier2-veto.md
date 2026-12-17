@@ -1,6 +1,6 @@
 # Gap-2 proof: Tier-2 margin-veto spec decode (CPU host)
 
-Date: 2026-12-14. Lane: w7y. Author-Model: devin/swe-2.
+Date: 2026-12-14. Lane: agent. Author-Model: devin/swe-2.
 
 ## Setup
 

@@ -22,7 +22,7 @@ The speedup widens with length, but note the baselines are on different decode d
 
 At 48K the two paths disagreed on one token. The local run sat on an exact 0.0 logit tie between its top two candidates, the bridge run preferred the same top candidate by 0.039 logits, and the streams matched again on the next step. The KV payload itself verified lossless. Under a strict bit-exact reading that row is not exact, and the table says so.
 
-Receipts: [16K and 48K](../xkv-bridge/receipts/2026-12-14-w7p-real-pair-qualification.md), [48K parity audit](../xkv-bridge/receipts/2026-12-14-wb2-48k-parity-audit.md), [64K ABBA](../xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/README.md).
+Receipts: [16K and 48K](../xkv-bridge/receipts/2026-12-14-agent-real-pair-qualification.md), [48K parity audit](../xkv-bridge/receipts/2026-12-14-agent-48k-parity-audit.md), [64K ABBA](../xkv-bridge/receipts/2026-12-14-agent-64k-abba-samehost/README.md).
 
 ## Two machines
 

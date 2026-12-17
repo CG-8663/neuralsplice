@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# jarvis-ml RTX 3090 (sm_86): clean llama.cpp fb8774a7 + this branch's llama-cuda-verify.patch, worker, probes, splice-core.
-# Stock llama-server: wFE's clean fb8774a build (stock-bin), pinned by sha256 below.
+# rtx3090-host RTX 3090 (sm_86): clean llama.cpp fb8774a7 + this branch's llama-cuda-verify.patch, worker, probes, splice-core.
+# Stock llama-server: agent's clean fb8774a build (stock-bin), pinned by sha256 below.
 set -euo pipefail
-[[ $(hostname) == jarvis-ml ]]
+[[ $(hostname) == rtx3090-host ]]
 R=$HOME/scratch/opus-ns-3090-apple
-W=$HOME/scratch/wFE-ampere.oAkNXPwd
+W=$HOME/scratch/agent-ampere
 rev=fb8774a79f7138415cb6d48d5fc85c632bfcdc0f
 native=$R/ns/layer-splice/native
 export PATH=$W/zig-x86_64-linux-0.17.1:$PATH

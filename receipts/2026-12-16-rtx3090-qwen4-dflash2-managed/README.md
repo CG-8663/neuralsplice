@@ -1,6 +1,6 @@
 # RTX 3090 (sm_86): Qwen4-35B-A3B split VERIFY admitted on Ampere, DFlash2 managed decode lossless, 1.06x plain on held-out prompts
 
-Date: 2026-12-16. Host: jarvis-ml, one NVIDIA GeForce RTX 3090 24 GB (cc 8.6), driver 595.112.07, CUDA 12.0 toolkit.
+Date: 2026-12-16. Host: rtx3090-host, one NVIDIA GeForce RTX 3090 24 GB (cc 8.6), driver 595.112.07, CUDA 12.0 toolkit.
 The production `qmd` process (about 3 GiB) shared the card in `exact`, `run-k4`, `run-k3` and `run-k2`. `heldout-k2`
 started on an empty card while `qmd` was reloading after the service restart described below; its baseline rose from
 12 to about 2.5 GiB during the run (`heldout-k2/gpu.csv`, `pre.txt` lists no compute app). This lane stopped nothing.
@@ -67,7 +67,7 @@ row-invariant kernels, or a drafter that costs less than 2.5 ms per round, is wh
 - Drafter: `dflash2-Q8_0.gguf`, sha256 `1e439e77...704a` (#94, #106).
 - Code: this branch at `a121584` (`tree_dirty: false` in every `meta.json`); llama.cpp `fb8774a7` + this branch's
   `llama-cuda-verify.patch`, sm_86 (`runtime.sha256`). Stock arm: a clean `fb8774a7` `llama-server` built on this host
-  by lane wFE (the #93 stock binary), sha256 `a337e346...`.
+  by lane agent (the #93 stock binary), sha256 `a337e346...`.
 - Harness: `../2026-12-16-gb10-dflash2-base-quiet/panel.py` over `../2026-12-15-gb10-dflash2-managed-decode/abba.py`,
   unchanged except the `EXPECT_DEVICE='RTX 3090'` and `STOCK_MIB_MIN=12000` knobs this branch adds. Order S0 S1, ABBA
   pairs, S2; a fresh worker per prompt. `jv-build.sh`, `jv-exact.sh`, `jv-panel.sh` are the exact host scripts.

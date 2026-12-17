@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# wFY sandrune v0.4.0 leg 2 on m4-max-16: run both bench pairs with the Apple GPU pinned.
+# agent sandrune v0.4.0 leg 2 on m4-max-16: run both bench pairs with the Apple GPU pinned.
 # No vulkaninfo here, so device proof comes from llama-bench --list-devices (saved before the legs).
 set -euo pipefail
 # lab exec runs as root: use the same explicit working path as stage-m4.sh.
-W=${WFY_WORK:-/var/tmp/wfy-sandrune-040}
+W=${WFY_WORK:-/varagent-sandrune-040}
 ASAHIIcd=/usr/share/vulkan/icd.d/asahi_icd.aarch64.json
 cd "$W"
 

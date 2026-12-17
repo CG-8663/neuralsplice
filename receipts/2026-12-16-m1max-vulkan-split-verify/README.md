@@ -1,8 +1,8 @@
 # Apple M1 Max (Vulkan): Qwen4 split VERIFY admitted, managed decode lossless at 0.84x plain
 
-Date: 2026-12-16. Host: jw16-linux, built-in Apple M1 Max GPU through the aurora (asahi) ICD only —
+Date: 2026-12-16. Host: m1max-host-linux, built-in Apple M1 Max GPU through the aurora (asahi) ICD only —
 `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/asahi_icd.aarch64.json`, so the Arc Pro B60 eGPU and the
-RTX 5060 Ti on the same host were never opened. One `/tmp/m1-gpu.lock` for the whole run.
+RTX 5060 Ti on the same host were never opened. One `m1-gpu.lock` for the whole run.
 
 ## Result
 
@@ -38,7 +38,7 @@ the public DFlash2 drafter runs managed decode against it:
 
 `run/meta.json` records `commit: 2ce29266`, `tree_dirty: true`: the /dev/shm bundle checkout carried
 the uncommitted `abba.py` GPU-proof edit (deferred DRM-fdinfo compute check when `nvidia-smi` cannot
-prove residency — jw16's 5060 Ti reports 0 MiB for the Apple server). That edit is committed on this
+prove residency — m1max-host's 5060 Ti reports 0 MiB for the Apple server). That edit is committed on this
 branch, and `ls_worker_llamacpp.cpp`, `test_cuda_verify.cpp` and `llama-cuda-verify.patch` are
 byte-identical between the tested tree and this head, so the binaries match what this PR ships.
 `formal/lean/verify_pin.py` digests are updated at this head; the pinned Lean model (Hcf/Ring)

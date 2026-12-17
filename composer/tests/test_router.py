@@ -1298,7 +1298,7 @@ IDS = [11, 22, 33, 44, 55]
 
 
 def test_v1_completions_accepts_a_raw_id_prompt(lab):
-    """#12405/wF0 contract: prompt:[int] in; raw ids + timings out, verbatim to the engine."""
+    """#12405/agent contract: prompt:[int] in; raw ids + timings out, verbatim to the engine."""
     _, url = lab.router()
     status, reply = call(url, {
         "prompt": IDS, "max_tokens": 4, "temperature": 0,

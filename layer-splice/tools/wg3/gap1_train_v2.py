@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wG3 pooled SPLM v2 trainer: concatenates oracle trace episodes, relabels
+"""agent pooled SPLM v2 trainer: concatenates oracle trace episodes, relabels
 nothing, trains the repo bandit MLP at wider capacity, exports the SPLM v1
 blob. Training rows = live door episodes only (no synthetic legs).
 
@@ -13,14 +13,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-D = Path(os.environ.get("WROOT", Path.home() / "wG3"))
+D = Path(os.environ.get("WROOT", Path.home() / "agent"))
 PY = os.environ.get("PY", str(Path.home() / ".local/venvs/splice/bin/python"))
 
 
 def main():
     # explicit allowlist: the ORACLE collectors only. Never glob - a
     # timed learned-arm trace (heldout data) or a pooled rerun here
-    # would leak heldout into training (review finding, wF0).
+    # would leak heldout into training (review finding, agent).
     allow = ["force0.jsonl", "force1.jsonl", "force3.jsonl",
              "force13.jsonl", "online.jsonl"]
     traces = [(D / "traces" / a) for a in allow if (D / "traces" / a).is_file()]

@@ -1,7 +1,7 @@
 # sandrune v0.4.0 on Bonsai-27B Q1_0: M1 Max and M4 Max, Linux Vulkan
 
 **Date:** 2026-12-17, 06:16 to 06:50 CST
-**Lane:** wFY. Closes #11130 / #11131 (the Max-chip Vulkan comparison promised on 2026-12-10).
+**Lane:** agent. Closes #11130 / #11131 (the Max-chip Vulkan comparison promised on 2026-12-10).
 **Engine:** [KyaniteLabs/SandRunes](https://github.com/KyaniteLabs/SandRunes) `v0.4.0`, commit `0988f87195ce0c43df9a7b27baa4bbca307abaa6`, MIT.
 **Model:** `prism-ml/Bonsai-27B-gguf`, `Bonsai-27B-Q1_0.gguf`, 3,803,452,480 bytes,
 sha256 `17ef842e47450caeb8eaa3ebfbbab5d2f2278b62b79be107985fb69a2f819aa0`.
@@ -64,7 +64,7 @@ on-arm prefill. One figure is noisier: M4 Max off-arm `pp512` is 173.49 ± 0.15 
 
 | | M1 Max | M4 Max |
 |---|---|---|
-| host | `jw16-linux` | `clempe-apple-macbookpro` |
+| host | `m1max-host-linux` | `clempe-apple-macbookpro` |
 | chip | `Apple M1 Max (G13C C0)` | `Apple M4 Max (G16C B1)` |
 | kernel | `7.3.0-6-2-egpu-ARCH` | `7.3.0-11-1.1-ARCH` |
 | boot ID | `183f8cee-b552-4a4e-a1e0-a2409800814f` | `ddd2a0a3-f058-473b-b90f-e99b019f9027` |

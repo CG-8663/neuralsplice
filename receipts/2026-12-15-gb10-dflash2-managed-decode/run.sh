@@ -8,7 +8,7 @@ set -u
 R=${R:-$HOME/scratch/fable-ns-proof2}
 native=$R/ns/layer-splice/native
 m=${MODEL:-$HOME/models/gguf/Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf}
-d=${DRAFT:-$HOME/scratch/wAY-q4/dflash2-Q8_0.gguf}
+d=${DRAFT:-$HOME/scratch/agent-q4/dflash2-Q8_0.gguf}
 log=$R/logs
 export CUDA_VISIBLE_DEVICES=0 LLAMA_BUILD=$R/llama-v/build-ls
 # The receipt run sets no LS_* flag. A tuning run may; say which so the log shows it.

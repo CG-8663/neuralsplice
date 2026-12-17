@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# jw16 M1 Max (Vulkan): live managed gate (K=7, chained VERIFY blocks), then a panel ABBA (S0 S1, ABBA pairs, S2) with the
+# m1max-host M1 Max (Vulkan): live managed gate (K=7, chained VERIFY blocks), then a panel ABBA (S0 S1, ABBA pairs, S2) with the
 # public DFlash2 drafter: S = stock llama-server, A = plain worker, B = managed worker. Every leg must return S's IDs.
 # Apple ICD only (the B60 eGPU is never opened), one GPU lock for the whole run, refuse without memory headroom.
 set -uo pipefail
-[[ $(hostname) == jw16-linux ]] || exit 9
+[[ $(hostname) == m1max-host-linux ]] || exit 9
 export R=${R:-/dev/shm/opus-ns-apple-vfy}
 export MODEL=${MODEL:-$HOME/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf}
 export DRAFT=${DRAFT:-$HOME/models/Qwen4-35B-A3B-Dflash2/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf}
@@ -13,7 +13,7 @@ N=$R/ns/layer-splice/native
 O=$R/out/panel-$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$O"
 avail_gb() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
 [ "$(avail_gb)" -ge "${MIN_AVAIL_GB:-30}" ] || { echo "REFUSED MemAvailable=$(avail_gb)G"; exit 3; }
-exec 9>/tmp/m1-gpu.lock; flock -w 900 9 || { echo LOCK_TIMEOUT; exit 4; }
+exec 9>m1-gpu.lock; flock -w 900 9 || { echo LOCK_TIMEOUT; exit 4; }
 { date -u +%FT%TZ; cat /proc/sys/kernel/random/boot_id; uptime; free -g | sed -n 2,3p; df -h / /dev/shm | tail -2
   sha256sum "$MODEL" "$DRAFT"; env | grep -E '^(PANEL|SPEC_K|PAIRS|N_DECODE|B_WORKER|A_MODE)=' ; } > "$O/pre.txt" 2>&1
 if [[ ${SKIP_LIVE:-0} != 1 ]]; then

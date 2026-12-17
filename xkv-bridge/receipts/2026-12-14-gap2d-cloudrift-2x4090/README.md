@@ -1,6 +1,6 @@
 # GAP 2D receipt: reproducible x86 multi-GPU composition attempt on CloudRift (2x RTX 4090)
 
-Date: 2026-12-13/14 UTC. Instance: `w72-gap2d-2x4090`
+Date: 2026-12-13/14 UTC. Instance: `agent-gap2d-2x4090`
 (`918771fc-f765-11f1-a000-0b774e80c167`, type `rtx49-10-36-635-kn3-packed.2`,
 2x RTX 4090 24 GB, 20 vCPU, 72 GB RAM, ap-east-tw-kn-3, $0.78/hr in CENTS=78).
 
@@ -63,9 +63,9 @@ and both dtype declarations (u32, f32):
 
 - Build: `cd ~/gap2d/llama && cmake -B build-cuda -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release && cmake --build build-cuda -j20 --target llama-server llama-cli`
 - Worker: `make ls-worker-llamacpp LLAMA_SRC=$HOME/gap2d/llama LLAMA_BUILD=$HOME/gap2d/llama/build-cuda` (in `ls-native/`)
-- Driver: `/tmp/run_gap2d_all.sh` (precreates LSP1 channels per leg, spawns
+- Driver: `run_gap2d_all.sh` (precreates LSP1 channels per leg, spawns
   mono/split workers, drives via `splice-core drive`, appends
-  `/tmp/gap2d-out/summary.txt`)
+  `gap2d-out/summary.txt`)
 
 ## Termination proof
 

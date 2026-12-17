@@ -4,7 +4,7 @@
 # Preregistered in the private notebook before the first GPU stage. Stops on the first failed precondition.
 set -uo pipefail
 K=$HOME/scratch/fable-ns-proof3            # this kit, copied from the lane host
-W=$HOME/scratch/wFP-q4ho                   # lane wFP's verified build: main c57d0b8 worker on fb8774a7 + llama-cuda-verify.patch
+W=$HOME/scratch/agent-q4ho                   # lane agent's verified build: main c57d0b8 worker on fb8774a7 + llama-cuda-verify.patch
 WORKER=$K/layer-splice/native/ls-worker-llamacpp   # this lane's build: main patch + the GB10 dense split (build.sh)
 STOCK=$W/llama-s/build/bin/llama-server    # unpatched fb8774a7, used only to apply the chat template and tokenize on CPU
 TARGET=${TARGET:-$HOME/models/spark-bench/qwen3-32b.Q4_K_M.gguf}
@@ -24,7 +24,7 @@ foreign() { nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | gre
 gpu_window() {
     # Another lane's benchmark on the card voids both runs; the pool lock must name this lane.
     [ -z "$(foreign)" ] || { echo "REFUSED foreign GPU job: $(foreign)"; exit 3; }
-    head -1 /tmp/yukon-gpu.owner | grep -qx fable-ns-proof3 || { echo "REFUSED pool lock is not ours: $(head -1 /tmp/yukon-gpu.owner)"; exit 3; }
+    head -1 yukon-gpu.owner | grep -qx fable-ns-proof3 || { echo "REFUSED pool lock is not ours: $(head -1 yukon-gpu.owner)"; exit 3; }
     [ "$(avail_gb)" -ge "$MIN_GB" ] || { echo "REFUSED MemAvailable=$(avail_gb)GB < $MIN_GB"; exit 3; }
     nvidia-smi --query-gpu=name,utilization.gpu --format=csv,noheader
 }
@@ -54,7 +54,7 @@ probe)  # one plain and one static-spec run: is batched VERIFY admitted, and how
     for arm in g13c specsplit; do
         t0=$(date +%s); bench probe$TAG $arm "$OUT/ids-cal-code.json"; echo "PROBE$TAG $arm rc=$? wall=$(( $(date +%s) - t0 ))s"
     done
-    grep -h "verify_limit\|calibration\|offloaded" /tmp/ls-tgt-*p3probe$TAG*.log /tmp/ls-draft-*p3probe$TAG*.log 2>/dev/null | sort | uniq -c
+    grep -h "verify_limit\|calibration\|offloaded" ls-tgt-*p3probe$TAG*.log ls-draft-*p3probe$TAG*.log 2>/dev/null | sort | uniq -c
     python3 "$K/show.py" "$OUT/probe$TAG-g13c.json" "$OUT/probe$TAG-specsplit.json" ;;
 calib)  # round log for the trainer: the veto arm with a gate that never vetoes, a mono probe every 8 rounds
     gpu_window

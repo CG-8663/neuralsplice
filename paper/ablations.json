@@ -1,6 +1,6 @@
 {
   "harness_sha256": "daee735711c707e69882e7bbbdba28e0326aa728d5a8e4689c6ead64fb27dcbb",
-  "pins_sha256": "07f6ff0d5c2fe5ddf28e126016316ce668c1a8fcd9f9786a5e5c326108a17dd9",
+  "pins_sha256": "3949aa6f80989c72ebc95c727c7e431ef3e72b7b435479b75fb8655a06213358",
   "rows": [
     {
       "engine": "llama.cpp CUDA",

@@ -1,13 +1,13 @@
 {
  "status_quarantine": "QUARANTINED: historical only; not launch evidence",
-  "checkpoint": "/tmp/splm-multiK.bin",
+  "checkpoint": "splm-multiK.bin",
   "checkpoint_sha256": "2bafa28a8c59ad29cbfc678d8032449e134373b5c3231b77246fb2dca76c9269",
   "harness_checked": 3,
   "harness_mismatch": [],
   "parity_pass": 4,
   "parity_total": 4,
   "promoted": true,
-  "promoted_to": "/tmp/splm-PROMOTED.bin",
+  "promoted_to": "splm-PROMOTED.bin",
   "reasons": [],
   "tok_s": {
     "static_k": 28.99,

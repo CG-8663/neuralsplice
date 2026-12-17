@@ -590,7 +590,7 @@ def _safetensors_dir(tmp_path, name="hf", config=None):
 
 
 def test_safetensors_on_apple_never_recommends_cuda_engines(tmp_path):
-    """wAX finding: format fits bypassed hw.cls — an HF safetensors dir on
+    """agent finding: format fits bypassed hw.cls — an HF safetensors dir on
     Apple Silicon surfaced vLLM/SGLang, which cannot run there. With no
     Apple-native safetensors fit the per-class matrix answers instead."""
     recs = recommend.recommendations(
@@ -601,7 +601,7 @@ def test_safetensors_on_apple_never_recommends_cuda_engines(tmp_path):
 
 
 def test_mlx_pack_on_nvidia_never_recommends_metal_engines(tmp_path):
-    """wAX finding: an MLX pack on a CUDA host surfaced oMLX — Metal only.
+    """agent finding: an MLX pack on a CUDA host surfaced oMLX — Metal only.
     No CUDA engine loads MLX packs, so the matrix fallback answers."""
     d = _safetensors_dir(tmp_path, config='{"quantization_config":{"quant_method":"mlx","bits":4}}')
     recs = recommend.recommendations(nvidia_host(), [], "*", model_path=d)
@@ -619,7 +619,7 @@ def test_mlx_pack_on_apple_leads_metal_engines(tmp_path):
 
 
 def test_minified_config_still_detects_mlx(tmp_path):
-    """wAX finding: '"quant_method": "mlx"' needed exact ': ' spacing — a
+    """agent finding: '"quant_method": "mlx"' needed exact ': ' spacing — a
     minified HF config fell through to safetensors. Markers are now
     spacing-tolerant."""
     d = _safetensors_dir(tmp_path, config='{"quantization_config":{"quant_method":"mlx","bits":4}}')

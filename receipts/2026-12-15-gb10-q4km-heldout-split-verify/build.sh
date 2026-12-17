@@ -3,7 +3,7 @@
 # verify tree: clean llama.cpp fb8774a7 + neuralsplice main's llama-cuda-verify.patch (AGENTS.md recipe).
 # stock tree: clean fb8774a7, llama-server only, for the greedy references.
 set -euo pipefail
-R=$HOME/scratch/wFP-q4ho
+R=$HOME/scratch/agent-q4ho
 rev=fb8774a79f7138415cb6d48d5fc85c632bfcdc0f
 jobs=${JOBS:-6}
 ns=$R/ns

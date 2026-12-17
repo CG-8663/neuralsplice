@@ -2,12 +2,12 @@
 # RTX 3090: Qwen4 split VERIFY exactness (every logit vs serial; widths to 4 and to 9; ring rollbacks) and W-row cost.
 # Co-resident with the production qmd (never stopped). Refuse unless the 3090 has >= 18 GiB free; sample the card every second.
 set -uo pipefail
-[[ $(hostname) == jarvis-ml ]] || exit 9
+[[ $(hostname) == rtx3090-host ]] || exit 9
 R=$HOME/scratch/opus-ns-3090-apple
-M=${MODEL:-/opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf}
+M=${MODEL:-/opt/rtx3090-host/fast/agent-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf}
 N=$R/ns/layer-splice/native
 O=$R/out/exact-$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$O"
-exec 9>/tmp/opus-ns-3090.lock; flock -n 9 || { echo LOCKED; exit 4; }
+exec 9>opus-ns-3090.lock; flock -n 9 || { echo LOCKED; exit 4; }
 read -r gpu cc free <<< "$(nvidia-smi --query-gpu=name,compute_cap,memory.free --format=csv,noheader,nounits | awk -F ', *' '{print ($1=="NVIDIA GeForce RTX 3090")?"3090":"other", $2, $3}')"
 [[ $gpu == 3090 && $cc == 8.6 && $free -ge 18432 ]] || { echo "REFUSED gpu=$gpu cc=$cc free=$free"; exit 3; }
 { date -u +%FT%TZ; cat /proc/sys/kernel/random/boot_id; ls -l "$M"; nvidia-smi --query-compute-apps=pid,used_memory,process_name --format=csv; } > "$O/pre.txt"

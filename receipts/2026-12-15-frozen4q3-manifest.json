@@ -13,7 +13,7 @@
  "arms": {
   "natorig": {
    "cmd": [
-    "/tmp/nsbench/build/bin/llama-server",
+    "bench/build/bin/llama-server",
     "-lv",
     "4",
     "--ctx-size",
@@ -23,7 +23,7 @@
     "--temp",
     "0",
     "--model",
-    "/tmp/nsbench/models/qwen3-14b.Q4_K_M.gguf",
+    "bench/models/qwen3-14b.Q4_K_M.gguf",
     "--host",
     "127.0.0.1"
    ],
@@ -33,7 +33,7 @@
   },
   "spec": {
    "cmd": [
-    "/tmp/nsbench/build/bin/llama-server",
+    "bench/build/bin/llama-server",
     "-lv",
     "4",
     "--ctx-size",
@@ -43,13 +43,13 @@
     "--temp",
     "0",
     "--model",
-    "/tmp/nsbench/models/qwen3-14b.Q4_K_M.gguf",
+    "bench/models/qwen3-14b.Q4_K_M.gguf",
     "--host",
     "127.0.0.1",
     "--spec-type",
     "draft-simple",
     "--model-draft",
-    "/tmp/nsbench/models/qwen3-4b-draft.gguf"
+    "bench/models/qwen3-4b-draft.gguf"
    ],
    "env_extra": {
     "LS_CUDA_VERIFY": "1",
@@ -59,16 +59,16 @@
   },
   "t1": {
    "cmd": [
-    "/tmp/nsbench/final5/public/bin/python",
+    "bench/final5/public/bin/python",
     "-m",
     "layersplice.splice_cli",
     "serve",
     "--model",
-    "/tmp/nsbench/models/qwen3-14b.Q4_K_M.gguf",
+    "bench/models/qwen3-14b.Q4_K_M.gguf",
     "--n-ctx",
     "8192",
     "--draft",
-    "/tmp/nsbench/models/qwen3-4b-draft.gguf",
+    "bench/models/qwen3-4b-draft.gguf",
     "--draft-op",
     "--spec-k",
     "4",
@@ -86,16 +86,16 @@
   },
   "t2": {
    "cmd": [
-    "/tmp/nsbench/final5/public/bin/python",
+    "bench/final5/public/bin/python",
     "-m",
     "layersplice.splice_cli",
     "serve",
     "--model",
-    "/tmp/nsbench/models/qwen3-14b.Q4_K_M.gguf",
+    "bench/models/qwen3-14b.Q4_K_M.gguf",
     "--n-ctx",
     "8192",
     "--draft",
-    "/tmp/nsbench/models/qwen3-4b-draft.gguf",
+    "bench/models/qwen3-4b-draft.gguf",
     "--draft-op",
     "--spec-k",
     "4",
@@ -105,7 +105,7 @@
     "--meta-max-k",
     "3",
     "--tier2-shm",
-    "/tmp/nsbench/t2-advisory.shm"
+    "bench/t2-advisory.shm"
    ],
    "env_extra": {
     "LS_CUDA_VERIFY": "1",

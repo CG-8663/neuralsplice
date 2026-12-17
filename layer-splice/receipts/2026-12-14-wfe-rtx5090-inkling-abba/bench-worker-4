@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-cd /tmp/nsbench
-exec "$PWD/bench-hc/layer-splice/native/ls-worker-llamacpp" --threads 4 "$@"
