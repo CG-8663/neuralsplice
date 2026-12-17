@@ -122,6 +122,11 @@ def test_external_patch_budget():
     # MUL_MAT_ADD on verify rows, the conv token fold, one-column Q2_K/Q3_K) and
     # regenerates the diff, which also corrects the stale ggml-cuda.cu index line.
     # Measured total at this commit is 11256.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11256
+    # Budget 11256 -> 11272: llama-cuda-verify.patch +16 widens the Qwen4 split
+    # VERIFY ring to 8 rows — MMVQ verify cases 5-8, the split-verify dispatch
+    # override, mmq-few/rope/fattn width caps, physical_batch 8 — plus the two
+    # reduction-order fixes that keep widths 5-8 bit-exact on sm_120a.
+    # Measured total at this commit is 11272.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11272
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

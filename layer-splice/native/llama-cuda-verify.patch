@@ -22,7 +22,7 @@ index f19ed62..a98941b 100644
 +static bool splice_verify_rows(const ggml_tensor * dst) {
 +    const ggml_tensor * q = dst->src[0];
 +    const ggml_tensor * mask = dst->src[3];
-+    return q->ne[1] > 1 && q->ne[1] <= 4 && q->ne[3] == 1 &&
++    return q->ne[1] > 1 && q->ne[1] <= 8 && q->ne[3] == 1 &&
 +           (q->ne[0] == 128 || (q->ne[0] == 256 && ggml_cuda_splice_q4())) &&
 +           dst->src[1]->type == GGML_TYPE_F16 && dst->src[2]->type == GGML_TYPE_F16 &&
 +           mask && mask->ne[1] >= q->ne[1] && mask->ne[2] == 1 && !dst->src[5] &&
@@ -88,7 +88,7 @@ index fbac41f..28887d3 100644
  
 +    // Keep greedy reductions for BF16 projections and four-row F32 routers.
 +    if (ggml_cuda_splice_q4() && src1->type == GGML_TYPE_F32 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
-+        ((src0->type == GGML_TYPE_BF16 && ne11 > 1 && ne11 <= 4) || (src0->type == GGML_TYPE_F32 && ne11 == 4)) &&
++        ((src0->type == GGML_TYPE_BF16 && ne11 > 1 && ne11 <= 8) || (src0->type == GGML_TYPE_F32 && ne11 > 1 && ne11 <= 8)) &&
 +        ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, 1, false)) {
 +        ggml_tensor x = *src1, out = *dst;
 +        x.ne[1] = out.ne[1] = 1;
@@ -103,6 +103,17 @@ index fbac41f..28887d3 100644
      if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11, /*mul_mat_id =*/ false)) {
          // The custom vector kernel can be used over batched cuBLAS GEMM.
          // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
+@@ -2271,6 +2301,9 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+     // from a per-type number of src1 columns up to 24, few-row MMQ is faster than MMVQ and MMQ
+     const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
+-    if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
++    // Verify rows must reduce like single-row MMVQ on every quant type; the per-arch
++    // MMVQ batch caps (5-7 columns on Blackwell) would hand rows 5-8 to MMQ.
++    if (!use_mmq_few && (ggml_cuda_should_use_mmvq(src0->type, cc, ne11) ||
++        (ne11 <= 8 && ggml_cuda_splice_verify() && ggml_is_quantized(src0->type)))) {
+         const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
+         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst, fold ? &fusion : nullptr);
+         return fold;
 @@ -4856,6 +4886,12 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
  
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
@@ -125,7 +136,7 @@ index 632ce4b..799c80b 100644
  bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, const int cc) {
      const int64_t   ncols          = ids ? ids->ne[1] : src1->ne[1];
 +    // Verify rows reduce like single-row MMVQ: MMQ-few takes Q3_K/Q5_K (Qwen4 LM head) from 3 columns.
-+    if (ncols <= 4 && ggml_cuda_splice_verify()) {
++    if (ncols <= 8 && ggml_cuda_splice_verify()) {
 +        return false;
 +    }
      const ggml_prec prec_requested = ggml_prec_get_src(dst, 1);
@@ -213,7 +224,7 @@ index 5a4a610..c7759d2 100644
          vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
          channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
          sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride);
-@@ -1202,6 +1212,51 @@ static void mul_mat_vec_q_moe_launch(
+@@ -1202,6 +1212,55 @@ static void mul_mat_vec_q_moe_launch(
      }
  }
  
@@ -258,6 +269,10 @@ index 5a4a610..c7759d2 100644
 +        case 2: launch(std::integral_constant<int, 2>{}); break;
 +        case 3: launch(std::integral_constant<int, 3>{}); break;
 +        case 4: launch(std::integral_constant<int, 4>{}); break;
++        case 5: launch(std::integral_constant<int, 5>{}); break;
++        case 6: launch(std::integral_constant<int, 6>{}); break;
++        case 7: launch(std::integral_constant<int, 7>{}); break;
++        case 8: launch(std::integral_constant<int, 8>{}); break;
 +        default: GGML_ABORT("fatal error");
 +    }
 +}
@@ -279,18 +294,19 @@ index 5a4a610..c7759d2 100644
                  (is_nvidia_pascal_older && std::find(slow_pascal.begin(), slow_pascal.end(), type) != slow_pascal.end()) ||
                  GGML_CUDA_CC_IS_RDNA(cc)) {
              use = false;
-@@ -1292,6 +1347,34 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1292,6 +1347,35 @@ static void mul_mat_vec_q_switch_ncols_dst(
          return idle * 8 <= iters_wide * 2;
      };
  
 +    // Verify rows must reduce like single-row MMVQ. Some tables give the
-+    // ncols_dst==1 launch a different warp count than the batched 2-4 column
-+    // launch (GB10 promotes K-quants to 2x warps), which changes the K
++    // ncols_dst==1 launch a different warp count than the batched multi-column
++    // launch (GB10 promotes K-quants to 2x warps; the GENERIC table drops from
++    // 4 warps at 1-4 columns to 2 warps at 5-8), which changes the K
 +    // reduction order; split only those into ncols_dst==1 launches. Where
 +    // the configs already match the batched kernel is bit-identical and the
-+    // extra launches would be pure cost. Dense verify needs the split on the GB10 table too.
-+    if (!has_ids && ncols_dst > 1 && ncols_dst <= 4 && nsamples_x == 1 && nsamples_dst == 1 &&
-+        (ggml_cuda_splice_q4() || (table_id == MMVQ_PARAMETERS_GB10 && ggml_cuda_splice_verify())) &&
++    // extra launches would be pure cost.
++    if (!has_ids && ncols_dst > 1 && ncols_dst <= 8 && nsamples_x == 1 && nsamples_dst == 1 &&
++        (ggml_cuda_splice_q4() || ggml_cuda_splice_verify()) &&
 +        fusion.x_bias == nullptr && fusion.gate == nullptr &&
 +        fusion.gate_bias == nullptr && fusion.x_scale == nullptr && fusion.gate_scale == nullptr &&
 +        fusion.shared_up == nullptr &&
@@ -319,7 +335,7 @@ index 5a4a610..c7759d2 100644
      const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
  
 +    // The batched expert kernel reduces in a different order from greedy MMVQ.
-+    const bool verify_rows = ids && ncols_dst > 1 && ncols_dst <= 4 && ne03 == 1 && ne3 == 1 &&
++    const bool verify_rows = ids && ncols_dst > 1 && ncols_dst <= 8 && ne03 == 1 && ne3 == 1 &&
 +                             ggml_cuda_splice_q4();
      mul_mat_vec_q_switch_type(
          src0->data, src0->type, src1_q8_1.get(), ids_d, fusion_local, dst_d, ne00,
@@ -343,7 +359,7 @@ index 09891d0..4e0b3cd 100644
 -    if (is_neox && !is_mrope && nchannels == 1 && nsamples == 1 && ncols <= 8 * WARP_SIZE) {
 +    // Keep the scalar RMS reduction tree for small NEOX verify batches.
 +    if (is_neox && !is_mrope && nsamples == 1 && ncols <= 8 * WARP_SIZE &&
-+        (nchannels == 1 || (nchannels <= 4 && ncols == 128 && ggml_cuda_splice_verify()))) {
++        (nchannels == 1 || (nchannels <= 8 && ncols == 128 && ggml_cuda_splice_verify()))) {
          launch_block(std::integral_constant<int, 256>{}, std::false_type{});
      } else if (ncols <= 2 * WARP_SIZE) {
          launch_block(std::integral_constant<int, WARP_SIZE>{}, std::true_type{});
@@ -352,7 +368,7 @@ index 09891d0..4e0b3cd 100644
      } else if (ncols <= 8 * WARP_SIZE) {
 -        if (nchannels == 1 && nsamples == 1) {
 +        if (nsamples == 1 &&
-+                (nchannels == 1 || (is_imrope && ncols == 256 && nchannels <= 4 && ggml_cuda_splice_q4()))) {
++                (nchannels == 1 || (is_imrope && ncols == 256 && nchannels <= 8 && ggml_cuda_splice_q4()))) {
              launch_block(std::integral_constant<int, 256>{}, std::true_type{});
          } else {
              launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});
@@ -697,12 +713,12 @@ index 54b30f8..3fccf3b 100644
 +            const char * flag = std::getenv("LS_Q4_SPLIT_VERIFY");
 +            const auto & rows = batch_inp.tokens;
 +            const bool verify = flag && !strcmp(flag, "1") && !embd_all && !balloc->has_spans() &&
-+                n_outputs_all == n_tokens_all && physical_batch >= 4 && cparams.n_rs_seq < 4 &&
++                n_outputs_all == n_tokens_all && physical_batch >= 4 && cparams.n_rs_seq < 8 &&
 +                rows.front().seq_ids.size() == 1 && std::all_of(rows.begin(), rows.end(),
 +                    [&](const auto & row) { return row.seq_ids == rows.front().seq_ids; });
 +            scope.prev = scope.set(verify ? 1 : -1);
 +            // Keep every proposed token and logit; only split physical execution.
-+            if (verify) physical_batch = std::min(4u, physical_batch);
++            if (verify) physical_batch = std::min(8u, physical_batch);
 +        }
 +    }
 +

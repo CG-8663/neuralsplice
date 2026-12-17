@@ -34,7 +34,7 @@ PAIRS = int(os.environ.get("PAIRS", 4))
 STOCK = Path(os.environ.get("STOCK", R / "llama-s/build/bin"))
 HC = R / "ns/layer-splice/native"
 CORE = HC / "splice-core/zig-out/bin/splice-core"
-WORKER = HC / "ls-worker-llamacpp"
+WORKER = Path(os.environ.get("WORKER_BIN", HC / "ls-worker-llamacpp"))
 PORT = 18477
 NGL = "99"
 # Other hosts set the device name the loader logs and the stock server's minimum GPU-resident MiB (#101, #3090).
@@ -59,8 +59,11 @@ def require_device(text, label):
         raise AssertionError(f"{label}: {EXPECT_DEVICE} with 42/42 offloaded layers not confirmed")
 
 
+VERIFY_ROWS = os.environ.get("VERIFY_ROWS", "4")
+
+
 def require_admission(text, arm, label):
-    split = SPLIT_ON in text and "verify_limit=4" in text
+    split = SPLIT_ON in text and f"verify_limit={VERIFY_ROWS}" in text
     if arm == "A" and (split or ADMITTED in text or "verify_limit=1" not in text):
         raise AssertionError(f"{label}: the plain leg ran split VERIFY or a drafter")
     if arm == "B" and not (split and ADMITTED in text):

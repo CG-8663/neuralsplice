@@ -1,0 +1,38 @@
+{
+ "what": "stock llama-server vs NeuralSplice managed decode (LSP1_MANAGED, in-worker DFlash2 drafter)",
+ "host": "RTX 5060 Ti Linux host",
+ "device": "5060 Ti",
+ "date_utc": "2026-12-17T13:19:10Z",
+ "commit": "60471a9228c80371fbfa0288484ebb43e9e7b806",
+ "tree_dirty": true,
+ "model": "cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf",
+ "model_sha256": "baab1b276429c3c7146dc6b130ea4312f5439fdac6ac34b5ecedbc35a9d45cd0",
+ "drafter": "ngram-simple",
+ "drafter_sha256": null,
+ "panel": "panel-prompts.json",
+ "panel_sha256": "6cc229efb6951555ef527f3a960fc8e9d511caf484a5c7bc89e8c02bb30a2558",
+ "prompts": 12,
+ "n_decode": 192,
+ "spec_k": 3,
+ "pairs": 2,
+ "order": [
+  "S0",
+  "S1",
+  "A1",
+  "B1",
+  "B2",
+  "A2",
+  "S2"
+ ],
+ "managed_env": {},
+ "runtime_sha256": [
+  "16fef2505da1e64f4212d1f705646dbf6db42c2879d26674802c124fba1e67f6  ns/layer-splice/native/llama-cuda-verify.patch",
+  "de5186519be96e2de57837b20404980836e175a9c1443ebbb9eaa032681c792f  ns/layer-splice/native/ls-worker-llamacpp.w4",
+  "3ece82aa163560ca94be0f5f3167a8ef66531b34c990821f4300e03af9e61cb2  ns/layer-splice/native/ls-worker-llamacpp.w8",
+  "dd930923cb3f05332299b9ec488b208364b583e70be7c44f427463735cb8ab51  ns/layer-splice/native/test_cuda_verify",
+  "bde51ac9fcb63574d762c13090bc4de9b30b0cac2d414a2fe1cad856a408da9a  ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
+  "c394d1a0efbbdbf686887bbe575839d2fcd5d9e16c822f5002134f6e4fe4e935  llama-v/build-cuda/bin/llama-server",
+  ""
+ ],
+ "sampling": "greedy, chat template, stop at end of generation"
+}

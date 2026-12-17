@@ -1,6 +1,7 @@
 """python3 test_verify_live.py WORKER MODEL LAYERS [--expect-cuda|--expect-recurrent] [worker flags...]"""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,7 +44,7 @@ def run(worker, model, layers, *extra):
         try:
             prefix = [40, 1079, 311]
             expected = decode(prefix)
-            cuda = llama and b"verify_limit=4" in os.pread(log.fileno(), log.tell(), 0)
+            cuda = llama and re.search(rb"verify_limit=[48]", os.pread(log.fileno(), log.tell(), 0))
             if expect_cuda:
                 assert cuda, "expected calibrated CUDA verification"
             if os.getenv("LS_CUDA_VERIFY") == "0":
@@ -94,7 +95,7 @@ def run(worker, model, layers, *extra):
             if cuda:
                 # Each reset used to destroy and recreate the CUDA graph scheduler.
                 start = log.tell()
-                assert b"verify_limit=4" in os.pread(log.fileno(), start, 0)
+                assert re.search(rb"verify_limit=[48]", os.pread(log.fileno(), start, 0))
                 for k in (4, 5, 6) * 3:
                     send([0xffffffff], mb.FLAG_COMMIT | mb.FLAG_RESET)
                     assert decode(prefix) == expected[:1]
