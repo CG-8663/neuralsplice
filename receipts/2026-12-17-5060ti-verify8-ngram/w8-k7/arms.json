@@ -1,0 +1,6 @@
+{
+ "A": "plain worker, no drafter",
+ "B": "managed worker, default (reflex on)",
+ "spec_k": 7,
+ "b_worker_flags": []
+}
