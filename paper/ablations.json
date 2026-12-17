@@ -1,5 +1,5 @@
 {
-  "harness_sha256": "d68b1d64faa1284dcfef707fc3bf46b18859ba31387d62fe6141840b26312d6a",
+  "harness_sha256": "daee735711c707e69882e7bbbdba28e0326aa728d5a8e4689c6ead64fb27dcbb",
   "pins_sha256": "a3fccb1a26d93074a0f25c8116147276123469588b5f55c8cec5e42f9b36277b",
   "rows": [
     {
@@ -8,6 +8,18 @@
       "status": "needs-host",
       "env": [
         "LS_LLAMACPP_BIN"
+      ],
+      "receipts": [
+        {
+          "pin": "ENGLLAMA3090",
+          "receipt_sha_ok": true,
+          "speedup": 1.06,
+          "parity": "88/88"
+        },
+        {
+          "pin": "ENGADAPT5060",
+          "receipt_sha_ok": true
+        }
       ]
     },
     {
@@ -16,6 +28,12 @@
       "status": "needs-host",
       "env": [
         "STRATA_SRC"
+      ],
+      "receipts": [
+        {
+          "pin": "ENGSTRATA",
+          "receipt_sha_ok": true
+        }
       ]
     },
     {
@@ -24,6 +42,12 @@
       "status": "needs-host",
       "env": [
         "LS_PRISMML_BIN"
+      ],
+      "receipts": [
+        {
+          "pin": "ENGPRISMML",
+          "receipt_sha_ok": true
+        }
       ]
     },
     {
@@ -32,6 +56,12 @@
       "status": "needs-host",
       "env": [
         "LS_MLX_BIN"
+      ],
+      "receipts": [
+        {
+          "pin": "ENGMLXCPU",
+          "receipt_sha_ok": true
+        }
       ]
     },
     {

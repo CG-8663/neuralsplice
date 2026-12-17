@@ -44,14 +44,20 @@ RECOMPUTE_SUITES = [
     "tools/test_launch_hygiene.py",
 ]
 
-# Live-engine suites: (label, env-required tuple, pytest node path).
-# Listed so the paper's per-engine coverage is one command away on the
-# receipted hosts; skipped-by-design when the env is absent.
+# Live-engine suites: (label, env-required tuple, pytest node path,
+# receipt pin keys). The pins bind each suite to the exact receipt(s) the
+# paper's tab:engines consumes, so `table` can carry the receipted
+# speedup/parity next to the re-run status; skipped-by-design when the env
+# is absent. An empty pin tuple means the suite has no paper receipt yet.
 ENGINE_SUITES = [
-    ("llama.cpp CUDA", ("LS_LLAMACPP_BIN",), "tools/live_veto_abba.py"),
-    ("Strata", ("STRATA_SRC",), "tools/real_prose_abba.py"),
-    ("PrismML", ("LS_PRISMML_BIN",), "tools/dflash2_bench.py"),
-    ("MLX/oMLX", ("LS_MLX_BIN",), "tools/margin_collect.py"),
+    ("llama.cpp CUDA", ("LS_LLAMACPP_BIN",), "tools/live_veto_abba.py",
+     ("ENGLLAMA3090", "ENGADAPT5060")),
+    ("Strata", ("STRATA_SRC",), "tools/real_prose_abba.py",
+     ("ENGSTRATA",)),
+    ("PrismML", ("LS_PRISMML_BIN",), "tools/dflash2_bench.py",
+     ("ENGPRISMML",)),
+    ("MLX/oMLX", ("LS_MLX_BIN",), "tools/margin_collect.py",
+     ("ENGMLXCPU",)),
 ]
 
 
@@ -87,7 +93,7 @@ def stage_run() -> tuple[list[str], int]:
         status = "ok" if proc.returncode == 0 else "FAIL"
         lines.append(f"{status:8s} {suite}  {tail}")
         rc |= proc.returncode
-    for label, env_keys, node in ENGINE_SUITES:
+    for label, env_keys, node, _pin_keys in ENGINE_SUITES:
         missing = [k for k in env_keys if not os.environ.get(k)]
         if missing:
             lines.append(f"skip     {node}  {label}: needs {','.join(missing)} (receipted host)")
@@ -110,18 +116,44 @@ def stage_run() -> tuple[list[str], int]:
     return lines, rc
 
 
+def receipt_summary(key: str) -> dict:
+    """Read one pinned receipt through the hash gate, returning the paper
+    table fields (speedup, parity legs) when the receipt carries them."""
+    pins = json.loads(PINS.read_text())
+    entry = pins[key]
+    path = ROOT / entry["path"]
+    if sha256_file(path) != entry["sha256"]:
+        raise SystemExit(f"HASHDIFF {key}: {entry['path']}")
+    try:
+        r = json.loads(path.read_text())
+    except json.JSONDecodeError:
+        return {"pin": key, "receipt_sha_ok": True}
+    out = {"pin": key, "receipt_sha_ok": True}
+    if isinstance(r, dict) and "speedup" in r:
+        out["speedup"] = round(float(r["speedup"]), 2)
+        par = r.get("token_parity") or {}
+        if par.get("legs"):
+            out["parity"] = f"{par['identical']}/{par['legs']}"
+    return out
+
+
 def stage_table() -> None:
     """Write paper/ablations.json: harness pin + per-suite status rows the
-    generator turns into \\rtab{ablations}."""
+    generator turns into \\rtab{ablations}. Each engine row carries the
+    receipted numbers tab:engines prints, bound by pin key."""
     rows = []
-    for label, env_keys, node in ENGINE_SUITES:
+    for label, env_keys, node, pin_keys in ENGINE_SUITES:
         present = all(os.environ.get(k) for k in env_keys)
-        rows.append({
+        row = {
             "engine": label,
             "script": node,
             "status": "receipted" if present else "needs-host",
             "env": list(env_keys),
-        })
+        }
+        receipts = [receipt_summary(k) for k in pin_keys]
+        if receipts:
+            row["receipts"] = receipts
+        rows.append(row)
     for suite in RECOMPUTE_SUITES:
         rows.append({"engine": "host-recompute", "script": suite, "status": "host-runnable"})
     OUT.write_text(json.dumps({
