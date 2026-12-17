@@ -8,9 +8,9 @@
 0.00.267.222 I srv  init_listene: running without SSL
 0.00.267.879 I srv          init: using 9 threads for HTTP server
 0.00.267.911 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
-0.00.269.316 I srv    load_model: loading model '/home/joshuawarren/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf'
-0.00.269.317 I srv    load_model: local path '/home/joshuawarren/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf'
-0.00.300.763 I llama_model_loader: loaded meta data with 72 key-value pairs and 912 tensors from /home/joshuawarren/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf (version GGUF V3 (latest))
+0.00.269.316 I srv    load_model: loading model '$HOME/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf'
+0.00.269.317 I srv    load_model: local path '$HOME/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf'
+0.00.300.763 I llama_model_loader: loaded meta data with 72 key-value pairs and 912 tensors from $HOME/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf (version GGUF V3 (latest))
 0.00.300.794 I llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
 0.00.300.799 I llama_model_loader: - kv   0:                       general.architecture str              = qwen4exp
 0.00.300.800 I llama_model_loader: - kv   1:                               general.type str              = model
@@ -80,7 +80,7 @@
 0.00.300.835 I llama_model_loader: - kv  65:                tokenizer.ggml.clean_spaces bool             = false
 0.00.300.836 I llama_model_loader: - kv  66:               general.quantization_version u32              = 2
 0.00.300.836 I llama_model_loader: - kv  67:                          general.file_type u32              = 19
-0.00.300.836 I llama_model_loader: - kv  68:                      quantize.imatrix.file str              = /home/joshuawarren/scratch/wFR-cos401...
+0.00.300.836 I llama_model_loader: - kv  68:                      quantize.imatrix.file str              = $HOME/scratch/imatrix-cos401...
 0.00.300.837 I llama_model_loader: - kv  69:                   quantize.imatrix.dataset str              = calib-r13.txt
 0.00.300.837 I llama_model_loader: - kv  70:             quantize.imatrix.entries_count u32              = 633
 0.00.300.837 I llama_model_loader: - kv  71:              quantize.imatrix.chunks_count u32              = 154

@@ -2,7 +2,7 @@
 
 Qwen4-35B-A3B `IQ2X-mix` GGUF (`qwen4exp`, 40 layers + NextN, vocab 248320),
 llama.cpp `fb8774a7` + `llama-cuda-verify.patch`, CUDA sm_120a (RTX 5060 Ti,
-15.9 GiB), jw16mbp1-linux. Same 12-prompt multi-domain panel, 192 decode tokens,
+15.9 GiB), linux-5060ti. Same 12-prompt multi-domain panel, 192 decode tokens,
 greedy, `ngram-simple` in-worker drafter, Neural Reflex default on.
 
 Two matched ABBA panels back to back under the GPU lock, identical stock
