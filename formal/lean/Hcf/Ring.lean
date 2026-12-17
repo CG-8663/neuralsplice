@@ -1,6 +1,8 @@
 import Hcf.Rollback
 
-/- ls_worker_llamacpp.cpp: calibrated recurrent replay, n_rs_seq = 3.
+/- ls_worker_llamacpp.cpp: calibrated recurrent replay, n_rs_seq = 7 on the
+   Qwen4 split ring (CUDA_VERIFY_ROWS = 8; the dense whole-model ring stays at
+   n_rs_seq = 3, a special case of every bound below).
    Model one unshared sequence. `base` is materialized, `pending` is replayed
    before the next submit. A complete token history can rebuild either part.
    We prove input order for any deterministic recurrence, not kernel numerics. -/
@@ -18,7 +20,7 @@ def logical (r : Cache Tok) := r.base ++ r.pending
 -- llama-memory-recurrent.cpp (fb8774a7): rs_max and rs_pend describe
 -- only the last physical ubatch, not the entire logical VERIFY.
 def submit (prior rows : List Tok) : Cache Tok :=
-  if 1 < rows.length ∧ rows.length ≤ 4 then ⟨prior, rows, rows.length - 1⟩
+  if 1 < rows.length ∧ rows.length ≤ 8 then ⟨prior, rows, rows.length - 1⟩
   else ⟨prior ++ rows, [], 0⟩
 
 theorem submit_layout (prior rows : List Tok) :
@@ -31,7 +33,7 @@ theorem submit_layout (prior rows : List Tok) :
 -- reconstructed. With complete history the worker instead replays from zero.
 def commit (r : Cache Tok) (trim : Nat) (complete : Bool) : Option (Cache Tok) :=
   if trim = 0 then some r
-  else if trim < 4 ∧ trim ≤ r.budget then
+  else if trim < 8 ∧ trim ≤ r.budget then
     some ⟨r.base, r.pending.take (r.pending.length - trim), 0⟩
   else if complete && trim ≤ (logical r).length then
     some ⟨(logical r).take ((logical r).length - trim), [], 0⟩
@@ -111,33 +113,33 @@ theorem tie_lossless (step : State → Tok → State) (init : State)
   simpa using tie_serial step init (j := j) layout valid (by simpa using Nat.lt_succ_of_le accepted.2.1)
 
 /- LSP1_MANAGED (ls_managed.h): the worker itself submits the anchor and at most
-   three proposals as one VERIFY, then trims the rejected rows. Proposals are
+   seven proposals as one VERIFY, then trims the rejected rows. Proposals are
    capped at verify_limit - 1, so the round is one physical ubatch. With
-   --draft-chain a wider draft goes in blocks of at most four rows and the chain
+   --draft-chain a wider draft goes in blocks of at most eight rows and the chain
    stops after the block that holds the first rejection (`chain_keeps`). -/
 
 -- The ring covers every managed round without history or replay, and the cache
 -- keeps the anchor plus the accepted proposals: the reply's last token is not
 -- in it and becomes the next anchor.
 theorem managed_keeps (prior : List Tok) (anchor : Tok) {draft : List Tok} {m : Nat}
-    (width : draft.length ≤ 3) (accepted : m ≤ draft.length) :
+    (width : draft.length ≤ 7) (accepted : m ≤ draft.length) :
     (commit (submit prior (anchor :: draft)) (draft.length - m) false).map logical =
       some (prior ++ anchor :: draft.take m) := by
   by_cases full : m = draft.length
   · subst full
     simp [commit, (submit_layout prior (anchor :: draft)).1]
   · have shape : submit prior (anchor :: draft) = ⟨prior, anchor :: draft, draft.length⟩ := by
-      have rows : 0 < draft.length ∧ draft.length ≤ 3 := by omega
+      have rows : 0 < draft.length ∧ draft.length ≤ 7 := by omega
       simp [submit, rows]
     have some_trim : draft.length - m ≠ 0 := by omega
-    have ring : draft.length - m < 4 ∧ draft.length - m ≤ draft.length := by omega
+    have ring : draft.length - m < 8 ∧ draft.length - m ≤ draft.length := by omega
     have kept : draft.length + 1 - (draft.length - m) = m + 1 := by omega
     simp [shape, commit, some_trim, ring, logical, kept]
 
 -- With the acceptance rule of Rollback, what a managed round leaves in the
 -- cache is a prefix of the target's own greedy stream.
 theorem managed_lossless {ref prior draft : List Tok} {anchor : Tok} {m : Nat}
-    (width : draft.length ≤ 3)
+    (width : draft.length ≤ 7)
     (accepted : Rollback.Accepts ref (prior ++ [anchor]) draft m) :
     ∃ kept, (commit (submit prior (anchor :: draft)) (draft.length - m) false).map logical
         = some kept ∧ kept <+: ref := by
@@ -149,34 +151,34 @@ theorem managed_lossless {ref prior draft : List Tok} {anchor : Tok} {m : Nat}
 -- first row is kept (managed_resolve refuses any other row count): the ring
 -- covers the trim, again without history or replay.
 theorem chain_keeps (prior : List Tok) {block : List Tok} {keep : Nat}
-    (width : block.length ≤ 4) (first : 0 < keep) (kept : keep ≤ block.length) :
+    (width : block.length ≤ 8) (first : 0 < keep) (kept : keep ≤ block.length) :
     (commit (submit prior block) (block.length - keep) false).map logical =
       some (prior ++ block.take keep) := by
   by_cases full : keep = block.length
   · subst full
     simp [commit, (submit_layout prior block).1]
   · have shape : submit prior block = ⟨prior, block, block.length - 1⟩ := by
-      have rows : 1 < block.length ∧ block.length ≤ 4 := by omega
+      have rows : 1 < block.length ∧ block.length ≤ 8 := by omega
       simp [submit, rows]
     have some_trim : block.length - keep ≠ 0 := by omega
-    have ring : block.length - keep < 4 ∧ block.length - keep ≤ block.length - 1 := by omega
+    have ring : block.length - keep < 8 ∧ block.length - keep ≤ block.length - 1 := by omega
     have len : block.length - (block.length - keep) = keep := by omega
     simp [shape, commit, some_trim, ring, logical, len]
 
--- Seven proposals in two blocks, the sixth rejected: the second block drops two rows.
-example : (commit (submit [7,1,2,3] [4,5,6,8]) 2 false).map logical = some [7,1,2,3,4,5] := by decide
--- A one-row tail block (four proposals) is only submitted when its row matched: nothing to trim.
+-- Seven proposals fill the eight-row ring in one block; the sixth rejected drops two rows.
+example : (commit (submit [7,1,2,3] [4,5,6,7,8,9,10,11]) 2 false).map logical = some [7,1,2,3,4,5,6,7,8,9] := by decide
+-- A one-row tail block is only submitted when its row matched: nothing to trim.
 example : (commit (submit [7,1,2,3] [4]) 0 false).map logical = some [7,1,2,3,4] := by decide
 
 -- Three proposals, the second rejected: the ring drops two rows, no replay.
 example : (commit (submit [7] [1,2,3,4]) (3-1) false).map logical = some [7,1,2] := by decide
--- Why the cap: a fourth proposal makes five rows, and the ring cannot trim even one.
-example : (commit (submit [7] [1,2,3,4,5]) 1 false).map logical = none := by decide
+-- Why the cap: a ninth row leaves the ring, and even a one-row trim needs history.
+example : (commit (submit [7] [1,2,3,4,5,6,7,8,9]) 1 false).map logical = none := by decide
 
--- Four rows may discard three via the ring, never all four. A width-one
+-- Eight rows may discard seven via the ring, never all eight. A width-one
 -- tail also forces replay even for a single-row trim.
-example : (commit (submit [7] [1,2,3,4]) 3 false).map logical = some [7,1] := by decide
-example : (commit (submit [7] [1,2,3,4]) 4 false).map logical = none := by decide
+example : (commit (submit [7] [1,2,3,4,5,6,7,8]) 7 false).map logical = some [7,1] := by decide
+example : (commit (submit [7] [1,2,3,4,5,6,7,8]) 8 false).map logical = none := by decide
 example : (commit (submit [7,1,2,3,4] [5]) 1 false).map logical = none := by decide
 
 -- Old width-1-j trim, j=0: serial replay duplicates the anchor.

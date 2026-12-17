@@ -6,10 +6,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PINS = {
     "layer-splice/layersplice/ls_bench.py": "9253dea0f2e8ac726cda138402f74b3abec49a40432c5efa4b31ac08eed12d1b",
-    "layer-splice/native/ls_worker_llamacpp.cpp": "ada330087238afe3c75987330f0cacff31f8eb730adaadc4d1586f9acc72419c",
+    "layer-splice/native/ls_worker_llamacpp.cpp": "22d3ba703941755cd71716d262539dde28fe78d5a6b202beab835bdbfe8375f9",
     "layer-splice/native/econ_gate.h": "110368b4f8a1e77c75cfc7203e6e301395e52e8175727bf586d4d836a1b9d4a2",
-    "layer-splice/native/cuda_verify.h": "6846f1ac35e4ff38e31e52dbda1ed14a1942ce19b4a199d018fb2f24a5d0d3ec",
-    "layer-splice/native/llama-cuda-verify.patch": "61b0d76c0e8e5e107a2b11b68c8df7dbfe28b436fa8651c892d034966dd00bf7",
+    "layer-splice/native/cuda_verify.h": "e9d0dcf7bced402c7732093ef81a2d31b57bc1b75ae4d34bd3650e8e7ae4441e",
+    "layer-splice/native/llama-cuda-verify.patch": "16fef2505da1e64f4212d1f705646dbf6db42c2879d26674802c124fba1e67f6",
 }
 
 if __name__ == "__main__":
