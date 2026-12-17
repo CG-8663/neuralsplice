@@ -63,7 +63,7 @@ REQUIRED = {
     "PROOF3", "PROOF3CTX8K", "GAP3CVERIFY", "CPUVERIFY", "DFLASH2GB10",
     "TIER2ANE", "M6LATENCY", "M6THERMAL", "GB10DENSEVERIFY", "GB10VETO32",
     "GB10VETO14", "DFLASH25060", "DFLASH25060ROWS", "VROWS3090",
-    "STRATAWIN", "STRATAK1", "STRATAK2", "STRATAK3", "PLACE5060",
+    "STRATAWIN", "STRATAWIN3090", "STRATAK1", "STRATAK2", "STRATAK3", "PLACE5060",
 }
 
 
@@ -994,19 +994,41 @@ def verifyrows_table(sources, out):
     )
 
 
-def strata_tables(win, panels, place, out):
-    """Strata verify-window curve and native-MTP speculation panel, all from pinned logs."""
-    widths = (1, 2, 3, 4, 5, 6, 8)
-    w = {n: float(win[f"strata.ms.w{n}"]) for n in widths}
-    step = w[1]
-    ratio = {n: w[n] / step for n in widths}
-    pts = [(n, ratio[n]) for n in widths]
+STRATA_WIDTHS = (1, 2, 3, 4, 5, 6, 8)
+
+
+def strata_fit(win):
+    """Window ms, plain-step ratios and the least-squares line a + b r from a pinned --bench-window log."""
+    w = {n: float(win[f"strata.ms.w{n}"]) for n in STRATA_WIDTHS}
+    ratio = {n: w[n] / w[1] for n in STRATA_WIDTHS}
+    pts = [(n, ratio[n]) for n in STRATA_WIDTHS]
     mx, my = sum(x for x, _ in pts) / len(pts), sum(y for _, y in pts) / len(pts)
     b = sum((x - mx) * (y - my) for x, y in pts) / sum((x - mx) ** 2 for x, _ in pts)
     a = my - b * mx
+    resid = 100 * max(abs(a + b * x - y) / y for x, y in pts)
+    return w, ratio, a, b, resid
+
+
+def strata_3090(win, out):
+    """The same window curve on the RTX 3090 (Balanced build, most experts on the card)."""
+    w, ratio, a, b, resid = strata_fit(win)
+    out.put("strata3090.step", ms(w[1]))
+    out.put("strata3090.c4", f"{ratio[4]:.2f}")
+    out.put("strata3090.c8", f"{ratio[8]:.2f}")
+    out.put("strata3090.a", f"{a:.2f}")
+    out.put("strata3090.b", f"{b:.2f}")
+    out.put("strata3090.resid", f"{resid:.1f}")
+    out.put("strata3090.resident", win["strata.resident"])
+
+
+def strata_tables(win, panels, place, out):
+    """Strata verify-window curve and native-MTP speculation panel, all from pinned logs."""
+    widths = STRATA_WIDTHS
+    w, ratio, a, b, resid = strata_fit(win)
+    step = w[1]
     out.put("strata.a", f"{a:.2f}")
     out.put("strata.b", f"{b:.2f}")
-    out.put("strata.resid", f"{100 * max(abs(a + b * x - y) / y for x, y in pts):.1f}")
+    out.put("strata.resid", f"{resid:.1f}")
     out.put("strata.resident", win["strata.resident"])
     out.put("strata.gib", f"{float(win['strata.trunk']) + float(win['strata.experts']):.2f}")
     out.put("place.5060.gib", f"{float(place['place.5060.gpu']) / 1024:.2f}")
@@ -1642,6 +1664,7 @@ def render(root, pins):
     out.tables["stratawin"], out.tables["strataspec"] = strata_tables(
         get("STRATAWIN"), {k: get(f"STRATAK{k}") for k in (1, 2, 3)}, get("PLACE5060"), out
     )
+    strata_3090(get("STRATAWIN3090"), out)
     out.tables["engines"] = engines_table(root, pins, out, get("DFLASH25060"))
     out.tables["proof3"] = proof3_table(get("PROOF3"), get("PROOF3CTX8K"), out)
     out.tables["tier2"] = tier2_table(

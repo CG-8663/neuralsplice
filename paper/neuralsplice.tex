@@ -700,6 +700,17 @@ experts) and the llama.cpp build \rv{place.5060.gib}\,GiB. The two
 builds differ in quantization and kernels together, so this compares
 engines; it does not isolate either factor.
 
+The Balanced build on an RTX 3090 keeps \rv{strata3090.resident}\,\% of
+the routed experts on the card and the rest in pinned RAM, so it is not
+the all-resident case above. Its plain step is \rv{strata3090.step}\,ms,
+and the same \texttt{--bench-window} gives \rv{strata3090.c4} plain steps at
+four rows and \rv{strata3090.c8} at eight: the line is
+$\rv{strata3090.a} + \rv{strata3090.b}\,r$ with a largest residual of
+\rv{strata3090.resid}\,\%. We did not measure native MTP speculation on this
+card. The first panel run was stopped because its plain-decode baseline
+did not match the plain step of the window run, and a ratio against it
+would not mean anything.
+
 Strata's own MTP speculation, on the twelve prompts of the llama.cpp
 ngram panel, reaches \rv{sp.k1.x}$\times$ at depth one,
 \rv{sp.k2.x}$\times$ at two and \rv{sp.k3.x}$\times$ at three

@@ -528,6 +528,53 @@
       ]
     }
   },
+  "STRATAWIN3090": {
+    "note": "Strata q4-lite verify-window cost on the RTX 3090, Qwen4-35B-A3B Balanced, 91.8 % of the routed experts on the card and the rest in pinned RAM (--bench-window, 20 windows each); the native-MTP panel on this card is not measured",
+    "path": "receipts/2026-12-17-strata-qwen4-balanced-3090/bench-window.log",
+    "sha256": "3a7f88491887276e9af3c2a7b80f4e9aefadc630fa35668ce5a95b4f06b501c8",
+    "values": {
+      "strata.experts": [
+        "18.20",
+        "trunk 2.77 GiB, experts 18.20 GiB"
+      ],
+      "strata.ms.w1": [
+        "8.170",
+        "bench: plain decode step 8.170 ms"
+      ],
+      "strata.ms.w2": [
+        "10.850",
+        "bench: window N=2: 10.850 ms per window"
+      ],
+      "strata.ms.w3": [
+        "12.561",
+        "bench: window N=3: 12.561 ms per window"
+      ],
+      "strata.ms.w4": [
+        "14.810",
+        "bench: window N=4: 14.810 ms per window"
+      ],
+      "strata.ms.w5": [
+        "16.165",
+        "bench: window N=5: 16.165 ms per window"
+      ],
+      "strata.ms.w6": [
+        "17.855",
+        "bench: window N=6: 17.855 ms per window"
+      ],
+      "strata.ms.w8": [
+        "22.480",
+        "bench: window N=8: 22.480 ms per window"
+      ],
+      "strata.resident": [
+        "91.8",
+        "(91.8 % of the experts)"
+      ],
+      "strata.trunk": [
+        "2.77",
+        "trunk 2.77 GiB, experts 18.20 GiB"
+      ]
+    }
+  },
   "TIER2ANE": {
     "note": "Tier-2 advisory model on Apple Neural Engine (M1 Max): latency, decision agreement with CPU fp32, zero GPU jobs",
     "path": "layer-splice/receipts/tier2-ane-prototype-verify.json",
