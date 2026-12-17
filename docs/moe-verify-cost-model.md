@@ -1,0 +1,59 @@
+# Why managed decode tops out near 1.1-1.4x on a 35B-A3B at consumer scale
+
+A cost model fitted to committed receipts (`python3 tools/verify_cost_fit.py` reproduces every number
+here). It explains the recorded RTX 5060 Ti and RTX 3090 speedups, and bounds what a better drafter can do
+on those cards.
+
+## The observation
+
+For Qwen4-35B-A3B (top-8 of 256 experts) on the consumer cards we have receipts for, a managed
+verify round's cost grows about linearly with the rows it verifies, normalized by that receipt's own
+plain decode step:
+
+    verify_ms / plain_step_ms  ~  0.54 + 0.46 * rows_per_round        (3 receipts, max residual 8.5%)
+
+| receipt | plain step | rows/round | verify ms/round | ratio |
+|---|---:|---:|---:|---:|
+| 5060 Ti ngram-simple | 9.88 ms | 1.21 | 11.13 | 1.13 |
+| 5060 Ti DFlash2 | 10.03 ms | 3.53 | 22.71 | 2.26 |
+| 3090 DFlash2 K=2 | 8.61 ms | 2.98 | 15.05 | 1.75 |
+
+Adding the draft-mtp run (PR #142; 10.74 ms, 1.82 rows, 14.18 ms, ratio 1.32) gives `0.50 + 0.47 * rows`:
+the fit does not move. Each extra verified row costs about **half a plain step**; about half the cost
+of one row is fixed.
+
+## What it implies
+
+Speedup = tokens_per_round / (verify_ratio + draft_cost_ratio). With a free drafter and 100% acceptance
+at draft depth K (rows = K + 1) the ceiling is:
+
+| K | 1 | 2 | 3 | 7 | infinity |
+|---|---:|---:|---:|---:|---:|
+| ceiling | 1.38x | 1.57x | 1.69x | 1.91x | 2.19x |
+
+Real drafters sit far below 100% acceptance. At 80% per-position acceptance and K=3 the model gives about
+1.2x; reaching 1.4x needs about 90% acceptance and a free drafter. Measured arms agree: ngram 1.06-1.16x,
+3090 DFlash2 1.06x, 5060 Ti DFlash2 0.71x (1.75 tokens/round against a 2.26-step verify), draft-mtp
+0.87x (0.31 accept_len at a 1.3-step verify plus drafting cost). So on these cards a better drafter alone
+does not buy "multi-x" on this model; fewer rows or a cheaper row would.
+
+## What is and is not established
+
+- Established: the fit above, on the receipts named, normalized per receipt. The CUPTI breakdown
+  (`receipts/2026-12-17-cupti-kernel-share-5060ti`, #141) shows quantized GEMV is 62-65% of GPU time on
+  this model, consistent with a weight-traffic-bound round.
+- A hypothesis, not measured here: the per-row cost comes from rows routing to mostly different experts
+  (top-8 of 256), so expert weight reads scale with rows. Confirming it needs per-row expert-overlap
+  counts or achieved-bandwidth numbers (CUPTI activity records carry no byte counts).
+- Not covered: GB10. Its DFlash2 verify rounds cost 1.5-2.05 plain steps at ~3.8 rows where this fit
+  predicts ~2.3, so GB10 is a different regime (the script prints it separately); this model does not
+  explain, and does not limit, its 1.34-1.65x receipts. The Qwen3-4B adaptive-depth 1.446x is a dense
+  model and also outside it.
+- Three or four points, one model, drafter and rows/round are confounded across receipts. Treat it as a
+  planning model with a stated error, not a law.
+
+## Reproduce
+
+    python3 tools/verify_cost_fit.py
+
+Missing receipts are skipped, so it runs on any branch.
