@@ -1,6 +1,6 @@
 """Contract pins for the Squeal CI gate (tools/ci*/ci_squeal_gate.py).
 
-The vacuous-skip hazard w99/w71 caught on coreglass#62: an EMPTY selected
+The vacuous-skip hazard agent caught on coreglass#62: an EMPTY selected
 list returned 0 - "skipping the full lane loop" - even when squeal's own
 report said code 3 (narrow run matched nothing: no refs/squeal baseline
 yet, or a diff outside the import graph). CI then passed having verified

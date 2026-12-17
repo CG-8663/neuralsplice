@@ -279,7 +279,7 @@ def test_draft_verify_fold_keeps_the_weakest_state():
 def test_draft_verify_fold_is_order_independent_below_supported():
     """Neither alias supported: the fold must still pick the weakest
     state and bucket it identically in either order — a stage plan must
-    not advertise a mode either alias refuses (wFW #35)."""
+    not advertise a mode either alias refuses (agent #35)."""
     cases = [
         ({"draft": "stub", "verify": "absent"}, "stub", "absent"),
         ({"verify": "absent", "draft": "stub"}, "stub", "absent"),

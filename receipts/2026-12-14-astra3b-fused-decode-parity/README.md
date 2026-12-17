@@ -1,4 +1,4 @@
-# ASTRA-3b (wAY) — fused multi-row q4_K repack GEMV: bit-exact merged decode on CPU
+# ASTRA-3b (agent) — fused multi-row q4_K repack GEMV: bit-exact merged decode on CPU
 
 Verdict: **full-ID parity observed on all tested panels** — the fused
 decode path produced token IDs identical to untouched stock serial on every
@@ -47,7 +47,7 @@ Three pieces, each forced by a falsifier finding:
 
 ## Parity results (manifest.json sha256 bc9c237f, raw ids/stop/trunc per leg)
 
-Independent recount by wF0 of an earlier copy: fused 44/44 exact,
+Independent recount by agent of an earlier copy: fused 44/44 exact,
 patched-np1 20/20, shard 12/12. Stop-word finish path exercised
 (`stop=["."]` → `stop=word`, 4/4 fused + 4/4 stock identical). No natural
 EOS obtainable: Qwen3-0.6B greedy never emits `eos` under `n_predict=256`
@@ -92,7 +92,7 @@ width 4 on this host/model.
   no general deterministic guarantee is asserted, and the fused path is not
   presented as repairing a stable stock defect.
 
-## Failure history (kept per wF0)
+## Failure history (kept per agent)
 
 - v1 fused kernel read `block_q8_Kx4` interleaved activations as contiguous
   `block_q8_K` — wrote garbage (5e30). Caught by probe4's per-seq node

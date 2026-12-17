@@ -1,4 +1,4 @@
-# ASTRA Mechanism #3 (wAY) — GPU width-invariance falsifier, RTX 5090
+# ASTRA Mechanism #3 (agent) — GPU width-invariance falsifier, RTX 5090
 
 Verdict: **the managed `fb8774a` + #239 + after239 llama.cpp CUDA build is NOT
 batch-invariant.** Greedy per-row token IDs diverge between serial (`--parallel 1`)
@@ -18,7 +18,7 @@ in this tree (`flash_attn_type` toggles FA only; speculative paths are
 - Model: `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS 2-shard; sha256
   `baf836c6…f9f30` / `419b9385…2b808` (~24.5 GiB).
 - Driver: `matrix.py` (committed). Greedy `temperature=0`, `n_predict=64`,
-  `cache_prompt=false`, `return_tokens=true`; full-ID compare per wF0
+  `cache_prompt=false`, `return_tokens=true`; full-ID compare per agent
   full-ID-veto protocol. Reference = serial `--parallel 1`.
 
 ## Results (first-divergence token position vs serial; `None` = identical)

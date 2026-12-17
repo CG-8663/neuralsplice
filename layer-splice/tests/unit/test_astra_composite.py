@@ -49,7 +49,7 @@ class TestCompositeArms(unittest.TestCase):
     def test_arm_rows_are_json_serializable(self):
         """Every arm's row must survive the report json.dumps — a property
         turning into a method (like trigger_threshold in c8bb512) makes the
-        whole run TypeError, not just a wrong value (w71 #20)."""
+        whole run TypeError, not just a wrong value (agent #20)."""
         import json
         for arm in ac.ARMS:
             json.dumps(arm())   # must not raise

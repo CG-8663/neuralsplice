@@ -28,7 +28,7 @@ def main():
     sys.path.insert(0, str(NATIVE))
     import test_managed_live as live
     ks = [int(k) for k in sys.argv[3:]] or [3, 2, 1, 0]
-    draft = os.environ.get("DRAFT", str(HOME / "scratch/wAY-q4/dflash2-Q8_0.gguf"))
+    draft = os.environ.get("DRAFT", str(HOME / "scratch/agent-q4/dflash2-Q8_0.gguf"))
     spec = os.environ.get("DRAFT_SPEC", "draft-dflash2")  # draft-mtp runs on the target's own NextN head
     flags = ["--draft-spec", spec] + (["--draft-model", draft] if spec != "draft-mtp" else [])
     w = live.Worker(f"rounds-{os.getpid()}", Args, flags)

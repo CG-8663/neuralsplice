@@ -1,4 +1,4 @@
-"""Standalone MLX arm (BP) for the wG1 ABBA matrix. Runs on the decode host.
+"""Standalone MLX arm (BP) for the agent ABBA matrix. Runs on the decode host.
 
 Loads one model, sweeps the prompt lengths with the same rotation discipline,
 and writes a receipt the container harness merges under arm "BP".

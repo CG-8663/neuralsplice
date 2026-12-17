@@ -1,4 +1,4 @@
-"""Unit tests for tools/xkv_abba_diffcheck.py's audit functions (w7Z).
+"""Unit tests for tools/xkv_abba_diffcheck.py's audit functions (agent).
 
 The tool is a hardware harness, not a package module; load it by path.
 """

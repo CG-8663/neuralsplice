@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# wFY sandrune v0.4.0 leg 2 on m4-max-16: clone, build, download model, record identity.
+# agent sandrune v0.4.0 leg 2 on m4-max-16: clone, build, download model, record identity.
 # Same inputs as leg 1. This host has no vulkaninfo, ninja or hf CLI; none is installed: cmake falls back to
 # its Makefile generator, the model comes by curl, and the tool's roofline note is skipped without vulkaninfo.
 set -euo pipefail
 # lab exec runs as root: pin the working path instead of trusting $HOME, and record who/where we are.
-W=${WFY_WORK:-/var/tmp/wfy-sandrune-040}
+W=${WFY_WORK:-/varagent-sandrune-040}
 TAG=v0.4.0
 EXPECT=0988f87195ce
 REPO=https://github.com/KyaniteLabs/SandRunes

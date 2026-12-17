@@ -1,0 +1,3 @@
+73cdbbbfedb9b28f498c64db012521eb19ec50fca9964a5b01094e06df25e1d4  moe-row-pin.patch
+33c2fb6c524d3af1758048802abb33a1d29e095c6eb61ad77ab2261a1ef194af  test_cuda_moe_rows.cpp
+4db892372fdfbd33f7e0c1b961d0072d9fbe15625b833dce396e8ba887292db4  bench/verify-build/bin/libggml-cuda.so

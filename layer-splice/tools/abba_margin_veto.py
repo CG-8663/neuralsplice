@@ -31,8 +31,8 @@ GAP_ARMS = {"g13c", "specsplit-ng", "specsplit", "specveto"}
 
 def run_arm(args, bench, prompt_ids, prompt_name, arm, rep, out_dir):
     # leaked workers from a prior failed arm steal cores and skew
-    # wall-clock; sweep any worker carrying a w7y session prefix
-    subprocess.call(["pkill", "-f", "ls-worker-llamacpp.*--session w7y"],
+    # wall-clock; sweep any worker carrying a agent session prefix
+    subprocess.call(["pkill", "-f", "ls-worker-llamacpp.*--session agent"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rep_dir = os.path.join(out_dir, f"{prompt_name}-rep{rep}")
     os.makedirs(rep_dir, exist_ok=True)
@@ -51,7 +51,7 @@ def run_arm(args, bench, prompt_ids, prompt_name, arm, rep, out_dir):
            "--prompt-ids-file", ids_path,
            "--n-tokens", str(args.n_tokens),
            "--arms", "specsplit" if arm == "specsplit-ng" else arm,
-           "--session", f"w7y{prompt_name}r{rep}{arm.replace('-', '')}",
+           "--session", f"agent{prompt_name}r{rep}{arm.replace('-', '')}",
            "--out", out_path]
     if args.target_gpu_layers is not None:
         cmd += ["--target-gpu-layers", str(args.target_gpu_layers)]

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # One exclusive, quiet GPU window on the DGX Spark.
 #   [MIN_GB=N] window.sh MAX_WAIT_SECONDS command [args...]
-# Holds flock(1) on /tmp/spark-gpu.lock (first line: the holder, "free" once released) so this lane and
+# Holds flock(1) on spark-gpu.lock (first line: the holder, "free" once released) so this lane and
 # Proof 3 never overlap, stops the co-tenant SGLang container for the length of the command, and starts it
 # again however the command ends: an EXIT trap (ERR, INT, TERM and HUP exit through it), and a detached
 # watcher that outlives a SIGKILL of this script.
 set -uo pipefail
 LANE=ns-gb10-prism-panel
 # The three below are overridden only by window-selftest.sh, which exercises the traps on a throwaway container.
-LOCK=${LOCK:-/tmp/spark-gpu.lock}
+LOCK=${LOCK:-spark-gpu.lock}
 SGLANG=${SGLANG:-sglang-decision}
 HEALTH=${HEALTH:-http://127.0.0.1:30000/health}
 MIN_GB=${MIN_GB:-45}
@@ -21,7 +21,7 @@ avail_gb() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
 busy() {
     nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | grep -v -E "sglang|$HOME/llama.cpp/build/bin/llama-server" && return 0
     pgrep -af '[a]bba.py' && return 0
-    head -1 /tmp/yukon-gpu.owner 2> /dev/null | grep -x fable-ns-proof3
+    head -1 yukon-gpu.owner 2> /dev/null | grep -x fable-ns-proof3
 }
 
 exec 9>> "$LOCK"

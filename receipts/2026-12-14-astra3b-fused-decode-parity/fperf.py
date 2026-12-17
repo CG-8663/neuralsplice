@@ -1,4 +1,4 @@
-# Paired perf harness for wF0: streaming requests on ONE monotonic group clock,
+# Paired perf harness for agent: streaming requests on ONE monotonic group clock,
 # raw per-leg arrays saved, untouched np4 stock comparator, warmed blocks.
 import json, os, subprocess, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor

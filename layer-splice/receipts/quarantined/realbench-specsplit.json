@@ -15,7 +15,7 @@
    "prose": 10
   },
   "source": "real HumanEval.jsonl (openai/human-eval github) + real gsm8k test.jsonl (openai/grade-school-math) + 10 hand-written natural-prose tasks (email/explain/summarize/rewrite/story). ZERO synthetic loops.",
-  "prompts_file": "/tmp/prompts.json"
+  "prompts_file": "prompts.json"
  },
  "baselines_llamacpp_cuda_server": {
   "build": "/opt/bench/llama.cpp/build-cuda-qwen4 (CUDA, GB10), seed 42, ngl 99, ctx 8192, b2048 ub512",
@@ -75,5 +75,5 @@
   "llamacpp<->llamacpp worker pair: same engine family, different processes/KV over lsp1 \u2014 the repo's specsplit definition; no second codebase engine supports qwen3 on this host (strata is qwen4exp-only)",
   "prose group is the weakest cell: 16.3 tps = 1.55x vs plain at k4op (clears bar; k4 serial hit only 13.1 = 1.28x)"
  ],
- "reproduce": "llama-server arms: /tmp/bench.py; splice arms: /tmp/doorbench.py + layersplice with --draft-op passthrough; corpus /tmp/prompts.json on GB10"
+ "reproduce": "llama-server arms: bench.py; splice arms: doorbench.py + layersplice with --draft-op passthrough; corpus prompts.json on GB10"
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# jw16 M1 Max: clean llama.cpp fb8774a7 + llama-cuda-verify.patch, Vulkan backend, plus the exactness and cost probes.
+# m1max-host M1 Max: clean llama.cpp fb8774a7 + llama-cuda-verify.patch, Vulkan backend, plus the exactness and cost probes.
 # The CUDA hunks of the patch are not compiled here; the llama-side ring/split code is.
 set -euo pipefail
 R=$HOME/scratch/opus-ns-3090-apple

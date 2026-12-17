@@ -22,7 +22,7 @@ One genuinely novel, impressive systems result exists in the repo (`xkv-bridge` 
 
 ## 2. Six Kill-Shots Caught Under Hostile Audit
 1. **Smoking-gun cross-request KV-cache contamination (`door.zig` + `splice_cli.py`):**
-   - `door.zig` sets `end_last = false` and never resets/trims worker KV cache between requests (`w8z-door-sse-soak.json` line 123: Request #8 literally answers about Requests 0–7!).
+   - `door.zig` sets `end_last = false` and never resets/trims worker KV cache between requests (`agent-door-sse-soak.json` line 123: Request #8 literally answers about Requests 0–7!).
    - No EOS stopping (`finish_reason: "length"` hardcoded everywhere); ignores `temperature`, `stop`, `n`; batch-size-1 mutex; per-token non-keep-alive HTTP POST `/detokenize`; spawns a second full CPU `llama-server` just to tokenize; `splice_cli.py:213/263` `tok_port = -1` truthy crash bug!
 2. **Headline `2.2x–3.5x` specsplit wins were synthetic 3-token loops:**
    - `sp19w.json` (14B `2.2x`): 4 unique tokens out of 32 (`prompt_file: null`).

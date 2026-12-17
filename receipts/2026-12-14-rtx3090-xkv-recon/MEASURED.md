@@ -1,9 +1,9 @@
-# MEASURED — RTX 3090 same-host CUDA/CUDA ABBA (wG5, window 23:40:12–23:48:09, ~8 min)
+# MEASURED — RTX 3090 same-host CUDA/CUDA ABBA (agent, window 23:40:12–23:48:09, ~8 min)
 
-Engine: xkv_llama_tool (built vs jarvis-ml llama.cpp c1d0e7a00) + Qwen3-0.6B-Q8_0,
+Engine: xkv_llama_tool (built vs rtx3090-host llama.cpp c1d0e7a00) + Qwen3-0.6B-Q8_0,
 q8_0 KV, RLLR legs, N_GEN=24. Harness audit = PR #33 cmp_pair/tie_audit verbatim.
 Reader adaptations (parse tolerant n_rot, new-format emit, stdout log-skip) live
-in /tmp/xkvrun on jarvis-ml only — documented here for upstream review, NOT in any PR.
+in xkvrun on rtx3090-host only — documented here for upstream review, NOT in any PR.
 
 ## 16K prompt (16384 tokens)
 - parity: 4/4 pairs tokens_equal=True
@@ -28,4 +28,4 @@ fresh window; Qwen4 split-verify still needs Qwen4 weights.
 
 ## Services after window
 qwen38-server restarted 23:48:09; :8091 415 (baseline), :4318 401 (baseline).
-No :18092 listener or unit exists on jarvis-ml (pre-existing state, unchanged).
+No :18092 listener or unit exists on rtx3090-host (pre-existing state, unchanged).

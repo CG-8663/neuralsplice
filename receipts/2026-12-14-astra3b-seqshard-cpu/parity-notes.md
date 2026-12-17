@@ -1,4 +1,4 @@
-# ASTRA-3b stock-parity check (wF0 ask) — llama-fork 97523346a + env-pin patch, Qwen3-0.6B Q4_K_M, CPU
+# ASTRA-3b stock-parity check (agent ask) — llama-fork 97523346a + env-pin patch, Qwen3-0.6B Q4_K_M, CPU
 
 Token-ID first-divergence position ('IDENT' = all 64 tokens match):
 
@@ -11,7 +11,7 @@ Conclusion: GGML_USE_REF=1 + --no-repack restores WIDTH INVARIANCE (np1==np4 bot
 both arrival orders) but NOT STOCK PARITY — pinned serial itself leaves the stock
 trajectory. The pin forces every width onto the reference vec_dot path (use_ref also
 disables tiled mul_mat, llamafile sgemm, FA split-KV) and disables repack entirely =
-deterministic-mode fallback, NOT a selector-only pin. Per wF0 protocol these are
+deterministic-mode fallback, NOT a selector-only pin. Per agent protocol these are
 diagnostic results; full-ID-veto stands; raw failures retained.
 
 Timing (ms, server 'timings'; 4 x 64-tok greedy + prompt eval, -t4 -c4096):
@@ -74,7 +74,7 @@ Graph launches (srv4-shard.log): 1008 x n_tokens=1 decode graphs
 (4 seqs x 63 steps x 4 passes) + per-seq prefill graphs at native prompt
 lengths (191/192/193 shared, 7/8/11 distinct). => one serial graph per seq
 per step = SERIALIZED EXECUTION with batched scheduling, NOT kernel-width
-batching (wF0 label discipline).
+batching (agent label discipline).
 
 Wall/timing (4 x 64tok + prompt eval):
 - stock serial total ~7.7s (per-req pred 0.65-3.5s)

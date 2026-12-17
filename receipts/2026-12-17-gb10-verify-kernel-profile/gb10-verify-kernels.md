@@ -53,4 +53,4 @@ is the intended trade for exact per-column reduction order (bit-identical to gre
 ## Pending
 
 - nsys timeline of a managed-decode round (verify/draft/commit GPU-time split) — queued
-  behind the ABBA panel windows on /tmp/spark-gpu.lock.
+  behind the ABBA panel windows on spark-gpu.lock.

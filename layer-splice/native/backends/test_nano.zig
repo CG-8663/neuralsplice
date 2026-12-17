@@ -190,7 +190,7 @@ test "VERIFY rewind returns its snapshot checkpoint for worker replay" {
     try std.testing.expectEqual(@as(u32, 0), nano.ls_engine_replay_count(e));
 }
 
-// Reviewer repro (wFP, PR #63), appended as given. It failed at 42a8f200 with
+// Reviewer repro (agent, PR #63), appended as given. It failed at 42a8f200 with
 // `ls_engine_rewind` returning 0: the second VERIFY round rewound to the first
 // round's start, because the snapshot was captured only while none existed and
 // never released when a round completed.

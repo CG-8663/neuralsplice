@@ -3,13 +3,13 @@
 [0:native] 0.81 tok/s sha=89fa99f2a2b6b194
 [0:lookup4] 0.76 tok/s sha=89fa99f2a2b6b194
 Traceback (most recent call last):
-  File "/opt/workspace/scratch/w7B-ns5060_bench.py", line 98, in <module>
+  File "/opt/workspace/scratch/agent-ns5060_bench.py", line 98, in <module>
     sys.exit(main())
              ~~~~^^
-  File "/opt/workspace/scratch/w7B-ns5060_bench.py", line 75, in main
+  File "/opt/workspace/scratch/agent-ns5060_bench.py", line 75, in main
     r = run_arm(model, tokenizer, p, arm.split("1")[0] if arm.startswith("lookup") else arm,
                 args.k, args.tokens)
-  File "/opt/workspace/scratch/w7B-ns5060_bench.py", line 39, in run_arm
+  File "/opt/workspace/scratch/agent-ns5060_bench.py", line 39, in run_arm
     for t in gen:
              ^^^
   File "/opt/workspace/.local/share/coreglass/mlx-lm-series-main/lib/python3.14/site-packages/mlx_lm/generate.py", line 1103, in speculative_generate_step

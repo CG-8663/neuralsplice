@@ -1,4 +1,4 @@
-# RTX 3090 PrismML PTQ1_0 managed decode (w9C)
+# RTX 3090 PrismML PTQ1_0 managed decode (agent)
 
 Live verification that `ls-worker-prismml` (ls_worker_llamacpp.cpp linked
 against PrismML-Eng/llama.cpp branch `prism`) carries managed decode for
@@ -18,7 +18,7 @@ PTQ1_0 ternary weights on the RTX 3090 (sm_86).
 
 ## Inputs
 
-- Host: jarvis-ml (RTX 3090, sm_86, CUDA 12.0 + driver 595 headers;
+- Host: rtx3090-host (RTX 3090, sm_86, CUDA 12.0 + driver 595 headers;
   three `CU_MEM*` enums shimmed in the build tree only).
 - Model: `Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf`
   (AtomicChat snapshot `500fdfc3…`, `model.sha256` here).

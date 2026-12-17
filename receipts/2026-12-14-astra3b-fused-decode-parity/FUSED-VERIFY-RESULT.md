@@ -11,7 +11,7 @@
 
 # ASTRA-3b fused repack GEMV — in-context verification + residual isolation
 
-Date: 2026-12-12 ~05:5x CST. Lane wAY.
+Date: 2026-12-12 ~05:5x CST. Lane agent.
 
 ## In-context kernel verification (GGML_FUSED_VERIFY)
 
@@ -47,7 +47,7 @@ operands inside the live parallel-4 server, then memcmps every output element.
 - `srv4-verify.log` — server log with 2534 FUSED_VERIFY lines.
 - `srv4-nofa.log` — FA-off run.
 
-## fperf.py — paired protocol (wF0 msg 06:47 corrections)
+## fperf.py — paired protocol (agent msg 06:47 corrections)
 
 One monotonic group clock per rep; SSE chunk timestamps; warm block; 3 timed reps;
 untouched binaries for stock arms. Raw arrays per timed leg in f3/manifest.json

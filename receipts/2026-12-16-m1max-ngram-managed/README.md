@@ -1,4 +1,4 @@
-# ngram-simple managed decode on Apple M1 Max (jw16, aurora-Vulkan)
+# ngram-simple managed decode on Apple M1 Max (m1max-host, aurora-Vulkan)
 
 Managed decode with the `ngram-simple` self-speculative drafter (target's own
 token history — zero draft-model memory) against the stock llama.cpp server.
@@ -28,4 +28,4 @@ is null when no draft model file exists (this run).
 
 Run: `panel.py` against `panel-prompts.json` (12 prompts, sha256
 `6cc229ef…a2558`, pinned in `receipt.json`), PAIRS=2, arms order
-S0 S1 A1 B1 B2 A2 S2, jw16 `/tmp/m1-gpu.lock` held.
+S0 S1 A1 B1 B2 A2 S2, m1max-host `m1-gpu.lock` held.

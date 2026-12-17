@@ -37,7 +37,7 @@ and satisfies "large asymmetric target pair".
 - spec: llama-server --spec-type draft-simple --model-draft draft.gguf
 - t1: splice_cli serve --splice-only --metacontroller online --meta-max-k 3
   --draft draft.gguf --draft-op --spec-k 4 (door route, specsplit on llamacpp)
-- t2: same + --tier2-shm /tmp/nsbench/t2-advisory.shm, supervised worker
+- t2: same + --tier2-shm bench/t2-advisory.shm, supervised worker
   `python -m tier2_ane.worker --pkg tier2-ane/artifacts/h13 --backend cpu
   --cadence-ms 20` spawned per leg (processed=1053 inferences total).
 - 24 prompts x 2 reps x 128 max_tokens, temp 0, cache_prompt=false.

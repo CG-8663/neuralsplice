@@ -8,7 +8,7 @@ export TARGET=$HOME/models/spark-bench/qwen3-14b.Q4_K_M.gguf TARGET_LAYERS=40 MI
 mkdir -p "$OUT"
 cp "$R"/out/ids-*.json "$OUT"/
 bash run.sh probe || exit 5
-grep -q "verify_limit=4" /tmp/ls-tgt-specsplit-p3probespecsplit.log || { echo "ADMIT_FAILED"; exit 5; }
+grep -q "verify_limit=4" ls-tgt-specsplit-p3probespecsplit.log || { echo "ADMIT_FAILED"; exit 5; }
 DRAFT=$HOME/models/gguf/split-harness/Qwen3-1.7B-Q4_K_M.gguf DRAFT_LAYERS=28 TAG=17 bash run.sh probe || exit 5
 pick=$(python3 -c "
 import json, sys

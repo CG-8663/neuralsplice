@@ -24,7 +24,7 @@ HOME = Path.home()
 HERE = Path(__file__).resolve().parent
 R = Path(os.environ.get("R", HOME / "scratch/fable-ns-proof2"))
 MODEL = Path(os.environ.get("MODEL", HOME / "models/gguf/Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf"))
-DRAFT = Path(os.environ.get("DRAFT", HOME / "scratch/wAY-q4/dflash2-Q8_0.gguf"))
+DRAFT = Path(os.environ.get("DRAFT", HOME / "scratch/agent-q4/dflash2-Q8_0.gguf"))
 PANEL = Path(os.environ.get("PANEL", HERE / "panel-prompts.json"))
 N_DECODE = int(os.environ.get("N_DECODE", 192))
 SPEC_K = int(os.environ.get("SPEC_K", 3))
@@ -177,7 +177,7 @@ def run_one(out, label, arm, prompt, prompt_ids, n_decode):
     from layersplice import mailbox
     drive_flags, worker_flags, env = ARMS[arm]
     session = f"proof2-{label}-{prompt}-{os.getpid()}"
-    ready = Path(f"/tmp/ls-{session}.ready")
+    ready = Path(f"ls-{session}.ready")
     log = out / f"{label}-{prompt}.worker.log"
     ready.unlink(missing_ok=True)
     with log.open("w") as worker_log:

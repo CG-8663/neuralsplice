@@ -149,7 +149,7 @@ def _extract_hunk(tmp_path, fname):
 
 
 def test_patch_zig_sources_ast_clean(tmp_path):
-    """w71: build.zig and ls_worker.zig hunks must pass `zig ast-check`
+    """agent: build.zig and ls_worker.zig hunks must pass `zig ast-check`
     (catches doc-comments in bodies and syntax drift, no full build needed)."""
     zig = shutil.which("zig")
     if not zig:

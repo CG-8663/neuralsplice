@@ -1,4 +1,4 @@
-"""wG1 P0 #12273/#12280 ABBA harness: xkv cross-engine split vs standalone hosts.
+"""agent P0 #12273/#12280 ABBA harness: xkv cross-engine split vs standalone hosts.
 
 Extends xkv_disagg.sweep's rotation (arm order rotates per rep, warm-up on the
 shortest prompt, first-difference parity) to four arms:

@@ -1,6 +1,6 @@
 # Default-on bar for managed Qwen4 split VERIFY, and a replay pre-screen
 
-Lane wFW, 2026-12-15. Analysis only: no hardware run, no change to the worker default.
+Lane agent, 2026-12-15. Analysis only: no hardware run, no change to the worker default.
 
 ## The bar
 

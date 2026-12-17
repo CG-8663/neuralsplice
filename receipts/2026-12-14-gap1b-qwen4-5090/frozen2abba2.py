@@ -11,7 +11,7 @@ PIN=dict(LS_CUDA_VERIFY='1',LS_Q4_FA256='1',LS_Q4_SPLIT_VERIFY='1')
 def envm(extra):
     return os.environ|dict(
         PATH=str(root)+':/usr/bin:/bin',LLAMA_ARG_LOG_VERBOSITY='4',
-        LS_LLAMACPP_BIN='/tmp/ls-worker-p235',LS_TOKENIZER_BIN=str(root/'native/ls-tokenizer'),
+        LS_LLAMACPP_BIN='ls-worker-p235',LS_TOKENIZER_BIN=str(root/'native/ls-tokenizer'),
         LS_LLAMA_SERVER_BIN=str(srv),
         PYTHONPATH=f'{root}/final5/public/lib/python3.12/site-packages',
         HF_HUB_OFFLINE='1',CUDA_VISIBLE_DEVICES='0',

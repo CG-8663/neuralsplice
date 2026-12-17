@@ -749,7 +749,7 @@ def _snapshot_with_margins(path: Path, margins: tuple, draft_k_cur: int = 4):
 def test_margin_floor_drives_disable_spec_through_infer_snapshot(tmp_path):
     """The shipped margin lever: a snapshot whose min per-proposal margin is
     under VETO_MARGIN_MIN_FLOOR turns the advisory's preemptive_action into
-    DISABLE_SPEC through infer_snapshot — no veto head required (w71/wFW)."""
+    DISABLE_SPEC through infer_snapshot — no veto head required (agent)."""
     from tier2_ane.ane_runtime import Tier2NeuralEngine
     from tier2_ane.shm_bridge import TIER2_ACTION_DISABLE_SPEC
 
@@ -767,7 +767,7 @@ def test_margin_floor_drives_disable_spec_through_infer_snapshot(tmp_path):
 
 def test_trained_veto_head_drives_disable_spec_through_infer_snapshot(tmp_path):
     """A trained veto head (veto_bias +20 -> veto_prob ~1) fires DISABLE_SPEC
-    through infer_snapshot with margins absent (w71/wFW)."""
+    through infer_snapshot with margins absent (agent)."""
     from tier2_ane.ane_runtime import Tier2NeuralEngine
     from tier2_ane.shm_bridge import TIER2_ACTION_DISABLE_SPEC
 

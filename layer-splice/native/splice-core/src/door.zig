@@ -1786,7 +1786,7 @@ test "buffered and streamed usage.completion_tokens count the same ids" {
 }
 
 fn sessionMcOn(s: anytype) bool {
-    // Mirror runPipelineHooked's steered-spec gate exactly (wFP #74 r2).
+    // Mirror runPipelineHooked's steered-spec gate exactly (agent #74 r2).
     return s.mc != null and s.mc.?.cfg.mode != .off;
 }
 
@@ -1812,7 +1812,7 @@ fn modeLabel(p: PipePath) []const u8 {
 
 test "serve mode follows actual steering (#12956/#12960)" {
     // Real Session values: the label derives from the same sessionMcOn
-    // predicate runPipelineHooked steers on, not a test-local copy (wFP r2).
+    // predicate runPipelineHooked steers on, not a test-local copy (agent r2).
     const alloc = std.testing.allocator;
     var ch: Channel = undefined;
 
@@ -1840,7 +1840,7 @@ test "serve mode follows actual steering (#12956/#12960)" {
     try std.testing.expectEqualStrings("managed-decode", modeLabel(pipePath(&fixed_cfg, &plain_session)));
 
     // mc present but toggled .off: the predicate reads the controller's mode,
-    // not just its presence — same plain decode as no controller (wFP r2).
+    // not just its presence — same plain decode as no controller (agent r2).
     var mc_off = metacontroller.MetaController.init(alloc, .{ .mode = .off });
     defer mc_off.deinit();
     var off_session = Session{ .drv_in = &ch, .stage_out = &ch, .mc = &mc_off };
@@ -1855,7 +1855,7 @@ test "serve mode follows actual steering (#12956/#12960)" {
     try std.testing.expectEqualStrings("managed-decode", modeLabel(pipePath(&managed_cfg, &plain_session)));
     try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &mc_session));
 
-    // w71 #102: /health printed mc_on|spec_k>0 while stats printed pipePath —
+    // agent #102: /health printed mc_on|spec_k>0 while stats printed pipePath —
     // managed + spec_k=0 disagreed. Both now print modeLabel(pipePath(...)),
     // so the mode answers identically on every config.
     for ([_]*const Config{ &managed_cfg, &fixed_cfg, &plain_cfg }) |c|

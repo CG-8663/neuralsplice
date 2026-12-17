@@ -156,7 +156,7 @@ def _accept_lp_for(sampler, lp):
     # sampler API, so temperature must be applied and the result
     # renormalized here. Without this, accept/resample target
     # softmax(logits) while sampler() draws softmax(logits / T).
-    # Order matters (w71): mlx-lm filters on the UNSCALED log-probs, then
+    # Order matters (agent): mlx-lm filters on the UNSCALED log-probs, then
     # categorical-samples with temperature. So mask first, then scale by
     # 1/T, then renormalize. (Top-k is order-independent, but top-p is not.)
     out = lp

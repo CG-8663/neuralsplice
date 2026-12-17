@@ -9,7 +9,7 @@ load_tensors: offloaded 42/42 layers to GPU
 ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
 ls-worker-llamacpp: model=$HOME/models/gguf/Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf layers=0:-1 n_layers=40 n_embd=2048 n_vocab=248320
 ls-worker-llamacpp: verify_limit=4
-common_speculative_init_result: loading draft model '$HOME/scratch/wAY-q4/dflash2-Q8_0.gguf'
+common_speculative_init_result: loading draft model '$HOME/scratch/agent-q4/dflash2-Q8_0.gguf'
 llama_prepare_model_devices: using device CUDA0 (NVIDIA GB10) (000f:01:00.0) - 25394 MiB free
 load_arch_hparams: DFlash extract_layers = [20, 24, 28, 32, 36]
 load_tensors: offloaded 6/6 layers to GPU

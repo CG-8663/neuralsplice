@@ -9,7 +9,7 @@ Completions use a frozen prompt set with the same chat-template wrapper as
 the frozen5/frozen4q3 harnesses. Token ids are recorded for greedy parity.
 
 Env:
-  DF2_ROOT       scratch root holding frozen3-prompts.json (default /tmp/nsbench)
+  DF2_ROOT       scratch root holding frozen3-prompts.json (default bench)
   DF2_SERVER     llama-server binary (default $DF2_ROOT/../llama-q4/build-ls/bin/llama-server)
   DF2_MODEL      target GGUF
   DF2_DRAFT      DFlash2 drafter GGUF
@@ -27,7 +27,7 @@ import json, os, statistics, subprocess as sp, sys, time
 import urllib.request as u
 from pathlib import Path
 
-ROOT = Path(os.environ.get('DF2_ROOT', '/tmp/nsbench'))
+ROOT = Path(os.environ.get('DF2_ROOT', 'bench'))
 OUT = ROOT / os.environ.get('DF2OUT', 'dflash2')
 OUT.mkdir(parents=True, exist_ok=True)
 MODEL = os.environ.get('DF2_MODEL')

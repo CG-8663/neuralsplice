@@ -66,7 +66,7 @@ def main():
     ap.add_argument("--model", default="mlx-community/Inkling-2-Mini-4bit")
     args = ap.parse_args()
     model, tokenizer = load(args.model)
-    out = {"model": args.model, "session": "w7b-ns5060",
+    out = {"model": args.model, "session": "agent-ns5060",
            "prompts": PROMPTS, "arms": {}, "pairs": []}
     for pi, p in enumerate(PROMPTS):
         # ABBA: native, spec, spec, native

@@ -1,7 +1,7 @@
 {
   "engine": "sandrune",
   "host": "(Linux x86_64 CT, ggml CPU backend)",
-  "build": "KyaniteLabs sandrune @ 9d1acea4ce1f + native/sandrune-ls-partial.patch (10 files, applied cleanly — no batch_ext divergence on this tree); cmake -B build-ls -DBUILD_SHARED_LIBS=ON; make ls-worker-llamacpp LLAMA_SRC=/tmp/sandrune LLAMA_BUILD=/tmp/sandrune/build-ls (HAVE_LLAMA_LS auto-detected)",
+  "build": "KyaniteLabs sandrune @ 9d1acea4ce1f + native/sandrune-ls-partial.patch (10 files, applied cleanly — no batch_ext divergence on this tree); cmake -B build-ls -DBUILD_SHARED_LIBS=ON; make ls-worker-llamacpp LLAMA_SRC=sandrune LLAMA_BUILD=sandrune/build-ls (HAVE_LLAMA_LS auto-detected)",
   "model": "Qwen3-0.6B-Q8_0.gguf (huggingface.co/Qwen/Qwen3-0.6B-GGUF), n_layer=28, n_embd=1024",
   "monolithic_ref": "patched build-ls/bin/llama-completion -no-cnv --temp 0 -n 8 -p 'The capital of France is' -> ' Paris. The capital of France is also'",
   "prompt_ids": [785, 6722, 315, 9625, 374],

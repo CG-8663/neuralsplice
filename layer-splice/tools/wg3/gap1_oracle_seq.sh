@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# wG3 sequential oracle sweep under the RAM guard: one door at a time.
+# agent sequential oracle sweep under the RAM guard: one door at a time.
 set -uo pipefail
-D=${WROOT:-$HOME/wG3}
+D=${WROOT:-$HOME/agent}
 PY=${PY:-$HOME/.local/venvs/splice/bin/python}
-ABBA=${ABBA:-$HOME/wG3/real_prose_abba.py}
+ABBA=${ABBA:-$HOME/agent/real_prose_abba.py}
 mkdir -p "$D/oracle" "$D/traces"
 
 sweep_one () {  # name port mode k extra
   local name=$1 port=$2 mode=$3 k=$4 extra=$5
   echo "=== $name door up $(date +%H:%M:%S)"
-  nohup ${HOME}/wG3-arms2.sh arm "$name" "$port" "$mode" "$k" "$extra" \
+  nohup ${HOME}/agent-arms2.sh arm "$name" "$port" "$mode" "$k" "$extra" \
     >> "$D/logs/arm-$name.log" 2>&1 &
   local door=$!
   sleep 12

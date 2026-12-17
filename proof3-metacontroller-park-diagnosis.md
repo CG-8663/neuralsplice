@@ -1,5 +1,5 @@
 # Proof 3 blocker: online metacontroller parks speculation — diagnosis + fix plan
-Lane: wH9 · 2026-12-15 · code: splice-core/src/metacontroller.zig @ main b02523c
+Lane: agent · 2026-12-15 · code: splice-core/src/metacontroller.zig @ main b02523c
 
 ## Symptom
 mean_k 0.06–0.11 (~90% k=0) on Spark GB10 frozen5 Qwen3-32B+1.7B; 7.5–9.6 tok/s

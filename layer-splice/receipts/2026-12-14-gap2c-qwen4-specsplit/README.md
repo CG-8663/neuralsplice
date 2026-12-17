@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B headline: cross-engine spec split (MLX draft -> llamacpp-Metal verify)
 
 Kill-shot 2B / GAP-2C. Mac Studio M1 Ultra (macOS, 128GB), 2026-12-14
-00:20-00:35 CST. Lane w82 (wB2 on the Studio lease token).
+00:20-00:35 CST. Lane agent (agent on the Studio lease token).
 
 ## Configuration
 
@@ -12,7 +12,7 @@ Kill-shot 2B / GAP-2C. Mac Studio M1 Ultra (macOS, 128GB), 2026-12-14
   vocab 248320). SHA256 shard-1 `d37d19099f...` verified.
 - **Draft**: `worker_mlx.py` on `qwen35-0.8b-4bit` (Qwen3.5 dense,
   `Qwen3_5ForConditionalGeneration`, identical BPE vocab to Qwen4 per
-  official README-tokenizer.md), MLX GPU via `/tmp/q4draft-venv`
+  official README-tokenizer.md), MLX GPU via `q4draft-venv`
   (mlx-lm 0.32.2 + mlx 0.32.5; system mlx-lm 0.29.1 lacks `qwen3_5`).
 - Harness: `ls_bench.py` `--arms g13c,specsplit`, `--n-draft 4 --draft-op`,
   4 prompts (19/19/19/18 tok), 128 decode tokens, prompts alternated

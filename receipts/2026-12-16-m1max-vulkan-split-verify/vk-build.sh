@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# jw16 M1 Max: clean llama.cpp fb8774a7 + llama-cuda-verify.patch (Vulkan) and a clean stock tree, the worker, the probes
+# m1max-host M1 Max: clean llama.cpp fb8774a7 + llama-cuda-verify.patch (Vulkan) and a clean stock tree, the worker, the probes
 # and splice-core. Everything builds in RAM (/dev/shm): the disk was under its 15G floor, and this lane adds nothing to it.
 set -euo pipefail
 R=${R:-/dev/shm/opus-ns-apple-vfy}
@@ -10,7 +10,7 @@ export ZIG_GLOBAL_CACHE_DIR=$R/zig-cache ZIG_LOCAL_CACHE_DIR=$R/zig-local
 mkdir -p "$R/logs"
 shm_mb() { df -BM --output=avail /dev/shm | tail -1 | tr -dc 0-9; }
 disk_mb() { df -BM --output=avail "$HOME" | tail -1 | tr -dc 0-9; }
-# a patched tree with its build is 626M, the stock tree 691M (measured on jw16)
+# a patched tree with its build is 626M, the stock tree 691M (measured on m1max-host)
 [ "$(shm_mb)" -ge 1000 ] || { echo "REFUSED /dev/shm $(shm_mb)M"; exit 3; }
 disk0=$(disk_mb)
 

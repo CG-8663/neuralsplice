@@ -1,18 +1,18 @@
 {
   "bench": "XKV-Bridge same-host cross-engine qualification, 16K/48K/64K prompts",
   "date": "2026-12-14",
-  "source_receipt": "xkv-bridge/receipts/2026-12-14-w7p-real-pair-qualification.md + xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/ (64K ABBA)",
+  "source_receipt": "xkv-bridge/receipts/2026-12-14-agent-real-pair-qualification.md + xkv-bridge/receipts/2026-12-14-agent-64k-abba-samehost/ (64K ABBA)",
   "provenance": {
     "measured_commits": [
       "6baaaca (qualification)",
-      "5e20a91 (wAX logit-level tie-flip resolution)",
-      "1383584 (w7Z 64K same-host ABBA)"
+      "5e20a91 (agent logit-level tie-flip resolution)",
+      "1383584 (agent 64K same-host ABBA)"
     ],
-    "branch": "w7P/prefix-residency-16k-64k",
+    "branch": "agent/prefix-residency-16k-64k",
     "raw_artifacts": [
-      "jw16:RESULT-48k.json",
-      "jw16:RESULT-64k-remote.json",
-      "xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/RESULT-64k-abba.json (in-tree)"
+      "m1max-host:RESULT-48k.json",
+      "m1max-host:RESULT-64k-remote.json",
+      "xkv-bridge/receipts/2026-12-14-agent-64k-abba-samehost/RESULT-64k-abba.json (in-tree)"
     ],
     "note": "raw logit dumps live on the measurement host scratch, not in this repository; this JSON distills the reviewed md receipt verbatim"
   },
@@ -51,7 +51,7 @@
       "speedup": 6.0,
       "tokens_equal": false,
       "greedy_tokens": 24,
-      "parity_detail": "single greedy tie-flip at decode index 4: remote top1 76325@12.1641 vs top2 14731@12.125 (margin 0.039); local sat on an exact 0.0 logit tie over the identical top-5 candidate set; streams resynchronized at step 5; KV transfer itself lossless (wAX instrumented rerun)"
+      "parity_detail": "single greedy tie-flip at decode index 4: remote top1 76325@12.1641 vs top2 14731@12.125 (margin 0.039); local sat on an exact 0.0 logit tie over the identical top-5 candidate set; streams resynchronized at step 5; KV transfer itself lossless (agent instrumented rerun)"
     },
     {
       "prompt_tokens": 65536,
@@ -71,7 +71,7 @@
       "speedup": 7.2,
       "tokens_equal": true,
       "greedy_tokens": 24,
-      "parity_detail": "w7Z ABBA (R,L,L,R) with top-5 logit capture: all 4 pairs tokens_equal (n_diff=0), zero 0.0-logit ties (min margin 0.32-0.336; the 48K tie-flip does not reproduce). Earlier remote-only caveat resolved: the local MLX prefill's >4 GiB transient BO clears the Asahi USC window with chunked prefill LOCAL_STEP=512, identical numerics"
+      "parity_detail": "agent ABBA (R,L,L,R) with top-5 logit capture: all 4 pairs tokens_equal (n_diff=0), zero 0.0-logit ties (min margin 0.32-0.336; the 48K tie-flip does not reproduce). Earlier remote-only caveat resolved: the local MLX prefill's >4 GiB transient BO clears the Asahi USC window with chunked prefill LOCAL_STEP=512, identical numerics"
     }
   ],
   "caveats": [

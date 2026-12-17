@@ -1,11 +1,11 @@
 utc=2026-12-17T12:26:42Z load=0.56 2.37 2.73
 nvidia 7644 MiB, 0 %
 apple_renderD128_openers=18
-/dev/dri/renderD128: joshuawarren
-joshuawarren 1184
-joshuawarren 1189
-joshuawarren 1192
-joshuawarren 1199
-joshuawarren 1233
-joshuawarren 1392
-joshuawarren 1670
+/dev/dri/renderD128: agent
+agent 1184
+agent 1189
+agent 1192
+agent 1199
+agent 1233
+agent 1392
+agent 1670

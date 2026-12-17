@@ -19,7 +19,7 @@ import time
 import urllib.request
 
 HOME = Path.home()
-R = HOME / "scratch/wFP-q4ho"
+R = HOME / "scratch/agent-q4ho"
 OUT = R / f"panel-{os.getpid()}"
 OUT.mkdir()
 MODEL = HOME / "models/gguf/cos401-qwen4-35b-jwcore-r13-Q4_K_M.gguf"
@@ -140,8 +140,8 @@ def stock_references():
 
 def run_one(label, arm, prompt_id, prompt_ids, n_decode):
     mode, env = ARMS[arm]
-    session = f"wfp-q4p-{label}-{prompt_id}-{os.getpid()}"
-    ready = Path(f"/tmp/ls-{session}.ready")
+    session = f"agent-q4p-{label}-{prompt_id}-{os.getpid()}"
+    ready = Path(f"ls-{session}.ready")
     log = OUT / f"{label}-{prompt_id}.worker.log"
     ready.unlink(missing_ok=True)
     with log.open("w") as worker_log:

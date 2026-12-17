@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# wG3 NeuralSplice arms v2: per-policy splice-core serve doors on spark.
+# agent NeuralSplice arms v2: per-policy splice-core serve doors on spark.
 # Usage: arms2.sh tok | arms2.sh arm NAME PORT MODE SPECKVOCAB EXTRA
 # MODE: off (fixed spec-k) | on (SPLM/heuristic) | online (bandit)
 # EXTRA examples:
-#   weights=${HOME}/wG3/splm/force-k3.bin trace=1
-#   state=${HOME}/wG3/state/online.json trace=1
-#   weights=...v2.bin trace=1 tier2=${HOME}/wG3/tier2.sock
+#   weights=${HOME}/agent/splm/force-k3.bin trace=1
+#   state=${HOME}/agent/state/online.json trace=1
+#   weights=...v2.bin trace=1 tier2=${HOME}/agent/tier2.sock
 set -uo pipefail
 export GGML_DISABLE_VULKAN=1
 export OMP_NUM_THREADS=4
 export LS_DEBUG=1
 W=${W:-${HOME}/src/ls-worker-spark/ls-worker-llamacpp}
-SC=${SC:-${HOME}/wG3/src/native/splice-core/zig-out/bin/splice-core}
+SC=${SC:-${HOME}/agent/src/native/splice-core/zig-out/bin/splice-core}
 GGUF=${GGUF:-${HOME}/models/gguf/Qwen3-0.6B-Q4_0.gguf}
 LAYERS=${LAYERS:-0:28}
 VOCAB=${VOCAB:-151936}
-D=${WROOT:-$HOME/wG3}
+D=${WROOT:-$HOME/agent}
 mkdir -p "$D/traces" "$D/state" "$D/logs" "$D/splm"
 
 NAME=$2; PORT=$3; MODE=$4; K=$5; EXTRA=${6:-}

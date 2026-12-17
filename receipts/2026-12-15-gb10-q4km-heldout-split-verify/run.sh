@@ -2,7 +2,7 @@
 # GB10 held-out panel, run half: exactness trio, verify costs, then the 4-pair ABBA panel.
 # Preregistered in the notebook before the first run; stops on the first failed gate.
 set -u
-R=$HOME/scratch/wFP-q4ho
+R=$HOME/scratch/agent-q4ho
 native=$R/ns/layer-splice/native
 m=$HOME/models/gguf/cos401-qwen4-35b-jwcore-r13-Q4_K_M.gguf
 export CUDA_VISIBLE_DEVICES=0
