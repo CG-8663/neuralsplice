@@ -135,5 +135,5 @@ log prints it:
 [Lean 4 proofs](formal/lean/) and a [TLA+ model](formal/SpecFabricRollback.tla)
 check the rollback rules that keep rejected guesses out of the answer.
 
-[Engine support](layer-splice/ENGINE-MATRIX.md) · [Add an adapter](docs/EXTENDING.md) ·
+[Engine support](layer-splice/ENGINE-MATRIX.md) · [OECP-1 Engine Standard](docs/standard/README.md) · [Add an adapter](docs/EXTENDING.md) ·
 [Apache 2.0](LICENSE) · [Notices](NOTICE)

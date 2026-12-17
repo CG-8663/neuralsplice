@@ -35,6 +35,7 @@ Read them in order the first time. Each page links to the next.
 | [Benchmark record](BENCHMARKS.md) | Every measured result with its controls, limits and reproduction commands |
 | [Standing service](standing-service.md) | Running the front door as a systemd or launchd service, LiteLLM and OpenAI client setup |
 | [Extending NeuralSplice](EXTENDING.md) | The four seams: a new engine, a new KV translator, a new Reflex rule, a new Conductor model |
+| [Open Engine Composition Protocol (OECP-1)](standard/README.md) | Proposed vendor-neutral standard (L0–L3) for inference engines to expose discovery, exact verify/rollback, canonical KV/recurrent state transfer, and composable hooks in `main` |
 | [Metacontroller formats](metacontroller-formats.md) | Trace, bandit state, hardware profile and checkpoint formats |
 | [Engine adapter matrix](../layer-splice/ENGINE-MATRIX.md) | The full per-engine record: adapters, cut-points, receipts and known traps |
 | [xkv-bridge](../xkv-bridge/README.md) | The KV wire format, the decode service contract and the transfer cost table |
