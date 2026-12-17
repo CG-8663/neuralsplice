@@ -915,10 +915,11 @@ fn runPipelineHooked(
     // A client that left while queued behind another request costs no decode at all.
     if (cancel) |c| if (c.gone(c.ctx)) return error.ClientGone;
     var chunks = [_][]const u32{ids};
-    // Default draft depth 2, not 4: K=2 is the only depth measured to beat
-    // plain decode on every card swept — RTX 3090 Qwen4 DFlash2 went 1.060x
-    // at K=2 and lost 0.959x at the old K=4 default
-    // (receipts/2026-12-16-rtx3090-qwen4-dflash2-managed). --spec-k raises it.
+    // Default draft depth 2, not 4: the only K sweep in the tree (RTX 3090
+    // Qwen4 DFlash2) had K=2 as its sole winning depth — 1.060x vs 0.995x
+    // at K=3 and 0.959x at the old K=4 default
+    // (receipts/2026-12-16-rtx3090-qwen4-dflash2-managed). No other card has
+    // a K comparison yet; --spec-k overrides.
     const spec_k = if (cfg.spec_k > 0) cfg.spec_k else 2;
     var wd: ?coherence.Watchdog = null;
     if (cfg.watchdog) {

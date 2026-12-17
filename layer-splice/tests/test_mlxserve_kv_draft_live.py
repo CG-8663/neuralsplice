@@ -39,16 +39,17 @@ import pytest
 SRC = os.environ.get("MLX_SERVE_SRC", "")
 MODEL = os.environ.get("MODEL", "")
 
-# Module-level sys.exit() here used to kill pytest collection for the whole
-# suite (INTERNALERROR). Missing inputs now skip the module so a bare
-# `pytest` run stays green; setting the env vars opts the live gate back in,
-# and invalid paths still fail loudly at collection.
+# conftest.py's collect_ignore_glob keeps every *_live.py out of bare
+# directory runs, so reaching this module means the gate was asked for
+# explicitly (file argument or SPLICE_RUN_LIVE=1) — missing inputs must
+# fail, not skip. The old module-level sys.exit() died the same way but
+# also killed collection whenever the ignore was bypassed by accident.
 _missing = [name for name, value in (("MLX_SERVE_SRC", SRC), ("MODEL", MODEL)) if not value]
 if _missing:
-    pytest.skip(
-        f"{', '.join(_missing)} required: this live gate does not run in a "
-        "default pytest pass; set the env vars to run it (missing inputs fail)",
-        allow_module_level=True,
+    pytest.fail(
+        f"{', '.join(_missing)} required: live gate inputs are mandatory "
+        "(missing inputs fail)",
+        pytrace=False,
     )
 for _name, _path in (("MLX_SERVE_SRC", SRC), ("MODEL", MODEL)):
     if not pathlib.Path(_path).is_dir():
