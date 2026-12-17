@@ -481,6 +481,77 @@ int main(int argc, char ** argv) {
     fprintf(stderr, "ls-worker-llamacpp: model=%s layers=%d:%d n_layers=%d n_embd=%d n_vocab=%d\n",
             model_path.c_str(), lo, hi, n_layers, n_embd, n_vocab);
 
+    // Everything the verify-limit calibration and the drafter admission need,
+    // derived before any channel exists: the peer channel files are created by
+    // the drive, so readiness must not depend on them.
+    llama_batch_ext * batch = llama_batch_ext_init(ctx);
+#ifdef HAVE_LLAMA_LS
+    llama_ls_set_pos_repeat(batch, hop_mode);
+#endif
+    const int n_owned = (hi < 0 ? (int) llama_model_n_layer(model) : hi) - lo;
+    const bool component = (hop_mode && n_owned > 1);
+    // COMMIT fallback for recurrent/hybrid state that seq_rm cannot
+    // position-trim (qwen35/GDN): one open snapshot window — snap once at
+    // the first uncommitted token, accumulate every ingested/drafted id
+    // until the next COMMIT, restore+replay the kept prefix on trim, then
+    // re-base. A trim may span several records (spec overlap can reach
+    // 2K+1 rows back), so the window must not re-snap per record. Dense
+    // KV models keep the seq_rm path.
+    // NOTE: the older claim that tail-trim COMMITs always work via plain
+    // seq_rm on hybrids is falsified — [LIVE] 2026-12-12 'commit seq_rm
+    // failed' on Qwen3.8-27B GDN when the rollback depth outran retained
+    // rs snapshots. Hybrids now force n_rs_seq=0 at ctx-param time and
+    // stay on the snapshot path.
+    // LS_SNAP_STATE=0 opts back into the cheap seq_rm path (breaks
+    // hybrid COMMITs — escape hatch for dense-model experiments only).
+    bool snap_state = !hop_mode &&
+        (llama_model_is_recurrent(model) || llama_model_is_hybrid(model));
+    if (getenv("LS_SNAP_STATE") && atoi(getenv("LS_SNAP_STATE")) == 0)
+        snap_state = false;
+#ifdef HAVE_LLAMA_RS_SEQ
+    // hybrid/recurrent models already forced n_rs_seq=0 above; dense KV
+    // models never reach snap_state anyway.
+#endif
+
+    const bool cpu_only = n_gpu_layers == 0 || !llama_supports_gpu_offload();
+    // CPU repack switches GEMV to GEMM at 4 rows.
+    const auto cuda = cpu_only ? nullptr : ggml_backend_dev_by_name("CUDA0");
+    // A GPU prefill asks for its last row's logits only, as llama-server does. All rows would also make llama
+    // take a Vulkan prompt's 4-row checkpoint tail for a Qwen4 VERIFY and run it in the split mode.
+    const bool prompt_all_rows = !cuda && (cpu_only || !ggml_backend_dev_by_name("Vulkan0"));
+    int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
+    // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
+    if (snap_state) verify_limit = 1;
+    if (q4_ring) verify_limit = CUDA_VERIFY_ROWS;   // calibrated before the context was created
+    else if (!snap_state && cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
+        n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && chan_kv_in.empty() && !component && n_ctx >= 259 && n_ctx <= 2048) {
+        verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab, n_ctx);
+    }
+    fprintf(stderr, "ls-worker-llamacpp: verify_limit=%d\n", verify_limit);
+
+    std::unique_ptr<LsDrafter> drafter;
+#ifdef HAVE_LLAMA_COMMON
+    if (!draft_spec.empty() || !draft_model.empty()) {
+        if (!first || !last || hop_mode || parts || !chan_kv_in.empty() || lo > 0 || (hi >= 0 && hi < n_layers))
+            die("an in-worker drafter requires a whole-model --first --last worker");
+        if (mparams.load_mtp && draft_model.empty() && llama_model_n_layer_nextn(model) <= 0)
+            die("draft-mtp needs a target with a NextN head, or a --draft-model");
+        const int width = verify_limit ? verify_limit : draft_n_max + 1;
+        const auto before = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, nullptr);
+        try {
+            drafter = std::make_unique<LsSpecDrafter>(model, ctx, draft_spec, draft_model, draft_n_max, n_gpu_layers);
+        } catch (const std::exception & e) {
+            die(e.what());
+        }
+        const auto after = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, drafter.get());
+        if (before.empty() || before.size() != after.size() ||
+            memcmp(before.data(), after.data(), before.size() * sizeof(float)))
+            die("the drafter changes the target's logits: managed decode refused");
+        fprintf(stderr, "ls-worker-llamacpp: in-worker drafter admitted, %zu target logit rows bitwise unchanged\n",
+                before.size() / n_vocab);
+    }
+#endif
+
     // Ready means "fully initialized, about to wait for the peer channels":
     // model load, calibration and drafter admission are done, so a supervisor
     // that gates the drive process on this file measures ingest-only prefill.
@@ -533,15 +604,12 @@ int main(int argc, char ** argv) {
         if (!kv_in) die("chan-kv-in open failed");
     }
 
-    llama_batch_ext * batch = llama_batch_ext_init(ctx);
     llama_pos pos = 0;
     /* pos == root_pos alone is not image identity: the no-op restore shortcut
        is allowed only while no frame has touched the seq since SNAP/RESTORE. */
     bool root_live = false;
     const bool dbg = getenv("LS_DEBUG") != nullptr;
-#ifdef HAVE_LLAMA_LS
-    llama_ls_set_pos_repeat(batch, hop_mode);
-#else
+#ifndef HAVE_LLAMA_LS
     (void) hop_mode;
 #endif
 
@@ -552,22 +620,8 @@ int main(int argc, char ** argv) {
     // until the next COMMIT, restore+replay the kept prefix on trim, then
     // re-base. A trim may span several records (spec overlap can reach
     // 2K+1 rows back), so the window must not re-snap per record. Dense
-    // KV models keep the seq_rm path.
-    bool snap_state = !hop_mode &&
-        (llama_model_is_recurrent(model) || llama_model_is_hybrid(model));
-    // NOTE: the older claim that tail-trim COMMITs always work via plain
-    // seq_rm on hybrids is falsified — [LIVE] 2026-12-12 'commit seq_rm
-    // failed' on Qwen3.8-27B GDN when the rollback depth outran retained
-    // rs snapshots. Hybrids now force n_rs_seq=0 at ctx-param time and
-    // stay on the snapshot path.
-    // LS_SNAP_STATE=0 opts back into the cheap seq_rm path (breaks
-    // hybrid COMMITs — escape hatch for dense-model experiments only).
-    if (getenv("LS_SNAP_STATE") && atoi(getenv("LS_SNAP_STATE")) == 0)
-        snap_state = false;
-#ifdef HAVE_LLAMA_RS_SEQ
-    // hybrid/recurrent models already forced n_rs_seq=0 above; dense KV
-    // models never reach snap_state anyway.
-#endif
+    // KV models keep the seq_rm path. Declared with the verify-limit
+    // calibration above, which reads it.
     std::vector<uint8_t>  snap_buf;
     size_t                snap_len = 0;
     // A watchdog rewind can cross a closed snapshot. Retain IDs, not extra KV copies.
@@ -651,8 +705,7 @@ int main(int argc, char ** argv) {
     // record is ONE layer's sub-block, hops cycle lo..hi-1 in order.
     // cursor 0 takes token ids when --first; --last argmaxes on the
     // final layer's hop only. pos advances once per full layer cycle.
-    const int n_owned = (hi < 0 ? (int) llama_model_n_layer(model) : hi) - lo;
-    const bool component = (hop_mode && n_owned > 1);
+    // (n_owned / component are derived with the calibration above.)
     int hop = 0;
     bool pending_end = false;
     const bool resident = getenv("LS_WORKER_RESIDENT") != nullptr;
@@ -735,21 +788,6 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "ls-worker-llamacpp: imported kv for %d layers, pos=%d\n", nl, (int) pos);
     }
 
-    const bool cpu_only = n_gpu_layers == 0 || !llama_supports_gpu_offload();
-    // CPU repack switches GEMV to GEMM at 4 rows.
-    const auto cuda = cpu_only ? nullptr : ggml_backend_dev_by_name("CUDA0");
-    // A GPU prefill asks for its last row's logits only, as llama-server does. All rows would also make llama
-    // take a Vulkan prompt's 4-row checkpoint tail for a Qwen4 VERIFY and run it in the split mode.
-    const bool prompt_all_rows = !cuda && (cpu_only || !ggml_backend_dev_by_name("Vulkan0"));
-    int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
-    // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
-    if (snap_state) verify_limit = 1;
-    if (q4_ring) verify_limit = CUDA_VERIFY_ROWS;   // calibrated before the context was created
-    else if (!snap_state && cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
-        n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && !kv_in && !component && n_ctx >= 259 && n_ctx <= 2048) {
-        verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab, n_ctx);
-    }
-    fprintf(stderr, "ls-worker-llamacpp: verify_limit=%d\n", verify_limit);
     bool reported_stable = false;
 
     // Managed-decode economics gate - the decision rules live in econ_gate.h.
@@ -757,29 +795,7 @@ int main(int argc, char ** argv) {
     EconGate econ;
     const bool econ_bypass = getenv("LS_ECON_OFF") != nullptr;
 
-    std::unique_ptr<LsDrafter> drafter;
-#ifdef HAVE_LLAMA_COMMON
-    if (!draft_spec.empty() || !draft_model.empty()) {
-        if (!first || !last || hop_mode || parts || kv_in || lo > 0 || (hi >= 0 && hi < n_layers))
-            die("an in-worker drafter requires a whole-model --first --last worker");
-        if (mparams.load_mtp && draft_model.empty() && llama_model_n_layer_nextn(model) <= 0)
-            die("draft-mtp needs a target with a NextN head, or a --draft-model");
-        const int width = verify_limit ? verify_limit : draft_n_max + 1;
-        const auto before = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, nullptr);
-        try {
-            drafter = std::make_unique<LsSpecDrafter>(model, ctx, draft_spec, draft_model, draft_n_max, n_gpu_layers);
-        } catch (const std::exception & e) {
-            die(e.what());
-        }
-        const auto after = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, drafter.get());
-        if (before.empty() || before.size() != after.size() ||
-            memcmp(before.data(), after.data(), before.size() * sizeof(float)))
-            die("the drafter changes the target's logits: managed decode refused");
-        fprintf(stderr, "ls-worker-llamacpp: in-worker drafter admitted, %zu target logit rows bitwise unchanged\n",
-                before.size() / n_vocab);
-    }
-#endif
-
+    // (the drafter is built and admitted before readiness, above)
     // One COMMIT for the wire op and for a managed round: drop the last n_trim rows.
     auto commit_trim = [&](uint32_t n_trim) {
         bool trimmed = false;

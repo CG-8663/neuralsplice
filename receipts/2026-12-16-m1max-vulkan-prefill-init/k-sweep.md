@@ -5,8 +5,8 @@ round (SPEC_K beyond 3) raise the decode win enough to beat plain
 end-to-end on a single request?
 
 Method: the same 1-leg discriminator panel (pcode-1, 192 decode, S/A/B/S2,
-flock, Asahi Vulkan ICD) at SPEC_K = 4, 6, 8, ready-gated startup, on
-jw16mbp1-linux.
+flock, Asahi Vulkan ICD) at SPEC_K = 4, 6, 8, ready-gated startup, on the
+Apple M1 Max under Linux (the README's host).
 
 | SPEC_K | plain tok/s | managed tok/s | speedup | accept_len | tok/round |
 |--------|-------------|---------------|---------|------------|-----------|

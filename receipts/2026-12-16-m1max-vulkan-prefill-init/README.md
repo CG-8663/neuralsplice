@@ -23,7 +23,7 @@ M1 Max for arm B vs ~5 s for arm A). Decode itself was never slower.
    waits up to 1200 s for the ready file (and fails fast if the worker exits)
    before launching `drive`. `panel.py` inherits this via `base.run_one`.
 
-## Measurement (jw16mbp1-linux, Apple M1 Max, Vulkan/Asahi ICD, flock)
+## Measurement (Apple M1 Max under Linux, Vulkan/Asahi ICD, GPU lock held)
 
 cos401-qwen4-35b-jwcore-r13-IQ2X-mix, drafter ngram-simple, SPEC_K=3,
 1 prompt (pcode-1, 192 decode), legs S0,S1,A,B,S2, all five token streams
@@ -41,6 +41,19 @@ was init, not compute.
 Decode pooled: managed 30.74 tok/s vs plain 27.29 tok/s = 1.126x (1.132x vs
 stock), accept_len 0.291, tokens_per_round 1.291 — unchanged by the fix, as
 expected: the artifact lived entirely in the prefill window.
+
+## Correction (review fix, second measurement)
+
+The first fix wrote the ready file before the in-worker drafter was built
+and admitted, so with a real draft model the draft-model load and both
+admission probes would still have leaked into `prefill_s`, and the door's
+`/v1/splice/ready` would have said ready too early. The verify-limit
+calibration and the drafter build/admission now run before the ready
+write (still before the channel opens). The ngram-simple numbers above
+are from the intermediate binary and are upper bounds for arm B; the
+corrected binary measures B prefill_s at 1.804 s on the same panel (A 1.830 s),
+parity and decode unchanged (5/5 legs, managed 30.72 vs plain 27.30 tok/s = 1.125x).
+(see `panel-readywait2.log`).
 
 ## Notes
 
