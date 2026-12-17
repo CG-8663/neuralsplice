@@ -1,0 +1,25 @@
+# args: --ids-file $WORK/prompt1.txt --bench-window 1,2,3,4,5,6,8 --reps 20
+2026-12-17T09:13:58
+strata: the PLE table (10.7 GiB) was not locked in RAM: this program may lock only 7.8 GiB (RLIMIT_MEMLOCK). It still works, with the table's pages faulted in but reclaimable; the lock was measured up to 6% faster in decode (#4671). In a systemd service set LimitMEMLOCK=infinity, elsewhere run `ulimit -l unlimited`
+PLE table: the lock in RAM failed (): reading rows from the drive
+model Qwen4-35B-A3B-Balanced tier balanced format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table IQ4_NL: 160003086 rows
+q4lite: mixers state arena 356.9 MiB for 1 slot(s)
+q4lite tier: slab size classes (bytes: on the card / all): 1392640: 1853 / 2400; 1785856: 4026 / 4320; 2179072: 1120 / 1120; 2441216: 1680 / 1680; 2703360: 720 / 720;
+q4lite tier: 17414 of 18640 MiB of experts on the card (91.8 % of the experts), the rest in pinned RAM; floor 640 MiB, 250.6 s
+experts: 9399 in VRAM (17.00 GiB), 841 in pinned host memory (1.20 GiB), ranked by STRP profile; card free before 17.63 GiB (elastic)
+kv: 0.16 of 0.16 GiB mapped under 20 pools (virtual, grows with the context)
+tier: 8707 of 9320 chunks of experts on the card (91.8 % of the experts), 0 chunks given to the KV, 0 taken back
+q4lite: trunk 2.77 GiB, experts 18.20 GiB, 40 layers, load 93.3 s, packed S8 copies 0.00 GiB
+bench: plain decode step 8.170 ms
+bench: window N=1 not available
+bench: window N=2: 10.850 ms per window over 20 windows (20 fully accepted)
+bench: window N=3: 12.561 ms per window over 20 windows (20 fully accepted)
+bench: window N=4: 14.810 ms per window over 20 windows (20 fully accepted)
+bench: window N=5: 16.165 ms per window over 20 windows (20 fully accepted)
+bench: window N=6: 17.855 ms per window over 20 windows (20 fully accepted)
+bench: window N=8: 22.480 ms per window over 20 windows (20 fully accepted)
+usage tracking: 12 rounds, 303 swaps, 99.8 % of the routed experts were on the card (first round 98.0 %, now 100.0 %)
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+rc=0
+2026-12-17T09:20:59
