@@ -564,6 +564,32 @@ for the 33-paper arXiv + 27-repo GitHub prior-art map, and
 user unit / launchd agent), per-engine surface notes and the dogfooding
 harness.
 
+## Paper ablations and reproduction
+
+One command re-verifies every measurement behind the paper and re-runs
+everything that does not need a GPU:
+
+```sh
+python3 scripts/run_ablations.py            # verify + run + table
+python3 scripts/run_ablations.py --stage verify   # hash-check all pinned receipts
+python3 scripts/run_ablations.py --stage run      # rerun host-runnable suites
+python3 scripts/run_ablations.py --stage table    # emit paper/ablations.json
+```
+
+`verify` hash-checks every entry in `paper/verified_receipts.json`
+against the pinned bytes and recomputes `paper/receipts.tex` from them
+(`--check` semantics: a mismatch exits nonzero and names the pin).
+`run` re-executes the host-runnable recompute suites (held-out RTX 5090
+verdict, lane-boundary and launch-hygiene gates) plus
+`scripts/sync_paper_tables.py --check`; the four live-engine suites
+(llama.cpp CUDA, Strata, PrismML, MLX/oMLX) list their required
+`LS_*`/`STRATA_SRC` environment and skip only when that host is absent —
+never silently. `table` writes `paper/ablations.json`, which pins the
+harness and pin-registry SHA-256 alongside one status row per suite, so
+the paper's ablation tables are bound to the exact harness bytes that
+produced them. `tools/test_run_ablations.py` holds the contract,
+including the corrupted-receipt teeth probe.
+
 See `layer-splice/ENGINE-MATRIX.md` for engine tiers. Live CI requires
 llama.cpp and omarchy-mlx; mlx-serve, vLLM and SGLang run when configured.
 A DONE experimental adapter means a one-off receipt, not production support.

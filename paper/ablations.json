@@ -1,0 +1,53 @@
+{
+  "harness_sha256": "d68b1d64faa1284dcfef707fc3bf46b18859ba31387d62fe6141840b26312d6a",
+  "pins_sha256": "a3fccb1a26d93074a0f25c8116147276123469588b5f55c8cec5e42f9b36277b",
+  "rows": [
+    {
+      "engine": "llama.cpp CUDA",
+      "script": "tools/live_veto_abba.py",
+      "status": "needs-host",
+      "env": [
+        "LS_LLAMACPP_BIN"
+      ]
+    },
+    {
+      "engine": "Strata",
+      "script": "tools/real_prose_abba.py",
+      "status": "needs-host",
+      "env": [
+        "STRATA_SRC"
+      ]
+    },
+    {
+      "engine": "PrismML",
+      "script": "tools/dflash2_bench.py",
+      "status": "needs-host",
+      "env": [
+        "LS_PRISMML_BIN"
+      ]
+    },
+    {
+      "engine": "MLX/oMLX",
+      "script": "tools/margin_collect.py",
+      "status": "needs-host",
+      "env": [
+        "LS_MLX_BIN"
+      ]
+    },
+    {
+      "engine": "host-recompute",
+      "script": "layer-splice/tests/unit/test_heldout.py",
+      "status": "host-runnable"
+    },
+    {
+      "engine": "host-recompute",
+      "script": "tools/test_boundaries.py",
+      "status": "host-runnable"
+    },
+    {
+      "engine": "host-recompute",
+      "script": "tools/test_launch_hygiene.py",
+      "status": "host-runnable"
+    }
+  ]
+}

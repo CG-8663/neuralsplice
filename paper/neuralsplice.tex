@@ -1016,6 +1016,18 @@ abstract transitions and one bounded instance; numerics, weak memory and
 process recovery sit outside them. Sampled decoding, model quality and
 fleet capacity are outside this paper.
 
+Reproduction is one command per checkout:
+\texttt{scripts/run\_ablations.py} hash-verifies every pinned receipt,
+re-runs the host-runnable recompute suites (the held-out RTX~5090
+verdict among them), and regenerates every table and inline value in
+this paper from those bytes. Table~\ref{tab:ablations} records, per
+engine, whether the suite re-executes on any checkout or needs the
+receipted host named by its environment; the harness and the receipt
+registry are hash-pinned inside it, so a number in this paper traces
+to the exact bytes that produced it.
+
+\rtab{ablations}
+
 \section{Related work}
 \label{sec:related}
 Table~\ref{tab:related-work} places \sys{} against systems by where

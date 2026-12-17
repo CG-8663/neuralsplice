@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PAPER = "paper/neuralsplice.tex"
 GENERATED = "paper/receipts.tex"
 PINS = "paper/verified_receipts.json"
+ABLATIONS = "paper/ablations.json"
 CUDA_ARMS = {
     "native": "Plain llama-server",
     "draft": "Native draft-simple",
@@ -1476,6 +1477,28 @@ def render(root, pins):
     for key, value in get("DFLASH2GB10").items():
         out.put(key, value)
     out.tables["summary"] = summary_table(out)
+    abl_path = root / ABLATIONS
+    if abl_path.exists():
+        abl = json.loads(abl_path.read_text())
+        if abl.get("pins_sha256") != hashlib.sha256((root / PINS).read_bytes()).hexdigest():
+            raise ValueError(
+                "paper/ablations.json is stale: rerun scripts/run_ablations.py"
+            )
+        rows = []
+        for r in abl.get("rows", []):
+            label = r["engine"] if r["engine"] != "host-recompute" else "host recompute"
+            script = r["script"].replace("_", r"\_")
+            rows.append(" & ".join((label, rf"\texttt{{{script}}}", r["status"])))
+        out.tables["ablations"] = table(
+            "lll",
+            "Engine & Harness & Status",
+            rows,
+            r"Reproduction coverage from \texttt{scripts/run\_ablations.py} "
+            rf"(harness SHA-256 \texttt{{{abl['harness_sha256'][:12]}}}). "
+            r"A \texttt{needs-host} row runs only on the receipted host named by its "
+            r"environment; \texttt{host-runnable} rows re-execute on any checkout.",
+            "tab:ablations",
+        )
     return out
 
 
