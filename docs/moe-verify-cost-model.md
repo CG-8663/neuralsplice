@@ -78,4 +78,4 @@ Strata's plain decode: K=1 **1.42x** (129.56 vs 91.25 tok/s, 1.77 tokens/round, 
 0.766), K=2 1.32x, K=3 1.15x. A round costs ~1.7-1.8 ms more than its window per drafted token, which
 with falling later-step acceptance is why speedup falls with K. Limits: "identical" is against Strata's own
 plain decode, not the llama.cpp reference; no NeuralSplice worker was involved (managed decode through a
-Strata worker is not measured); packs were checked by size, not hash.
+Strata worker is not measured); pack files match the published SHA-256 sums.
