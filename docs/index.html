@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>NeuralSplice — a two-tier AI inside your AI</title>
-<meta name="description" content="NeuralSplice sits in front of the inference engines you already run — llama.cpp, Strata, oMLX, mlx-serve — on one OpenAI port, and speeds up every call losslessly." />
+<meta name="description" content="NeuralSplice sits in front of the inference engines you already run — llama.cpp, Strata, mlx-serve — on one OpenAI port, and speeds up calls losslessly when speculation pays." />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=Mona+Sans:ital,wdth,wght@0,75..125,300..900;1,75..125,300..900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -218,7 +218,7 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
     </p>
     <div class="hero__actions">
       <a class="btn btn-ember" href="#quickstart">30-second quickstart</a>
-      <a class="btn btn-ghost" href="../layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json">Raw held-out receipt</a>
+      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/blob/main/layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json">Raw held-out receipt</a>
     </div>
   </div>
 
@@ -278,8 +278,8 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
       <p style="margin-top:12px"><strong><code>xkv-bridge</code></strong> converts the
       live KV cache between layouts and precisions on compatible parity-gated
       split routes, so a second GPU or machine can join mid-run.
-      <a href="../formal/lean/">Lean 4 proofs</a> and a
-      <a href="../formal/SpecFabricRollback.tla">TLA+ model</a> check the rollback
+      <a href="https://github.com/joshuaswarren/neuralsplice/tree/main/formal/lean">Lean 4 proofs</a> and a
+      <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/formal/SpecFabricRollback.tla">TLA+ model</a> check the rollback
       rules that keep rejected guesses out of the answer.</p>
     </div>
   </section>
@@ -309,7 +309,7 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
       2,560 reference token IDs. The Reflex decision loop averaged
       0.3–0.5&nbsp;µs on host CPU, excluding history search.
       <a href="BENCHMARKS.md">Full methodology, controls and limits</a> ·
-      <a href="../layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json">raw calls + token IDs</a>
+      <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json">raw calls + token IDs</a>
     </p>
     <div class="grid-3" style="margin-top:24px">
       <div class="plate">
@@ -361,7 +361,7 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
         <tr><td>Managed decode, PrismML + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">0.89x</td><td>84/84 legs</td></tr>
       </tbody>
     </table>
-    <p class="callout"><a href="../README.md#measured-speedups">Receipt for every row</a> ·
+    <p class="callout"><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/README.md#measured-speedups">Receipt for every row</a> ·
     <a href="BENCHMARKS.md">methodology and limits</a></p>
 
     <h3 style="margin-top:36px">Engine-native reference runs <span class="label" style="margin-left:8px">no NeuralSplice worker took part</span></h3>
@@ -370,7 +370,6 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
         <tr><th>Engine run</th><th>Hardware</th><th>Model</th><th class="num">Speedup</th><th>Parity</th></tr>
       </thead>
       <tbody>
-        <tr><td>Betelgeuse + Sagittarius-A DFlash2</td><td>RTX 3090</td><td>Qwen4-35B-A3B IQ3_XXS</td><td class="num">2.69x</td><td>byte-identical text (N=1 prompt, char-level)</td></tr>
         <tr><td>Strata own MTP K=2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B Compact</td><td class="num">1.48x</td><td>24/24 legs IDENTICAL</td></tr>
         <tr><td>Strata own MTP K=1</td><td>RTX 5060 Ti</td><td>Qwen4-35B-A3B Compact</td><td class="num">1.42x</td><td>12/12 prompts IDENTICAL</td></tr>
         <tr><td>MLX own MTP, K=2</td><td>M1 Max</td><td>Qwen4-35B-A3B oQ4e-mtp</td><td class="num">1.35x</td><td><strong>not token-exact (0/12 identical)</strong></td></tr>
@@ -385,18 +384,18 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
   <section id="engines">
     <div class="sec-head">
       <h2>Engines with committed parity receipts</h2>
-      <span class="label"><a href="../layer-splice/ENGINE-MATRIX.md">full matrix →</a></span>
+      <span class="label"><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/layer-splice/ENGINE-MATRIX.md">full matrix →</a></span>
     </div>
     <table>
       <thead>
         <tr><th>Engine</th><th>Platforms</th><th>Tier</th><th>Receipt</th></tr>
       </thead>
       <tbody>
-        <tr><td><strong>llama.cpp</strong></td><td>CUDA · Vulkan · CPU</td><td>Tier-1 live CI</td><td>RTX 5060 Ti ABBA, 128/128 IDs</td></tr>
-        <tr><td><strong>omarchy-mlx</strong></td><td>macOS · Linux/Vulkan</td><td>Tier-1 live CI</td><td>split parity, greedy bit-exact</td></tr>
-        <tr><td><strong>mlx-serve</strong></td><td>macOS Metal</td><td>Tier-1 live CI</td><td>R10 monolith + split seams</td></tr>
-        <tr><td><strong>vLLM</strong></td><td>Linux CUDA</td><td>Tier-1 live CI</td><td>R5 layer-range, 12/12 greedy</td></tr>
-        <tr><td><strong>SGLang</strong></td><td>Linux CUDA</td><td>Tier-1 live CI</td><td>R6 bitwise-equal hidden records</td></tr>
+        <tr><td><strong>llama.cpp</strong></td><td>CUDA · Vulkan · CPU</td><td>Tier-1 · live CI required</td><td>RTX 5060 Ti ABBA, 128/128 IDs</td></tr>
+        <tr><td><strong>omarchy-mlx</strong></td><td>macOS · Linux/Vulkan</td><td>Tier-1 · live CI required</td><td>split parity, greedy bit-exact</td></tr>
+        <tr><td><strong>mlx-serve</strong></td><td>macOS Metal</td><td>Tier-1 · CI if configured</td><td>R10 monolith + split seams</td></tr>
+        <tr><td><strong>vLLM</strong></td><td>Linux CUDA</td><td>Tier-1 · CI if configured</td><td>R5 layer-range, 12/12 greedy</td></tr>
+        <tr><td><strong>SGLang</strong></td><td>Linux CUDA</td><td>Tier-1 · CI if configured</td><td>R6 bitwise-equal hidden records</td></tr>
         <tr><td>Strata</td><td>CUDA</td><td>experimental</td><td>16/16 token-identical 2-way split, GB10</td></tr>
         <tr><td>ik_llama.cpp</td><td>CUDA · CPU</td><td>experimental</td><td>token-identical 3-stage split</td></tr>
         <tr><td>sandrune</td><td>Apple-Silicon Linux/Vulkan</td><td>experimental</td><td>R8, 8/8 greedy on 3 arms</td></tr>
@@ -406,9 +405,10 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
         <tr><td>emmy</td><td>Linux CUDA</td><td>experimental</td><td>R7 bitwise-equal hidden 12/12</td></tr>
       </tbody>
     </table>
-    <p class="callout">Tier-1 adapters are covered by live CI. Experimental means
-    a committed, named-hardware parity receipt — never a production-readiness
-    claim.</p>
+    <p class="callout">Live CI requires llama.cpp and omarchy-mlx; mlx-serve,
+    vLLM and SGLang must pass if configured — absent endpoints skip.
+    Experimental means a committed, named-hardware parity receipt, never a
+    production-readiness claim.</p>
   </section>
 
   <section id="quickstart">
@@ -449,7 +449,7 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
           <code>splice up MODEL.gguf   # binds http://127.0.0.1:18092 — point your client at :18092/v1</code>
           <p>Bare <code style="display:inline;padding:2px 6px;margin:0">splice up</code>
           only proxies — an engine not under managed decode gives you zero speedup.
-          Confirm with <code style="display:inline;padding:2px 6px;margin:0">splice doctor</code>:
+          Confirm with <code style="display:inline;padding:2px 6px;margin:0">curl http://127.0.0.1:18092/v1/splice/stats</code>:
           <code style="display:inline;padding:2px 6px;margin:0">requests &gt; 0</code> and
           <code style="display:inline;padding:2px 6px;margin:0">spec.offered &gt; 0</code>.</p>
         </div>
@@ -461,11 +461,11 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
     <div class="row">
       <span class="mast__mark" style="font-size:16px">NeuralSplice</span>
       <div class="tags">
-        <a class="tag tag-ember" href="../README.md">README</a>
+        <a class="tag tag-ember" href="https://github.com/joshuaswarren/neuralsplice/blob/main/README.md">README</a>
         <a class="tag" href="BENCHMARKS.md">Benchmarks</a>
-        <a class="tag" href="../layer-splice/ENGINE-MATRIX.md">Engine matrix</a>
+        <a class="tag" href="https://github.com/joshuaswarren/neuralsplice/blob/main/layer-splice/ENGINE-MATRIX.md">Engine matrix</a>
         <a class="tag" href="EXTENDING.md">Add an adapter</a>
-        <a class="tag tag-beacon" href="../LICENSE">Apache-2.0</a>
+        <a class="tag tag-beacon" href="https://github.com/joshuaswarren/neuralsplice/blob/main/LICENSE">Apache-2.0</a>
       </div>
     </div>
     <p class="label" style="margin-top:24px">Built by <a href="https://joshuawarren.com">Joshua Warren</a> · every number above links to a committed, replayable receipt · experimental results are not guarantees</p>
