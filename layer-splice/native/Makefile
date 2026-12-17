@@ -242,14 +242,18 @@ test_managed: test_managed.cpp ls_managed.h
 test_econ_gate: test_econ_gate.cpp econ_gate.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
+test_merlin_head: test_merlin_head.cpp merlin_head.h
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
 test_strata_worker: test_strata_worker.cpp ls_strata_worker.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) -o $@ test_strata_worker.cpp lsp1.o -lpthread
 
-test: lsp1_echo test_draft_pick test_reflex_price test_managed test_strata_worker test_tqllm_worker test_tqllm_driver test_econ_gate
+test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate test_merlin_head test_strata_worker test_tqllm_worker test_tqllm_driver
 	./test_draft_pick
 	./test_reflex_price
 	./test_managed
 	./test_econ_gate
+	./test_merlin_head
 	./test_strata_worker
 	./test_tqllm_worker
 	./lsp1_echo selftest 1000 2560
@@ -262,7 +266,7 @@ ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
 
 clean:
 	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_aldrise_hooks \
-	    test_draft_pick test_reflex_price test_managed test_strata_worker test_tqllm_worker test_tqllm_fake_worker \
+	    test_draft_pick test_reflex_price test_managed test_merlin_head test_strata_worker test_tqllm_worker test_tqllm_fake_worker \
 	    ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
 
 .PHONY: all test test-nano clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold ls-worker-tqllm test_tqllm_driver
