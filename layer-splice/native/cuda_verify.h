@@ -7,7 +7,10 @@
 #include <initializer_list>
 #include <vector>
 
-static constexpr int CUDA_VERIFY_ROWS = 4;
+static constexpr int CUDA_VERIFY_ROWS = 8;
+// The dense whole-model calibration keeps its proven width; only the Qwen4
+// split ring widens, so a width-5..8 mismatch there cannot cost dense VERIFY.
+static constexpr int CUDA_VERIFY_DENSE_ROWS = 4;
 
 // llama.cpp pads the attention's KV length to 256 cells. The row that fills a pad block sees that block
 // alone but the next one too inside a batch that crosses the boundary, and GB10 flash attention splits its

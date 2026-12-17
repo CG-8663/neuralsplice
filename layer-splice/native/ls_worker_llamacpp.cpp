@@ -120,12 +120,12 @@ static int cuda_verify_limit(ggml_backend_dev_t gpu, const llama_model * model,
     const int deep = std::min<int>({n_ctx / 2, 16384, n_ctx - 8});
     const int deep_prefix = (deep / 256) * 256 - 1;
     const int failures = deep_prefix > 255
-        ? cuda_verify_failures(ctx, batch, vocab, {48, 255, deep_prefix}, CUDA_VERIFY_ROWS, true)
-        : cuda_verify_failures(ctx, batch, vocab, {48, 255}, CUDA_VERIFY_ROWS, true);
+        ? cuda_verify_failures(ctx, batch, vocab, {48, 255, deep_prefix}, CUDA_VERIFY_DENSE_ROWS, true)
+        : cuda_verify_failures(ctx, batch, vocab, {48, 255}, CUDA_VERIFY_DENSE_ROWS, true);
     llama_memory_clear(llama_get_memory(ctx), true);
     llama_batch_ext_clear(batch);
     fprintf(stderr, "ls-worker-llamacpp: CUDA full-logit calibration %s\n", failures ? "failed" : "passed");
-    return failures == 0 ? CUDA_VERIFY_ROWS : 1;
+    return failures == 0 ? CUDA_VERIFY_DENSE_ROWS : 1;
 }
 
 #ifdef HAVE_LLAMA_COMMON
@@ -884,7 +884,7 @@ int main(int argc, char ** argv) {
     std::vector<uint16_t> vgaps;
 #ifdef HAVE_LLAMA_TOP2
     // The top-2 tie fallback rewinds a whole 4-row submit, one row deeper than the ring keeps.
-    bool compact = verify_limit == CUDA_VERIFY_ROWS && !q4_ring;
+    bool compact = verify_limit == CUDA_VERIFY_DENSE_ROWS && !q4_ring;
     // Dense CUDA VERIFY was calibrated one KV pad block at a time; the Qwen4 ring needs its whole last batch,
     // so on Vulkan a managed round stops its draft at the pad block instead.
     const bool kv_blocks = (cuda && !q4_ring) || (q4_ring && q4_vulkan);
@@ -1239,7 +1239,8 @@ int main(int argc, char ** argv) {
         // Changing row count resets CUDA graph warmup. The calibrated causal prefix cannot see right padding.
         // Legacy VERIFY used bit 15, which has a different meaning on DRAFT.
         const uint32_t stable = LSP1_VERIFY_STABLE | (1u << 15);
-        const bool pad = verify && (flags & stable) && width == CUDA_VERIFY_ROWS &&
+        const bool pad = verify && (flags & stable) &&
+                         width == (q4_ring ? CUDA_VERIFY_ROWS : CUDA_VERIFY_DENSE_ROWS) &&
                          S < width && pos <= n_ctx - width && !snap_state &&
                          (!kv_blocks || kv_block_rows(pos, width) == width);
         if (verify) flags &= ~(stable | LSP1_VERIFY_PREFIX);
