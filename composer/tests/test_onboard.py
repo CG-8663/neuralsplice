@@ -1,0 +1,396 @@
+"""`splice init`: every hardware tier gets two engines, no dead end, and no speed claim without a receipt."""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from hccomposer import onboard, recommend
+from hccomposer.cli import main
+from hccomposer.hardware import Accelerator, HostInventory
+
+NOW = "2026-12-17T00:00:00+00:00"
+REPO = Path(__file__).resolve().parents[2]
+
+
+def host(os="linux", machine="x86_64", cpu="x", accels=()):
+    return HostInventory(
+        hostname="t", os=os, os_release="x", machine=machine, cpu_model=cpu, cpu_count=8,
+        ram_bytes=None, accelerators=tuple(accels), notes=(), probed_at=NOW)
+
+
+def gpu(vendor, name):
+    return Accelerator(kind="gpu", vendor=vendor, name=name, driver="x")
+
+
+ANE = Accelerator(kind="npu", vendor="apple", name="Apple Neural Engine", driver="coreml", unified_memory=True)
+
+HOSTS = {
+    "nvidia-ampere": host(accels=(gpu("nvidia", "NVIDIA GeForce RTX 3090"),)),
+    "nvidia-blackwell": host(accels=(gpu("nvidia", "NVIDIA GeForce RTX 5090"),)),
+    "macos-apple-silicon": host("darwin", "arm64", "Apple M4 Pro", (gpu("apple", "Apple M4 Pro"), ANE)),
+    "linux-apple-silicon": host(machine="aarch64", cpu="Apple M1 Max", accels=(gpu("apple", "Apple M1 Max"),)),
+    "amd-rdna4": host(accels=(gpu("amd", "AMD Radeon RX 9070"),)),
+    "amd-rdna3": host(accels=(gpu("amd", "AMD Radeon RX 7900 XTX"),)),
+    "intel-xe2": host(accels=(gpu("intel", "Intel Arc B580"),)),
+    "cpu-only": host(),
+}
+# the engine pair per tier for a model nobody named
+DEFAULT_PAIR = {
+    "nvidia-ampere": ("llamacpp", "tensorfold"),
+    "nvidia-blackwell": ("llamacpp", "tensorfold"),
+    "macos-apple-silicon": ("llamacpp", "omlx"),
+    "linux-apple-silicon": ("llamacpp", "omarchy-mlx"),
+    "amd-rdna4": ("llamacpp", "tensorfold"),
+    "amd-rdna3": ("llamacpp", "omarchy-mlx"),
+    "intel-xe2": ("llamacpp", "omarchy-mlx"),
+}
+
+
+@pytest.fixture
+def no_tools(monkeypatch):
+    """A fresh machine: no engine on PATH, no Homebrew, nothing serving."""
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.delenv("LS_LLAMA_SERVER_BIN", raising=False)
+
+
+def plan_for(name, found=None, model="", which=lambda n: None, partner=""):
+    return onboard.build_plan(HOSTS[name], found or {}, model=model, which=which, partner=partner)
+
+
+# ------------------------------------------------------------- every tier ---
+
+@pytest.mark.parametrize("tier", sorted(DEFAULT_PAIR))
+def test_every_tier_gets_two_distinct_catalogued_engines(tier):
+    plan = plan_for(tier)
+    managed, partner = DEFAULT_PAIR[tier]
+    assert plan["pair"]["managed"] == managed and plan["pair"]["partner"] == partner
+    assert [e["family"] for e in plan["engines"]] == [managed, partner]
+    assert len({e["family"] for e in plan["engines"]}) == 2
+    assert all(e["family"] in recommend.ENGINE_CATALOG for e in plan["engines"])
+    assert plan["ready"] is False
+
+
+@pytest.mark.parametrize("tier", sorted(DEFAULT_PAIR))
+def test_no_dead_end_on_a_fresh_machine(tier):
+    """A missing engine always carries a runnable command or numbered steps, never a bare 'not found'."""
+    for e in plan_for(tier)["engines"]:
+        got = e["get"]
+        assert got and (got["commands"] or got["steps"]), e["family"]
+        assert got["kind"] in ("brew", "pip", "manual")
+        if not got["commands"]:
+            assert all(isinstance(step, str) and step for step in got["steps"])
+
+
+def test_cpu_only_has_no_pair_and_says_why():
+    plan = plan_for("cpu-only")
+    assert plan["pair"] is None and plan["ready"] is False
+    assert "llama.cpp alone" in plan["no_pair"]
+    assert plan["engines"][0]["get"]["steps"], "llama.cpp must still come with build steps"
+
+
+def test_hardware_class_and_generation_per_tier():
+    got = {name: onboard.build_plan(h, {})["hardware"] for name, h in HOSTS.items()}
+    assert got["nvidia-ampere"]["class"] == "nvidia-cuda" and got["nvidia-ampere"]["generation"] == "ampere"
+    assert got["nvidia-blackwell"]["generation"] == "blackwell"
+    assert got["macos-apple-silicon"]["class"] == "apple-silicon"
+    assert got["linux-apple-silicon"]["class"] == "apple-silicon-linux"
+    assert got["amd-rdna4"]["generation"] == "rdna4" and got["intel-xe2"]["class"] == "intel-xe"
+    assert got["cpu-only"]["class"] == "cpu"
+
+
+# ------------------------------------------------------ model-aware picks ---
+
+def test_nvidia_qwen4_moe_pairs_with_strata_and_unknown_model_does_not():
+    assert plan_for("nvidia-ampere", model="Qwen4-35B-A3B")["pair"]["partner"] == "strata"
+    assert plan_for("nvidia-ampere")["pair"]["partner"] == "tensorfold"
+    alts = {a["partner"]: a for a in plan_for("nvidia-ampere")["alternatives"]}
+    assert alts["strata"]["fits_this_model"] is False and alts["vllm"]["fits_this_model"] is True
+
+
+def test_nvidia_ternary_weights_pair_prism_with_tqllm(tmp_path):
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "weights.PTQ1_0").write_bytes(b"x")
+    plan = plan_for("nvidia-ampere", model=str(d))
+    assert plan["pair"]["managed"] == "prism" and plan["pair"]["partner"] == "tqllm"
+    assert plan["model"]["weight_format"] == "ptq1-ternary"
+
+
+def test_ternary_on_amd_has_one_engine_and_says_so(tmp_path):
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "weights.PTQ1_0").write_bytes(b"x")
+    plan = plan_for("amd-rdna4", model=str(d))
+    assert plan["pair"] is None and "PrismML" in plan["no_pair"]
+    assert [e["family"] for e in plan["engines"]] == ["prism"]
+
+
+def test_macos_deepseek_pairs_with_mlx_serve_and_amd_rdna4_lists_plasm():
+    assert plan_for("macos-apple-silicon", model="DeepSeek-V4.1-flash")["pair"]["partner"] == "mlx-serve"
+    alts = plan_for("amd-rdna4", model="Qwen3-14B-Q4")["alternatives"]
+    assert [(a["partner"], a["fits_this_model"]) for a in alts] == [("omarchy-mlx", True), ("plasm", True)]
+
+
+# ----------------------------------------------------- install, no hunting ---
+
+def test_llamacpp_without_homebrew_builds_with_the_backend_for_this_card():
+    steps = lambda t: " ".join(plan_for(t)["engines"][0]["get"]["steps"])  # noqa: E731
+    assert "-DGGML_CUDA=ON" in steps("nvidia-ampere")
+    assert "-DGGML_VULKAN=ON" in steps("amd-rdna4") and "-DGGML_VULKAN=ON" in steps("intel-xe2")
+    assert "-DGGML_VULKAN=ON" in steps("linux-apple-silicon")
+    assert "GGML_" not in steps("macos-apple-silicon")  # Metal is the default backend
+
+
+def test_llamacpp_with_homebrew_is_one_automated_command():
+    plan = plan_for("macos-apple-silicon", which=lambda n: f"/bin/{n}")
+    got = plan["engines"][0]["get"]
+    assert got["kind"] == "brew" and got["commands"] == [["brew", "install", "llama.cpp"]]
+
+
+def test_pip_engine_without_pipx_says_how_to_get_pipx_first():
+    got = plan_for("macos-apple-silicon")["engines"][1]["get"]  # oMLX installs through pipx
+    assert got["kind"] == "manual" and "pipx" in got["steps"][0]
+    assert "pipx install omlx" in got["steps"][1]
+
+
+def test_manual_engines_carry_pinned_upstream_steps():
+    got = plan_for("linux-apple-silicon")["engines"][1]["get"]
+    assert any("install.sh" in s and "SHA256SUMS" in s for s in got["steps"])
+    assert "MLX_OMARCHY_ALLOW_NON_APPLE" in " ".join(plan_for("amd-rdna3")["engines"][1]["get"]["steps"])
+
+
+def test_detect_engines_reads_path_env_and_running_servers():
+    which = lambda n: "/bin/x" if n in ("llama-server", "strata") else None  # noqa: E731
+    probe = lambda url: type("E", (), {"healthy": url.endswith(":8002"), "family": "omlx"})()  # noqa: E731
+    found = onboard.detect_engines(which, probe, env={})
+    assert found == {"llamacpp": "installed", "strata": "installed", "omlx": "running"}
+    assert onboard.detect_engines(lambda n: None, lambda u: type("E", (), {"healthy": False, "family": "x"})(),
+                                  env={"LS_LLAMA_SERVER_BIN": "/opt/llama-server"}) == {"llamacpp": "installed"}
+
+
+def test_running_beats_installed():
+    probe = lambda url: type("E", (), {"healthy": url.endswith(":8080"), "family": "llamacpp"})()  # noqa: E731
+    assert onboard.detect_engines(lambda n: "/bin/x" if n == "llama-server" else None, probe, env={}) == {
+        "llamacpp": "running"}
+
+
+# ----------------------------------------------------- no claim without proof ---
+
+def _pins():
+    path = REPO / "paper" / "verified_receipts.json"
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+ALL_MEASURED = sorted({m for rows in onboard.PAIRS.values() for r in rows for m in r.measured}, key=lambda m: m.pin)
+
+
+@pytest.mark.skipif(_pins() is None, reason="needs a NeuralSplice checkout (paper/verified_receipts.json)")
+@pytest.mark.parametrize("m", ALL_MEASURED, ids=lambda m: m.pin)
+def test_every_printed_number_is_in_its_pinned_receipt(m):
+    pin = _pins()[m.pin]
+    assert (REPO / m.receipt).is_file(), m.receipt
+    assert pin["path"] == m.receipt or m.pin == "STRATAK1"  # K1 pins the panel log, the README states the ratio
+    text = json.dumps(pin) + (REPO / m.receipt).read_text(errors="replace")[:20000]
+    if m.ratio is not None:
+        assert f"{m.ratio:g}" in text or f"{m.ratio:.3f}" in text or f"{m.ratio:.2f}" in text, (m.pin, m.ratio)
+
+
+@pytest.mark.parametrize("tier", sorted(DEFAULT_PAIR))
+def test_no_tier_claims_the_partner_is_faster(tier):
+    plan = plan_for(tier)
+    text = onboard.render(plan).lower()
+    disclaimer = "no pair is claimed faster than a single engine until"
+    assert plan["partner_speed_under_neuralsplice"] == "not measured"
+    assert "not measured" in text and disclaimer in text
+    assert not re.search(r"\b(proven|guaranteed|always faster|faster than)\b", text.replace(disclaimer, ""))
+
+
+def test_strata_own_speculation_is_labelled_as_not_neuralsplice():
+    text = onboard.render(plan_for("nvidia-ampere", model="Qwen4-35B-A3B"))
+    assert re.search(
+        r"Strata, RTX 5060 Ti, .*1\.42x plain \(the engine's own speculation, no NeuralSplice worker\)", text)
+    assert "Apple M1 Max" not in text
+
+
+def test_a_measured_loss_is_shown_next_to_the_win():
+    text = onboard.render(plan_for("linux-apple-silicon"))
+    assert "1.141x plain" in text and "0.84x plain" in text
+
+
+def test_parity_only_receipts_print_no_speed():
+    text = onboard.render(plan_for("macos-apple-silicon"))
+    assert "workers, parity only: no speed claim" in text and "x plain" not in text
+
+
+# ------------------------------------------------------------- first-run ---
+
+def test_first_run_output_names_hardware_pair_and_next_step():
+    text = onboard.render(plan_for("nvidia-ampere", model="Qwen4-35B-A3B"))
+    for needle in ("NeuralSplice first run", "NVIDIA GeForce RTX 3090 (ampere)", "Pair      llama.cpp + Strata",
+                   "Qwen4-35B-A3B (qwen4exp family)", "install.sh",
+                   "To finish the pair:", "Strata  (Niko1221/Strata)", "run `splice init` again to check the pair"):
+        assert needle in text, needle
+    assert "Strata reads its own .strata packs" in text
+
+
+def test_ready_pair_prints_launch_and_splice_up():
+    plan = plan_for("macos-apple-silicon", {"llamacpp": "installed", "omlx": "installed"})
+    text = onboard.render(plan)
+    assert plan["ready"] and "llama-server -m MODEL.gguf --port 8080" in text
+    assert "omlx serve --model MODEL --port 8234" in text and "splice up MODEL.gguf" in text
+    assert "To finish" not in text
+
+
+# --------------------------------------------------------- through the CLI ---
+
+def _cli(monkeypatch, tier, found, argv):
+    monkeypatch.setattr(onboard, "probe_host", lambda: HOSTS[tier])
+    monkeypatch.setattr(onboard, "detect_engines", lambda *a, **k: dict(found))
+    return main(["init", *argv])
+
+
+@pytest.mark.parametrize("tier", sorted(DEFAULT_PAIR))
+def test_init_incomplete_pair_exits_1_with_steps(monkeypatch, capsys, no_tools, tier):
+    assert _cli(monkeypatch, tier, {}, []) == 1
+    out = capsys.readouterr().out
+    assert "NeuralSplice first run" in out and ("run: " in out or "1. " in out)
+
+
+@pytest.mark.parametrize("tier", sorted(DEFAULT_PAIR))
+def test_init_complete_pair_exits_0(monkeypatch, capsys, tier):
+    found = {e: "running" for e in DEFAULT_PAIR[tier]}
+    assert _cli(monkeypatch, tier, found, []) == 0
+    assert "splice up" in capsys.readouterr().out
+
+
+def test_init_json_is_the_plan(monkeypatch, capsys, no_tools):
+    assert _cli(monkeypatch, "amd-rdna4", {}, ["--json"]) == 1
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["pair"]["partner"] == "tensorfold" and plan["pair"]["basis"] == "upstream"
+    assert plan["hardware"]["generation"] == "rdna4"
+
+
+def test_install_yes_runs_the_automated_command_then_reports_the_rest(monkeypatch, capsys):
+    ran = []
+    monkeypatch.setattr("shutil.which", lambda n: f"/bin/{n}" if n in ("brew", "pipx") else None)
+    monkeypatch.setattr(recommend, "_default_runner", lambda argv, timeout_s: ran.append(list(argv)))
+    code = _cli(monkeypatch, "macos-apple-silicon", {}, ["--install", "--yes"])
+    assert ran == [["brew", "install", "llama.cpp"], ["pipx", "install", "omlx"]]
+    assert code == 0
+    assert "Both engines are present" in capsys.readouterr().out
+
+
+def test_install_without_yes_and_without_a_tty_refuses(monkeypatch, capsys):
+    ran = []
+    monkeypatch.setattr("shutil.which", lambda n: f"/bin/{n}" if n in ("brew", "pipx") else None)
+    monkeypatch.setattr(recommend, "_default_runner", lambda argv, timeout_s: ran.append(list(argv)))
+    monkeypatch.setattr("sys.stdin", type("NoTty", (), {"isatty": lambda self: False})())
+    assert _cli(monkeypatch, "macos-apple-silicon", {}, ["--install"]) == 1
+    assert ran == []
+    assert "refusing without --auto-install" in capsys.readouterr().err
+
+
+def test_install_leaves_manual_engines_to_their_steps(monkeypatch, capsys):
+    ran = []
+    monkeypatch.setattr("shutil.which", lambda n: "/bin/brew" if n == "brew" else None)
+    monkeypatch.setattr(recommend, "_default_runner", lambda argv, timeout_s: ran.append(list(argv)))
+    code = _cli(monkeypatch, "linux-apple-silicon", {}, ["--install", "--yes"])
+    assert ran == [["brew", "install", "llama.cpp"]]  # omarchy-mlx has no automated path: nothing else runs
+    assert code == 1 and "install.sh" in capsys.readouterr().out
+
+
+def test_failed_install_does_not_mark_the_engine_present(monkeypatch, capsys):
+    def boom(argv, timeout_s):
+        raise RuntimeError("exit 1")
+    monkeypatch.setattr("shutil.which", lambda n: "/bin/brew" if n == "brew" else None)
+    monkeypatch.setattr(recommend, "_default_runner", boom)
+    with pytest.raises(RuntimeError):
+        _cli(monkeypatch, "macos-apple-silicon", {}, ["--install", "--yes"])
+
+
+# -------------------------------------------- other commands point here ---
+
+def test_doctor_not_ready_points_a_new_user_at_init(monkeypatch, capsys, tmp_path):
+    import hccomposer.service as svc
+    monkeypatch.setattr(svc, "readiness", lambda url, timeout_s=2.0: (False, {"ready": False}))
+    assert main(["doctor", "--state", str(tmp_path / "none.json")]) == 1
+    cap = capsys.readouterr()
+    assert json.loads(cap.out) == {"ready": False}
+    assert "`splice init`" in cap.err
+
+
+def test_doctor_ready_stays_quiet_about_init(monkeypatch, capsys, tmp_path):
+    import hccomposer.service as svc
+    monkeypatch.setattr(svc, "readiness", lambda url, timeout_s=2.0: (True, {"ready": True}))
+    assert main(["doctor", "--state", str(tmp_path / "none.json")]) == 0
+    assert "splice init" not in capsys.readouterr().err
+
+
+# ------------------------------------------------------------ TensorFold ---
+
+TF_TIERS = ("nvidia-ampere", "nvidia-blackwell", "macos-apple-silicon", "linux-apple-silicon", "amd-rdna4")
+TF_BASIS = {"linux-apple-silicon": "dev"}
+
+
+@pytest.mark.parametrize("tier", TF_TIERS)
+def test_tensorfold_is_a_first_class_row_on_every_tier_its_docs_support(tier):
+    plan = plan_for(tier, partner="tensorfold")
+    assert plan["pair"]["managed"] == "llamacpp" and plan["pair"]["partner"] == "tensorfold"
+    assert plan["pair"]["basis"] == TF_BASIS.get(tier, "upstream")
+    assert [e["family"] for e in plan["engines"]] == ["llamacpp", "tensorfold"]
+    assert plan["engines"][1]["get"]["steps"] or plan["engines"][1]["get"]["commands"]
+    listed = [plan["pair"]["partner"]] + [a["partner"] for a in plan["alternatives"]]
+    assert listed.count("tensorfold") == 1, "chosen once, never also listed as an alternative"
+
+
+@pytest.mark.parametrize("tier", ("amd-rdna3", "intel-xe2", "cpu-only"))
+def test_tensorfold_is_not_offered_where_its_docs_do_not_list_the_hardware(tier):
+    with pytest.raises(ValueError, match="not listed"):
+        plan_for(tier, partner="tensorfold")
+    assert "tensorfold" not in {a["partner"] for a in plan_for(tier)["alternatives"]}
+    assert plan_for(tier)["pair"] is None or plan_for(tier)["pair"]["partner"] != "tensorfold"
+
+
+def test_tensorfold_installs_with_one_homebrew_command_on_a_mac_and_by_archive_elsewhere():
+    mac = plan_for("macos-apple-silicon", partner="tensorfold", which=lambda n: f"/bin/{n}")["engines"][1]["get"]
+    assert mac["commands"] == [["brew", "install", "ashhart/tensorfold/tensorfold"]] and mac["kind"] == "brew"
+    nvidia = plan_for("nvidia-ampere")["engines"][1]["get"]
+    text = " ".join(nvidia["steps"])
+    assert nvidia["commands"] == [] and "checksum-verified release archive" in text and "TENSORFOLD_API_KEY" in text
+    assert "R580" in text, "the driver floor is stated before the user installs"
+
+
+def test_tensorfold_without_homebrew_on_a_mac_says_how_to_get_homebrew_first():
+    got = plan_for("macos-apple-silicon", partner="tensorfold")["engines"][1]["get"]
+    assert got["kind"] == "manual" and "brew.sh" in got["steps"][0]
+
+
+def test_tensorfold_never_carries_a_speed_claim():
+    assert all(m.engine != "tensorfold" for m in ALL_MEASURED)
+    for tier in TF_TIERS:
+        plan = plan_for(tier, partner="tensorfold")
+        assert plan["partner_speed_under_neuralsplice"] == "not measured"
+        assert all(m["engine"] != "tensorfold" for m in plan["measured"])
+
+
+def test_tensorfold_catalog_record_matches_upstream_docs():
+    info = recommend.ENGINE_CATALOG["tensorfold"]
+    assert (info.license, info.upstream) == ("Apache-2.0", "ashhart/TensorFold")
+    assert info.install.verify_port == 8080 and info.model_families == ("*",)
+    assert "refuses drafts" in info.note, "the unmeasured in-repo worker limit stays stated"
+
+
+def test_tensorfold_on_path_counts_as_installed():
+    which = lambda n: "/bin/tensorfold" if n == "tensorfold" else None  # noqa: E731
+    probe = lambda url: type("E", (), {"healthy": False, "family": "x"})()  # noqa: E731
+    assert onboard.detect_engines(which, probe, env={}) == {"tensorfold": "installed"}
+
+
+def test_init_partner_through_the_cli(monkeypatch, capsys, no_tools):
+    assert _cli(monkeypatch, "nvidia-ampere", {}, ["--partner", "vllm", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["pair"]["partner"] == "vllm"
+    assert _cli(monkeypatch, "intel-xe2", {}, ["--partner", "tensorfold"]) == 2
+    err = capsys.readouterr().err
+    assert "'tensorfold' is not listed for intel-xe" in err and "omarchy-mlx" in err

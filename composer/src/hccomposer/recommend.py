@@ -289,8 +289,14 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         InstallSpec(
             kind="manual",
             manual_steps=(
-                "fork build: clone the mlx-omarchy source, see docs/INSTALL.md",
-                "serve: mlx_omarchy serve --model MODEL --port 8085",
+                "Apple Silicon on Linux (Arch or Omarchy, M1-class Mac or M2 Max): download "
+                "https://raw.githubusercontent.com/joshuaswarren/omarchy-mlx/main/install.sh, read it, then run it "
+                "(it checks the wheel against the release SHA256SUMS and needs Python 3.14 on aarch64)",
+                "Other Vulkan 1.3 GPUs, a development path: git clone https://github.com/joshuaswarren/omarchy-mlx "
+                "&& ./scripts/run-on-your-hardware.sh, then export MLX_OMARCHY_ALLOW_NON_APPLE=1",
+                "check: mlx-omarchy-info; serve: mlx-omarchy-serve serve MODEL "
+                "(`--help` shows the port; splice looks on :8080 and :8085); "
+                "details: docs/INSTALL.md in the repository",
             ),
             verify_port=8085,
         ),
@@ -348,8 +354,9 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         InstallSpec(
             kind="manual",
             manual_steps=(
-                "Build Strata from a reviewed upstream release and verify its checksum",
-                "strata launch --family qwen --yes --no-tui",
+                "Linux or Mac: download https://github.com/Niko1221/Strata/releases/latest/download/install.sh, "
+                "read it, then run it with sh (upstream's documented install; source build: docs/SOURCE_INSTALL.md)",
+                "strata launch   (prompts to download and start a model; `strata connect` shows the endpoint setup)",
             ),
             verify_port=8200,
         ),
@@ -374,13 +381,22 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
              "upstream Qwen4-35B-A3B: 2,429 tok/s 32K cold prefill, 136.4 tok/s code decode",
     ),
     "tensorfold": EngineInfo(
-        "tensorfold", "TensorFold", "unverified", "TensorFold",
+        "tensorfold", "TensorFold", "Apache-2.0", "ashhart/TensorFold",
         InstallSpec(
             kind="manual",
-            manual_steps=("Zig 0.17 build via native/tensorfold-ls-partial.patch",),
-            verify_port=8400,
+            manual_steps=(
+                "macOS, Apple Silicon: brew install ashhart/tensorfold/tensorfold (`splice init --install` runs it)",
+                "Linux (aarch64 or x86_64 NVIDIA, glibc 2.28+, driver R580+): the checksum-verified release archive in "
+                "the README of github.com/ashhart/TensorFold; Linux AMD ROCm/HIP and Windows: its docs/quickstart.md",
+                "serve: export TENSORFOLD_API_KEY=<any nonempty key> && tensorfold start "
+                "(`tensorfold start --check` first picks a model that fits and asks before downloading it)",
+            ),
+            verify_port=8080,
         ),
-        ("qwen35",), note="Qwen3.5 hybrid family, aarch64 Metal",
+        ("*",),
+        note="Zig engine, Metal/CUDA/HIP kernels, OpenAI API on :8080 by default; its own supported-models table "
+             "decides what runs where (`tensorfold models`). The in-repo LSP1 worker covers only the Qwen3.5 hybrid "
+             "family and refuses drafts (no MTP head), so its speed under NeuralSplice is unmeasured",
     ),
     "tqllm": EngineInfo(
         "tqllm", "tqLLM", "Apache-2.0", "turbo-tan/tqllm",
@@ -578,7 +594,7 @@ _MODEL_FAMILIES: tuple[tuple[re.Pattern, str], ...] = tuple(
         (r"nemotron[-_]?h", "nemotron-h"),
         (r"inkling", "inkling"),
         (r"gemma", "gemma"),
-        (r"qwen4[-_]?(exp|moe)", "qwen4exp"),
+        (r"qwen4[-_]?(exp|moe)|qwen[-_]?4.*a\d+b", "qwen4exp"),  # Qwen4-35B-A3B is the MoE
         (r"qwen[-_]?4", "qwen4"),
         (r"qwen[-_]?3\.8", "qwen38"),
         (r"qwen[-_]?3\.5|qwen35", "qwen35"),
@@ -597,6 +613,11 @@ def classify_model(model_id: str) -> str:
     return "*"
 
 
+def _label(vendor: str, name: str) -> str:
+    """'NVIDIA GeForce RTX 3090', not 'NVIDIA NVIDIA GeForce RTX 3090': probes report the vendor inside the name."""
+    return name if name.lower().startswith(vendor.lower()) else f"{vendor} {name}"
+
+
 def classify_host(inv: HostInventory) -> HwClass:
     """Collapse the probe's accelerator list into one serving class.
 
@@ -607,15 +628,15 @@ def classify_host(inv: HostInventory) -> HwClass:
     if nvidias:
         top = nvidias[0]
         gen = next((cls for pat, cls in _NVIDIA_CLASSES if pat.search(top.name)), "nvidia")
-        return HwClass("nvidia-cuda", f"NVIDIA {top.name} ({gen})", gen=gen)
+        return HwClass("nvidia-cuda", f"{_label('NVIDIA', top.name)} ({gen})", gen=gen)
     amds = [a for a in accels if a.vendor == "amd" and a.kind == "gpu"]
     if amds:
         gen = next((cls for pat, cls in _AMD_CLASSES if pat.search(amds[0].name)), "amd")
-        return HwClass("amd-vulkan", f"AMD {amds[0].name} ({gen})", gen=gen)
+        return HwClass("amd-vulkan", f"{_label('AMD', amds[0].name)} ({gen})", gen=gen)
     intels = [a for a in accels if a.vendor == "intel" and a.kind == "gpu"]
     if intels:
         gen = next((cls for pat, cls in _INTEL_CLASSES if pat.search(intels[0].name)), "intel")
-        return HwClass("intel-xe", f"Intel {intels[0].name} ({gen})")
+        return HwClass("intel-xe", f"{_label('Intel', intels[0].name)} ({gen})")
     apples = [a for a in accels if a.vendor == "apple"]
     if apples or (inv.os == "darwin" and inv.machine == "arm64"):
         chip = ""

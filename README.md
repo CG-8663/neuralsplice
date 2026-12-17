@@ -46,11 +46,16 @@ splice up MODEL.gguf   your app ──> NeuralSplice :18092 ──drafts + check
 splice up              your app ──> NeuralSplice :18092 ──forwards as is──> llama.cpp / Strata / oMLX / mlx-serve
 ```
 
-## Quickstart (3 steps)
+## Quickstart (4 steps)
 
 1. **Install:** `python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer -e ./layer-splice`
-2. **Build the managed path:** the worker, tokenizer and door in [Serve your own model](docs/standing-service.md#serve-your-own-model)
-3. **Serve your model.** `splice up MODEL.gguf`, then point your client at `http://127.0.0.1:18092/v1`
+2. **Pick your engine pair:** `splice init` reads this machine's hardware and the engines it already has, names the
+   two engines to run side by side (for example llama.cpp and Strata on an NVIDIA card, llama.cpp and oMLX on a Mac),
+   and prints the install steps for whichever one is missing. `splice init --model MODEL` picks the pair that can serve
+   your model, `--partner ENGINE` picks the second engine yourself (TensorFold, oMLX, Strata, vLLM, omarchy-mlx and more), and `splice init --install` runs the automated installs after asking. It states which speeds are
+   measured and which are not; see [Quickstart](docs/quickstart.md#two-engines-on-your-hardware).
+3. **Build the managed path:** the worker, tokenizer and door in [Serve your own model](docs/standing-service.md#serve-your-own-model)
+4. **Serve your model.** `splice up MODEL.gguf`, then point your client at `http://127.0.0.1:18092/v1`
 
 **`splice up` with no model is not step 3.** It forwards to an engine that is already running and gives you zero speedup.
 
@@ -59,6 +64,7 @@ splice up              your app ──> NeuralSplice :18092 ──forwards as is
 ````text
 Set up NeuralSplice on this machine. Do all 5 steps. Never stop before step 5.
 1. Install this repo: python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer -e ./layer-splice
+   Then run `splice init --json`: it names this hardware, the engines found and the two-engine pair. Ask the user before running `splice init --install` or any listed step.
 2. Build the managed path as docs/standing-service.md "Serve your own model" lists it (patched llama.cpp, ls-worker-llamacpp, ls-tokenizer, splice-core). Ask the user before downloading sources or weights.
 3. Start managed decode with the user's model: `splice up MODEL.gguf` (binds http://127.0.0.1:18092). Do not use bare `splice up` here: with no model it only forwards to a running engine and adds zero speedup.
 4. Repoint the client base URL to http://127.0.0.1:18092/v1 (model ID from GET /v1/models). Send one streaming chat completion and confirm it streams.

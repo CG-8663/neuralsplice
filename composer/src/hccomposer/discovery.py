@@ -61,7 +61,7 @@ ENGINE_PORTS: dict[str, tuple[int, ...]] = {
     "omarchy-ane": (8100,),
     "strata": (8200,),
     "merlin": (8300,),
-    "tensorfold": (8400,),
+    "tensorfold": (8080, 8400),
     "tqllm": (8500,),
     "plasm": (18563,),
     # MTPLX (youssofal/MTPLX, Apache-2.0): native-MTP spec decode on Apple
