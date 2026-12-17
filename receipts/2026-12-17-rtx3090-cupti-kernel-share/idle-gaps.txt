@@ -1,0 +1,55 @@
+trace spans 1512.8 ms, 311083 kernels; one-time calls end 244.4 ms in (first request: setup and prefill)
+one-time call time: cudaFuncSetAttribute 62.5 ms, cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags 25.0 ms, cudaGraphInstantiate 18.7 ms, cudaFuncGetAttributes 15.9 ms, cudaMalloc 0.2 ms, cudaOccupancyMaxActiveBlocksPerMultiprocessor 0.0 ms
+
+steady decode: 300341 kernels ~ 185 tokens, window 1268.1 ms = 6.84 ms/token; kernel 5.43 ms/token (79.3%), idle 1.41 ms/token (20.7%)
+idle by gap size: <10 us 24.5 ms (dependent-kernel latency), 10-50 us 0.1 ms, >=50 us 237.5 ms (host-bound waits)
+gaps >= 50 us: 187 = 1.0/token, mean 1270 us, median 1046 us, p90 2052 us -> 1.28 ms/token; the other 276218 gaps total 0.13 ms/token
+host-bound gaps (>= 50 us) by the host call overlapping the gap longest:
+    214.7 ms  90.4%      179 gaps  cudaGraphLaunch
+     17.7 ms   7.5%        6 gaps  cudaStreamSynchronize
+      3.3 ms   1.4%        1 gaps  none (host between calls)
+      1.8 ms   0.8%        1 gaps  cudaMemcpyAsync
+
+host events during a median-length wide gap (1046 us), offsets from its start:
+     -4152 us      4205 us  cudaStreamSynchronize
+     -4151 us      4204 us  sync type=3
+         2 us        40 us  memcpy kind=2 bytes=993280
+       536 us        23 us  cudaMemcpyAsync
+       556 us         1 us  memcpy kind=1 bytes=8192
+       560 us         5 us  cudaStreamSynchronize
+       560 us         4 us  sync type=3
+       566 us         2 us  cudaStreamSynchronize
+       566 us         1 us  sync type=3
+       568 us         7 us  cudaMemcpyAsync
+       574 us         1 us  memcpy kind=1 bytes=8192
+       576 us         4 us  cudaMemcpyAsync
+       581 us         0 us  memcpy kind=1 bytes=8
+       581 us         7 us  cudaMemcpyAsync
+       588 us         0 us  memcpy kind=1 bytes=16
+       589 us         4 us  cudaMemcpyAsync
+       594 us         0 us  memcpy kind=1 bytes=16
+       594 us         5 us  cudaMemcpyAsync
+       599 us         0 us  memcpy kind=1 bytes=8
+       600 us         5 us  cudaMemcpyAsync
+       605 us         0 us  memcpy kind=1 bytes=16
+       605 us         4 us  cudaMemcpyAsync
+       610 us         5 us  cudaMemcpyAsync
+       610 us         0 us  memcpy kind=1 bytes=8
+       615 us         0 us  memcpy kind=1 bytes=8
+       615 us         4 us  cudaMemcpyAsync
+       620 us         4 us  cudaMemcpyAsync
+       620 us         0 us  memcpy kind=1 bytes=256
+       625 us         4 us  cudaMemcpyAsync
+       625 us         0 us  memcpy kind=1 bytes=128
+       630 us         1 us  memcpy kind=1 bytes=1024
+       630 us         4 us  cudaMemcpyAsync
+       635 us         0 us  memcpy kind=1 bytes=12
+       635 us         4 us  cudaMemcpyAsync
+       640 us         4 us  cudaStreamSynchronize
+       640 us         0 us  memcpy kind=1 bytes=4
+       640 us         4 us  sync type=3
+       646 us         2 us  cudaGetDevice
+       650 us       396 us  cudaGraphLaunch
+      1047 us       460 us  cudaGraphLaunch
+
+cudaGraphLaunch: 1417 calls = 7.6/token, host time 698.3 ms = 3.77 ms/token, median 413 us, p90 593 us
