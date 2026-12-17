@@ -46,6 +46,29 @@ splice up MODEL.gguf   your app ──> NeuralSplice :18092 ──drafts + check
 splice up              your app ──> NeuralSplice :18092 ──forwards as is──> llama.cpp / Strata / oMLX / mlx-serve
 ```
 
+## Measured speedups
+
+Real runs on real hardware; every row links its receipt. Losses count the
+same as wins, and rows the engine ran without a NeuralSplice worker are
+marked engine-native. Decode tok/s unless noted.
+
+| Path | Hardware | Model | Speedup | Parity |
+|---|---|---|---:|---|
+| NeuralSplice managed decode, llama.cpp + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B Q4_K_M | 1.37x | 132/132 legs |
+| Strata own MTP (engine-native) | DGX Spark GB10 | Qwen4-35B-A3B Compact | 1.48x | 24/24 prompts |
+| Betelgeuse + Sagittarius-A DFlash2 (engine-native) | RTX 3090 | Qwen4-35B-A3B IQ3_XXS | 2.69x | byte-identical |
+| PrismML + DFlash2 (engine-native) | DGX Spark GB10 | Qwen4-35B-A3B Q4_K_M | 0.89x | 84/84 legs |
+| MLX own MTP, K=2 (engine-native) | M1 Max | Qwen4-35B-A3B oQ4e-mtp | 1.35x | not token-exact (0/12 identical) |
+| xkv-bridge 64K KV streaming (not speculation) | M1 Max + RTX 5060 Ti | Qwen3-0.6B bf16 | 7.16x | exact, 4/4 ABBA pairs |
+
+Receipts: [GB10 llama.cpp](receipts/2026-12-17-gb10-llamacpp-dflash2-managed/README.md) ·
+[GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md) ·
+[GB10 PrismML](receipts/2026-12-17-gb10-prismml-dflash2-managed/README.md) ·
+[Betelgeuse RTX 3090](receipts/2026-12-17-betelgeuse-dflash2-3090/README.md) ·
+[MLX own-MTP](receipts/2026-12-17-m1max-mlx-qwen4-mtp/README.md) ·
+[xkv-bridge long context](docs/benchmarking-and-parity.md) ·
+[full paper table](paper/neuralsplice.pdf)
+
 ## Quickstart (4 steps)
 
 1. **Install:** `python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer -e ./layer-splice`
