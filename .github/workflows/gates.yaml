@@ -29,6 +29,8 @@ jobs:
       zig: ${{ steps.classify.outputs.zig }}
       lean: ${{ steps.classify.outputs.lean }}
       lanes: ${{ steps.classify.outputs.lanes }}
+      packaging: ${{ steps.classify.outputs.packaging }}
+      squeal_skip: ${{ steps.classify.outputs.squeal_skip }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,13 +42,22 @@ jobs:
         run: |
           set -euo pipefail
           python=true; zig=true; lean=true; lanes="composer layer-splice spec-fabric xkv-bridge"
+          packaging=true; squeal_skip=false
           if [ "$EVENT_NAME" != "push" ]; then
             zig=false; lean=false
+            packaging=false; squeal_skip=true
             changed="$(git diff --name-only "origin/$BASE_REF...HEAD")"
             docs_only=true
             lanes=""
             while IFS= read -r f; do
               [ -z "$f" ] && continue
+              case "$f" in
+                docs/*|*.md|.github/*) ;;
+                *) squeal_skip=false ;;
+              esac
+              case "$f" in
+                */pyproject.toml|pyproject.toml|LICENSE|LICENSE.*|NOTICE|NOTICE.*|setup.py|setup.cfg|MANIFEST*|.github/workflows/*) packaging=true ;;
+              esac
               case "$f" in
                 *.md|docs/*) ;;
                 *) docs_only=false ;;
@@ -74,7 +85,7 @@ jobs:
             [ "$docs_only" = true ] && python=false
             lanes="$(echo "$lanes" | xargs)"  # trim; empty when no lane files changed
           fi
-          { echo "python=$python"; echo "zig=$zig"; echo "lean=$lean"; echo "lanes=$lanes"; } >> "$GITHUB_OUTPUT"
+          { echo "python=$python"; echo "zig=$zig"; echo "lean=$lean"; echo "lanes=$lanes"; echo "packaging=$packaging"; echo "squeal_skip=$squeal_skip"; } >> "$GITHUB_OUTPUT"
 
   python-gates:
     needs: scope
@@ -96,8 +107,14 @@ jobs:
         with:
           node-version: "24"
 
+      - name: cache unpacked squeal
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/neuralsplice-squeal
+          key: squeal-${{ env.SQUEAL_PIN_SHA256 }}
+
       - name: unpack pinned squeal
-        run: bash tools/ci-squeal-install.sh
+        run: SQUEAL_CACHE_DIR="$HOME/.cache/neuralsplice-squeal" bash tools/ci-squeal-install.sh
 
       - name: cache pip downloads
         uses: actions/cache@v4
@@ -107,6 +124,7 @@ jobs:
           restore-keys: pip-${{ runner.os }}-
 
       - name: smoke non-editable wheels outside the source import path
+        if: needs.scope.outputs.packaging == 'true'
         run: |
           set -e
           python3 -m venv /tmp/wheels
@@ -144,14 +162,21 @@ jobs:
         id: squeal_gate
         env:
           BASE_REF: ${{ github.base_ref }}
+          PYTEST_ADDOPTS: -n auto
         run: |
           set -e
+          if [ "${{ needs.scope.outputs.squeal_skip }}" = "true" ]; then
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+            echo "docs/.github-only diff; skipping squeal impact selection"
+            exit 0
+          fi
           node "$SQUEAL_CLI" start >/dev/null || true
           # Wait for the shared export (published on every main push) to be
           # imported by the local daemon; without one there is no baseline,
-          # so fall back to the classic loop.
+          # so fall back to the classic loop. 30s cap: the wait used to burn
+          # up to 120s of every PR's wall clock.
           imported=0
-          for i in $(seq 1 24); do
+          for i in $(seq 1 6); do
             imported=$(node "$SQUEAL_CLI" status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("importedCount",0))' || echo 0)
             [ "$imported" -gt 0 ] && break
             sleep 5
@@ -179,27 +204,41 @@ jobs:
         if: always()
         run: node "$SQUEAL_CLI" stop >/dev/null 2>&1 || true
 
-      - name: repo gates (launch hygiene + boundaries + TLC rollback)
-        if: github.event_name == 'push' || steps.squeal_gate.outputs.fallback == 'true'
-        run: python3 -m pytest tools formal -q -n auto
-
-      - name: lane suites
+      - name: repo gates + lane suites (concurrent)
         # *_live.py gates need real engines/models and fail closed by
         # design; they run explicitly with their inputs exported.
         # PRs run only the lanes their diff touches; pushes run all four (#131).
+        # The two suites are independent, so they run side by side: the
+        # fallback path pays max(repo gates, lane suites), not the sum.
         if: github.event_name == 'push' || steps.squeal_gate.outputs.fallback == 'true'
         env:
           LANES: ${{ needs.scope.outputs.lanes }}
         run: |
-          set -e
-          if [ -z "$LANES" ]; then
+          set -u
+          logdir="$RUNNER_TEMP/ci-par"
+          mkdir -p "$logdir"
+          python3 -m pytest tools formal -q -n auto > "$logdir/repo-gates.log" 2>&1 &
+          gates_pid=$!
+          lanes_pid=""
+          if [ -n "${LANES:-}" ]; then
+            (
+              rc=0
+              for lane in $LANES; do
+                echo "=== $lane" >> "$logdir/lanes.log"
+                (cd "$lane" && python3 -m pytest tests --ignore-glob='*_live.py' -q -n auto) >> "$logdir/lanes.log" 2>&1 || rc=1
+              done
+              exit $rc
+            ) &
+            lanes_pid=$!
+          else
             echo "no lane files in this diff; lane suites skipped"
-            exit 0
           fi
-          for lane in $LANES; do
-            echo "=== $lane"
-            (cd "$lane" && python3 -m pytest tests --ignore-glob='*_live.py' -q -n auto)
-          done
+          fail=0
+          wait "$gates_pid" || fail=1
+          if [ -n "$lanes_pid" ]; then wait "$lanes_pid" || fail=1; fi
+          cat "$logdir/repo-gates.log"
+          [ -f "$logdir/lanes.log" ] && cat "$logdir/lanes.log"
+          exit "$fail"
 
   lean:
     needs: scope

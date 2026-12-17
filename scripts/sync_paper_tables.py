@@ -1488,10 +1488,22 @@ def render(root, pins):
         for r in abl.get("rows", []):
             label = r["engine"] if r["engine"] != "host-recompute" else "host recompute"
             script = r["script"].replace("_", r"\_")
-            rows.append(" & ".join((label, rf"\texttt{{{script}}}", r["status"])))
+            cells = [label, rf"\texttt{{{script}}}", r["status"]]
+            # Receipt-bound engine rows carry the receipted numbers the
+            # tab:engines table prints, re-read through the hash gate by
+            # run_ablations.py when it wrote this file.
+            receipts = r.get("receipts") or []
+            if receipts:
+                def fmt(x):
+                    rec = next((x2 for x2 in receipts if x2.get("speedup")), None)
+                    if rec:
+                        return rf"{rec['speedup']:.2f}$\times$ & {rec['parity']} legs"
+                    return "--"
+                cells.append(fmt(receipts))
+            rows.append(" & ".join(cells))
         out.tables["ablations"] = table(
-            "lll",
-            "Engine & Harness & Status",
+            "llll" if any("receipts" in r for r in abl.get("rows", [])) else "lll",
+            "Engine & Harness & Status & Receipted" if any("receipts" in r for r in abl.get("rows", [])) else "Engine & Harness & Status",
             rows,
             r"Reproduction coverage from \texttt{scripts/run\_ablations.py} "
             rf"(harness SHA-256 \texttt{{{abl['harness_sha256'][:12]}}}). "

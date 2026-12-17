@@ -318,20 +318,20 @@
 \@namedef{rt@ablations}{%
 \begin{table}[t]
 \centering\small\setlength{\tabcolsep}{4.5pt}
-\begin{tabular}{@{}lll@{}}
+\begin{tabular}{@{}llll@{}}
 \toprule
-Engine & Harness & Status \\
+Engine & Harness & Status & Receipted \\
 \midrule
-llama.cpp CUDA & \texttt{tools/\texttt{live\_veto\_abba}.py} & needs-host \\
-Strata & \texttt{tools/\texttt{real\_prose\_abba}.py} & needs-host \\
-PrismML & \texttt{tools/\texttt{dflash2\_bench}.py} & needs-host \\
-MLX/oMLX & \texttt{tools/\texttt{margin\_collect}.py} & needs-host \\
+llama.cpp CUDA & \texttt{tools/\texttt{live\_veto\_abba}.py} & needs-host & 1.06$\times$ & 88/88 legs \\
+Strata & \texttt{tools/\texttt{real\_prose\_abba}.py} & needs-host & -- \\
+PrismML & \texttt{tools/\texttt{dflash2\_bench}.py} & needs-host & -- \\
+MLX/oMLX & \texttt{tools/\texttt{margin\_collect}.py} & needs-host & -- \\
 host recompute & \texttt{layer-splice/tests/unit/\texttt{test\_heldout}.py} & host-runnable \\
 host recompute & \texttt{tools/\texttt{test\_boundaries}.py} & host-runnable \\
 host recompute & \texttt{tools/\texttt{test\_launch\_hygiene}.py} & host-runnable \\
 \bottomrule
 \end{tabular}
-\caption{Reproduction coverage from \texttt{scripts/\texttt{run\_ablations}.py} (harness SHA-256 \texttt{d68b1d64faa1}). A \texttt{needs-host} row runs only on the receipted host named by its environment; \texttt{host-runnable} rows re-execute on any checkout.}
+\caption{Reproduction coverage from \texttt{scripts/\texttt{run\_ablations}.py} (harness SHA-256 \texttt{daee735711c7}). A \texttt{needs-host} row runs only on the receipted host named by its environment; \texttt{host-runnable} rows re-execute on any checkout.}
 \label{tab:ablations}
 \end{table}}
 \@namedef{rt@cuda}{%
