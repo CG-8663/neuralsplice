@@ -198,7 +198,7 @@ def _row_cells(row):
     return n
 
 
-def table(columns, heading, rows, caption, label, *, wide=False):
+def table(columns, heading, rows, caption, label, *, wide=False, font_size=r"\small", tabcolsep="4.5pt"):
     row_end = r" \\"
     env = "table*" if wide else "table"
     # A row wider than the column spec is a fatal pdflatex error
@@ -214,7 +214,7 @@ def table(columns, heading, rows, caption, label, *, wide=False):
     return IDENTIFIER.sub(r"\\texttt{\1}", "\n".join(
         (
             rf"\begin{{{env}}}[t]",
-            r"\centering\small\setlength{\tabcolsep}{4.5pt}",
+            rf"\centering{font_size}\setlength{{\tabcolsep}}{{{tabcolsep}}}",
             rf"\begin{{tabular}}{{@{{}}{columns}@{{}}}}",
             r"\toprule",
             heading + row_end,
@@ -986,10 +986,10 @@ def verifyrows_table(sources, out):
     ]
     return table(
         "lrrrrr",
-        "Receipt & Plain & Rows/round & VERIFY & Ratio & Line",
+        "Run & Plain & Rows/round & VERIFY & Ratio & Line",
         rows_out,
-        "VERIFY cost against rows per round, from serving receipts. Plain and VERIFY are "
-        "milliseconds per step and per round; Ratio is VERIFY over the same receipt's plain step; "
+        "VERIFY cost against rows per round, from serving runs. Plain and VERIFY are "
+        "milliseconds per step and per round; Ratio is VERIFY over the same run's plain step; "
         "Line is the least-squares fit to these rows.",
         "tab:verifyrows",
         wide=True,
@@ -1078,8 +1078,9 @@ def strata_tables(win, panels, place, out):
         spec_rows,
         "Strata native MTP speculation on the RTX 5060 Ti (Compact build, every routed expert on the card), "
         "twelve held-out prompts of four kinds, 192 tokens each. Every prompt is identical to Strata's own "
-        "plain decode. This is the engine's own speculation, not managed decode through a NeuralSplice worker.",
+        "plain decode. Engine-native speculation without a NeuralSplice worker.",
         "tab:strataspec",
+        wide=True,
     )
     return out_win, out_spec
 
@@ -1669,7 +1670,7 @@ def engines_table(root, pins, out, df5060):
         "lllrl",
         "Engine & Host & Target & Managed/plain & Parity",
         rows,
-        r"Token-exact decode coverage by worker engine, one newest verified receipt "
+        r"Token-exact decode coverage by worker engine, one newest verified run artifact "
         r"per engine. Managed/plain is managed over plain tok/s on the same host "
         r"and target: decode tok/s with prefill excluded for the worker panels, and "
         r"emitted tokens over HTTP wall seconds with prefill included for the "
@@ -1686,7 +1687,7 @@ def engines_table(root, pins, out, df5060):
         r"counted per prompt against mlx-lm's own plain decode; prompts that "
         r"diverge are counted in the Parity cell rather than hidden, and no "
         r"NeuralSplice worker took part, so it is not managed decode. The three "
-        r"GB10 rows come from one matched panel: the same 12-prompt x 192-token "
+        r"GB10 rows come from one matched panel: the same 12-prompt $\times$ 192-token "
         r"decode set on one host, stock reference legs plus ABBA plain/managed "
         r"legs; the two managed rows share the DFlash2 drafter, and the Strata "
         r"row is the engine's own MTP at its best verified $K$. The last row is "
@@ -1696,6 +1697,8 @@ def engines_table(root, pins, out, df5060):
         r"prompt, while its batched verify is not bitwise and is not tabled here.",
         "tab:engines",
         wide=True,
+        font_size=r"\footnotesize",
+        tabcolsep="2.2pt",
     )
 
 
@@ -1835,12 +1838,13 @@ def render(root, pins):
             raise ValueError(
                 "paper/ablations.json is stale: rerun scripts/run_ablations.py"
             )
+        receipted = any("receipts" in r for r in abl.get("rows", []))
         rows = []
         for r in abl.get("rows", []):
             label = r["engine"] if r["engine"] != "host-recompute" else "host recompute"
             script = r["script"].replace("_", r"\_")
             cells = [label, rf"\texttt{{{script}}}", r["status"]]
-            # Receipt-bound engine rows carry the receipted numbers the
+            # Artifact-bound engine rows carry the verified numbers the
             # tab:engines table prints, re-read through the hash gate by
             # run_ablations.py when it wrote this file.
             receipts = r.get("receipts") or []
@@ -1849,22 +1853,23 @@ def render(root, pins):
                     rec = next((x2 for x2 in receipts if x2.get("speedup")), None)
                     if rec:
                         # One cell: the column spec declares a single
-                        # "Receipted" column, and an alignment tab here
+                        # "Verified run" column, and an alignment tab here
                         # overflows the tabular (fatal in pdflatex).
                         return rf"{rec['speedup']:.2f}$\times$, {rec['parity']} legs"
                     return "--"
                 cells.append(fmt(receipts))
+            elif receipted:
+                cells.append("--")
             rows.append(" & ".join(cells))
-        # The receipted column makes the row too wide for one column
+        # The fourth column makes the row too wide for one column
         # (162pt overfull, content clipped), so span both when it is present.
-        receipted = any("receipts" in r for r in abl.get("rows", []))
         out.tables["ablations"] = table(
             "llll" if receipted else "lll",
-            "Engine & Harness & Status & Receipted" if receipted else "Engine & Harness & Status",
+            "Engine & Harness & Status & Verified run" if receipted else "Engine & Harness & Status",
             rows,
             r"Reproduction coverage from \texttt{scripts/run\_ablations.py} "
             rf"(harness SHA-256 \texttt{{{abl['harness_sha256'][:12]}}}). "
-            r"A \texttt{needs-host} row runs only on the receipted host named by its "
+            r"A \texttt{needs-host} row runs only on the measured host named by its "
             r"environment; \texttt{host-runnable} rows re-execute on any checkout.",
             "tab:ablations",
             wide=receipted,

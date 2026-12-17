@@ -3,6 +3,7 @@
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
 \usepackage{amsmath,amssymb,booktabs,microtype,tabularx,graphicx,array}
+\DisableLigatures[-]{encoding = T1, family = tt*} % layout
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,fit,patterns}
 \usepackage[numbers,sort&compress]{natbib}
@@ -57,10 +58,12 @@ joshuawarren.com}
 Local LLM engines are built and tuned in isolation. \sys{} composes them
 under one rule: the target engine's greedy token sequence is the
 specification, and a composed plan is admitted only when it reproduces
-that sequence. A request door admits plans at typed activation, state
-and speculation boundaries. A shared-memory bus and a state bridge move
-tensors and KV state between separately built engines. A CPU controller
-sets speculative depth each round, and an asynchronous neural advisory
+that sequence. A request door admits plans across a vendor-neutral
+contract (OECP-1) at typed activation, state and speculation boundaries.
+A shared-memory bus and a state bridge move tensors and KV state between
+separately built engines. A CPU controller sets speculative depth each
+round, per-hardware auto-tuning (\texttt{splice tune}) profiles the host
+and records verified launch decisions, and an asynchronous neural advisory
 can veto speculation without holding token authority. Lean~4 proofs and
 a bounded TLA+ model show that rollback, guarded scalar replay and
 advisory publication preserve the reference stream, and batched
@@ -70,17 +73,26 @@ $W$-row verify that costs $c_W$ plain steps pays only when a round
 accepts more than $c_W-1$ drafts. An online policy reaches
 \rv{heldout.lookup} tok/s on Qwen3-14B against \rv{heldout.native} for
 plain serving (\rv{heldout.lookup.vs-plain}\%) with all
-\rv{heldout.managed.ids} audited IDs identical. On \qwen{} a neural
-drafter gains \rv{frozen3.dflash.vs-ref}\% where history lookup loses
+\rv{heldout.managed.ids} audited IDs identical, and adaptive draft depth
+on an RTX 5060 Ti reaches \rv{engines.adapt5060.speedup}$\times$ plain
+(\rv{engines.adapt5060.vs-static}$\times$ static $K=3$) across
+\rv{engines.adapt5060.calls} exact calls. On \qwen{} a neural drafter
+gains \rv{frozen3.dflash.vs-ref}\% where history lookup loses
 \rv{frozen3.ngram8.vs-ref}\%, both exact. On a DGX Spark a four-row
 verify costs \rv{cost.gb10.c4} plain steps, yet lookup supplies accepted
-drafts for only \rv{gb10.yield}\% of tokens and the held-out panel pools
-at \rv{gb10.pooled}$\times$. A draft model behind the same verify is a
-lossless \rv{gb10veto.32b.static-vs-plain}$\times$ on dense Qwen3-32B,
-while the same DFlash2 drafter on a 16\,GB card is exact and slower than
-plain (\rv{df5060.pooled}$\times$). A state bridge lets an MLX decoder
-inherit a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster
-than its own, and loses on a GPU whose own prefill is already fast.
+drafts for only \rv{gb10.yield}\% of tokens and pools at
+\rv{gb10.pooled}$\times$, whereas a draft model behind the same verify
+reaches a lossless \rv{gb10veto.32b.static-vs-plain}$\times$ on dense
+Qwen3-32B and \rv{engines.gb10llama.speedup}$\times$ with DFlash2 on
+\qwen{}; engine-native speculation reaches
+\rv{engines.stratamtp.speedup}$\times$ (RTX 5060 Ti) and
+\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP and
+\rv{engines.betelgeuse.speedup}$\times$ byte-identical decode on an RTX
+3090 in Betelgeuse with a Sagittarius-A DFlash2 drafter, while managed
+DFlash2 on a 16\,GB card is exact and slower than plain
+(\rv{df5060.pooled}$\times$). A state bridge lets an MLX decoder inherit
+a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster than its
+own on a 16\,GB GPU, and loses on a GPU whose own prefill is already fast.
 \end{abstract}
 
 \section{Introduction}
@@ -104,14 +116,17 @@ reply with different tokens is a different result.
 
 The paper makes four contributions.
 \begin{itemize}
-  \item \textbf{A typed composition boundary} above unmodified engines:
-    activation handoffs over a shared-memory bus, KV and recurrent state
-    translated across an engine boundary, and speculative draft and
-    verify with rollback (Section~\ref{sec:arch}).
-  \item \textbf{A two-tier controller} that changes how much work is
-    attempted while token authority stays with the target, with a
-    nonblocking advisory channel whose backends are interchangeable
+  \item \textbf{A typed composition boundary and open contract (OECP-1)}
+    above unmodified engines: activation handoffs over a shared-memory
+    bus, KV and recurrent state translated across an engine boundary,
+    speculative draft and verify with rollback, and a four-tier
+    vendor-neutral protocol for upstream engine adoption
     (Section~\ref{sec:arch}).
+  \item \textbf{A two-tier controller with per-hardware auto-tuning}
+    (\texttt{splice tune}) that changes how much work is attempted while
+    token authority stays with the target, records parity-gated launch
+    decisions per machine, and polls a nonblocking advisory channel whose
+    backends are interchangeable (Section~\ref{sec:arch}).
   \item \textbf{Machine-checked protocol invariants}: Lean~4 proofs of
     lossless commit, single-use recurrent rollback, guarded scalar
     replay and tear-free advisory reads, with the modeled production
@@ -381,13 +396,44 @@ so under this contract it is a different pinned configuration $c$ with
 its own reference, never an optimization under the full-cache parity
 claim.
 
-\paragraph{Host-aware cache placement.}
-Tier~1 also sets the demand level at which KV state spills from VRAM to
-RAM to storage. A first-boot probe measures RAM and storage read
-bandwidth and the power mode, and the spill threshold follows the
-measured storage-to-RAM ratio. The threshold function is unit-tested;
-it has not been measured against a fixed threshold and carries no
-serving claim.
+\paragraph{Open Engine Composition Protocol (OECP-1).}
+Out-of-tree engine patches are a maintenance tax on every upstream
+release. \sys{} packages the cut-point, verify-width and state-transfer
+semantics above as OECP-1, a vendor-neutral, layered protocol that
+inference engines can implement directly in upstream trees with zero
+runtime overhead when no orchestrator connects. OECP-1 defines four
+incremental adoption tiers: L0 covers capability discovery, canonical
+tokenizer fingerprinting, hybrid state-topology reporting and
+startup-calibrated exactness bounds (declaring the maximum verified
+width rather than assuming batched parity); L1 exposes binary
+session stepping, batched verification, transactional KV and recurrent
+rollback, and single-round-trip in-process managed rounds; L2
+standardizes canonical KV, MLA and GDN/SSM state descriptors across
+local shared memory, TCP/RDMA and non-coherent shared-memory fabrics
+(\texttt{cxl\_shm}); and optional L3 adds layer-span, sub-layer and
+hidden-state feature-tap hooks. Three separate planes keep HTTP/JSON
+control off the microsecond binary decode path and bulk tensor transfer
+path, every unadvertised operation fails closed, and the
+\texttt{oecp-verify} conformance suite checks the three engine
+invariants (\texttt{drafted == plain}, \texttt{restored == cold} and
+\texttt{batched == solo}).
+
+\paragraph{Host-aware cache placement and per-hardware auto-tuning (\texttt{splice tune}).}
+Before loading a model on first serve, the Conductor probes the host
+(accelerator inventory, memory size and sustained RAM read bandwidth,
+storage sequential and random read speeds, live power mode and thermal
+state). Those measurements set the demand threshold at which KV state
+spills from VRAM to RAM to storage: fast storage admits spill earlier,
+slow storage holds back until pressure forces it, and battery or
+low-power mode defers I/O. The threshold function is unit-tested; it has
+not been measured against a fixed threshold and carries no serving
+claim. After any hardware or power-source change, \texttt{splice tune}
+re-probes the host, writes the updated profile and signals running doors
+to reload it in place without dropping requests; \texttt{splice init}
+pairs that inventory with installed engines to select a compatible
+local pair, and \texttt{splice tune --model} benchmarks every candidate
+serving arm under the parity gate and records the hardware-bound winner
+(Section~\ref{sec:tier2}).
 
 \section{When does a cut pay?}
 \label{sec:cost}
@@ -646,9 +692,9 @@ dashed curve is the bound of Equation~\ref{eq:yield}.}
 \rtab{verifyrows}
 Serving rounds give a second view of the cost in
 Table~\ref{tab:verifycost}. Table~\ref{tab:verifyrows} divides each
-receipt's mean VERIFY time per round by that receipt's own plain step
+run's mean VERIFY time per round by that run's own plain step
 and sets it against the rows the round verified. On \qwen{} the three
-receipts, on two cards, lie on a line: the ratio is
+serving runs, on two cards, lie on a line: the ratio is
 $\rv{vrows.a} + \rv{vrows.b}\,r$ for $r$ rows, with a largest residual
 of \rv{vrows.resid}\,\%. The line was fitted to these serving rounds
 only. The isolated four-row microbenchmark of
@@ -894,23 +940,24 @@ veto trails static speculation on both dense targets
 (Section~\ref{sec:gb10dense}) and is not promoted; the Neural Engine has
 not yet been in a serving loop.
 
-The Conductor also keeps what admission learns. Before it serves, the
-serve path measures every arm it can start (each native server, the
-door, and a managed drafter when one is on disk) and serves the fastest
-one whose token IDs equal the native greedy reference. When every arm
-was measured, that decision is recorded per machine and model with the
-reference IDs and the measured speeds. A restart measures only the
-recorded native reference and the recorded arm, and replays the arm only
-when both reproduce the recorded IDs exactly, a door or managed arm
-beats native as measured in the same start, and it is no more than
-\const{10}\% slower
-than recorded; any other outcome retires the decision and every arm is
-measured again. The record is bound to a hardware signature read on every
-start (CPU, RAM size, and each accelerator's memory, CUDA compute
-capability or core count) and to the size and modification time of the
-model and every binary, so it is never replayed on other hardware or
-software. A replay measures at most two arms where admission measures
-all of them; it changes no token and claims no speedup of its own.
+The Conductor also keeps what admission and \texttt{splice tune} learn.
+Before it serves, the serve path measures every arm it can start (each
+native server, the door, and a managed drafter when one is on disk) and
+serves the fastest one whose token IDs equal the native greedy reference.
+When every arm was measured, that decision is recorded per machine and
+model with the reference IDs and the measured speeds. A restart measures
+only the recorded native reference and the recorded arm, and replays the
+arm only when both reproduce the recorded IDs exactly, a door or managed
+arm beats native as measured in the same start, and it is no more than
+\const{10}\% slower than recorded; any other outcome retires the decision
+and every arm is measured again. The record is bound to a hardware
+signature read on every start (CPU, RAM size, and each accelerator's
+memory, CUDA compute capability or core count) and to the size and
+modification time of the model and every binary, so it is never replayed
+on other hardware or software. Running \texttt{splice tune} refreshes the
+host profile in place and flags records measured on different hardware.
+A replay measures at most two arms where admission measures all of them;
+it changes no token and claims no speedup of its own.
 
 \subsection{State bridge: where it pays and where it loses}
 \label{sec:xkv}
@@ -989,6 +1036,105 @@ doubling the draft depth lowers acceptance to
 \rv{gap2c.k8.acceptance}\%. Speculation on this pairing needs a verifier
 whose batched forward is close to flat in $W$.
 
+\subsection{Token-exact decode across worker engines}
+\label{sec:engines}
+\rtab{engines}
+Table~\ref{tab:engines} collects the newest verified token-exact run
+artifact for each worker engine the door can host. Token-exact output is
+proven on every engine. Managed decode with a draft-and-verify round has
+run through the llama.cpp, MLX-family and PrismML workers; it has not run
+through a Strata worker, whose own MTP speculation is measured on its
+engine instead (Section~\ref{sec:rowcost}). A speed claim exists only
+where the VERIFY economics of that engine and host allow one. On the RTX
+3090 the DFlash2 arm returns \rv{engines.llama3090.parity} legs identical
+to stock at \rv{engines.llama3090.speedup}$\times$ plain
+(\rv{engines.llama3090.managed} against \rv{engines.llama3090.plain}
+tok/s, $K=\rv{engines.llama3090.spec-k}$). The adaptive draft-depth
+policy on the RTX 5060 Ti reaches \rv{engines.adapt5060.speedup}$\times$
+plain pooled (\rv{engines.adapt5060.pooled} against
+\rv{engines.adapt5060.plain} tok/s), \rv{engines.adapt5060.vs-static}$\times$
+the static $K=3$ arm, with all \rv{engines.adapt5060.calls} audited calls
+returning plain greedy IDs. Two honest losses sit in the same table:
+Vulkan split VERIFY on the M1 Max measures \rv{engines.vulkanm1.speedup}$\times$
+plain at \rv{engines.vulkanm1.parity} independent-leg parity
+(\rv{engines.vulkanm1.reflegs} stock-reference legs excluded), and DFlash2
+managed decode on the 16 GB 5060 Ti
+measures \rv{df5060.pooled}$\times$; both are reported with the same
+weight as the wins. The \texttt{ngram-simple} drafter, which drafts from
+the target's own token history and so needs no draft-model memory,
+measures \rv{engines.ngramm1.speedup}$\times$ plain on the M1 Max and
+\rv{engines.ngram5060.speedup}$\times$ on the RTX 5060 Ti, each at
+\rv{engines.ngramm1.parity} managed-leg parity against the stock
+reference. Strata contributes a \rv{engines.strata.parity}-step
+greedy token-parity anchor across its layer split and, outside the door,
+\rv{engines.stratamtp.speedup}$\times$ plain from its own MTP
+speculation on the RTX 5060 Ti at \rv{engines.stratamtp.parity}
+prompts identical to its plain decode; the MLX family proves
+\rv{engines.mlx.parity} identical IDs through each of
+\rv{engines.mlx.engines} workers on CPU, and, also outside the door,
+the same engine's own MTP speculation on the Qwen4-35B-A3B
+oQ4e-mtp checkpoint on an M1 Max measures
+\rv{engines.mlxmtp.speedup}$\times$ plain
+(\rv{engines.mlxmtp.managed} against \rv{engines.mlxmtp.plain}
+tok/s, $K=\rv{engines.mlxmtp.spec-k}$) at
+\rv{engines.mlxmtp.parity} prompt parity, with no NeuralSplice
+worker taking part. The
+PrismML PTQ1\_0 arm proves \rv{engines.prismml.parity} token-identical IDs
+across three prompts on the RTX 3090, with draft offers on
+\rv{engines.prismml.drafting} of them
+(\rv{engines.prismml.offered} offered, \rv{engines.prismml.accepted}
+accepted); its verify runs single-row per round on this tree, so it
+carries parity without a speed claim yet. The DGX Spark GB10 panel holds
+host, model and prompt set fixed across three engines: llama.cpp managed
+decode with the DFlash2 drafter measures
+\rv{engines.gb10llama.speedup}$\times$ plain at
+\rv{engines.gb10llama.parity} legs, PrismML measures
+\rv{engines.gb10prism.speedup}$\times$ at
+\rv{engines.gb10prism.parity}, and Strata's own MTP sweep peaks at
+\rv{engines.stratamtp.gb10.best}$\times$ for
+$K=\rv{engines.stratamtp.gb10.best-k}$ with
+\rv{engines.stratamtp.gb10.parity} prompt-legs identical to plain decode
+on every $K$. Outside the door as well, Betelgeuse's own DFlash2
+speculation with the Sagittarius-A drafter measures
+\rv{engines.betelgeuse.speedup}$\times$ plain on the RTX 3090
+(\rv{engines.betelgeuse.managed} against \rv{engines.betelgeuse.plain}
+tok/s) with byte-identical greedy output on the measured prompt; its
+batched verify mode is not bitwise and is logged in the run artifact, not
+the table. Equation
+\ref{eq:round} predicts the shape of this table: an engine pays for
+managed decode only when its batched VERIFY is cheap enough relative to
+a plain step, and the verified runs now show which side of that line each
+engine sits on.
+
+\section{Scope and validity}
+\label{sec:limits}
+The equality claim covers returned token IDs on the audited workloads
+under the pinned configuration. Differently quantized weights, a
+verifier that changes reduction order, or missing recurrent state change
+real output, so every cell runs the parity check on its own pairing.
+Counterbalanced order controls for ordering drift; GPU load, thermal
+state and shared-host activity remain confounds, bounded by matching
+regimes and by reporting pair ranges. Several cells rest on few prompts
+or a single session, and the tables state the counts. The GB10 host was
+shared during its run. The formal models cover protocol invariants over
+abstract transitions and one bounded instance; numerics, weak memory and
+process recovery sit outside them. Sampled decoding, model quality and
+fleet capacity are outside this paper.
+
+Reproduction is one command per checkout:
+\texttt{scripts/run\_ablations.py} hash-verifies every pinned run
+artifact, re-runs the host-runnable recompute suites (the held-out
+RTX~5090 verdict among them), and regenerates every table and inline
+value in this paper from those bytes. Table~\ref{tab:ablations} records,
+per engine, whether the suite re-executes on any checkout or needs the
+measured host named by its environment; the harness and the artifact
+registry are hash-pinned inside it, so a number in this paper traces
+to the exact bytes that produced it.
+
+\rtab{ablations}
+
+\section{Related work}
+\label{sec:related}
 \begin{table*}[t]
 \centering\small\roomy
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.21\textwidth}
@@ -1043,106 +1189,6 @@ Megakernel studies~\cite{qiang2026megakernels,chatterjee2026megakernelcuts}
 \caption{Related systems by point of intervention.}
 \label{tab:related-work}
 \end{table*}
-
-\subsection{Token-exact decode across worker engines}
-\label{sec:engines}
-\rtab{engines}
-Table~\ref{tab:engines} collects the newest verified token-exact receipt
-for each worker engine the door can host. Token-exact output is proven on
-every engine. Managed decode with a draft-and-verify round has run through
-the llama.cpp, MLX-family and PrismML workers; it has not run through a
-Strata worker, whose own MTP speculation is measured on its engine
-instead (Section~\ref{sec:rowcost}). A speed claim exists only where the
-VERIFY economics of that engine and host allow one. On the RTX 3090 the DFlash2 arm returns
-\rv{engines.llama3090.parity} legs identical to stock at
-\rv{engines.llama3090.speedup}$\times$ plain
-(\rv{engines.llama3090.managed} against \rv{engines.llama3090.plain}
-tok/s, $K=\rv{engines.llama3090.spec-k}$). The adaptive draft-depth
-policy on the RTX 5060 Ti reaches \rv{engines.adapt5060.speedup}$\times$
-plain pooled (\rv{engines.adapt5060.pooled} against
-\rv{engines.adapt5060.plain} tok/s), \rv{engines.adapt5060.vs-static}$\times$
-the static $K=3$ arm, with all \rv{engines.adapt5060.calls} audited calls
-returning plain greedy IDs. Two honest losses sit in the same table:
-Vulkan split VERIFY on the M1 Max measures \rv{engines.vulkanm1.speedup}$\times$
-plain at \rv{engines.vulkanm1.parity} independent-leg parity
-(\rv{engines.vulkanm1.reflegs} stock-reference legs excluded), and DFlash2
-managed decode on the 16 GB 5060 Ti
-measures \rv{df5060.pooled}$\times$; both are reported with the same
-weight as the wins. The \texttt{ngram-simple} drafter, which drafts from
-the target's own token history and so needs no draft-model memory,
-measures \rv{engines.ngramm1.speedup}$\times$ plain on the M1 Max and
-\rv{engines.ngram5060.speedup}$\times$ on the RTX 5060 Ti, each at
-\rv{engines.ngramm1.parity} managed-leg parity against the stock
-reference. Strata contributes a \rv{engines.strata.parity}-step
-greedy token-parity anchor across its layer split and, outside the door,
-\rv{engines.stratamtp.speedup}$\times$ plain from its own MTP
-speculation on the RTX 5060 Ti at \rv{engines.stratamtp.parity}
-prompts identical to its plain decode; the MLX family proves
-\rv{engines.mlx.parity} identical IDs through each of
-\rv{engines.mlx.engines} workers on CPU, and, also outside the door,
-the same engine's own MTP speculation on the Qwen4-35B-A3B
-oQ4e-mtp checkpoint on an M1 Max measures
-\rv{engines.mlxmtp.speedup}$\times$ plain
-(\rv{engines.mlxmtp.managed} against \rv{engines.mlxmtp.plain}
-tok/s, $K=\rv{engines.mlxmtp.spec-k}$) at
-\rv{engines.mlxmtp.parity} prompt parity, with no NeuralSplice
-worker taking part. The
-PrismML PTQ1\_0 arm proves \rv{engines.prismml.parity} token-identical IDs
-across three prompts on the RTX 3090, with draft offers on
-\rv{engines.prismml.drafting} of them
-(\rv{engines.prismml.offered} offered, \rv{engines.prismml.accepted}
-accepted); its verify runs single-row per round on this tree, so it
-carries parity without a speed claim yet. The DGX Spark GB10 panel holds
-host, model and prompt set fixed across three engines: llama.cpp managed
-decode with the DFlash2 drafter measures
-\rv{engines.gb10llama.speedup}$\times$ plain at
-\rv{engines.gb10llama.parity} legs, PrismML measures
-\rv{engines.gb10prism.speedup}$\times$ at
-\rv{engines.gb10prism.parity}, and Strata's own MTP sweep peaks at
-\rv{engines.stratamtp.gb10.best}$\times$ for
-$K=\rv{engines.stratamtp.gb10.best-k}$ with
-\rv{engines.stratamtp.gb10.parity} prompt-legs identical to plain decode
-on every $K$. Outside the door as well, Betelgeuse's own DFlash2
-speculation with the Sagittarius-A drafter measures
-\rv{engines.betelgeuse.speedup}$\times$ plain on the RTX 3090
-(\rv{engines.betelgeuse.managed} against \rv{engines.betelgeuse.plain}
-tok/s) with byte-identical greedy output on the measured prompt; its
-batched verify mode is not bitwise and is reported in the receipt, not
-the table. Equation
-\ref{eq:round} predicts the shape of this table: an engine pays for
-managed decode only when its batched VERIFY is cheap enough relative to
-a plain step, and the receipts now say which side of that line each
-engine sits on.
-
-\section{Scope and validity}
-\label{sec:limits}
-The equality claim covers returned token IDs on the audited workloads
-under the pinned configuration. Differently quantized weights, a
-verifier that changes reduction order, or missing recurrent state change
-real output, so every cell runs the parity check on its own pairing.
-Counterbalanced order controls for ordering drift; GPU load, thermal
-state and shared-host activity remain confounds, bounded by matching
-regimes and by reporting pair ranges. Several cells rest on few prompts
-or a single session, and the tables state the counts. The GB10 host was
-shared during its run. The formal models cover protocol invariants over
-abstract transitions and one bounded instance; numerics, weak memory and
-process recovery sit outside them. Sampled decoding, model quality and
-fleet capacity are outside this paper.
-
-Reproduction is one command per checkout:
-\texttt{scripts/run\_ablations.py} hash-verifies every pinned receipt,
-re-runs the host-runnable recompute suites (the held-out RTX~5090
-verdict among them), and regenerates every table and inline value in
-this paper from those bytes. Table~\ref{tab:ablations} records, per
-engine, whether the suite re-executes on any checkout or needs the
-receipted host named by its environment; the harness and the receipt
-registry are hash-pinned inside it, so a number in this paper traces
-to the exact bytes that produced it.
-
-\rtab{ablations}
-
-\section{Related work}
-\label{sec:related}
 Table~\ref{tab:related-work} places \sys{} against systems by where
 they intervene. It compares interfaces and guarantees; hardware and
 workload differences make a ranking of raw rates meaningless.
@@ -1206,24 +1252,35 @@ BCA applies to those dimensions as tokens arrive.
 \section{Conclusion}
 \sys{} separates the decisions that change placement and work from the
 authority that changes output. With the target's greedy sequence as the
-contract, composition across engines becomes checkable: the round
-protocol is machine-checked, the verify kernel is bit-exact on
-\rv{exact.archs} architectures, and every cell reports parity beside its
-rate. The cost model then says where composition pays. It pays where
-the verifier amortizes and the proposer yields
-(\rv{heldout.lookup.vs-plain}\% with an online policy,
-\rv{frozen3.dflash.vs-ref}\% with a neural drafter) and where a
-receiver's prefill is slow (\rv{xkv.64k.speedup}$\times$). It loses
-where rows are serial (\rv{gap2c.ratio}$\times$ on Metal), where the
-receiver is already fast (\rv{xkv3090.48k.speedup}$\times$ on an RTX
-3090), and where the proposer has nothing to offer
-(\rv{gb10.pooled}$\times$ on GB10 with a \rv{cost.gb10.c4}-step
-verifier) or cannot cover the round it pays (\rv{df5060.pooled}$\times$
-on a 16\,GB card). Where the verifier is cheap and the drafter yields,
-the cell closes: a draft model behind the same verify is a lossless
-\rv{gb10veto.32b.static-vs-plain}$\times$ on Qwen3-32B and
-\rv{gb10veto.14b.static-vs-plain}$\times$ on Qwen3-14B, and the learned
-veto that would govern such rounds trails static
+contract and OECP-1 as the vendor-neutral engine interface, composition
+across engines becomes checkable: the round protocol is machine-checked,
+the verify kernel is bit-exact on \rv{exact.archs} architectures,
+\texttt{splice tune} binds host profiles and launch decisions to the
+machine, and every cell reports parity beside its rate. The cost model
+then says where composition pays. It pays where the verifier amortizes
+and the proposer yields (\rv{heldout.lookup.vs-plain}\% with an online
+policy, \rv{engines.adapt5060.speedup}$\times$ plain and
+\rv{engines.adapt5060.vs-static}$\times$ static with adaptive draft
+depth, \rv{frozen3.dflash.vs-ref}\% on RTX 5090 and
+\rv{engines.gb10llama.speedup}$\times$ on GB10 with a DFlash2 drafter)
+and where a receiver's prefill is slow (\rv{xkv.64k.speedup}$\times$ at
+64K on a 16\,GB GPU). Outside managed decode, engine-native speculation
+reaches \rv{engines.stratamtp.speedup}$\times$ (RTX 5060 Ti) and
+\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP and
+\rv{engines.betelgeuse.speedup}$\times$ byte-identical decode on an RTX
+3090 in Betelgeuse with a Sagittarius-A DFlash2 drafter. It loses where
+rows are serial (\rv{gap2c.ratio}$\times$ on Metal,
+\rv{engines.gb10prism.speedup}$\times$ in PrismML single-row verify),
+where the receiver is already fast (\rv{xkv3090.48k.speedup}$\times$ on
+an RTX 3090), where Vulkan verification does not amortize
+(\rv{engines.vulkanm1.speedup}$\times$), and where the proposer has
+nothing to offer (\rv{gb10.pooled}$\times$ on GB10 with a
+\rv{cost.gb10.c4}-step verifier) or cannot cover the round it pays
+(\rv{df5060.pooled}$\times$ on a 16\,GB card). Where the verifier is
+cheap and the drafter yields, the cell closes: a draft model behind the
+same verify is a lossless \rv{gb10veto.32b.static-vs-plain}$\times$ on
+Qwen3-32B and \rv{gb10veto.14b.static-vs-plain}$\times$ on Qwen3-14B,
+and the learned veto that would govern such rounds trails static
 (\rv{gb10veto.32b.veto-vs-static}$\times$,
 \rv{gb10veto.14b.veto-vs-static}$\times$). The pre-registered \qwen{}
 and \inkling{} quartets remain open.
@@ -1250,7 +1307,7 @@ SHA-256. \path{scripts/sync_paper_tables.py} verifies each pin, checks
 counterbalanced order, elapsed times and full ID arrays where the
 artifact carries them, recomputes every rate and ratio, and writes
 \path{paper/receipts.tex}, which defines each table and each number the
-manuscript quotes. A number transcribed from a prose receipt must occur
+manuscript quotes. A number transcribed from a prose log must occur
 inside a quoted excerpt of the pinned bytes. The manuscript is linted:
 a measurement typed by hand, or a reference to a value the registry does
 not carry, fails the check. Figures are drawn from the same computation.
@@ -1340,8 +1397,9 @@ Registry keys & Measures \\
 \midrule
 \texttt{HELDOUT5090}, \texttt{C14} & policy and depth (Tables~\ref{tab:heldout5090}, \ref{tab:cuda}) \\
 \texttt{FROZEN3} & proposal source (Table~\ref{tab:frozen3}) \\
-\texttt{PROOF2}, \texttt{PROOF2HELDOUT}, \texttt{GB10HELDOUT} & split VERIFY panels (Tables~\ref{tab:panels}, \ref{tab:gb10}) \\
+\texttt{PROOF2}, \texttt{PROOF2HELDOUT}, \texttt{PANEL5060}, \texttt{GB10HELDOUT} & split VERIFY panels (Tables~\ref{tab:panels}, \ref{tab:gb10}) \\
 \texttt{COST5060}, \texttt{CPUVERIFY}, \texttt{GAP2CNOTE} & VERIFY cost (Table~\ref{tab:verifycost}) \\
+\texttt{VROWS3090}, \texttt{STRATAWIN}, \texttt{STRATAWIN3090}, \texttt{STRATAK1}--\texttt{STRATAK3}, \texttt{PLACE5060} & consumer row cost and Strata MTP (Tables~\ref{tab:verifyrows}, \ref{tab:stratawin}, \ref{tab:strataspec}) \\
 \texttt{SPLITVERIFY}, \texttt{SPLITVERIFY5060}, \texttt{GAP3CVERIFY} & logit exactness (Table~\ref{tab:exact}) \\
 \texttt{PROOF3}, \texttt{PROOF3CTX8K} & serving loop (Table~\ref{tab:proof3}) \\
 \texttt{TIER2ANE}, \texttt{M6LATENCY}, \texttt{M6THERMAL}, \texttt{MARGINVETO} & Tier-2 backends (Table~\ref{tab:tier2}) \\
@@ -1350,7 +1408,8 @@ Registry keys & Measures \\
 \texttt{DFLASH2GB10} & stock drafter acceptance on GB10 \\
 \texttt{GB10DENSEVERIFY} & dense Qwen3 VERIFY exactness on GB10 (Table~\ref{tab:exact}) \\
 \texttt{GB10VETO32}, \texttt{GB10VETO14} & static speculation and the margin veto on dense Qwen3, GB10 (Table~\ref{tab:gb10veto}) \\
-\texttt{DFLASH25060}, \texttt{DFLASH25060ROWS} & managed DFlash2 decode on a 16\,GB card \\
+\texttt{DFLASH25060}, \texttt{DFLASH25060ROWS} & managed DFlash2 decode on a 16\,GB card (Tables~\ref{tab:verifyrows}, \ref{tab:engines}) \\
+\texttt{ENGLLAMA3090}, \texttt{ENGADAPT5060}, \texttt{ENGVULKANM1}, \texttt{ENGVULKANM1ROWS}, \texttt{ENGNGM1MAX}, \texttt{ENGNGM1ROWS}, \texttt{ENGNG5060}, \texttt{ENGNG5060ROWS}, \texttt{ENGSTRATA}, \texttt{ENGMLXCPU}, \texttt{ENGPRISMML}, \texttt{ENGLLAMAGB10}, \texttt{ENGPRISMGB10}, \texttt{STRATABGB10}, \texttt{MLXQ4MTP}, \texttt{BETELGEUSE3090} & multi-engine token-exact decode coverage (Table~\ref{tab:engines}) \\
 \bottomrule
 \end{tabularx}
 \caption{Registry keys and the tables they generate.}
