@@ -55,6 +55,7 @@ ENGINE_KEYS = (
     "ENGMLXCPU", "ENGSTRATA", "ENGPRISMML",
     "ENGNGM1MAX", "ENGNGM1ROWS", "ENGNG5060", "ENGNG5060ROWS",
     "ENGLLAMAGB10", "ENGPRISMGB10", "STRATABGB10", "BETELGEUSE3090",
+    "BETELPLAIN", "BETELSEQ", "BETELBATCH",
 )
 REQUIRED = {
     "C14", "X32", "X14", "FROZEN3", "GAP2C", "GAP2C_HQ1", "GAP2C_HQ2",
@@ -1298,8 +1299,42 @@ def tier2_table(ane, m6, thermal, veto, out):
     )
 
 
+def betelgeuse_rate(run, stated):
+    timing = run["timings"]
+    if not (timing["predicted_n"] == run["usage"]["completion_tokens"] == 256):
+        raise ValueError("BETELGEUSE3090: length mismatch")
+    # The first token belongs to prompt evaluation, leaving 255 decode intervals.
+    ms = timing["predicted_ms"]
+    if not math.isfinite(ms) or ms <= 0:
+        raise ValueError("BETELGEUSE3090: timing must be positive and finite")
+    rate = 1000 * (timing["predicted_n"] - 1) / ms
+    if not all(math.isclose(rate, v) for v in (timing["predicted_per_second"], stated)):
+        raise ValueError("BETELGEUSE3090: timing does not reproduce the reported rate")
+    return rate
+
+
+def betelgeuse_rates(root, pins):
+    arms = verified(root, pins["BETELGEUSE3090"])["arms"]
+    texts, rates = {}, {}
+    models = set()
+    for arm, key in (("plain", "BETELPLAIN"), ("spec_sequential", "BETELSEQ"), ("spec_batched", "BETELBATCH")):
+        run = verified(root, pins[key])
+        models.add(run["model"])
+        choice, = run["choices"]
+        if choice["finish_reason"] != "length" or run["usage"]["prompt_tokens"] != 25:
+            raise ValueError("BETELGEUSE3090: length or prompt changed")
+        texts[arm] = choice["text"]
+        rates[arm] = betelgeuse_rate(run, arms[arm]["decode_tok_s"])
+    if len(models) != 1 or not all(isinstance(t, str) and t for t in texts.values()):
+        raise ValueError("BETELGEUSE3090: missing text or mismatched models")
+    if not (texts["plain"] == texts["spec_sequential"] != texts["spec_batched"]
+            and "byte-identical" in arms["spec_sequential"]["parity"]):
+        raise ValueError("BETELGEUSE3090: parity must hold only for sequential verification")
+    return rates
+
+
 def engines_table(root, pins, out, df5060):
-    """Token-exact decode coverage across worker engines: newest verified receipt each."""
+    """Decode rates and parity by worker or engine-native mode."""
     rows = []
 
     def managed_row(key, engine, host, target, parity=None):
@@ -1640,17 +1675,10 @@ def engines_table(root, pins, out, df5060):
     # and not managed decode: sequential greedy verify is byte-identical to the
     # engine's own plain decode on the measured prompt; batched verify is
     # faster-per-round but not bitwise and is reported, not hidden.
-    b = verified(root, pins["BETELGEUSE3090"])
-    arms = b.get("arms")
-    if not isinstance(arms, dict) or "spec_sequential" not in arms or "plain" not in arms:
-        raise ValueError("BETELGEUSE3090: receipt lost its arm block")
-    plain_b = float(arms["plain"]["decode_tok_s"])
-    seq = arms["spec_sequential"]
-    spec_b = float(seq["decode_tok_s"])
+    rates = betelgeuse_rates(root, pins)
+    plain_b = rates["plain"]
+    spec_b = rates["spec_sequential"]
     speed_b = spec_b / plain_b
-    parity_b = seq.get("parity", "")
-    if "byte-identical" not in parity_b:
-        raise ValueError("BETELGEUSE3090: sequential parity claim changed")
     rows.append(" & ".join((
         r"Betelgeuse (own DFlash2, no worker)", "RTX 3090",
         r"Qwen4-35B-A3B GSQ-RCO IQ3\_XXS",
@@ -1662,16 +1690,14 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.betelgeuse.managed", r2(spec_b))
     out.put("engines.betelgeuse.plain", r2(plain_b))
     out.put("engines.betelgeuse.parity", "1/1")
-    batched = arms.get("spec_batched")
-    if isinstance(batched, dict):
-        out.put("engines.betelgeuse.batched", r2(float(batched["decode_tok_s"])))
+    out.put("engines.betelgeuse.batched", r2(rates["spec_batched"]))
 
     return table(
         "lllrl",
-        "Engine & Host & Target & Managed/plain & Parity",
+        "Engine & Host & Target & Speedup & Parity",
         rows,
-        r"Token-exact decode coverage by worker engine, one newest verified run artifact "
-        r"per engine. Managed/plain is managed over plain tok/s on the same host "
+        r"Decode coverage by engine. Speedup compares managed or engine-native "
+        r"speculation with plain tok/s on the same host "
         r"and target: decode tok/s with prefill excluded for the worker panels, and "
         r"emitted tokens over HTTP wall seconds with prefill included for the "
         r"adaptive-depth row. ``--'' marks cells with no measured speed claim, and "

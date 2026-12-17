@@ -190,6 +190,25 @@ class PaperSyncTest(unittest.TestCase):
         pins[key] = {"path": f"receipts/{name}", "sha256": hashlib.sha256(data).hexdigest()}
         self.pins.write_text(json.dumps(pins))
 
+    def test_3090_summary_cannot_substitute_for_raw_parity_or_timings(self):
+        directory = ROOT / "receipts/2026-12-17-betelgeuse-dflash2-3090"
+        summary = json.loads((directory / "summary.json").read_text())
+        summary["arms"]["spec_sequential"]["decode_tok_s"] *= 2
+        self.register(summary, "BETELGEUSE3090", "summary.json")
+        self.refused("BETELGEUSE3090: timing")
+        self.register(json.loads((directory / "summary.json").read_text()), "BETELGEUSE3090", "summary.json")
+        for error in ("parity", "timing", "length"):
+            with self.subTest(error=error):
+                seq = json.loads((directory / "seq-run.json").read_text())
+                if error == "parity":
+                    seq["choices"][0]["text"] = "!" + seq["choices"][0]["text"][1:]
+                elif error == "timing":
+                    seq["timings"]["predicted_ms"] *= 2
+                else:
+                    seq["usage"]["completion_tokens"] -= 1
+                self.register(seq, "BETELSEQ", "seq.json")
+                self.refused("BETELGEUSE3090: " + error)
+
     def register_gap(self, rows, model="Qwen4-35B-A3B", key="GAP1"):
         # This wrapper tests the schema in a temporary directory, not a Qwen4 measurement.
         self.register({"model": model, "rows": rows}, key, "verified-gap.json")
