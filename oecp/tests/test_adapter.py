@@ -1,0 +1,67 @@
+import sys
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from fake_engine import FP, VOCAB, http_json, make_stack
+
+
+@pytest.fixture()
+def stack():
+    base, upstream, adapter = make_stack()
+    yield base
+    adapter.shutdown()
+    upstream.shutdown()
+
+
+def test_capabilities_l0(stack):
+    status, caps = http_json(stack + "/.well-known/oecp")
+    assert status == 200
+    assert caps["oecp_version"] == "1.0"
+    assert caps["supported_levels"] == [0]
+    assert caps["engine"]["name"] == "fake-engine"
+    model = caps["models"][0]
+    assert model["model_id"] == "fake-model"
+    assert model["tokenizer"]["vocab_fingerprint"] == FP
+    assert model["tokenizer"]["vocab_size"] == VOCAB
+    assert model["exactness"]["greedy_batched_exact_max_width"] == 1
+    assert model["features"]["verify_batch"] == "absent"
+    assert model["features"]["managed_round"] == "absent"
+
+
+def test_capabilities_alias(stack):
+    status, caps = http_json(stack + "/v1/oecp/capabilities")
+    assert status == 200
+    assert caps["oecp_version"] == "1.0"
+
+
+def test_stats_endpoint(stack):
+    status, stats = http_json(stack + "/v1/oecp/stats")
+    assert status == 200
+    assert stats["oecp_version"] == "1.0"
+    assert stats["spec_decode_active"] is False
+    assert stats["requests_total"] == 0
+
+
+def test_unadvertised_oecp_op_fails_closed(stack):
+    status, data = http_json(stack + "/v1/oecp/session/open", {"model_id": "x"})
+    assert status == 501
+    assert data["error"]["code"] == 1
+    assert data["error"]["name"] == "OECP_ERR_UNSUPPORTED"
+
+
+def test_proxy_passthrough_and_stats(stack):
+    status, data = http_json(stack + "/completion", {"prompt": "hi", "n_predict": 2})
+    assert status == 200
+    assert data["tokens"] == [5, 6, 7, 8]
+    status, stats = http_json(stack + "/v1/oecp/stats")
+    assert stats["requests_total"] == 1
+    assert stats["shim"]["generation_requests"] == 1
+
+
+def test_proxy_health(stack):
+    with urllib.request.urlopen(stack + "/health", timeout=10) as resp:
+        assert resp.status == 200
