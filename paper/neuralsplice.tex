@@ -1102,7 +1102,13 @@ decode with the DFlash2 drafter measures
 \rv{engines.stratamtp.gb10.best}$\times$ for
 $K=\rv{engines.stratamtp.gb10.best-k}$ with
 \rv{engines.stratamtp.gb10.parity} prompt-legs identical to plain decode
-on every $K$. Equation
+on every $K$. Outside the door as well, Betelgeuse's own DFlash2
+speculation with the Sagittarius-A drafter measures
+\rv{engines.betelgeuse.speedup}$\times$ plain on the RTX 3090
+(\rv{engines.betelgeuse.managed} against \rv{engines.betelgeuse.plain}
+tok/s) with byte-identical greedy output on the measured prompt; its
+batched verify mode is not bitwise and is reported in the receipt, not
+the table. Equation
 \ref{eq:round} predicts the shape of this table: an engine pays for
 managed decode only when its batched VERIFY is cheap enough relative to
 a plain step, and the receipts now say which side of that line each

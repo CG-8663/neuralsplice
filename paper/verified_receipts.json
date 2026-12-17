@@ -651,5 +651,10 @@
     "note": "PrismML managed decode on GB10, matched 12x192 panel: 0.892x plain (46.80 vs 52.48 tok/s) \u2014 honest falsification, lossless; 84/84 legs token-exact, verify_limit=1 single-row (no verify patch on prism tree), commit 751851bf (#13295)",
     "path": "receipts/2026-12-17-gb10-prismml-dflash2-managed/panel-3286775/receipt.json",
     "sha256": "79dd36f0a345c4030fc546c465bf249721d8f0d1eb416de665dafb3f1f0e0a6d"
+  },
+  "BETELGEUSE3090": {
+    "note": "Betelgeuse 0.10.0 bel-server own DFlash2 (Sagittarius-A drafter) on RTX 3090, Qwen4-35B-A3B GSQ-RCO IQ3_XXS CPU-expert regime: sequential verify 102.71 vs plain 38.18 tok/s (2.69x), byte-identical greedy on 1/1 prompt; batched verify 65.44 tok/s not bitwise; no NeuralSplice worker (#158)",
+    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/summary.json",
+    "sha256": "c6894495277d5cd8d945646513012dcf92979b19a0e308431c762b1e69b05380"
   }
 }
