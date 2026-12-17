@@ -239,6 +239,7 @@
 \@namedef{rv@m6.thermal.idle}{40.2}
 \@namedef{rv@m6.thermal.max}{48.5}
 \@namedef{rv@m6.thermal.rounds}{6}
+\@namedef{rv@place.5060.gib}{6.71}
 \@namedef{rv@proof3.domains}{12}
 \@namedef{rv@proof3.groups}{24}
 \@namedef{rv@proof3.groups.eog}{4}
@@ -255,6 +256,47 @@
 \@namedef{rv@proof3.t2}{160.8}
 \@namedef{rv@proof3.t2.vs-t1}{$-$2.1}
 \@namedef{rv@quant.5060}{\texttt{IQ2\_XXS} mix}
+\@namedef{rv@sp.k1.acc1}{0.766}
+\@namedef{rv@sp.k1.n}{12}
+\@namedef{rv@sp.k1.plain}{91.25}
+\@namedef{rv@sp.k1.spec}{129.56}
+\@namedef{rv@sp.k1.tpr}{1.77}
+\@namedef{rv@sp.k1.x}{1.42}
+\@namedef{rv@sp.k2.acc1}{0.739}
+\@namedef{rv@sp.k2.acc2}{0.660}
+\@namedef{rv@sp.k2.n}{12}
+\@namedef{rv@sp.k2.plain}{93.42}
+\@namedef{rv@sp.k2.spec}{123.46}
+\@namedef{rv@sp.k2.tpr}{2.24}
+\@namedef{rv@sp.k2.x}{1.32}
+\@namedef{rv@sp.k3.acc1}{0.738}
+\@namedef{rv@sp.k3.acc2}{0.644}
+\@namedef{rv@sp.k3.acc3}{0.477}
+\@namedef{rv@sp.k3.n}{12}
+\@namedef{rv@sp.k3.plain}{93.51}
+\@namedef{rv@sp.k3.spec}{107.94}
+\@namedef{rv@sp.k3.tpr}{2.47}
+\@namedef{rv@sp.k3.x}{1.15}
+\@namedef{rv@strata.a}{0.68}
+\@namedef{rv@strata.b}{0.27}
+\@namedef{rv@strata.c1}{1.00}
+\@namedef{rv@strata.c2}{1.18}
+\@namedef{rv@strata.c3}{1.47}
+\@namedef{rv@strata.c4}{1.77}
+\@namedef{rv@strata.c5}{1.97}
+\@namedef{rv@strata.c6}{2.26}
+\@namedef{rv@strata.c8}{2.88}
+\@namedef{rv@strata.ceil.k1}{1.65}
+\@namedef{rv@strata.ceil.k2}{2.02}
+\@namedef{rv@strata.ceil.k3}{2.28}
+\@namedef{rv@strata.gib}{10.11}
+\@namedef{rv@strata.over.k1}{1.8}
+\@namedef{rv@strata.over.k2}{1.7}
+\@namedef{rv@strata.over.k3}{1.7}
+\@namedef{rv@strata.over.mean}{1.7}
+\@namedef{rv@strata.resid}{5.4}
+\@namedef{rv@strata.resident}{100.0}
+\@namedef{rv@strata.step}{10.02}
 \@namedef{rv@tuned.below}{0}
 \@namedef{rv@tuned.coding}{1.12}
 \@namedef{rv@tuned.editing}{1.13}
@@ -277,6 +319,33 @@
 \@namedef{rv@veto.threshold}{0.54}
 \@namedef{rv@veto.train}{394}
 \@namedef{rv@veto.wrong}{34}
+\@namedef{rv@vrows.3090.ms}{15.05}
+\@namedef{rv@vrows.3090.ratio}{1.75}
+\@namedef{rv@vrows.3090.rows}{2.98}
+\@namedef{rv@vrows.3090.step}{8.61}
+\@namedef{rv@vrows.5060df.ms}{22.71}
+\@namedef{rv@vrows.5060df.ratio}{2.26}
+\@namedef{rv@vrows.5060df.rows}{3.53}
+\@namedef{rv@vrows.5060df.step}{10.03}
+\@namedef{rv@vrows.5060ng.ms}{11.13}
+\@namedef{rv@vrows.5060ng.ratio}{1.13}
+\@namedef{rv@vrows.5060ng.rows}{1.21}
+\@namedef{rv@vrows.5060ng.step}{9.88}
+\@namedef{rv@vrows.a}{0.54}
+\@namedef{rv@vrows.abs.3090}{3.3}
+\@namedef{rv@vrows.abs.5060}{4.1}
+\@namedef{rv@vrows.abs.gb10}{2.6}
+\@namedef{rv@vrows.acc80.k3}{1.25}
+\@namedef{rv@vrows.acc80.pct}{80}
+\@namedef{rv@vrows.acc90.k3}{1.45}
+\@namedef{rv@vrows.acc90.pct}{90}
+\@namedef{rv@vrows.b}{0.46}
+\@namedef{rv@vrows.ceil.inf}{2.19}
+\@namedef{rv@vrows.ceil.k1}{1.38}
+\@namedef{rv@vrows.ceil.k2}{1.57}
+\@namedef{rv@vrows.ceil.k3}{1.69}
+\@namedef{rv@vrows.pred4}{2.37}
+\@namedef{rv@vrows.resid}{8.5}
 \@namedef{rv@x14.exact}{6/6}
 \@namedef{rv@x14.receiver}{29.44}
 \@namedef{rv@x14.source}{31.66}
@@ -565,6 +634,40 @@ Door, Tier 1 + Tier 2 & 160.8 & +7.5\% \\
 \caption{Serving run on one RTX 5090: Qwen3-14B with a 4B draft, 12 domains, two repetitions, 8 counterbalanced legs, context 2048, VERIFY width 4, 48 requests per arm. The Tier-2 advisory runs the same package on its CPU backend and fired 10 overrides. All 24 (domain, repetition) groups are token-identical across arms: 20 including the terminal ID, 4 up to it.}
 \label{tab:proof3}
 \end{table}}
+\@namedef{rt@strataspec}{%
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}rrrrrl@{}}
+\toprule
+$K$ & Plain tok/s & Spec tok/s & Speedup & Tokens/round & Accept by step \\
+\midrule
+1 & 91.25 & 129.56 & 1.42$\times$ & 1.77 & 0.766 \\
+2 & 93.42 & 123.46 & 1.32$\times$ & 2.24 & 0.739 / 0.660 \\
+3 & 93.51 & 107.94 & 1.15$\times$ & 2.47 & 0.738 / 0.644 / 0.477 \\
+\bottomrule
+\end{tabular}
+\caption{Strata native MTP speculation on the RTX 5060 Ti (Compact build, every routed expert on the card), twelve held-out prompts of four kinds, 192 tokens each. Every prompt is identical to Strata's own plain decode. This is the engine's own speculation, not managed decode through a NeuralSplice worker.}
+\label{tab:strataspec}
+\end{table}}
+\@namedef{rt@stratawin}{%
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+Width & Strata ms & Strata steps & llama.cpp steps \\
+\midrule
+1 & 10.02 & 1.00 & 1.00 \\
+2 & 11.88 & 1.18 & 1.49 \\
+3 & 14.76 & 1.47 & 1.85 \\
+4 & 17.78 & 1.77 & 2.35 \\
+5 & 19.71 & 1.97 & -- \\
+6 & 22.64 & 2.26 & -- \\
+8 & 28.87 & 2.88 & -- \\
+\bottomrule
+\end{tabular}
+\caption{VERIFY window cost on the RTX 5060 Ti with every routed expert on the card. Strata is its \texttt{--bench-window} on the Compact build; llama.cpp is the split-VERIFY microbenchmark of Table~\ref{tab:verifycost}. Steps are the window cost over that engine's own plain step.}
+\label{tab:stratawin}
+\end{table}}
 \@namedef{rt@summary}{%
 \begin{table*}[t]
 \centering\small\setlength{\tabcolsep}{4.5pt}
@@ -626,6 +729,21 @@ M1 Ultra Metal, \texttt{Q4\_K\_M} & 31 & \multicolumn{3}{r}{105--120 at $W=5$} &
 \end{tabular}
 \caption{VERIFY cost by width. Columns two to five are milliseconds per step or per $W$-row VERIFY; $c_W$ is the widest measured VERIFY in plain steps; the last column is the accepted drafts per round needed to break even, $c_W-1$, of the $W-1$ offered. CUDA rows hold \qwen{} at the stated quantization and report the better of two passes on GB10. The Metal and CPU rows are instrumented round costs from their serving runs.}
 \label{tab:verifycost}
+\end{table*}}
+\@namedef{rt@verifyrows}{%
+\begin{table*}[t]
+\centering\small\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Receipt & Plain & Rows/round & VERIFY & Ratio & Line \\
+\midrule
+RTX 5060 Ti, ngram-simple & 9.88 & 1.21 & 11.13 & 1.13 & 1.09 \\
+RTX 5060 Ti, DFlash2 & 10.03 & 3.53 & 22.71 & 2.26 & 2.15 \\
+RTX 3090, DFlash2, $K=2$ & 8.61 & 2.98 & 15.05 & 1.75 & 1.90 \\
+\bottomrule
+\end{tabular}
+\caption{VERIFY cost against rows per round, from serving receipts. Plain and VERIFY are milliseconds per step and per round; Ratio is VERIFY over the same receipt's plain step; Line is the least-squares fit to these rows.}
+\label{tab:verifyrows}
 \end{table*}}
 \@namedef{rt@xkv}{%
 \begin{table}[t]

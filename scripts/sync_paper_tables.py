@@ -62,7 +62,8 @@ REQUIRED = {
     "SPLITVERIFY5060", "COST5060", "PANEL5060", "PROOF2", "PROOF2HELDOUT", "GB10HELDOUT",
     "PROOF3", "PROOF3CTX8K", "GAP3CVERIFY", "CPUVERIFY", "DFLASH2GB10",
     "TIER2ANE", "M6LATENCY", "M6THERMAL", "GB10DENSEVERIFY", "GB10VETO32",
-    "GB10VETO14", "DFLASH25060", "DFLASH25060ROWS",
+    "GB10VETO14", "DFLASH25060", "DFLASH25060ROWS", "VROWS3090",
+    "STRATAWIN", "STRATAK1", "STRATAK2", "STRATAK3", "PLACE5060",
 }
 
 
@@ -930,6 +931,135 @@ def verifycost_table(gb10_cost, gb10_plain, c5060, metal, cpu, out):
     )
 
 
+def round_cost(rows, label):
+    """Plain step and mean managed verify round from per-leg rows: (step ms, rows/round, verify ms/round)."""
+    plain = [r["decode_s"] / r["n_decode"] * 1e3 for r in rows if r.get("arm") == "A" and r.get("n_decode")]
+    legs = [r for r in rows if r.get("arm") == "B" and r.get("rounds") and r.get("verify_rows") and r.get("verify_us")]
+    if not plain or not legs:
+        raise ValueError(f"{label}: no plain legs or no managed legs with per-round verify data")
+    rounds = sum(r["rounds"] for r in legs)
+    return (sum(plain) / len(plain), sum(r["verify_rows"] for r in legs) / rounds,
+            sum(r["verify_us"] for r in legs) / rounds / 1e3)
+
+
+def verifyrows_table(sources, out):
+    """Verify round cost, in the receipt's own plain steps, against rows per round; least-squares line."""
+    pts = []
+    cells = []
+    for tag, name, rows in sources:
+        step, nrows, vms = round_cost(rows, tag)
+        pts.append((nrows, vms / step))
+        out.put(f"vrows.{tag}.step", ms(step))
+        out.put(f"vrows.{tag}.rows", f"{nrows:.2f}")
+        out.put(f"vrows.{tag}.ms", ms(vms))
+        out.put(f"vrows.{tag}.ratio", f"{vms / step:.2f}")
+        cells.append((tag, name, step, nrows, vms))
+    n = len(pts)
+    mx, my = sum(x for x, _ in pts) / n, sum(y for _, y in pts) / n
+    b = sum((x - mx) * (y - my) for x, y in pts) / sum((x - mx) ** 2 for x, _ in pts)
+    a = my - b * mx
+    worst = max(abs(a + b * x - y) / y for x, y in pts)
+    out.put("vrows.a", f"{a:.2f}")
+    out.put("vrows.b", f"{b:.2f}")
+    out.put("vrows.resid", f"{100 * worst:.1f}")
+    for k in (1, 2, 3):
+        out.put(f"vrows.ceil.k{k}", f"{(k + 1) / (a + b * (k + 1)):.2f}")
+    out.put("vrows.ceil.inf", f"{1 / b:.2f}")
+    for acc in (0.8, 0.9):  # scenario parameters, not measurements
+        tokens = (1 - acc ** 4) / (1 - acc)
+        out.put(f"vrows.acc{round(acc * 100)}.k3", f"{tokens / (a + b * 4):.2f}")
+        out.put(f"vrows.acc{round(acc * 100)}.pct", f"{round(acc * 100)}")
+    out.put("vrows.pred4", f"{a + 4 * b:.2f}")
+    # Absolute cost of one extra row, in ms: the isolated microbenchmark and the serving rounds.
+    w1, w4 = float(out.values["cost.5060.plain"]), float(out.values["cost.5060.w4"])
+    out.put("vrows.abs.5060", f"{(w4 - w1) / 3:.1f}")
+    g1, g4 = float(out.values["cost.gb10.plain"]), float(out.values["cost.gb10.w4"])
+    out.put("vrows.abs.gb10", f"{(g4 - g1) / 3:.1f}")
+    for tag, _, step, nrows, vms in cells:
+        if tag == "3090":
+            out.put("vrows.abs.3090", f"{(vms - step) / (nrows - 1):.1f}")
+    rows_out = [
+        " & ".join([name, ms(step), f"{nrows:.2f}", ms(vms), f"{vms / step:.2f}", f"{a + b * nrows:.2f}"])
+        for _, name, step, nrows, vms in cells
+    ]
+    return table(
+        "lrrrrr",
+        "Receipt & Plain & Rows/round & VERIFY & Ratio & Line",
+        rows_out,
+        "VERIFY cost against rows per round, from serving receipts. Plain and VERIFY are "
+        "milliseconds per step and per round; Ratio is VERIFY over the same receipt's plain step; "
+        "Line is the least-squares fit to these rows.",
+        "tab:verifyrows",
+        wide=True,
+    )
+
+
+def strata_tables(win, panels, place, out):
+    """Strata verify-window curve and native-MTP speculation panel, all from pinned logs."""
+    widths = (1, 2, 3, 4, 5, 6, 8)
+    w = {n: float(win[f"strata.ms.w{n}"]) for n in widths}
+    step = w[1]
+    ratio = {n: w[n] / step for n in widths}
+    pts = [(n, ratio[n]) for n in widths]
+    mx, my = sum(x for x, _ in pts) / len(pts), sum(y for _, y in pts) / len(pts)
+    b = sum((x - mx) * (y - my) for x, y in pts) / sum((x - mx) ** 2 for x, _ in pts)
+    a = my - b * mx
+    out.put("strata.a", f"{a:.2f}")
+    out.put("strata.b", f"{b:.2f}")
+    out.put("strata.resid", f"{100 * max(abs(a + b * x - y) / y for x, y in pts):.1f}")
+    out.put("strata.resident", win["strata.resident"])
+    out.put("strata.gib", f"{float(win['strata.trunk']) + float(win['strata.experts']):.2f}")
+    out.put("place.5060.gib", f"{float(place['place.5060.gpu']) / 1024:.2f}")
+    out.put("strata.step", ms(step))
+    for n in widths:
+        out.put(f"strata.c{n}", f"{ratio[n]:.2f}")
+    for k in (1, 2, 3):
+        out.put(f"strata.ceil.k{k}", f"{(k + 1) / (a + b * (k + 1)):.2f}")
+    llama = {1: "1.00", **{n: out.values[f"cost.5060.c{n}"] for n in (2, 3, 4)}}
+    win_rows = [
+        " & ".join([str(n), ms(w[n]), f"{ratio[n]:.2f}", llama.get(n, "--")]) for n in widths
+    ]
+    out_win = table(
+        "rrrr",
+        "Width & Strata ms & Strata steps & llama.cpp steps",
+        win_rows,
+        "VERIFY window cost on the RTX 5060 Ti with every routed expert on the card. "
+        "Strata is its \\texttt{--bench-window} on the Compact build; llama.cpp is the "
+        "split-VERIFY microbenchmark of Table~\\ref{tab:verifycost}. Steps are the window "
+        "cost over that engine's own plain step.",
+        "tab:stratawin",
+    )
+    spec_rows = []
+    overheads = []
+    for k in (1, 2, 3):
+        p = panels[k]
+        round_ms = float(p[f"sp.k{k}.tpr"]) / float(p[f"sp.k{k}.spec"]) * 1e3
+        per_draft = (round_ms - w[k + 1]) / k
+        overheads.append(per_draft)
+        out.put(f"strata.over.k{k}", f"{per_draft:.1f}")
+        accept = " / ".join(p[f"sp.k{k}.acc{i}"] for i in range(1, k + 1))
+        for name in ("plain", "spec", "x", "tpr"):
+            out.put(f"sp.k{k}.{name}", p[f"sp.k{k}.{name}"])
+        out.put(f"sp.k{k}.n", p[f"sp.k{k}.n"])
+        for i in range(1, k + 1):
+            out.put(f"sp.k{k}.acc{i}", p[f"sp.k{k}.acc{i}"])
+        spec_rows.append(" & ".join([
+            str(k), p[f"sp.k{k}.plain"], p[f"sp.k{k}.spec"], f"{p[f'sp.k{k}.x']}$\\times$",
+            p[f"sp.k{k}.tpr"], accept,
+        ]))
+    out.put("strata.over.mean", f"{sum(overheads) / len(overheads):.1f}")
+    out_spec = table(
+        "rrrrrl",
+        "$K$ & Plain tok/s & Spec tok/s & Speedup & Tokens/round & Accept by step",
+        spec_rows,
+        "Strata native MTP speculation on the RTX 5060 Ti (Compact build, every routed expert on the card), "
+        "twelve held-out prompts of four kinds, 192 tokens each. Every prompt is identical to Strata's own "
+        "plain decode. This is the engine's own speculation, not managed decode through a NeuralSplice worker.",
+        "tab:strataspec",
+    )
+    return out_win, out_spec
+
+
 def exact_table(sv5090, s5060, c5060, multi, dense, out):
     cal = sv5090["calibration"]
     cells = []
@@ -1487,6 +1617,14 @@ def render(root, pins):
     )
     out.tables["gb10veto"] = gb10veto_table(get("GB10VETO32"), get("GB10VETO14"), out)
     dflash2_5060(get("DFLASH25060"), get("DFLASH25060ROWS"), out)
+    out.tables["verifyrows"] = verifyrows_table([
+        ("5060ng", "RTX 5060 Ti, ngram-simple", get("ENGNG5060ROWS")),
+        ("5060df", "RTX 5060 Ti, DFlash2", get("DFLASH25060ROWS")),
+        ("3090", "RTX 3090, DFlash2, $K=2$", get("VROWS3090")),
+    ], out)
+    out.tables["stratawin"], out.tables["strataspec"] = strata_tables(
+        get("STRATAWIN"), {k: get(f"STRATAK{k}") for k in (1, 2, 3)}, get("PLACE5060"), out
+    )
     out.tables["engines"] = engines_table(root, pins, out, get("DFLASH25060"))
     out.tables["proof3"] = proof3_table(get("PROOF3"), get("PROOF3CTX8K"), out)
     out.tables["tier2"] = tier2_table(

@@ -1,0 +1,26 @@
+# args: --bench-window 1,2,3,4,5,6,8 --reps 20 --ple-io ram
+2026-12-17T00:45:34
+strata: the PLE table (10.7 GiB) was not locked in RAM: this program may lock only 0.0 GiB (RLIMIT_MEMLOCK). It still works, with the table's pages faulted in but reclaimable; the lock was measured up to 6% faster in decode (#4671). In a systemd service set LimitMEMLOCK=infinity, elsewhere run `ulimit -l unlimited`
+PLE table: the lock in RAM failed (): reading rows from the drive
+model Qwen4-35B-A3B-Compact tier compact format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table IQ4_NL: 160003086 rows
+q4lite: mixers state arena 243.1 MiB for 1 slot(s)
+q4lite tier: the placement starts from the usage profile HOME/.strata/q4lite-usage/Qwen4-35B-A3B-Compact.strata.bin (28984 tokens)
+q4lite tier: slab size classes (bytes: on the card / all): 720896: 6560 / 6560; 868352: 2576 / 2576; 1392640: 784 / 784; 1654784: 320 / 320;
+q4lite tier: 8189 of 8189 MiB of experts on the card (100.0 % of the experts), the rest in pinned RAM; floor 640 MiB, 66.0 s
+experts: 10240 in VRAM (8.00 GiB), 0 in pinned host memory (0.00 GiB), ranked by STRP profile; card free before 12.61 GiB (elastic)
+kv: 0.16 of 0.16 GiB mapped under 20 pools (virtual, grows with the context)
+tier: 4095 of 4095 chunks of experts on the card (100.0 % of the experts), 0 chunks given to the KV, 0 taken back
+q4lite: trunk 2.11 GiB, experts 8.00 GiB, 40 layers, load 17.9 s, packed S8 copies 1.44 GiB, embed_tokens on the host
+bench: plain decode step 10.024 ms
+bench: window N=1 not available
+bench: window N=2: 11.878 ms per window over 20 windows (20 fully accepted)
+bench: window N=3: 14.758 ms per window over 20 windows (20 fully accepted)
+bench: window N=4: 17.775 ms per window over 20 windows (20 fully accepted)
+bench: window N=5: 19.706 ms per window over 20 windows (20 fully accepted)
+bench: window N=6: 22.641 ms per window over 20 windows (20 fully accepted)
+bench: window N=8: 28.871 ms per window over 20 windows (20 fully accepted)
+usage tracking: 12 rounds, 0 swaps, 100.0 % of the routed experts were on the card (first round 100.0 %, now 100.0 %)
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+rc=0
+2026-12-17T00:47:45

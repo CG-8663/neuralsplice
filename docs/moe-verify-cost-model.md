@@ -42,9 +42,13 @@ does not buy "multi-x" on this model; fewer rows or a cheaper row would.
 - Established: the fit above, on the receipts named, normalized per receipt. The CUPTI breakdown
   (`receipts/2026-12-17-cupti-kernel-share-5060ti`, #141) shows quantized GEMV is 62-65% of GPU time on
   this model, consistent with a weight-traffic-bound round.
-- A hypothesis, not measured here: the per-row cost comes from rows routing to mostly different experts
-  (top-8 of 256), so expert weight reads scale with rows. Confirming it needs per-row expert-overlap
-  counts or achieved-bandwidth numbers (CUPTI activity records carry no byte counts).
+- Independent check: the line was fitted to serving rounds only; the isolated four-row microbenchmark
+  (paper Table `verifycost`) was not in the fit and measures 2.35 plain steps against the line's 2.37.
+- The cause is **not known**, and the simplest account (each extra row costs more weight bytes) is
+  argued against by a same-card comparison: Strata's Compact build, with every routed expert on the
+  same RTX 5060 Ti, pays 0.27 of a plain step per extra row (VERIFY window 1.77 plain steps at four rows)
+  against 0.46 (2.35) for llama.cpp, while keeping more weights resident (10.11 vs 6.71 GiB). The builds
+  differ in quantization and kernels together, so this compares engines, not factors.
 - Not covered: GB10. Its DFlash2 verify rounds cost 1.5-2.05 plain steps at ~3.8 rows where this fit
   predicts ~2.3, so GB10 is a different regime (the script prints it separately); this model does not
   explain, and does not limit, its 1.34-1.65x receipts. The Qwen3-4B adaptive-depth 1.446x is a dense
@@ -57,3 +61,21 @@ does not buy "multi-x" on this model; fewer rows or a cheaper row would.
     python3 tools/verify_cost_fit.py
 
 Missing receipts are skipped, so it runs on any branch.
+
+## Strata, same card (receipts/2026-12-17-strata-qwen4-compact-5060ti)
+
+`strata-q4-lite --bench-window` on the Compact build, 100% of routed experts on the card, 20 windows each:
+
+| window rows | 1 (plain) | 2 | 3 | 4 | 5 | 6 | 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ms | 10.02 | 11.88 | 14.76 | 17.78 | 19.71 | 22.64 | 28.87 |
+| plain steps | 1.00 | 1.19 | 1.47 | 1.77 | 1.97 | 2.26 | 2.88 |
+
+Line: 0.68 + 0.27 r (max residual 5.4%). Free-drafter ceilings 1.65x / 2.02x / 2.28x at K = 1 / 2 / 3.
+
+Strata's own MTP speculation, 12 prompts (the llama.cpp ngram panel's), 192 tokens, each identical to
+Strata's plain decode: K=1 **1.42x** (129.56 vs 91.25 tok/s, 1.77 tokens/round, first-draft acceptance
+0.766), K=2 1.32x, K=3 1.15x. A round costs ~1.7-1.8 ms more than its window per drafted token, which
+with falling later-step acceptance is why speedup falls with K. Limits: "identical" is against Strata's own
+plain decode, not the llama.cpp reference; no NeuralSplice worker was involved (managed decode through a
+Strata worker is not measured); packs were checked by size, not hash.
