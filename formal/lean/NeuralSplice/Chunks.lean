@@ -2,7 +2,7 @@
    spans apply independently to every plane, with its own byte stride.
    Assumes intact payload bytes and matching cached prefix/scale; not a
    claim that quantization or a checksum is injective. -/
-namespace Hcf.Chunks
+namespace NeuralSplice.Chunks
 
 abbrev Span := Nat × Nat
 
@@ -34,4 +34,4 @@ theorem exact_plane {src cached : List UInt8} {stride stop offset : Nat} {spans 
 example : tiles 6 2 [(2,2), (3,2)] = false := by decide
 example : tiles 6 2 [(2,3), (5,1)] = true := by decide
 
-end Hcf.Chunks
+end NeuralSplice.Chunks

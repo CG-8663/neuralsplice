@@ -1,5 +1,13 @@
 # Betelgeuse 0.10.0 + Sagittarius-A DFlash2 on the RTX 3090: Qwen4-35B-A3B GSQ-RCO IQ3_XXS
 
+> **INVALIDATED (2026-12-17).** The 2.69x sequential-verify figure below is a
+> cold-paging artifact, not a result: the plain-decode arm ran unwarmed
+> (38.18 tok/s) against a warmed speculation arm. A warmed rerun measured
+> plain at 119.50 tok/s and DFlash2 at 109.37 tok/s — a loss, not a speedup.
+> The comparison was not an interleaved warmed ABBA. This receipt is kept for
+> provenance only; no paper table, README row, or doc may cite its speedup.
+
+
 Engine: Betelgeuse-AI/Betelgeuse `bel-server` **0.10.0** (commit `c4a4d2fb0e77171046e83e90717ae90d179ae30a`,
 CUDA 13 backend, `supported_gpu_architectures: ["sm_86"]` per `build-info.json`). Card: RTX 3090 24 GB,
 driver 595.xx line, CUDA 13 runtime. Model: `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` two-part GGUF

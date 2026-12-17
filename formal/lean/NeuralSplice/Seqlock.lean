@@ -2,7 +2,7 @@
    This models the sequence protocol, not hardware memory barriers. `val`
    represents an advisory field; the same interval argument applies to each
    field, regardless of when it is loaded between the sequence samples. -/
-namespace Hcf.Seqlock
+namespace NeuralSplice.Seqlock
 
 structure Cell (D : Type) where
   seq : Nat
@@ -126,4 +126,4 @@ example : ∃ r : Trace Nat, r.i.issued = 1 ∧ r.e.expires = 9 ∧ r.v.val = 42
     .idle next, .step (.publish next (by decide +revert)) (.idle done)⟩, rfl, rfl, rfl, ?_⟩
   simp [poll, old, done]
 
-end Hcf.Seqlock
+end NeuralSplice.Seqlock

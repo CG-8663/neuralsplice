@@ -2,7 +2,7 @@
 # The margin-veto panel on the Qwen3-14B target, run while the 32B target cannot load (a 25 GB tenant arrived on
 # the host). Same stages, prompts, gates and draft rule as panel.sh.
 set -uo pipefail
-R=$HOME/scratch/fable-ns-proof3
+R=$HOME/scratch/agent-ns-proof3
 cd "$R" || exit 1
 export TARGET=$HOME/models/spark-bench/qwen3-14b.Q4_K_M.gguf TARGET_LAYERS=40 MIN_GB=16 OUT=$R/out14
 mkdir -p "$OUT"

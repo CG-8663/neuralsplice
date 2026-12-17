@@ -1,6 +1,6 @@
 9a1c200a8e962ed438ae5e39764dd2090a46acde5957948fb945b8752059fea9  ns/layer-splice/native/ls-worker-llamacpp
-35368a9802407182552b6e0132abe26d42b0b80d9571d9ceec9528f0c4519d5b  fable-ns-proof2-v2/llama-v/build-ls/bin/libllama.so
-d8671ca7486d67d70b135c53dbff2504311ac5473392080228de630ba24450e3  fable-ns-proof2-v2/llama-v/build-ls/bin/libggml-cuda.so
+35368a9802407182552b6e0132abe26d42b0b80d9571d9ceec9528f0c4519d5b  agent-ns-proof2-v2/llama-v/build-ls/bin/libllama.so
+d8671ca7486d67d70b135c53dbff2504311ac5473392080228de630ba24450e3  agent-ns-proof2-v2/llama-v/build-ls/bin/libggml-cuda.so
 b7526c3e40d95af1630dc2e2e439d2a8b471b899ce8a4312698e62f1c4a19e0b  ns/receipts/2026-12-16-gb10-margin-veto/prompts.json
 6701f6f93dc054821b414cb91f63de97722e9babfa29e648929c7ead404ae85e  ns/layer-splice/layersplice/ls_bench.py
 103baeb6ae05ffe8e4b9a32d8e8ae40a71b5b743479cc486698bedf8aa841498  ns/layer-splice/tools/abba_margin_veto.py

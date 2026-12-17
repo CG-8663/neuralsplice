@@ -1,4 +1,4 @@
-KERNEL-CMDLINE asahi-words:  kernel=7.3.0-2-20261110.1-lab-ARCH
+KERNEL-CMDLINE asahi-words:  kernel=7.3.0-2-20261110.1
 PREFLIGHT-RUN
 SETTLE runnable=1.1900 SETTLE-SKIPPED
 GPU-TIMEOUTS before=0 boot=af1104da-d452-4b9c-a54b-7a94a8007e8f

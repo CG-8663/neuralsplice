@@ -1,9 +1,9 @@
-import Hcf.Ring
+import NeuralSplice.Ring
 
 /- Neural Conductor and Neural Reflex may cap the offer, not choose a
    replacement token. All probabilities below are conditional on the real
    committed history. No claim about floating-point rounding or RNG streams. -/
-namespace Hcf.Boundary
+namespace NeuralSplice.Boundary
 
 -- The first miss ends the round even if a later row would match.
 def matchLen : List Nat → List Nat → Nat
@@ -84,4 +84,4 @@ theorem sampling (rows : List Row) (r : Row) (present : r ∈ rows)
       cases allow <;> simp [accepted, residual] <;> omega
     rw [recover]
 
-end Hcf.Boundary
+end NeuralSplice.Boundary

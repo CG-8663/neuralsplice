@@ -39,5 +39,5 @@ Open findings from the final review. Line numbers refer to the reviewed snapshot
 - **P1:** Fix Seam 2 (`kv`) doc contradiction in `docs/EXTENDING.md:81-104` (remove nonexistent `matched_gguf.py` layout-list instruction; update snippet to real `EncodedTensor` + `xkv.wire.Writer/Reader` contract; add engine registry in `xkv/service.py`).
 - **P1:** Document/add plugin hook for Seam 4 (`tier2`) in `docs/EXTENDING.md:124-135` (`Tier2Worker` / `--model-module` matching `infer_snapshot`).
 - **P1:** Align Zig version hint in `tools/splice_verify_pr.py:90` (`0.17.0` -> `0.17.1`) and clarify `--metacontroller on` vs `online` hook in `docs/EXTENDING.md:106-114`.
-- **P2:** Rename pre-rebrand internal namespaces before OSDI/MLSys paper artifact submission (`formal/lean/Hcf*.lean` -> `NeuralSplice.*`, `hccomposer`/`hc-composer` legacy labels, `metacontroller.zig:140` mislabeling Tier-1 `KVPolicy` as Neural Conductor).
+- **P2:** Remaining pre-rebrand labels before OSDI/MLSys paper artifact submission (`hccomposer`/`hc-composer` legacy labels, `metacontroller.zig` mislabeling Tier-1 `KVPolicy` as Neural Conductor). The Lean namespace rename is done.
 - **P2:** Expand `docs/prior-art-survey-2026-12-07.md` with explicit side-by-side comparisons against LayerSkip, Mixture-of-Depths (MoD), llm-d, and Allotrope for paper Related Work.

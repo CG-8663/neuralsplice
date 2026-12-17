@@ -5,7 +5,7 @@
 # live:  test_managed_live.py (drafter-free serial worker vs MANAGED, K=0, plain, rollback, drive, door)
 # panel: abba.py (stock llama-server vs plain worker vs managed worker, ABBA)
 set -u
-R=${R:-$HOME/scratch/fable-ns-proof2}
+R=${R:-$HOME/scratch/agent-ns-proof2}
 native=$R/ns/layer-splice/native
 m=${MODEL:-$HOME/models/gguf/Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf}
 d=${DRAFT:-$HOME/scratch/agent-q4/dflash2-Q8_0.gguf}

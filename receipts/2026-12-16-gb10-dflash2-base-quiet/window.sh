@@ -8,7 +8,7 @@
 # as soon as the host has the memory for it and never leaves it crash-looping.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-LANE=fable-ns-proof2-v2
+LANE=agent-ns-proof2-v2
 # The three below are overridden only by window-selftest.sh, which exercises the traps on a throwaway container.
 LOCK=${LOCK:-spark-gpu.lock}
 SGLANG=${SGLANG:-sglang-decision}
@@ -23,7 +23,7 @@ avail_gb() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
 busy() {
     nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | grep -v -E "sglang|$HOME/llama.cpp/build/bin/llama-server" && return 0
     pgrep -af '[a]bba.py' && return 0
-    head -1 yukon-gpu.owner 2> /dev/null | grep -x fable-ns-proof3
+    head -1 yukon-gpu.owner 2> /dev/null | grep -x agent-ns-proof3
 }
 
 exec 9>> "$LOCK"

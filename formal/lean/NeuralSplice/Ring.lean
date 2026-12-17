@@ -1,4 +1,4 @@
-import Hcf.Rollback
+import NeuralSplice.Rollback
 
 /- ls_worker_llamacpp.cpp: calibrated recurrent replay, n_rs_seq = 7 on the
    Qwen4 split ring (CUDA_VERIFY_ROWS = 8; the dense whole-model ring stays at
@@ -6,7 +6,7 @@ import Hcf.Rollback
    Model one unshared sequence. `base` is materialized, `pending` is replayed
    before the next submit. A complete token history can rebuild either part.
    We prove input order for any deterministic recurrence, not kernel numerics. -/
-namespace Hcf.Ring
+namespace NeuralSplice.Ring
 
 variable {Tok State : Type}
 
@@ -185,4 +185,4 @@ example : (commit (submit [7,1,2,3,4] [5]) 1 false).map logical = none := by dec
 example : ((commit (submit [7] [1,2,3,4]) (4-1-0) true).map logical).map
     (fun kept => kept ++ [1]) ≠ some [7,1] := by decide
 
-end Hcf.Ring
+end NeuralSplice.Ring

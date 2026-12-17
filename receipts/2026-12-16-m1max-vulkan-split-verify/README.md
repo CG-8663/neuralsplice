@@ -41,7 +41,7 @@ the uncommitted `abba.py` GPU-proof edit (deferred DRM-fdinfo compute check when
 prove residency — m1max-host's 5060 Ti reports 0 MiB for the Apple server). That edit is committed on this
 branch, and `ls_worker_llamacpp.cpp`, `test_cuda_verify.cpp` and `llama-cuda-verify.patch` are
 byte-identical between the tested tree and this head, so the binaries match what this PR ships.
-`formal/lean/verify_pin.py` digests are updated at this head; the pinned Lean model (Hcf/Ring)
+`formal/lean/verify_pin.py` digests are updated at this head; the pinned Lean model (NeuralSplice/Ring)
 was re-reviewed against this diff — it proves the rollback-ring recurrence, which the Vulkan
 VERIFY path does not change.
 

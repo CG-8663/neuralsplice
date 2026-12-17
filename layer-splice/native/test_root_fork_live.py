@@ -1,6 +1,6 @@
 """Root-fork parity from native/: python3 test_root_fork_live.py MODEL.gguf
 
-Exercises the exact causal-prefix root fork (astra-10x #12405 Mechanism 1):
+Exercises the exact causal-prefix root fork (mechanism 1):
 LSP1_ROOT_SNAP freezes an owned host image of the seq at a legal boundary;
 LSP1_ROOT_RESTORE puts the live seq back on it; LSP1_ROOT_DROP releases it.
 Every sibling suffix then scores bit-identically to its cold full-work run.

@@ -17,7 +17,7 @@ online controller picks the draft depth.
 
 The packs are random-weight Qwen3 models (`make_tiny.py`, hashes in `summary.json`). This is a
 protocol and parity receipt. It is not a speed result and not a hardware result. It does not
-flip any `draft_verify` manifest claim (#12960).
+flip any `draft_verify` manifest claim.
 
 Before this branch, oMLX could not serve the door at all:
 1. The oMLX route spawned `worker_mlx.py`, not oMLX.

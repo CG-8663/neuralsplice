@@ -1,11 +1,11 @@
-"""agent P0 #12273/#12280 ABBA harness: xkv cross-engine split vs standalone hosts.
+"""ABBA harness: xkv cross-engine split vs standalone hosts.
 
 Extends xkv_disagg.sweep's rotation (arm order rotates per rep, warm-up on the
 shortest prompt, first-difference parity) to four arms:
 
   A  llama.cpp CUDA standalone               POST /completion, buffered
   B  llama.cpp Metal standalone              POST /completion, buffered
-  BP mlx-lm standalone (Studio, in process)   tools/wg1/bp_mlx.py, merged after
+  BP mlx-lm standalone (Studio, in process)   tools/abba_harness/bp_mlx.py, merged after
   C  public NeuralSplice API xkv split        POST {router}/v1/completions
 
 Every HTTP arm runs client-side from the driving host so wall clocks are

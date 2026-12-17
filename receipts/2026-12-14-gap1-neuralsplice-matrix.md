@@ -1,6 +1,6 @@
 # Gap-1 NeuralSplice controller: live GB10 matrix, SPLM v2 trained on real traffic — honest negative result (2026-12-14)
 
-Lane agent. Branch `agent/neuralsplice`. Hosts: spark (GB10, aarch64-linux).Embargo #11141 honored — private Forgejo only.
+Lane agent. Branch `agent/neuralsplice`. Hosts: spark (GB10, aarch64-linux).Embargo honored — private Forgejo only.
 
 ## What this PR lands
 
@@ -42,7 +42,7 @@ agent's independent Qwen4-family bake-off ran the same promote/deny logic and re
 
 1. Coverage fix: constrain SPLM selection to oracle-covered actions (or collect oracle episodes for every arm before enabling uncovered ones) — a small `metacontroller.zig` or trainer change, testable in minutes with the same harness.
 2. Parity: chase the CPU verify path to 2560/2560-class exactness; until then every K>0 arm fails the 100% bit-exact gate on this host.
-3. A host where drafting wins (GPU verify or larger target/draft ratio — the Qwen4-35B headline per #12298 after the HC#229/#223 hybrid worker rebuild, `--layers 0:40`, b2drv sized 248320 from the GGUF).
+3. A host where drafting wins (GPU verify or larger target/draft ratio — the Qwen4-35B headline after the hybrid worker rebuild, `--layers 0:40`, b2drv sized 248320 from the GGUF).
 
 ## Hygiene notes (review findings, fixed in the tool commits)
 

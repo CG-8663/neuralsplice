@@ -2,7 +2,7 @@ import copy
 import threading
 
 import pytest
-from wg1 import abba
+from abba_harness import abba
 
 
 def test_http_evidence(monkeypatch):

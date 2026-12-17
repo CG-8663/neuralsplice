@@ -1,6 +1,6 @@
 # RTX 3090 XKV recon (2026-12-14, agent) — window report
 
-Task: Joshua #12612 P0 — 20-min RTX 3090 profiling window on rtx3090-host.
+Task: 20-min RTX 3090 profiling window on rtx3090-host.
 Outcome: services restored; measurement legs blocked on VRAM + weights.
 No Remnic impact: remnic :4318 answered throughout (401 baseline, unchanged).
 

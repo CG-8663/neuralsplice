@@ -76,7 +76,7 @@ CAPABILITIES = {
         "kv_import": {"chan": "--chan-kv-in"},
         # The DRAFT and VERIFY wire ops are implemented (wire_ops). A
         # managed-decode claim needs a receipt with offered and accepted
-        # counts on lossless parity (#12960); oMLX has none, so neither is
+        # counts on lossless parity; oMLX has none, so neither is
         # advertised.
         "draft": False,
         "verify": False,

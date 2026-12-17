@@ -345,7 +345,7 @@ pub const Session = struct {
 };
 
 /// Per-engine-arm live counters surfaced on /v1/splice/stats
-/// (Joshua #12286): a request's committed tokens, draft offered/accepted
+/// A request's committed tokens, draft offered/accepted
 /// and decode time are attributed to the arm that served each round; the
 /// request itself counts toward the arm that served its last round.
 /// native_equiv_us = committed tokens * cfg.native_us_per_token — the
@@ -579,7 +579,7 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
         }, null);
     }
     std.debug.print("splice-core door on {s}:{d}\n", .{ cfg.listen, cfg.port });
-    // #12956/#12960/#12958: state the mode at startup the way the engine door
+    // State the mode at startup the way the engine door
     // does, so nobody reads a managed door as plain or the reverse.
     const start_path = pipePath(cfg, session);
     std.debug.print("splice-core door mode={s} engine={s}: {s}\n", .{
@@ -1327,7 +1327,7 @@ fn statsJson(door: *Door, alloc: std.mem.Allocator) ![]const u8 {
             @as(f64, @floatFromInt(door.telem_offered))
     else
         0.0;
-    // Joshua #12956/#12960: state what actually runs — same predicate as
+    // State what actually runs — same predicate as
     // the steering. Spec counters are real either way; the acceleration
     // claim is only true when the steered/fixed-k spec path is taken.
     const serve_path = pipePath(cfg, door.session);
@@ -1336,7 +1336,7 @@ fn statsJson(door: *Door, alloc: std.mem.Allocator) ![]const u8 {
         "{{\"mode\":\"{s}\",\"engine\":{f},\"spec_decode_active\":{},\"acceleration\":{},\"uptime_s\":{d:.1},\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"spec\":{{\"offered\":{d},\"accepted\":{d},\"accept_rate\":{d:.4}}}",
         .{ modeLabel(serve_path), std.json.fmt(cfg.engine_name, .{}), spec_active, spec_active, up_s, door.telem_requests, door.telem_prompt_toks, door.telem_completion_toks, decode_tok_s, door.telem_offered, door.telem_accepted, accept_rate },
     );
-    // Per-engine lossless savings + active engine (Joshua #12286).
+    // Per-engine lossless savings + active engine.
     try b.writer.writeAll(",\"engines\":[");
     var native_equiv_us: u64 = 0;
     for (door.telem_engines, 0..) |e, i| {
@@ -1418,7 +1418,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
             try b.writer.print("{{\"ready\":true,\"model\":{f}}}", .{std.json.fmt(cfg.model_name, .{})});
             return writeJson(req, .ok, b.written());
         }
-        // Joshua #12956/#12960: the exact mode expression /v1/splice/stats
+        // The exact mode expression /v1/splice/stats
         // prints, so a managed door with --spec-k 0 can never answer plain
         // here while the stats and the banner say decode.
         const hp = pipePath(cfg, door.session);
@@ -1793,7 +1793,7 @@ fn sessionMcOn(s: anytype) bool {
 /// Which pipeline runPipelineHooked takes, in the order it tests them. The
 /// stats label, spec_decode_active, acceleration and the startup banner all
 /// read this one decision, so the wire can never disagree with the path that
-/// actually ran (#12956/#12960/#12958). cfg.managed drafts with spec_k
+/// actually ran. cfg.managed drafts with spec_k
 /// defaulted to 4, so a managed door is never plain even when --spec-k is 0.
 const PipePath = enum { managed, steered, fixed_k, plain };
 
@@ -1805,12 +1805,12 @@ fn pipePath(cfg: *const Config, s: anytype) PipePath {
 }
 
 fn modeLabel(p: PipePath) []const u8 {
-    // #12960: the acceleration label is only honest when the door actually
+    // The acceleration label is only honest when the door actually
     // takes a spec path, so it is derived from the path, not from one input.
     return if (p == .plain) "managed-plain" else "managed-decode";
 }
 
-test "serve mode follows actual steering (#12956/#12960)" {
+test "serve mode follows actual steering" {
     // Real Session values: the label derives from the same sessionMcOn
     // predicate runPipelineHooked steers on, not a test-local copy (agent r2).
     const alloc = std.testing.allocator;
@@ -1850,7 +1850,7 @@ test "serve mode follows actual steering (#12956/#12960)" {
     // --managed-decode with --spec-k 0: runPipelineHooked takes the managed
     // path and drafts with spec_k defaulted to 4, so the wire must say decode.
     // The old label read this as managed-plain with spec_decode_active=false
-    // while the door drafted for real (#12958).
+    // while the door drafted for real.
     try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &plain_session));
     try std.testing.expectEqualStrings("managed-decode", modeLabel(pipePath(&managed_cfg, &plain_session)));
     try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &mc_session));

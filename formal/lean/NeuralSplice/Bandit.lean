@@ -2,7 +2,7 @@
    rounding, regret or action-selection theorem. Reward and mass use a common
    denominator. The log/sqrt factor depends on masses only; treat that factor
    as an arbitrary fixed rational when changing the reward unit. -/
-namespace Hcf.Bandit
+namespace NeuralSplice.Bandit
 
 structure Arm where
   reward : Nat
@@ -35,9 +35,9 @@ theorem score_units (mean retry best u v k : Nat) :
 def shift (a : Arm) : Arm := { a with den := 2*a.den }
 theorem shift_mean (a : Arm) : (shift a).reward * a.mass = a.reward * (shift a).mass := rfl
 
-end Hcf.Bandit
+end NeuralSplice.Bandit
 
-namespace Hcf.Wht
+namespace NeuralSplice.Wht
 
 /-- Unnormalized Walsh-Hadamard butterfly over `2^n` Int samples. -/
 def wht : Nat → List Int → List Int
@@ -220,4 +220,4 @@ theorem wht_involution {n : Nat} {xs : List Int} (h : xs.length = 2 ^ n) :
         zip_pair_sub (by rw [List.length_map, List.length_map, htl, hdl])]
     rw [hmap, hmap, ← List.map_append, List.take_append_drop]
 
-end Hcf.Wht
+end NeuralSplice.Wht

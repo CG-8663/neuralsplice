@@ -348,7 +348,7 @@ pub const ServeConfig = struct {
     listen: []const u8 = "127.0.0.1",
     port: u16 = 18092,
     /// Optional JSONL file (O_APPEND, one object per request): the paired
-    /// workload telemetry Joshua #12285/#12286 needs for fleet capacity
+    /// workload telemetry needed for fleet capacity
     /// proofs. Unset = zero file I/O on the hot path.
     telemetry_path: ?[]const u8 = null,
 };
@@ -383,7 +383,7 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
     log.print("engine-door serving {d} engines on {s}:{d}\n", .{
         engines.list.len, cfg.listen, cfg.port,
     }) catch {};
-    // Wiktor #12956: state the mode so nobody reads a plain proxy as
+    // State the mode so nobody reads a plain proxy as
     // NeuralSplice-accelerated decode.
     log.print("engine-door mode=http-proxy: engine-native decode only, no Splice spec-decode active, acceleration=false\n", .{}) catch {};
     // The log is a 4KB-buffered stdout writer; flush the banner now or an
@@ -638,7 +638,7 @@ fn handleReqME(
         return;
     }
     // splice doors proxy engine-native decode; no Splice spec-decode runs
-    // here (Joshua #12956), so the counters are honestly zero and mode is
+    // here, so the counters are honestly zero and mode is
     // stated so stats consumers never infer acceleration from this door.
     if (req.head.method == .GET and std.mem.eql(u8, path, "/v1/splice/stats")) {
         var sb = std.Io.Writer.Allocating.init(alloc);

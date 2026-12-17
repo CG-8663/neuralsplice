@@ -8,7 +8,7 @@ greedy continuation, so `vctx ++ p.take n` stays a prefix of `ref`.
 The draft side rolls its cache back to `dctx ++ p.take n` — no cache
 ever keeps an uncommitted token. -/
 
-namespace Hcf.Rollback
+namespace NeuralSplice.Rollback
 
 variable {Tok : Type}
 
@@ -125,4 +125,4 @@ theorem dedup_idempotent (seen : List Nat) (s : α) (f : α → α) (stepId : Na
   unfold verifyDedup
   by_cases h : stepId ∈ seen <;> simp [h]
 
-end Hcf.Rollback
+end NeuralSplice.Rollback

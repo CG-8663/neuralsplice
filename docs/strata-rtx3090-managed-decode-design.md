@@ -1,4 +1,4 @@
-# RTX 3090 Strata managed-decode integration — findings + design (Joshua #12956 item 2)
+# RTX 3090 Strata managed-decode integration — findings + design
 
 Status: DESIGN + INTERFACE AUDIT. No GB10/RTX host was reachable from this
 container during the audit; every claim below is grounded in named files.
@@ -88,7 +88,7 @@ NextN tensor — the worker's draft/verify caps are already declared.
   `set_handoff_rows`). Managed-decode adds one draft width k per step — no
   second session, no second model.
 - **Counters**: door.zig already exposes `spec.offered/accepted/accept_rate`
-  and per-engine `native_equiv_us/saved_us` (Joshua #12286 contract). Managed
+  and per-engine `native_equiv_us/saved_us`. Managed
   mode feeds these from the worker's verify records — real numbers, no
   proxy-style zeros.
 

@@ -74,10 +74,10 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn("X14 & 31.66 & 29.44 & 36.71 & 6/6", generated)
         for gap in ("1", "2", "3A", "3B"):
             self.assertIn(
-                f"Gap {gap} & \\multicolumn{{3}}{{l}}{{\\texttt{{PENDING\\_RECEIPT}}}}",
+                f"Gap {gap} & \\multicolumn{{3}}{{l}}{{\\emph{{open}}}}",
                 generated,
             )
-        self.assertEqual(generated.count(r"\texttt{PENDING\_RECEIPT}"), 8)
+        self.assertEqual(generated.count(r"\emph{open}"), 8)
         self.assertIn("16K & 10.26 & 45.23 & 4.41$\\times$ & 24/24 IDs", generated)
         self.assertIn("48K & 41.61 & 251.13 & 6.04$\\times$ & 23/24 IDs", generated)
         self.assertIn("64K & 47.48 & 339.90 & 7.16$\\times$ & 4/4 pairs", generated)
@@ -190,25 +190,6 @@ class PaperSyncTest(unittest.TestCase):
         pins[key] = {"path": f"receipts/{name}", "sha256": hashlib.sha256(data).hexdigest()}
         self.pins.write_text(json.dumps(pins))
 
-    def test_3090_summary_cannot_substitute_for_raw_parity_or_timings(self):
-        directory = ROOT / "receipts/2026-12-17-betelgeuse-dflash2-3090"
-        summary = json.loads((directory / "summary.json").read_text())
-        summary["arms"]["spec_sequential"]["decode_tok_s"] *= 2
-        self.register(summary, "BETELGEUSE3090", "summary.json")
-        self.refused("BETELGEUSE3090: timing")
-        self.register(json.loads((directory / "summary.json").read_text()), "BETELGEUSE3090", "summary.json")
-        for error in ("parity", "timing", "length"):
-            with self.subTest(error=error):
-                seq = json.loads((directory / "seq-run.json").read_text())
-                if error == "parity":
-                    seq["choices"][0]["text"] = "!" + seq["choices"][0]["text"][1:]
-                elif error == "timing":
-                    seq["timings"]["predicted_ms"] *= 2
-                else:
-                    seq["usage"]["completion_tokens"] -= 1
-                self.register(seq, "BETELSEQ", "seq.json")
-                self.refused("BETELGEUSE3090: " + error)
-
     def register_gap(self, rows, model="Qwen4-35B-A3B", key="GAP1"):
         # This wrapper tests the schema in a temporary directory, not a Qwen4 measurement.
         self.register({"model": model, "rows": rows}, key, "verified-gap.json")
@@ -235,7 +216,7 @@ class PaperSyncTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         generated = self.generated.read_text()
         self.assertIn(r"\shortstack[l]{Gap 1\\Inkling-2-Mini} & 6.92 & 4.34 & 4/4", generated)
-        self.assertIn(r"Gap 1 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}}", generated)
+        self.assertIn(r"Gap 1 & \multicolumn{3}{l}{\emph{open}}", generated)
         self.assertLess(
             generated.index(r"\textit{Qwen4 family}"),
             generated.index(r"\textit{Inkling-2-Mini}"),

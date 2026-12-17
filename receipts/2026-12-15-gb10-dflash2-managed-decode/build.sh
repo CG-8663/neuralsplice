@@ -5,7 +5,7 @@
 # stock tree: clean fb8774a7, llama-server only, for the greedy reference and the stock speed arm.
 # zig 0.17.1 comes from receipts/2026-12-15-gb10-q4km-heldout-split-verify/zig-fetch.sh (R edited).
 set -euo pipefail
-R=${R:-$HOME/scratch/fable-ns-proof2}
+R=${R:-$HOME/scratch/agent-ns-proof2}
 rev=fb8774a79f7138415cb6d48d5fc85c632bfcdc0f
 jobs=${JOBS:-6}
 native=$R/ns/layer-splice/native

@@ -246,7 +246,7 @@ def main():
                 "sample": {"modes": ["greedy-argmax"]},
                 "kv_export": {"chan": "--chan-kv", "flag": "EXPORT_KV"},
                 "kv_import": {"chan": "--chan-kv-in"},
-                # Joshua #12960: a managed-decode claim needs a receipt
+                # A managed-decode claim needs a receipt
                 # (real offered/accepted + lossless verify parity). None
                 # exists for this adapter, so draft/verify are explicit
                 # refusals here — the DRAFT/VERIFY wire ops still exist and

@@ -18,7 +18,7 @@ GLM-5.3-Flash.
   Vulkan/Metal/RadV: none.
 - Linux x86-64 AVX2 or Windows; CUDA 13 toolkit, driver R580+.
 
-## Seams for managed decode (#12960 check)
+## Seams for managed decode
 
 The engine's public C++ interface is `basalt::model::ModelSession`
 (`include/basalt/model/adapter.hpp`), and the seams a native splice adapter
@@ -87,7 +87,7 @@ has to check that model's row, and cell forking exists for one family.
 3. **Serve HTTP hides the knobs** — `serve/` has no endpoint for draft
    control, token-id windows, or KV export. Do NOT wire `basalt serve` behind
    our HTTP composer as a managed engine — that would be the proxy pattern
-   #12960 forbids. Managed means embedding the C++ interface.
+   A managed-decode claim without a receipt forbids this. Managed means embedding the C++ interface.
 4. **Elastic-KV/QSA/GDN state layout is model-internal** — `cells_source`
    gives opaque readers; for XKV canonical sections we'd want per-layer dtype/
    stride documentation or a small header describing the KV cell layout

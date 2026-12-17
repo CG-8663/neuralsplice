@@ -3,7 +3,7 @@
 # and test_cuda_verify. Same flags as receipts/2026-12-15-gb10-q4km-heldout-split-verify/build.sh.
 # usage: build.sh tree|build
 set -euo pipefail
-R=$HOME/scratch/fable-ns-proof3
+R=$HOME/scratch/agent-ns-proof3
 V=$R/llama-v
 native=$R/layer-splice/native
 export PATH=/usr/local/cuda/bin:$PATH

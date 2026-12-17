@@ -63,7 +63,7 @@ def test_capabilities_are_printed_without_an_engine():
     assert {"embed", "lm_head", "sample", "kv_export", "kv_import", "commit"} <= cuts.keys()
     # Whole-model only: it must not advertise a seam it refuses.
     assert not {"layer_range", "attn", "mlp", "hop", "shared_expert", "routed_experts"} & cuts.keys()
-    # No managed-decode receipt exists for oMLX, so neither half is claimed (#12960).
+    # No managed-decode receipt exists for oMLX, so neither half is claimed.
     assert cuts["draft"] is False and cuts["verify"] is False
     assert man["wire_ops"] == ["COMMIT", "DRAFT", "EXPORT_KV", "RESET", "SEND_LOGITS", "VERIFY"]
     assert "SEND_LOGITS" not in man["refused_flags"] and "NEXT_COMPANION" in man["refused_flags"]

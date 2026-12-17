@@ -2,7 +2,7 @@
 # The registered panel on the Qwen3-32B target with the worker that keeps VERIFY inside one KV pad block:
 # its startup calibration, both draft candidates, the draft pick, calibration, training, two ABBA halves.
 set -uo pipefail
-R=$HOME/scratch/fable-ns-proof3
+R=$HOME/scratch/agent-ns-proof3
 cd "$R" || exit 1
 # 30 GB could not be met with the resident servers loaded; the job runs as the first OOM victim (queue32.sh).
 export OUT=$R/out32 MIN_GB=24

@@ -1,5 +1,5 @@
-name = "hcf"
-defaultTargets = ["Hcf"]
+name = "neuralsplice"
+defaultTargets = ["NeuralSplice"]
 
 [[lean_lib]]
-name = "Hcf"
+name = "NeuralSplice"

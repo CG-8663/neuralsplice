@@ -196,7 +196,7 @@ def test_a_request_with_an_image_or_a_long_transcript_is_forwarded(door):
 
 
 def test_mode_labels_http_proxy(door):
-    """Joshua #12956: the engine door is an HTTP proxy only — health, stats,
+    """The engine door is an HTTP proxy only — health, stats,
     and the startup log must say mode=http-proxy with spec-decode inactive,
     so nobody reads proxying as NeuralSplice acceleration."""
     conn = http.client.HTTPConnection('127.0.0.1', door[0], timeout=3)
@@ -238,7 +238,7 @@ def test_bad_port_is_refused_not_replaced(tmp_path, port):
 
 
 def test_proxy_stats_and_startup_never_claim_acceleration(tmp_path):
-    """#12956/#12958: a proxied door must say mode=http-proxy with an explicit
+    """A proxied door must say mode=http-proxy with an explicit
     acceleration=false and honestly zero spec counters, on the wire and at
     startup, so nobody reads an HTTP proxy as NeuralSplice-accelerated decode."""
     if not BINARY.exists():

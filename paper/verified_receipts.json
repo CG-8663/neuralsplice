@@ -141,7 +141,7 @@
   "ENGMLXCPU": {
     "note": "Managed decode through mlx-lm and oMLX workers on CPU: 144/144 ids token-exact each; speed deliberately unmeasured",
     "path": "receipts/2026-12-16-mlx-family-managed-door-cpu/summary.json",
-    "sha256": "8d4993ebb25bae534158eff857002b5960a28ab98dd622a597089f1eeaf8b238"
+    "sha256": "72f7c9bd5c17cdb38d38d39f335f79d89f4cec627e6a1c49d41fe7daaebf41e0"
   },
   "ENGNG5060": {
     "note": "ngram-simple managed decode on RTX 5060 Ti: 1.057x plain, 84/84 legs token-exact incl. 48 managed drive legs (#130)",
@@ -633,40 +633,23 @@
     }
   },
   "XKVSAMEHOST": {
-    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from w7Z ABBA (7.16x, exact, zero ties); its device field says 'CUDA decode' while its 64K row and the 64K setup receipt (XKV64KNOTE) place the MLX decoder on the Apple GPU. The paper follows the latter; the label needs a correction or a counter-receipt from the owning lane",
+    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from an ABBA run (7.16x, exact, zero ties); its device field says 'CUDA decode' while its 64K row and the 64K setup receipt (XKV64KNOTE) place the MLX decoder on the Apple GPU. The paper follows the latter; the label needs a correction or a counter-receipt",
     "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
     "sha256": "05b2d954611b6560cf8248fc8f08e81caea69f5cde84b8ff347e5237e71fcdac"
   },
   "STRATABGB10": {
-    "note": "Strata own-MTP K sweep on GB10, matched ABBA panel: K=1/2/3, 12 prompts x 192 tokens, P1 M1 M2 P2 legs per K, every spec prompt-leg IDENTICAL to plain; pool.py --check recomputes panel-summary.json from raw legs (#13295)",
+    "note": "Strata own-MTP K sweep on GB10, matched ABBA panel: K=1/2/3, 12 prompts x 192 tokens, P1 M1 M2 P2 legs per K, every spec prompt-leg IDENTICAL to plain; pool.py --check recomputes panel-summary.json from raw legs",
     "path": "receipts/2026-12-17-gb10-strata-mtp-panel/panel-summary.json",
     "sha256": "b87070ce579554314876fdc6f12de82a350fd43ec29bfd653ca9cf1e955c1a75"
   },
   "ENGLLAMAGB10": {
-    "note": "DFlash2 managed decode on DGX Spark GB10, matched 12x192 panel: 1.369x plain (72.46 vs 52.93 tok/s), 132/132 legs token-exact, spec_k=3 accept_len 1.399, commit f9c6fb5 (#13295)",
+    "note": "DFlash2 managed decode on DGX Spark GB10, matched 12x192 panel: 1.369x plain (72.46 vs 52.93 tok/s), 132/132 legs token-exact, spec_k=3 accept_len 1.399, commit f9c6fb5",
     "path": "receipts/2026-12-17-gb10-llamacpp-dflash2-managed/panel-3190633/receipt.json",
     "sha256": "5f8c039b1142cde86928a6bbb511035726f05fca32db5ebb26bb856985014edf"
   },
   "ENGPRISMGB10": {
-    "note": "PrismML managed decode on GB10, matched 12x192 panel: 0.892x plain (46.80 vs 52.48 tok/s) \u2014 honest falsification, lossless; 84/84 legs token-exact, verify_limit=1 single-row (no verify patch on prism tree), commit 751851bf (#13295)",
+    "note": "PrismML managed decode on GB10, matched 12x192 panel: 0.892x plain (46.80 vs 52.48 tok/s) — honest falsification, lossless; 84/84 legs token-exact, verify_limit=1 single-row (no verify patch on prism tree), commit 751851bf",
     "path": "receipts/2026-12-17-gb10-prismml-dflash2-managed/panel-3286775/receipt.json",
     "sha256": "79dd36f0a345c4030fc546c465bf249721d8f0d1eb416de665dafb3f1f0e0a6d"
-  },
-  "BETELPLAIN": {
-    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/plain-run.json",
-    "sha256": "0034967c257b350c19990edfef718960526d971712c0d6f35cdcd9226167894c"
-  },
-  "BETELSEQ": {
-    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/seq-run.json",
-    "sha256": "a9a844d7c2c52bd5b459fe402207b042f6fe76866a493490af4165241cee4e9a"
-  },
-  "BETELBATCH": {
-    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/spec-run.json",
-    "sha256": "e9fde02385de628413bd110515fbe2cffc46e6ec176692519c13bd9ea5775e43"
-  },
-  "BETELGEUSE3090": {
-    "note": "Betelgeuse 0.10.0 bel-server own DFlash2 (Sagittarius-A drafter) on RTX 3090, Qwen4-35B-A3B GSQ-RCO IQ3_XXS CPU-expert regime: sequential verify 102.71 vs plain 38.18 tok/s (2.69x), byte-identical greedy on 1/1 prompt; batched verify 65.44 tok/s not bitwise; no NeuralSplice worker (#158)",
-    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/summary.json",
-    "sha256": "7e3a2c65f8bb1bde7c5743ab9838d1092983c6b13c0570912c39f6414deb49c2"
   }
 }

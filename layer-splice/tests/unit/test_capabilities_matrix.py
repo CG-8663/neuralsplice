@@ -85,7 +85,7 @@ def test_manifests_schema_conform(manifests):
 
 
 def test_draft_verify_claim_needs_managed_receipt(manifests):
-    """Joshua #12960 (permanent): NO engine may advertise managed decode
+    """Permanent rule: NO engine may advertise managed decode
     (draft_verify supported) without a real managed-decode receipt — spec
     tokens offered AND accepted (accepted <= offered) on lossless verify
     parity. Plain HTTP forwarding is not acceleration; a proxy-only door
@@ -107,7 +107,7 @@ def test_draft_verify_claim_needs_managed_receipt(manifests):
         if offered <= 0 or accepted < 0 or accepted > offered:
             bad.append(f"{engine}: receipt counters unsound "
                        f"(offered={offered}, accepted={accepted})")
-    assert not bad, ("#12960: managed-decode claims without receipts:\n  "
+    assert not bad, ("managed-decode claims without receipts:\n  "
                      + "\n  ".join(bad))
 
 

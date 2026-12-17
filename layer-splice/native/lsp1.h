@@ -61,7 +61,7 @@ extern "C" {
 #define LSP1_EXPERT_PLAN   16384u
 /* DRAFT reply advertises support for {anchor,K,prior} on the next request. */
 #define LSP1_DRAFT_PAIR    32768u
-/* Root-fork control ops (#12405 M1): SNAP freezes an owned host image of the
+/* Root-fork control ops (mechanism M1): SNAP freezes an owned host image of the
  * seq at a legal boundary, RESTORE puts the live seq back on it, DROP frees
  * it. Control records carry one u32 arg; replies are {status, pos} u32 pairs. */
 /* Control bits 17-19: bits 0-15 are spoken for, bit 16 is the legacy
