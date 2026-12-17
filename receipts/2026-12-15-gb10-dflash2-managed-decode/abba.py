@@ -227,6 +227,16 @@ def run_one(out, label, arm, prompt, prompt_ids, n_decode):
             "--n-ctx", "4096", "--n-gpu-layers", NGL, "--ready-file", str(ready), *worker_flags,
         ], cwd=HC, env=env, stdout=worker_log, stderr=subprocess.STDOUT)
         try:
+            # prefill_s must measure ingest, not worker init: the drive's
+            # produce lands in an empty channel and consumeStep would wait
+            # through model load + drafter calibration (33 s on M1 Max).
+            deadline = time.monotonic() + 1200
+            while not ready.exists():
+                if proc.poll() is not None:
+                    raise RuntimeError(f"{label}: worker exited {proc.returncode} before ready")
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{label}: worker readiness")
+                time.sleep(0.2)
             result = subprocess.run([
                 str(CORE), "drive", "--session", session,
                 "--prompt-ids", ",".join(map(str, prompt_ids)), "--n-decode", str(n_decode),

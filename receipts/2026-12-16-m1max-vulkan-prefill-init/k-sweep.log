@@ -1,0 +1,27 @@
+META {"commit": "2ce2926671113a12f19adc9678ab29af050cb28d", "tree_dirty": true, "model": "cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf", "drafter": "ngram-simple", "order": ["S0", "S1", "A1", "B1", "S2"], "managed_env": {}}
+REFERENCE pcode-1:192
+{"label": "S0", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.075717}
+{"label": "S1", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.065759}
+{"prefill_s": 1.81, "decode_s": 7.022, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 2.993, "decode_s": 6.244, "accepted": 43, "offered": 52, "rounds": 148, "verify_rows": 200, "draft_us": 267, "verify_us": 6233303, "commit_us": 71, "drafted": 18, "label": "B1", "arm": "B", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"label": "S2", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.064232}
+RECEIPT {"token_parity": {"legs": 5, "identical": 5, "differing": [], "rule": "raw token IDs equal to the first stock llama-server pass; a drive leg stops before the end-of-generation token stock returns"}, "stock_tok_s": 27.18, "plain_tok_s": 27.34, "managed_tok_s": 30.75, "speedup": 1.1246, "speedup_vs_stock": 1.1315, "accept_len": 0.291, "tokens_per_round": 1.291, "min_prompt_speedup": 1.1246}
+PANEL_DONE K=4 rc=0
+META {"commit": "2ce2926671113a12f19adc9678ab29af050cb28d", "tree_dirty": true, "model": "cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf", "drafter": "ngram-simple", "order": ["S0", "S1", "A1", "B1", "S2"], "managed_env": {}}
+REFERENCE pcode-1:192
+{"label": "S0", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.065765000000001}
+{"label": "S1", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.0491019999999995}
+{"prefill_s": 1.807, "decode_s": 7.031, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 2.995, "decode_s": 6.249, "accepted": 43, "offered": 52, "rounds": 148, "verify_rows": 200, "draft_us": 285, "verify_us": 6243141, "commit_us": 73, "drafted": 18, "label": "B1", "arm": "B", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"label": "S2", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.069065999999999}
+RECEIPT {"token_parity": {"legs": 5, "identical": 5, "differing": [], "rule": "raw token IDs equal to the first stock llama-server pass; a drive leg stops before the end-of-generation token stock returns"}, "stock_tok_s": 27.2, "plain_tok_s": 27.31, "managed_tok_s": 30.72, "speedup": 1.1251, "speedup_vs_stock": 1.1296, "accept_len": 0.291, "tokens_per_round": 1.291, "min_prompt_speedup": 1.1251}
+PANEL_DONE K=6 rc=0
+META {"commit": "2ce2926671113a12f19adc9678ab29af050cb28d", "tree_dirty": true, "model": "cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf", "drafter": "ngram-simple", "order": ["S0", "S1", "A1", "B1", "S2"], "managed_env": {}}
+REFERENCE pcode-1:192
+{"label": "S0", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.067307}
+{"label": "S1", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.057691}
+{"prefill_s": 1.809, "decode_s": 7.052, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 3.014, "decode_s": 6.239, "accepted": 43, "offered": 52, "rounds": 148, "verify_rows": 200, "draft_us": 99, "verify_us": 6234793, "commit_us": 68, "drafted": 18, "label": "B1", "arm": "B", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"label": "S2", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.063346999999999}
+RECEIPT {"token_parity": {"legs": 5, "identical": 5, "differing": [], "rule": "raw token IDs equal to the first stock llama-server pass; a drive leg stops before the end-of-generation token stock returns"}, "stock_tok_s": 27.19, "plain_tok_s": 27.23, "managed_tok_s": 30.77, "speedup": 1.1303, "speedup_vs_stock": 1.1317, "accept_len": 0.291, "tokens_per_round": 1.291, "min_prompt_speedup": 1.1303}
+PANEL_DONE K=8 rc=0

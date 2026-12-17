@@ -1,0 +1,35 @@
+META {"commit": "2ce2926671113a12f19adc9678ab29af050cb28d", "tree_dirty": true, "model": "cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf", "drafter": "ngram-simple", "order": ["S0", "S1", "A1", "B1", "S2"], "managed_env": {}}
+REFERENCE pcode-1:192
+{"label": "S0", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.070526}
+{"label": "S1", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.0640979999999995}
+Traceback (most recent call last):
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-16-gb10-dflash2-base-quiet/panel.py", line 78, in <module>
+    rc = base.main()
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-15-gb10-dflash2-managed-decode/abba.py", line 392, in main
+    warm = run_one(out, label, label[-1], prompts[0]["id"], refs[prompts[0]["id"]]["prompt_ids"], 16)
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-15-gb10-dflash2-managed-decode/abba.py", line 238, in run_one
+    raise TimeoutError(f"{label}: worker readiness")
+TimeoutError: warm-A: worker readiness
+PANEL_DONE rc=1
+META {"commit": "2ce2926671113a12f19adc9678ab29af050cb28d", "tree_dirty": true, "model": "cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf", "drafter": "ngram-simple", "order": ["S0", "S1", "A1", "B1", "S2"], "managed_env": {}}
+REFERENCE pcode-1:192
+{"label": "S0", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.078752000000001}
+{"label": "S1", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.081564999999999}
+Traceback (most recent call last):
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-16-gb10-dflash2-base-quiet/panel.py", line 78, in <module>
+    rc = base.main()
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-15-gb10-dflash2-managed-decode/abba.py", line 392, in main
+    warm = run_one(out, label, label[-1], prompts[0]["id"], refs[prompts[0]["id"]]["prompt_ids"], 16)
+  File "/dev/shm/opus-ns-apple-vfy/ns/receipts/2026-12-15-gb10-dflash2-managed-decode/abba.py", line 236, in run_one
+    raise RuntimeError(f"{label}: worker exited {proc.returncode} before ready")
+RuntimeError: warm-A: worker exited 1 before ready
+PANEL_DONE rc=1
+META {"commit": "2ce2926671113a12f19adc9678ab29af050cb28d", "tree_dirty": true, "model": "cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf", "drafter": "ngram-simple", "order": ["S0", "S1", "A1", "B1", "S2"], "managed_env": {}}
+REFERENCE pcode-1:192
+{"label": "S0", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.086692}
+{"label": "S1", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.07908}
+{"prefill_s": 1.806, "decode_s": 7.035, "accepted": 0, "offered": 0, "rounds": 0, "verify_rows": 0, "draft_us": 0, "verify_us": 0, "commit_us": 0, "drafted": 0, "label": "A1", "arm": "A", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"prefill_s": 2.999, "decode_s": 6.246, "accepted": 43, "offered": 52, "rounds": 148, "verify_rows": 200, "draft_us": 283, "verify_us": 6239722, "commit_us": 73, "drafted": 18, "label": "B1", "arm": "B", "prompt": "pcode-1", "n_decode": 192, "domain": "coding"}
+{"label": "S2", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 7.056922999999999}
+RECEIPT {"token_parity": {"legs": 5, "identical": 5, "differing": [], "rule": "raw token IDs equal to the first stock llama-server pass; a drive leg stops before the end-of-generation token stock returns"}, "stock_tok_s": 27.16, "plain_tok_s": 27.29, "managed_tok_s": 30.74, "speedup": 1.1263, "speedup_vs_stock": 1.1316, "accept_len": 0.291, "tokens_per_round": 1.291, "min_prompt_speedup": 1.1263}
+PANEL_DONE rc=0
