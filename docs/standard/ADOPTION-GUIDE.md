@@ -61,7 +61,7 @@ def make_oecp_router(engine_state) -> APIRouter:
     return router
 ```
 
-### 2.2 Minimal C / C++ sketch (`llama.cpp`, `PrismML`, `Strata`, `ROCm/plasm`)
+### 2.2 Minimal C / C++ / Zig sketch (`llama.cpp`, `PrismML`, `Strata`, `TensorFold`, `mlx-serve`, `ROCm/plasm`)
 
 1. Vendor the single dependency-free header `oecp.h` (`SPEC.md` §7.1).
 2. At model load, compute `vocab_fingerprint` once with `OECP_VOCAB_PROBE_V1`.
@@ -76,13 +76,13 @@ def make_oecp_router(engine_state) -> APIRouter:
 
 | Your engine's architecture | Recommended L1 operations to implement first |
 |---|---|
-| **Has an in-process drafter** (MTP/NextN, DFlash2, n-gram, LoRA self-spec: `llama.cpp`, `Strata`, `mlx-serve`, `oMLX`, `ROCm/plasm`, `MTPLX`) | `session_*` + `prefill` + **`managed_round`** + `commit_rewind` (1 RTT per round; zero foreign-cache trimming). |
-| **Target verifier for external drafters** (`llama.cpp`, `vLLM`, `SGLang`, `mlx-serve`, `omarchy-mlx`) | `session_*` + `prefill` + **`verify_batch`** + **`commit_rewind`** (optional `checkpoint_*` for hybrid GDN/SSM). |
+| **Has an in-process drafter** (MTP/NextN, DFlash/DFlash2, n-gram, LoRA self-spec: `llama.cpp`, `Strata`, `TensorFold`, `mlx-serve`, `oMLX`, `ROCm/plasm`, `MTPLX`) | `session_*` + `prefill` + **`managed_round`** + `commit_rewind` (1 RTT per round; zero foreign-cache trimming). |
+| **Target verifier for external drafters** (`llama.cpp`, `TensorFold`, `vLLM`, `SGLang`, `mlx-serve`, `omarchy-mlx`) | `session_*` + `prefill` + **`verify_batch`** + **`commit_rewind`** (optional `checkpoint_*` for hybrid GDN/SSM). |
 | **Dedicated drafter engine** (small GPU, CPU, ANE/NPU: `omarchy-ane`, small `llama.cpp`/`mlx`) | `session_*` + `prefill` + **`draft`** + **`commit_rewind`**. |
 
 ### 3.2 Five pitfalls already solved for you (do not re-hit them)
 
-Every item below came from real production bugs across the 9 engines we audited:
+Every item below came from real production bugs across the 10 engines we audited:
 
 1. **Always apply the reserved-token / suppression mask in `verify_batch`.** A raw `argmax(logits)` over padded vocabulary rows can commit special or out-of-vocab IDs that the normal sampler masks out.
 2. **Never silently under-trim hybrid recurrent state.** On GDN/SSM/conv models (Qwen3.5/3.8/4, LFM2, DeepSeek-V4), calling dense KV `trim()` without restoring conv + recurrent matrices leaves state corrupted. Use `checkpoint_replay` (snapshot before verify + replay accepted prefix), a verified `ring_snapshot`, or return `OECP_ERR_ROLLBACK_RANGE` explicitly.

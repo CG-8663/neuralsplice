@@ -439,7 +439,7 @@ Because inference engines represent residual streams differently to preserve fus
 
 | `carrier_layout` | Tensor Shape | Semantics |
 |---|---|---|
-| `residual_flat` | `[1, S, D]` | Materialized post-residual hidden tensor `h`. |
+| `residual_flat` | `[1, S, D]` | Materialized post-residual hidden tensor `h` (e.g., `llama.cpp`, `omarchy-mlx`, `mlx-serve`, `TensorFold`). |
 | `residual_split_pair` | `[1, S, D]`, `[2, S, D]`, or `[3, S, D]` | `shape[0]=1`: fresh stream; `shape[0]=2`: `[value; residual]` pending fused add+norm; `shape[0]=3`: `[value; 0; 0]` written residual (exact vLLM/SGLang parity). |
 | `hyper_connection` | `[1, S, hc*D + D + hc]` | Multi-stream gated residual carrier `[R | bo | inj]` (exact Qwen4-exp / Strata parity). |
 | `concat_attn_carrier` | `[1, S, D_attn + D]` | Attention output concatenated with residual carrier when `D_attn != D`. |

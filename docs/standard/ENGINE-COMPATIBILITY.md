@@ -13,6 +13,7 @@ OECP-1 was designed directly from the internal codebases of the inference engine
 | **llama.cpp** | C/C++ (CUDA, Vulkan, Metal, CPU) | L0 + L1 + L2 | ~120 LOC | ~280 LOC | ~250 LOC | Optional (already proven in patch) | `native_truncate` (dense) / `checkpoint_replay` or `ring_snapshot` (hybrid GDN/SSM) |
 | **PrismML** | C/C++ (`llama.cpp` `prism` fork, PTQ1_0) | L0 + L1 | ~100 LOC | ~220 LOC | ~200 LOC | Optional | Same as `llama.cpp`; advertises `max_exact_width=1` until ternary batched GEMV passes calibration |
 | **Strata** | C++/CUDA (Qwen4-exp, Inkling, Hy4) | L0 + L1 (`managed_round`) | ~100 LOC | ~200 LOC | ~300 LOC | Built-in `set_stage` (`hyper_connection`) | `window_only` (native `Verifier::commit` + in-process `MtpDrafter`) |
+| **TensorFold** | Zig (Metal, CUDA, HIP/ROCm, Vulkan, XPU, ANE) | L0 + L1 + L2 | ~90 LOC | ~220 LOC | ~220 LOC | Proven (`runSlice`, `residual_flat`) | `native_truncate` (`kv_pool`) + `checkpoint_replay` (`core/checkpoint` / `dflash_checkpoint`) |
 | **mlx-serve** | Zig/C (macOS Metal, ANE) | L0 + L1 + L2 | ~80 LOC | ~180 LOC | ~220 LOC | Built-in `LayerSpan` + `dflash_capture` | `native_truncate` + `SSMCheckpoint` (`checkpoint_replay` / `ring_snapshot`) |
 | **oMLX** | Python/MLX (macOS Metal) | L0 + L1 + L2 | ~100 LOC | ~250 LOC | ~180 LOC | Optional | `KVCache.trim` + `BoundarySnapshotStore` + `processing_sampler` snapshots |
 | **omarchy-mlx** | Python/C++ MLX (macOS Metal + Linux Vulkan) | L0 + L1 + L2 + L3 | ~90 LOC | ~200 LOC | ~150 LOC | Already proven (`worker_mlx`) | `KVCache.trim` + `_UntrimLedger` (`ArraysCache` snapshots) |
@@ -84,7 +85,28 @@ NeuralSplice currently maintains two large patches (`llama-ls-partial.patch` acr
 
 ---
 
-### 4. `mlx-serve` (`ddalcu/mlx-serve`)
+### 4. `TensorFold` (`ashhart/TensorFold`)
+
+**Existing internal primitives:**
+- **Multi-backend native Zig engine:** Supports Metal (macOS), CUDA (NVIDIA), HIP/ROCm (AMD), Vulkan (Linux/Apple Silicon/AMD/Intel), XPU (Intel), and ANE (`zig/src/accel/ane.zig`) across 40+ model families (`qwen3`, `qwen3_5`, `qwen4`, `deepseek_v41`, `hy4_flash`, `glm`, `glm_dsa`, `inkling2`, `kimi_k3`, `minimax_m3`, `lfm2`/`lfm3`, `gemma4`, `llama`, `dflash`, `flashnext`).
+- **Control & reference mode:** `zig/src/server/routes.zig` and `zig/src/server/router/front.zig` serve `/health`, `/v1/models`, `/v1/completions`, `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/recall`, `/score`, and `/rerank`, with structured hardware/model inspection (`zig/src/cli/info.zig`, `benchmark_receipt.zig`) and `--policy kernels=reference`.
+- **Native speculation & exactness contracts:** Built-in MTP (`--mtp-drafts`, `--mtp-confidence`), DFlash (`zig/src/families/dflash/`, `zig/src/core/dflash_checkpoint.zig`), `zig/src/core/draft_ops.zig` (explicit rounding boundaries), `draft_sources.zig`, `draft_depth.zig`, and per-family exactness records (`zig/src/core/contract/`).
+- **Paged KV, hybrid GDN/MLA, and checkpointing:** `zig/src/core/kv_pool.zig`, `kv_ledger.zig` (byte/page admission ledger), `kv_classes.zig`, `checkpoint.zig` / `checkpoint_cache.zig` / `checkpoint_file_cache.zig` / `cluster/checkpoint.zig` (`--checkpoint-slots`, `--spill-gib`, `--kv-cache fp8`), and per-block hybrid state commits (`families/qwen3_5/state.zig` storing paged KV + GDN `delta.recurrence` and `delta.conv`).
+- **Proven partial-forward seam:** `tensorfold-ls-partial.patch` (`runSlice`, `Cache.commitRange`, `libtf_ls.a`) + `ls_tensorfold.zig` already proved lossless BF16 residual-stream handoff (`residual_flat`) and mixer/MLP sub-block splits on Qwen3.5 Metal.
+
+**Exact gaps:**
+- No `GET /.well-known/oecp` capability endpoint or external `uds_bin`/`shm_spsc` token-step session interface (forcing `tensorfold-ls-partial.patch` out of tree).
+- `ls_tensorfold.zig` currently covers Qwen3.5 Metal only and leaves TensorFold's built-in MTP/DFlash drafters unwired.
+
+**Exact OECP-1 path in upstream `ashhart/TensorFold` `main`:**
+- **L0 (~90 LOC):** Add `GET /.well-known/oecp` and `GET /v1/oecp/stats` in `zig/src/server/routes.zig` (and `router/front.zig`) backed by existing `cli/info.zig`, `kv_ledger.zig`, `OECP_VOCAB_PROBE_V1`, and `--policy kernels=reference` for reference determinism mode.
+- **L1 (~220 LOC):** Ship an opt-in Zig `oecp` UDS/SHM session worker target in `build.zig` wrapping `verify_batch`, `commit_rewind` (`kv_pool` + `core/checkpoint.zig` / `dflash_checkpoint.zig` for hybrid GDN/SSM), and `managed_round` over TensorFold's built-in MTP (`--mtp-drafts`) and DFlash drafters—covering Metal, CUDA, Vulkan, HIP, and XPU through one uniform seam.
+- **L2 (~220 LOC):** Bridge `core/kv_pool.zig` + `core/checkpoint.zig` (paged KV + GDN `recurrence`/`conv` + `hy4_flash`/`deepseek_v41` MLA latent caches) to `OecpStateDescriptor` over `macos_iosurface`/`cuda_ipc`/`hip_ipc`/`posix_shm` and `XKV1` TCP/RDMA.
+- **L3 (~200 LOC, optional):** Upstream `runSlice` + `Cache.commitRange` onto OECP-1 `layer_span` + `sublayer_parts` (`carrier_layout: "residual_flat"`) and expose `accel/ane.zig` as `prefill_projection_offload`.
+
+---
+
+### 5. `mlx-serve` (`ddalcu/mlx-serve`)
 
 **Existing internal primitives:**
 `mlx-serve` is already structurally aligned with OECP-1:
@@ -107,7 +129,7 @@ NeuralSplice currently maintains two large patches (`llama-ls-partial.patch` acr
 
 ---
 
-### 5. `oMLX` (`jundot/omlx`)
+### 6. `oMLX` (`jundot/omlx`)
 
 **Existing internal primitives:**
 - **Rich HTTP control plane:** `omlx/server.py` already serves `/health`, `/api/status`, `/v1/models/status`, `/tokenize`, `/detokenize`, `/v1/completions`, `/v1/chat/completions`, `/v1/responses`.
@@ -128,7 +150,7 @@ NeuralSplice currently maintains two large patches (`llama-ls-partial.patch` acr
 
 ---
 
-### 6. `omarchy-mlx` (`joshuaswarren/omarchy-mlx` / `mlx-lm` on Metal & Linux Vulkan)
+### 7. `omarchy-mlx` (`joshuaswarren/omarchy-mlx` / `mlx-lm` on Metal & Linux Vulkan)
 
 **Existing internal primitives:**
 - Runs MLX across both macOS Metal and Apple Silicon Linux Vulkan (`mlx-lm` `KVCache.trim`, `QuantizedKVCache`, `ArraysCache`).
@@ -148,7 +170,7 @@ NeuralSplice currently maintains two large patches (`llama-ls-partial.patch` acr
 
 ---
 
-### 7. `ROCm/plasm` (`ROCm/plasm`)
+### 8. `ROCm/plasm` (`ROCm/plasm`)
 
 **Existing internal primitives:**
 - Bare-metal `/dev/kfd` AMD HIP/assembly engine targeting modern AMD GPUs (e.g., RDNA4 `gfx1201`, Zen 5) with hand-tuned WMMA/FP8/FP4 kernels and fused memory management.
@@ -168,7 +190,7 @@ NeuralSplice currently maintains two large patches (`llama-ls-partial.patch` acr
 
 ---
 
-### 8. `vLLM` (`vllm-project/vllm`)
+### 9. `vLLM` (`vllm-project/vllm`)
 
 **Existing internal primitives:**
 - **Pluggable KV transfer already in `main`:** `vllm/distributed/kv_transfer/kv_connector/v1/base.py` (`KVConnectorBase_V1`: `save_kv_layer`, `start_load_kv`, `wait_for_layer_load`) with `--kv-transfer-config` dynamic loading.
@@ -188,7 +210,7 @@ NeuralSplice currently maintains two large patches (`llama-ls-partial.patch` acr
 
 ---
 
-### 9. `SGLang` (`sgl-project/sglang`)
+### 10. `SGLang` (`sgl-project/sglang`)
 
 **Existing internal primitives:**
 - **Prefix-tree state rollback already in `main`:** `RadixCache` manages token-to-KV slot trees, making prefix checkpointing and suffix rollback natural and fast.
@@ -211,7 +233,6 @@ NeuralSplice currently maintains two large patches (`llama-ls-partial.patch` acr
 
 | Engine | Best OECP-1 Fit | Key Existing Seams | Notes |
 |---|---|---|---|
-| **TensorFold** (Zig/Metal) | L0 + L1 + L2 + L3 | `runSlice`, per-block KV + GDN delta/conv export | Add `/.well-known/oecp` + `oecp.h` export; wire MTP head into `managed_round`. |
 | **nanoattention** (Zig/Metal/CUDA) | L0 + L1 + L2 + L3 | `forwardPartial`, transactional rewind, dense BF16 KV export | Already implements exact pre-verify checkpoint rewind and explicit dtype refusal. |
 | **splash** (C++/Metal/Vulkan) | L0 + L1 + L3 | `LsPartial` step-runner, Qwen3.8 GDN split parity | Expose L0 + L1 `managed_round`/`verify_batch`; advertise `state_export: absent` honestly. |
 | **omarchy-ane** (C/Linux ANE) | L0 + L1 (`draft`) + L3 (`prefill_projection_offload` / `mlp`) | `ane-session` v2 `LOADIDX`/`LINK`/`CALL` | Natural L1 drafter and L3 projection-offload peer for Apple Silicon Linux GPUs. |
