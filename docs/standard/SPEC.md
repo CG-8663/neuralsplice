@@ -71,7 +71,7 @@ Capabilities `MUST` describe the **currently loaded model(s) and active runtime 
     "http": {"base_url": "http://127.0.0.1:8080"},
     "uds_bin": {"path": "/run/user/1000/oecp-llama-48210.sock"},
     "shm_spsc": {"supported": true, "version": 1},
-    "bulk_state": ["posix_shm", "cuda_ipc", "xkv1_tcp"]
+    "bulk_state": ["posix_shm", "cuda_ipc", "cxl_shm", "xkv1_tcp"]
   },
   "hardware": {
     "accelerator_kind": "cuda",
@@ -411,8 +411,12 @@ If the sender supplies `prefix_hash` and `tail_offset_tokens > 0`:
 
 #### Bulk State Bindings
 
-1. **Zero-Copy Local Handle (`OecpTensorHandle`):** DLPack-aligned descriptor carrying `(memory_kind, handle_bytes, byte_offset, byte_len, dtype, ndim, shape[], strides[], sync_fence)` where `memory_kind` is one of `posix_shm`, `linux_memfd`, `linux_dmabuf`, `macos_iosurface`, `cuda_ipc`, `hip_ipc`. Eliminates host copies when two engines share a machine or unified memory.
-2. **Framed Stream (`XKV1`-Compatible over TCP / UDS / RoCEv2 RDMA):** 24-byte little-endian frame header (`magic "XKV1"`, `type`, `flags`, `seq`, `crc32`, `payload_len`) carrying `DESCRIPTOR`, optional `TOKENS`, interleaved `CHUNK` (16-byte layer/tensor/range header + bytes) and `STATE` (8-byte layer/kind header + bytes), terminated by empty `END`. Fully backward-compatible with `xkv-bridge` (`xkv-bridge/SPEC.md`).
+1. **Zero-Copy Local Handle (`OecpTensorHandle`):** DLPack-aligned descriptor carrying `(memory_kind, handle_bytes, byte_offset, byte_len, dtype, ndim, shape[], strides[], sync_fence)` where `memory_kind` is one of `posix_shm`, `linux_memfd`, `linux_dmabuf`, `macos_iosurface`, `cuda_ipc`, `hip_ipc`, or `cxl_shm`. Eliminates host copies when two engines share a machine, unified memory, or a fabric-attached memory pool.
+2. **Non-Coherent Shared-Memory Fabric (`cxl_shm` — CXL / TB5 RDMA):** Shared-memory window mapped across distinct hosts over Compute Express Link (CXL) memory pools or Thunderbolt 5 (TB5) RDMA transports that do not guarantee hardware cache coherence across nodes. Inspired by **TraCT** ([arXiv:2612.13607](https://arxiv.org/abs/2612.13607), which demonstrated 2.6x lower average TTFT, 3.0x lower P99 TTFT, and 1.9x higher goodput than LMCache on shared KV pools), any `cxl_shm` implementation `MUST` satisfy three safety invariants:
+   - **Pointer-free offset directory:** All directory headers, prefix-hash index buckets, and tensor chunk locators inside the shared window `MUST` store base-relative 64-bit byte offsets (`uint64_t`) rather than host virtual addresses, so peers with independent virtual address spaces map and traverse the pool safely.
+   - **Two-tiered inter-node lock:** Synchronization separates a fast node-local lock (for intra-host readers/writers) from a coarse fabric-level lease/lock (for cross-node metadata mutation and slot reclamation), keeping cross-interconnect atomic traffic off the hot read path.
+   - **Software visibility barrier:** Because hardware cache coherence is not assumed across nodes, writers `MUST` flush/write back dirty cache lines (`clwb` / `dc cvac` + fabric commit fence) for both tensor payload and directory metadata before releasing the publish epoch, and readers `MUST` invalidate stale local cache lines before reading newly published offsets or chunks.
+3. **Framed Stream (`XKV1`-Compatible over TCP / UDS / RoCEv2 RDMA):** 24-byte little-endian frame header (`magic "XKV1"`, `type`, `flags`, `seq`, `crc32`, `payload_len`) carrying `DESCRIPTOR`, optional `TOKENS`, interleaved `CHUNK` (16-byte layer/tensor/range header + bytes) and `STATE` (8-byte layer/kind header + bytes), terminated by empty `END`. Fully backward-compatible with `xkv-bridge` (`xkv-bridge/SPEC.md`).
 
 ---
 
