@@ -147,6 +147,16 @@ int main(int argc, char ** argv) {
             host.c_str(), port);
 
     httplib::Server svr;
+    // The vendored httplib listener defaults to SO_REUSEPORT on Linux, which
+    // does not mark closed sockets' TIME_WAIT as rebindable: a restart then
+    // hits EADDRINUSE on this port for ~60s (e.g. the admission probe's
+    // tokenizer holding it when the real launch binds). SO_REUSEADDR marks
+    // them rebindable and, unlike REUSEPORT, still refuses a second live
+    // listener.
+    svr.set_socket_options([](socket_t sock) {
+        int on = 1;
+        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    });
     // one worker thread is enough — handlers are microseconds of CPU; the
     // pool exists so a slow third-party probe can't wedge the door's
     // detokenize stream

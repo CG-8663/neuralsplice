@@ -153,6 +153,39 @@ class NativeFloor(unittest.TestCase):
                 with socket.socket() as listener:
                     listener.bind(("127.0.0.1", port))
 
+    def _closed_server_port(self, reuse):
+        """A port whose listener accepted one connection, closed it first
+        (server-side TIME_WAIT on the port), then closed itself — with or
+        without SO_REUSEADDR on that listener."""
+        listener = socket.socket()
+        if reuse:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        client = socket.create_connection(("127.0.0.1", port))
+        conn, _ = listener.accept()
+        conn.close()  # the closer keeps the TIME_WAIT on this port
+        client.close()
+        listener.close()
+        return port
+
+    def test_port_free_rebinds_over_a_reuse_listener_timewait(self):
+        # ls-tokenizer binds with SO_REUSEADDR so a restart never sits out
+        # its own connections' ~60s TIME_WAIT — the contract port_free's
+        # "already serving" check relies on between probe and launch.
+        port = self._closed_server_port(reuse=True)
+        self.assertTrue(splice_cli.port_free(port))
+
+    @unittest.skipUnless(sys.platform == "linux",
+                         "tw_reuse propagation is Linux socket semantics")
+    def test_port_free_refuses_a_plain_listener_timewait(self):
+        # Without SO_REUSEADDR on the closed listener, the TIME_WAIT it left
+        # keeps the port refusing binds — the exact self-collision a restart
+        # would hit.
+        port = self._closed_server_port(reuse=False)
+        self.assertFalse(splice_cli.port_free(port))
+
     def test_failed_tokenizer_does_not_expose_a_broken_text_api(self):
         with tempfile.TemporaryDirectory() as tmp, \
              mock.patch.object(splice_cli, "Children") as kids, \
