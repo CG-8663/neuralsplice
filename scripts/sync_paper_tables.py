@@ -62,7 +62,7 @@ REQUIRED = {
     "SPLITVERIFY5060", "COST5060", "PANEL5060", "PROOF2", "PROOF2HELDOUT", "GB10HELDOUT",
     "PROOF3", "PROOF3CTX8K", "GAP3CVERIFY", "CPUVERIFY", "DFLASH2GB10",
     "TIER2ANE", "M6LATENCY", "M6THERMAL", "GB10DENSEVERIFY", "GB10VETO32",
-    "GB10VETO14", "DFLASH25060", "DFLASH25060ROWS",
+    "GB10VETO14", "DFLASH25060", "DFLASH25060ROWS", "VROWS3090",
 }
 
 
@@ -930,6 +930,69 @@ def verifycost_table(gb10_cost, gb10_plain, c5060, metal, cpu, out):
     )
 
 
+def round_cost(rows, label):
+    """Plain step and mean managed verify round from per-leg rows: (step ms, rows/round, verify ms/round)."""
+    plain = [r["decode_s"] / r["n_decode"] * 1e3 for r in rows if r.get("arm") == "A" and r.get("n_decode")]
+    legs = [r for r in rows if r.get("arm") == "B" and r.get("rounds") and r.get("verify_rows") and r.get("verify_us")]
+    if not plain or not legs:
+        raise ValueError(f"{label}: no plain legs or no managed legs with per-round verify data")
+    rounds = sum(r["rounds"] for r in legs)
+    return (sum(plain) / len(plain), sum(r["verify_rows"] for r in legs) / rounds,
+            sum(r["verify_us"] for r in legs) / rounds / 1e3)
+
+
+def verifyrows_table(sources, out):
+    """Verify round cost, in the receipt's own plain steps, against rows per round; least-squares line."""
+    pts = []
+    cells = []
+    for tag, name, rows in sources:
+        step, nrows, vms = round_cost(rows, tag)
+        pts.append((nrows, vms / step))
+        out.put(f"vrows.{tag}.step", ms(step))
+        out.put(f"vrows.{tag}.rows", f"{nrows:.2f}")
+        out.put(f"vrows.{tag}.ms", ms(vms))
+        out.put(f"vrows.{tag}.ratio", f"{vms / step:.2f}")
+        cells.append((tag, name, step, nrows, vms))
+    n = len(pts)
+    mx, my = sum(x for x, _ in pts) / n, sum(y for _, y in pts) / n
+    b = sum((x - mx) * (y - my) for x, y in pts) / sum((x - mx) ** 2 for x, _ in pts)
+    a = my - b * mx
+    worst = max(abs(a + b * x - y) / y for x, y in pts)
+    out.put("vrows.a", f"{a:.2f}")
+    out.put("vrows.b", f"{b:.2f}")
+    out.put("vrows.resid", f"{100 * worst:.1f}")
+    for k in (1, 2, 3):
+        out.put(f"vrows.ceil.k{k}", f"{(k + 1) / (a + b * (k + 1)):.2f}")
+    out.put("vrows.ceil.inf", f"{1 / b:.2f}")
+    for acc in (0.8, 0.9):  # scenario parameters, not measurements
+        tokens = (1 - acc ** 4) / (1 - acc)
+        out.put(f"vrows.acc{round(acc * 100)}.k3", f"{tokens / (a + b * 4):.2f}")
+        out.put(f"vrows.acc{round(acc * 100)}.pct", f"{round(acc * 100)}")
+    out.put("vrows.pred4", f"{a + 4 * b:.2f}")
+    # Absolute cost of one extra row, in ms: the isolated microbenchmark and the serving rounds.
+    w1, w4 = float(out.values["cost.5060.plain"]), float(out.values["cost.5060.w4"])
+    out.put("vrows.abs.5060", f"{(w4 - w1) / 3:.1f}")
+    g1, g4 = float(out.values["cost.gb10.plain"]), float(out.values["cost.gb10.w4"])
+    out.put("vrows.abs.gb10", f"{(g4 - g1) / 3:.1f}")
+    for tag, _, step, nrows, vms in cells:
+        if tag == "3090":
+            out.put("vrows.abs.3090", f"{(vms - step) / (nrows - 1):.1f}")
+    rows_out = [
+        " & ".join([name, ms(step), f"{nrows:.2f}", ms(vms), f"{vms / step:.2f}", f"{a + b * nrows:.2f}"])
+        for _, name, step, nrows, vms in cells
+    ]
+    return table(
+        "lrrrrr",
+        "Receipt & Plain & Rows/round & VERIFY & Ratio & Line",
+        rows_out,
+        "VERIFY cost against rows per round, from serving receipts. Plain and VERIFY are "
+        "milliseconds per step and per round; Ratio is VERIFY over the same receipt's plain step; "
+        "Line is the least-squares fit to these rows.",
+        "tab:verifyrows",
+        wide=True,
+    )
+
+
 def exact_table(sv5090, s5060, c5060, multi, dense, out):
     cal = sv5090["calibration"]
     cells = []
@@ -1487,6 +1550,11 @@ def render(root, pins):
     )
     out.tables["gb10veto"] = gb10veto_table(get("GB10VETO32"), get("GB10VETO14"), out)
     dflash2_5060(get("DFLASH25060"), get("DFLASH25060ROWS"), out)
+    out.tables["verifyrows"] = verifyrows_table([
+        ("5060ng", "RTX 5060 Ti, ngram-simple", get("ENGNG5060ROWS")),
+        ("5060df", "RTX 5060 Ti, DFlash2", get("DFLASH25060ROWS")),
+        ("3090", "RTX 3090, DFlash2, $K=2$", get("VROWS3090")),
+    ], out)
     out.tables["engines"] = engines_table(root, pins, out, get("DFLASH25060"))
     out.tables["proof3"] = proof3_table(get("PROOF3"), get("PROOF3CTX8K"), out)
     out.tables["tier2"] = tier2_table(

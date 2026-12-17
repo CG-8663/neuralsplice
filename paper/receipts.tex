@@ -277,6 +277,33 @@
 \@namedef{rv@veto.threshold}{0.54}
 \@namedef{rv@veto.train}{394}
 \@namedef{rv@veto.wrong}{34}
+\@namedef{rv@vrows.3090.ms}{15.05}
+\@namedef{rv@vrows.3090.ratio}{1.75}
+\@namedef{rv@vrows.3090.rows}{2.98}
+\@namedef{rv@vrows.3090.step}{8.61}
+\@namedef{rv@vrows.5060df.ms}{22.71}
+\@namedef{rv@vrows.5060df.ratio}{2.26}
+\@namedef{rv@vrows.5060df.rows}{3.53}
+\@namedef{rv@vrows.5060df.step}{10.03}
+\@namedef{rv@vrows.5060ng.ms}{11.13}
+\@namedef{rv@vrows.5060ng.ratio}{1.13}
+\@namedef{rv@vrows.5060ng.rows}{1.21}
+\@namedef{rv@vrows.5060ng.step}{9.88}
+\@namedef{rv@vrows.a}{0.54}
+\@namedef{rv@vrows.abs.3090}{3.3}
+\@namedef{rv@vrows.abs.5060}{4.1}
+\@namedef{rv@vrows.abs.gb10}{2.6}
+\@namedef{rv@vrows.acc80.k3}{1.25}
+\@namedef{rv@vrows.acc80.pct}{80}
+\@namedef{rv@vrows.acc90.k3}{1.45}
+\@namedef{rv@vrows.acc90.pct}{90}
+\@namedef{rv@vrows.b}{0.46}
+\@namedef{rv@vrows.ceil.inf}{2.19}
+\@namedef{rv@vrows.ceil.k1}{1.38}
+\@namedef{rv@vrows.ceil.k2}{1.57}
+\@namedef{rv@vrows.ceil.k3}{1.69}
+\@namedef{rv@vrows.pred4}{2.37}
+\@namedef{rv@vrows.resid}{8.5}
 \@namedef{rv@x14.exact}{6/6}
 \@namedef{rv@x14.receiver}{29.44}
 \@namedef{rv@x14.source}{31.66}
@@ -626,6 +653,21 @@ M1 Ultra Metal, \texttt{Q4\_K\_M} & 31 & \multicolumn{3}{r}{105--120 at $W=5$} &
 \end{tabular}
 \caption{VERIFY cost by width. Columns two to five are milliseconds per step or per $W$-row VERIFY; $c_W$ is the widest measured VERIFY in plain steps; the last column is the accepted drafts per round needed to break even, $c_W-1$, of the $W-1$ offered. CUDA rows hold \qwen{} at the stated quantization and report the better of two passes on GB10. The Metal and CPU rows are instrumented round costs from their serving runs.}
 \label{tab:verifycost}
+\end{table*}}
+\@namedef{rt@verifyrows}{%
+\begin{table*}[t]
+\centering\small\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Receipt & Plain & Rows/round & VERIFY & Ratio & Line \\
+\midrule
+RTX 5060 Ti, ngram-simple & 9.88 & 1.21 & 11.13 & 1.13 & 1.09 \\
+RTX 5060 Ti, DFlash2 & 10.03 & 3.53 & 22.71 & 2.26 & 2.15 \\
+RTX 3090, DFlash2, $K=2$ & 8.61 & 2.98 & 15.05 & 1.75 & 1.90 \\
+\bottomrule
+\end{tabular}
+\caption{VERIFY cost against rows per round, from serving receipts. Plain and VERIFY are milliseconds per step and per round; Ratio is VERIFY over the same receipt's plain step; Line is the least-squares fit to these rows.}
+\label{tab:verifyrows}
 \end{table*}}
 \@namedef{rt@xkv}{%
 \begin{table}[t]

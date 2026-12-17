@@ -641,6 +641,49 @@ dashed curve is the bound of Equation~\ref{eq:yield}.}
 \label{fig:cost}
 \end{figure*}
 
+\subsection{Row cost on the consumer cards}
+\label{sec:rowcost}
+\rtab{verifyrows}
+Serving rounds give a second view of the cost in
+Table~\ref{tab:verifycost}. Table~\ref{tab:verifyrows} divides each
+receipt's mean VERIFY time per round by that receipt's own plain step
+and sets it against the rows the round verified. On \qwen{} the three
+receipts, on two cards, lie on a line: the ratio is
+$\rv{vrows.a} + \rv{vrows.b}\,r$ for $r$ rows, with a largest residual
+of \rv{vrows.resid}\,\%. The line was fitted to these serving rounds
+only. The isolated four-row microbenchmark of
+Table~\ref{tab:verifycost} was not in the fit, and measures
+\rv{cost.5060.c4} plain steps against the line's \rv{vrows.pred4}. Each
+extra verified row therefore costs about \rv{vrows.b} of a plain step.
+
+The line bounds what a drafter can earn on these cards. With a free
+drafter that is always right, a round at depth $K$ emits $K+1$ tokens
+for $K+1$ rows, which Equation~\ref{eq:round} turns into at most
+\rv{vrows.ceil.k1}$\times$ at $K=1$, \rv{vrows.ceil.k2}$\times$ at
+$K=2$ and \rv{vrows.ceil.k3}$\times$ at $K=3$, tending to
+\rv{vrows.ceil.inf}$\times$. A drafter that is right at each position
+with probability \rv{vrows.acc80.pct}\,\% earns \rv{vrows.acc80.k3}$\times$
+at $K=3$ before its own cost; \rv{vrows.acc90.pct}\,\% earns
+\rv{vrows.acc90.k3}$\times$. These are scenarios, not measurements. They
+fit the recorded cells: the RTX 5060 Ti DFlash2 round emits
+\rv{df5060.tokens-per-round} tokens against a \rv{vrows.5060df.ratio}-step
+VERIFY and loses.
+
+Scope. The line describes \qwen{} on the RTX 5060 Ti and RTX 3090. GB10
+sits below it: its four-row VERIFY costs \rv{cost.gb10.c4} steps where
+the line predicts \rv{vrows.pred4}, so the line neither explains nor
+limits the GB10 cells. The Metal and CPU rows of
+Table~\ref{tab:verifycost} are structural losses of another kind, and
+dense models are not covered. We do not know why the cost is affine in
+rows. An account in which each extra row reads more expert weights
+predicts a cost that follows memory bandwidth, but one extra row costs a
+similar absolute time on three cards with different memory systems
+(\rv{vrows.abs.3090}, \rv{vrows.abs.5060} and \rv{vrows.abs.gb10}\,ms on
+the RTX 3090, RTX 5060 Ti and GB10; serving rounds for the first, the
+four-row microbenchmark for the other two), so that account is at best
+incomplete. Per-row expert-overlap counts or achieved-bandwidth numbers
+would settle it; the registry has neither.
+
 \subsection{Policy and depth}
 \label{sec:policy}
 \rtab{heldout}

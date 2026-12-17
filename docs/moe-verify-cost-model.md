@@ -42,9 +42,15 @@ does not buy "multi-x" on this model; fewer rows or a cheaper row would.
 - Established: the fit above, on the receipts named, normalized per receipt. The CUPTI breakdown
   (`receipts/2026-12-17-cupti-kernel-share-5060ti`, #141) shows quantized GEMV is 62-65% of GPU time on
   this model, consistent with a weight-traffic-bound round.
-- A hypothesis, not measured here: the per-row cost comes from rows routing to mostly different experts
-  (top-8 of 256), so expert weight reads scale with rows. Confirming it needs per-row expert-overlap
-  counts or achieved-bandwidth numbers (CUPTI activity records carry no byte counts).
+- Independent check: the line was fitted to serving rounds only; the isolated four-row microbenchmark
+  (paper Table `verifycost`) was not in the fit and measures 2.35 plain steps against the line's 2.37.
+- The cause is **not known**. The obvious account, that each extra row reads more expert weights
+  (top-8 of 256), predicts a cost that follows memory bandwidth. But one extra row costs a similar
+  absolute time on three cards with different memory systems: about 3.3 ms (RTX 3090, serving rounds),
+  4.1 ms (RTX 5060 Ti, microbenchmark) and 2.6 ms (GB10, microbenchmark). That account is at best
+  incomplete; per-row expert-overlap counts or achieved-bandwidth numbers would settle it, and CUPTI
+  activity records carry no byte counts. (An earlier note on #143 called weight traffic the mechanism;
+  this supersedes it.)
 - Not covered: GB10. Its DFlash2 verify rounds cost 1.5-2.05 plain steps at ~3.8 rows where this fit
   predicts ~2.3, so GB10 is a different regime (the script prints it separately); this model does not
   explain, and does not limit, its 1.34-1.65x receipts. The Qwen3-4B adaptive-depth 1.446x is a dense
