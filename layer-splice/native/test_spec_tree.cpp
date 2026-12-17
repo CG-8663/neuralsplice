@@ -195,18 +195,57 @@ static void test_budget_time() {
     SpecTreeParams p{24, 5, 3, 0.02f};
     spec_tree_build(h, ctx, 8, p, t); // warm pass: page-fault the tables
     AcceptMoeResult r = pr.prune(t);
-    const auto t0 = std::chrono::steady_clock::now();
-    for (int rep = 0; rep < 5; ++rep) {
+    // 21 reps, median + p95: a 5-rep mean flakes on a contended host (the
+    // committed sim artifacts show multi-ms co-tenant spikes on this box).
+    enum { REPS = 21 };
+    double us[REPS];
+    for (int rep = 0; rep < REPS; ++rep) {
+        const auto t0 = std::chrono::steady_clock::now();
         spec_tree_build(h, ctx, 8, p, t);
         r = pr.prune(t);
+        us[rep] =
+            std::chrono::duration<double, std::micro>(
+                std::chrono::steady_clock::now() - t0).count();
     }
-    const auto t1 = std::chrono::steady_clock::now();
-    const double us =
-        std::chrono::duration<double, std::micro>(t1 - t0).count() / 5.0;
-    printf("  build+prune W=24 over 4K suffix history: %.1f us (n=%u)\n",
-           us, r.nodes_after);
-    CHECK(us < 500.0); // proposal-side budget (model-side MTP cost excluded)
+    std::sort(us, us + REPS);
+    const double med = us[REPS / 2], p95 = us[(REPS * 95) / 100];
+    printf("  build+prune W=24 over 4K suffix history: median %.1f us, "
+           "p95 %.1f us, max %.1f us (n=%u)\n",
+           med, p95, us[REPS - 1], r.nodes_after);
+    CHECK(med < 500.0); // proposal-side budget (model-side MTP cost excluded)
     CHECK(r.nodes_after >= 1);
+}
+
+static void test_wire_bounds() {
+    // Unpack must reject parents that are not the anchor sentinel or a
+    // topo-sorted node index — including u32 values >= 2^31 that a signed
+    // cast would wrap negative.
+    uint32_t rec[SpecTreeProposal::MAX_W * 3];
+    SpecTreeProposal u;
+    for (uint32_t i = 0; i < SpecTreeProposal::MAX_W; ++i) {
+        rec[i * 3 + 0] = 100 + i;
+        rec[i * 3 + 1] = i ? i - 1 : 0xFFFFFFFFu;
+        float p = 0.5f;
+        __builtin_memcpy(&rec[i * 3 + 2], &p, 4);
+    }
+    CHECK(spec_tree_unpack(rec, 8, u) == 8);
+    rec[3 * 3 + 1] = 0x80000000u; // wraps to INT32_MIN under a bad cast
+    CHECK(spec_tree_unpack(rec, 8, u) == 0);
+    rec[3 * 3 + 1] = 5;          // parent ahead of the node: not topo
+    CHECK(spec_tree_unpack(rec, 8, u) == 0);
+    rec[3 * 3 + 1] = 3;          // self-parent
+    CHECK(spec_tree_unpack(rec, 8, u) == 0);
+
+    // Build clamps an over-large budget to MAX_W instead of overflowing.
+    const float acc[3] = {0.7f, 0.15f, 0.05f};
+    RegimeMtp mtp(acc);
+    SpecTreeProposal t;
+    const uint32_t ctx[] = {1};
+    SpecTreeParams p{SpecTreeProposal::MAX_W * 4u, 5, 3, 0.02f};
+    spec_tree_build(mtp, ctx, 1, p, t);
+    CHECK(t.n <= SpecTreeProposal::MAX_W);
+    for (uint32_t i = 0; i < t.n; ++i)
+        CHECK(t.nodes[i].parent < (int32_t) i);
 }
 
 // ----------------------------------------------------------------- sim
@@ -267,6 +306,7 @@ int main(int argc, char ** argv) {
     test_expected_linear();
     test_pruner();
     test_budget_time();
+    test_wire_bounds();
     if (fails) {
         printf("%d check(s) FAILED\n", fails);
         return 1;

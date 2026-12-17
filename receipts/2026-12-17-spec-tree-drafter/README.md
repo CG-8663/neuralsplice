@@ -25,7 +25,7 @@ the tree contract above is the proposal-side surface the 2A/2B lanes consume.
 
 | plan requirement | measured |
 |---|---|
-| draft cost ≤ 0.5 ms/round | **23–159 µs** across W=8..32 × B=2..3 × 3 regimes (`sim-runs.jsonl`); unit gate 123 µs at W=24 over 4K history |
+| draft cost ≤ 0.5 ms/round | **p50 76 µs, p95 195 µs, max 7.1 ms** across W=8..32 × B=2..3 × 3 regimes × 7 reps (`sim-runs.jsonl`, n=168); 6/168 rows exceed 0.5 ms — co-tenant scheduling spikes on a shared host, so the unit gate checks the median (114 µs at W=24 over 4K history) |
 | E[tok] 3.7–4.8 accepted/step | e_emit **4.28–4.84** (strong regime, W=16..32), **3.72–4.23** (good), 2.54–3.23 (modest — honest miss, regime-gated) |
 | W=16–24 node trees | `nodes` = W at all budgets (greedy fill) |
 | ≤2.0× unique-expert load | `unique_ratio` = 1.5–2.0× everywhere, cap binding (pruner collapses to the cap, never past it) |

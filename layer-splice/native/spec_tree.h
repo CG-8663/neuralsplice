@@ -79,8 +79,11 @@ inline uint32_t spec_tree_unpack(const uint32_t * rec, uint32_t n,
     if (n > SpecTreeProposal::MAX_W) return 0;
     for (uint32_t i = 0; i < n; ++i) {
         const uint32_t par = rec[i * 3 + 1];
+        // parent is the anchor sentinel or a node index strictly below i
+        // (topo-sorted). The u32 compare also rejects values >= 2^31 that a
+        // signed cast would wrap into a negative, out-of-range index.
+        if (par != 0xFFFFFFFFu && par >= i) return 0;
         t.nodes[i].parent = par == 0xFFFFFFFFu ? -1 : (int32_t) par;
-        if (t.nodes[i].parent >= (int32_t) i) return 0; // must stay topo-sorted
         t.nodes[i].token = rec[i * 3 + 0];
         __builtin_memcpy(&t.nodes[i].prior, &rec[i * 3 + 2], 4);
     }
@@ -286,6 +289,12 @@ inline void spec_tree_build(TreeProposer & prop, const uint32_t * ctx,
     std::vector<uint32_t> path(ctx, ctx + ctx_len);
     SpecCand cands[8];
 
+    // p.budget is caller input; nodes[] is fixed at MAX_W. Clamp so an
+    // over-large budget cannot write past the array (and so remap[] in
+    // AcceptMoePruner keeps its size assumption).
+    const uint32_t budget =
+        std::min<uint32_t>(p.budget, SpecTreeProposal::MAX_W);
+
     t.n = 0;
     // Root expansion conditions on the committed tail; child expansions on
     // tail + speculative chain (proposers only read the tail they need).
@@ -295,7 +304,7 @@ inline void spec_tree_build(TreeProposer & prop, const uint32_t * ctx,
         q.push({-1, cands[i].token, cands[i].prior, 1.0f, 0});
     }
 
-    while (!q.empty() && t.n < p.budget) {
+    while (!q.empty() && t.n < budget) {
         const Front f = q.top();
         q.pop();
         const uint32_t idx = t.n;
@@ -355,6 +364,8 @@ public:
                           uint32_t * keys_out = nullptr) const {
         AcceptMoeResult r;
         r.nodes_before = t.n;
+        r.nodes_after = t.n;
+        if (t.n > SpecTreeProposal::MAX_W) return r; // cannot represent it
         const uint32_t per_node = n_layers * (uint32_t) k_per_layer;
         std::vector<std::vector<uint32_t>> keys(t.n);
         for (uint32_t i = 0; i < t.n; ++i) {
