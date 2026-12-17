@@ -413,8 +413,8 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_RS_SEQ
     if (q4_ring) {
         // Calibrate a throwaway context with the runtime parameters, before the real one exists, so a
-        // mismatch falls back to the snapshot path instead of failing: every logit of every width 2-4,
-        // then every ring rollback of 1-3 rows, at prefixes on both sides of the attention tile.
+        // mismatch falls back to the snapshot path instead of failing: every logit of every width 2-8,
+        // then every ring rollback of 1-7 rows, at prefixes on both sides of the attention tile.
         setenv("LS_Q4_SPLIT_VERIFY", "1", 1);   // the patched llama reads it on each decode
         auto cal = cparams;
         cal.n_rs_seq = CUDA_VERIFY_ROWS - 1;

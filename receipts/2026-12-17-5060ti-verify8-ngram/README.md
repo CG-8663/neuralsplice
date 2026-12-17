@@ -55,7 +55,10 @@ editing 1.0107. Per-prompt range 0.98-1.25; `pedit-3` decodes 0-1 tokens
 
 ## Runtime
 
-- patch sha256 `16fef250…` (see `run.log` META + `logs/runtime.sha256` on host)
+- patch sha256 `16fef250…` at measurement time (see `run.log` META +
+  `logs/runtime.sha256` on host); shipped patch is `8ff76718…` — the only
+  delta is corrected `@@` hunk-header line counts in `mmvq.cu` (c2f8300),
+  verified semantically identical by `git apply --check` on fb8774a7
 - stock: `llama-v/build-cuda` llama-server (patched tree, split-verify env
   cleared — inert = stock greedy reference; 42/42 layers on CUDA0,
   ~6.9 GiB model buffer + 80 MiB KV)

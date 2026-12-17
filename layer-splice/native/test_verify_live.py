@@ -95,7 +95,7 @@ def run(worker, model, layers, *extra):
             if cuda:
                 # Each reset used to destroy and recreate the CUDA graph scheduler.
                 start = log.tell()
-                assert re.search(rb"verify_limit=[48]", os.pread(log.fileno(), log.tell() - start, start))
+                assert re.search(rb"verify_limit=[48]", os.pread(log.fileno(), start, 0))
                 for k in (4, 5, 6) * 3:
                     send([0xffffffff], mb.FLAG_COMMIT | mb.FLAG_RESET)
                     assert decode(prefix) == expected[:1]
