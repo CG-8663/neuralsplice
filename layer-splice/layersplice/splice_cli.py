@@ -427,6 +427,15 @@ def _valid_session(session: str) -> bool:
     return bool(_SESSION_RE.fullmatch(session)) and ".." not in session
 
 
+def _run_log_dir(session: str) -> str:
+    """Private 0700 dir for this run's child logs.
+
+    Predictable /tmp/splice-<session>-*.log names let another local user
+    pre-create the file: O_NOFOLLOW stops symlinks but not a hardlinked
+    clobber target or a planted regular file."""
+    return tempfile.mkdtemp(prefix=f"splice-{session}-")
+
+
 class Children:
     """Supervised child processes; teardown kills all, no orphans."""
 
@@ -876,8 +885,8 @@ def parity_ids(port, timeout, native):
                        "the keel and sails in detail, with an example from a coastal voyage.",
                 max_tokens=128, temperature=0, cache_prompt=False)
 
-    def post(path):
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/{path}", json.dumps(body).encode(),
+    def post(path, payload):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/{path}", json.dumps(payload).encode(),
                                      {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as response:
             reply = json.load(response)
@@ -885,8 +894,16 @@ def parity_ids(port, timeout, native):
             raise ValueError("invalid holdout response")
         return reply
 
+    # One small untimed request first: the timed holdout then compares steady
+    # decode, not a cold worker's first-request warm-up — the RTX 5060 Ti door
+    # lost its own holdout 2.02s vs 1.15s to startup and handed the port back
+    # to plain llama-server (receipts/2026-12-16-5060ti-adaptive-k-mixed).
+    try:
+        post("v1/completions", dict(body, max_tokens=8))
+    except (OSError, ValueError):
+        pass
     start = time.monotonic_ns()
-    reply = post("v1/completions")
+    reply = post("v1/completions", body)
     elapsed_us = (time.monotonic_ns() - start) // 1000
     choices = reply.get("choices")
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
@@ -897,7 +914,7 @@ def parity_ids(port, timeout, native):
     ids = choices[0].get("token_ids")
     if native and ids is None:
         body.update(n_predict=128, return_tokens=True)
-        replay = post("completion")
+        replay = post("completion", body)
         if replay.get("content") != text:
             return None
         ids = replay.get("tokens")
@@ -1431,19 +1448,26 @@ def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, 
         if st.get("ready_file"):
             Path(st["ready_file"]).unlink(missing_ok=True)
 
+    # Logs live in a private 0700 dir: predictable /tmp names let another
+    # local user pre-create the file (hardlink clobber survives O_NOFOLLOW).
+    log_dir = _run_log_dir(session)
+
+    def log_path(name: str) -> str:
+        return os.path.join(log_dir, f"{name}.log")
+
     try:
         # The door answers /v1/models immediately; text must work by then.
         if tok_port:
             tok = kids.spawn("tokenizer", tokenizer_argv(tok_kind, tok_bin, args.model, tok_port),
-                             log=f"/tmp/splice-{session}-tokenizer.log")
+                             log=log_path("tokenizer"))
             if not http_ok(f"http://127.0.0.1:{tok_port}/health", args.ready_wait, tok):
                 raise RuntimeError("tokenizer failed to become ready; use --no-tokenizer for token IDs")
 
         # The door creates the channel files, workers then attach.
-        door = kids.spawn("door", door_cmd, door_env, supervise=False, log=f"/tmp/splice-{session}-door.log")
+        door = kids.spawn("door", door_cmd, door_env, supervise=False, log=log_path("door"))
         time.sleep(0.5)
         if door.poll() is not None:
-            print(f"[splice] door failed to start; see /tmp/splice-{session}-door.log",
+            print(f"[splice] door failed to start; see {log_path('door')}",
                   file=sys.stderr)
             return 1
 
@@ -1451,7 +1475,7 @@ def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, 
         # publishes. Supervised like any stage; a crash respawns at the 5s cap.
         if getattr(args, "tier2_pkg", ""):
             kids.spawn("tier2", tier2_argv(args), tier2_env(), supervise=True,
-                       log=f"/tmp/splice-{session}-tier2.log")
+                       log=log_path("tier2"))
 
         for i, st in enumerate(plan["stages"]):
             engine, model = st["engine"], st["model"]
@@ -1460,7 +1484,7 @@ def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, 
             kids.spawn(f"stage{i}", st["argv"], st.get("env"),
                        supervise=(i != 0), ready_file=st.get("ready_file", ""),
                        weights=model if share else "",
-                       log=f"/tmp/splice-{session}-stage{i}.log")
+                       log=log_path(f"stage{i}"))
 
         deadline = time.monotonic() + args.ready_wait
         for i in range(len(plan["stages"])):

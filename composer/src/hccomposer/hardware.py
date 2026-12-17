@@ -337,16 +337,62 @@ def hardware_signature(inventory: HostInventory) -> str:
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def _sysfs_vram_free(root: Path) -> int | None:
+    """Free bytes in the roomiest dedicated-VRAM pool sysfs reports, or None.
+
+    amdgpu (and xe/i915 on some kernels) publish mem_info_vram_total and
+    mem_info_vram_used per device; the NVIDIA driver does not, so this stays
+    None on pure-NVIDIA hosts and nvidia-smi stays the source there.
+    """
+    best = None
+    for node in sorted((root / "sys/class/drm").glob("renderD*")):
+        device = (node / "device").resolve()
+        total = _read(device / "mem_info_vram_total")
+        used = _read(device / "mem_info_vram_used")
+        if not (total and total.isdigit() and used and used.isdigit()):
+            continue
+        free = max(0, int(total) - int(used))
+        best = free if best is None else max(best, free)
+    return best
+
+
+def _darwin_free_memory(run: CommandRunner) -> int | None:
+    """macOS has no MemAvailable: free + inactive + speculative + purgeable
+    pages, in hw.pagesize units, is the closest honest 'one more load'."""
+    try:
+        stats = run(("vm_stat",))
+        page = int(run(("sysctl", "-n", "hw.pagesize")).strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if page <= 0:
+        return None
+    wanted = ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable")
+    pages = 0
+    for line in stats.splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() not in wanted:
+            continue
+        try:
+            pages += int(value.strip().rstrip("."))
+        except ValueError:
+            continue
+    return pages * page
+
+
 def free_model_memory(
     *, system: str | None = None, root: Path = Path("/"), run: CommandRunner = run_command
 ) -> int | None:
     """Bytes one more model load can take right now, or None when this host cannot say.
 
-    NVIDIA with its own memory: the emptiest GPU. No GPU memory pool (CPU only, or a
-    unified-memory GPU that prints [N/A], as GB10 does): MemAvailable. macOS and AMD
-    VRAM are not measured, and a caller must not guess for them.
+    NVIDIA with its own memory: the emptiest GPU. Other dedicated-VRAM cards
+    (AMD and friends): the roomiest sysfs pool. No GPU memory pool (CPU only,
+    or a unified-memory GPU that prints [N/A], as GB10 does): MemAvailable on
+    Linux, reclaimable pages on macOS.
     """
-    if (system or platform.system().lower()) != "linux":
+    system = system or platform.system().lower()
+    if system == "darwin":
+        return _darwin_free_memory(run)
+    if system != "linux":
         return None
     try:
         rows = run(("nvidia-smi", *NVIDIA_SMI_FREE)).split()
@@ -356,6 +402,9 @@ def free_model_memory(
         return None
     if rows and all(row.isdigit() for row in rows):
         return max(map(int, rows)) * 2**20
+    vram = _sysfs_vram_free(root)
+    if vram is not None:
+        return vram
     if any(row != "[N/A]" for row in rows) or any(gpu.dedicated_memory_bytes for gpu in _sysfs_gpus(root)):
         return None
     for line in (_read(root / "proc/meminfo") or "").splitlines():

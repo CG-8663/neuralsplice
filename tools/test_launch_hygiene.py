@@ -3,6 +3,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from repo_files import tracked_files
+
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = re.compile(
     r"^From:\s|"
@@ -44,7 +46,7 @@ INTERNAL = re.compile(_INTERNAL, re.IGNORECASE)
 
 
 def test_launch_hygiene():
-    names = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
+    names = tracked_files(ROOT)
     tracked = {ROOT / name for name in names if name}
     hits = []
     for path in sorted(tracked):
@@ -73,7 +75,7 @@ def test_documented_installs_keep_layer_splice_editable():
     # splice-door looks for splice-core and the workers beside its own package
     # (splice_cli.py REPO_SPLICE_CORE, adapters.py NATIVE). A copied install
     # looks in site-packages and never finds what the reader just built.
-    names = subprocess.check_output(["git", "ls-files", "*.md"], cwd=ROOT, text=True).splitlines()
+    names = tracked_files(ROOT, "*.md")
     copied = [
         f"{name}:{i}"
         for name in names
@@ -99,7 +101,7 @@ def test_personal_paths_and_patch_headers():
 
 def test_external_patch_budget():
     # Upstream the next adapter or retire equivalent patch surface first.
-    patches = sorted(ROOT / p for p in subprocess.check_output(["git", "ls-files", "*.patch"], cwd=ROOT, text=True).splitlines())
+    patches = [ROOT / p for p in tracked_files(ROOT, "*.patch")]
     assert len(patches) <= 15
     # Budget raised 9700 -> 9932: #31's llama-cuda-verify.patch adds +72 plain
     # delta-net op for ubatches with nothing to replay, +54 a graph arena for

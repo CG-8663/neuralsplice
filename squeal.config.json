@@ -78,6 +78,25 @@
       "python": "../.venv"
     },
     {
+      "name": "oecp",
+      "cwd": "oecp",
+      "include": [
+        "tests/**/test_*.py"
+      ],
+      "exclude": [
+        "**/__pypackages__/**",
+        "**/.*/**",
+        "**/*.egg/**",
+        "**/_darcs/**",
+        "**/build/**",
+        "**/CVS/**",
+        "**/dist/**",
+        "**/node_modules/**",
+        "**/venv/**"
+      ],
+      "python": "../.venv"
+    },
+    {
       "name": "repo-gates",
       "include": [
         "tools/**/test_*.py",

@@ -96,7 +96,7 @@ def _find_zig() -> Path | None:
     for cand in (
         shutil.which("zig"),
         Path.home() / ".local" / "bin" / "zig",
-        Path.home() / ".local" / "zig-0.17.0" / "zig",
+        Path.home() / ".local" / "zig-0.17.1" / "zig",
     ):
         if cand is not None:
             p = Path(cand)
@@ -106,7 +106,7 @@ def _find_zig() -> Path | None:
 
 
 def test_zig_path_precedes_local_install(monkeypatch, tmp_path):
-    local = tmp_path / ".local/zig-0.17.0/zig"
+    local = tmp_path / ".local/zig-0.17.1/zig"
     local.parent.mkdir(parents=True)
     local.symlink_to(sys.executable)
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -271,7 +271,7 @@ def test_eq4_moe_expert_rescaling() -> None:
 def test_cross_language_zig_python_shm_and_poll_latency(tmp_path: Path) -> None:
     tool = _ensure_tier2_shm_tool()
     if tool is None:
-        pytest.skip("tier2-shm-tool binary and zig 0.17.0 unavailable on host")
+        pytest.skip("tier2-shm-tool binary and zig 0.17.1 unavailable on host")
 
     shm = tmp_path / "cross.shm"
     r1 = subprocess.run([str(tool), "create", str(shm)], capture_output=True, text=True, check=True)

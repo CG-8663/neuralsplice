@@ -36,3 +36,14 @@ def _liblsp1_built():
     subprocess.run(
         ["make", "-C", _NATIVE, "liblsp1.so"],
         check=True, capture_output=True, text=True)
+
+# Live gates (test_*_live.py) need real hardware, pinned model checkouts and
+# engine sources; several of them fail loudly at import or first fixture when
+# those inputs are absent, which used to abort the whole collection. A bare
+# `pytest` skips them; run one deliberately by path, or set SPLICE_RUN_LIVE=1
+# to include them in a directory run. Explicit file arguments bypass this
+# ignore, so `pytest tests/test_x_live.py` always reaches the gate.
+import os as _os
+
+if not _os.environ.get("SPLICE_RUN_LIVE"):
+    collect_ignore_glob = ["*_live.py"]

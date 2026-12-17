@@ -319,3 +319,27 @@ def test_free_memory_is_unknown_rather_than_guessed(tmp_path: Path):
     amd = tmp_path / "amd"
     make_pci_gpu(amd, "0000:03:00.0", "amdgpu", vendor="0x1002", device="0x7550", vram="17163091968")
     assert free_memory(amd, {}) is None
+
+
+def test_free_memory_on_amd_is_vram_total_minus_used(tmp_path: Path):
+    amd = tmp_path / "amd"
+    make_pci_gpu(amd, "0000:03:00.0", "amdgpu", vendor="0x1002", device="0x7550", vram="17163091968")
+    dev = amd / "sys/devices/pci0000:00/0000:03:00.0"
+    (dev / "mem_info_vram_used").write_text("8589934592\n")
+    assert free_memory(amd, {}) == (17163091968 - 8589934592)
+
+
+def test_free_memory_on_darwin_is_reclaimable_pages(tmp_path: Path):
+    stats = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+             "Pages free:                              100.\n"
+             "Pages active:                           900.\n"
+             "Pages inactive:                         200.\n"
+             "Pages speculative:                       50.\n"
+             "Pages purgeable:                         25.\n"
+             "Pages wired down:                      1000.\n")
+    out = {("vm_stat",): stats, ("sysctl", "-n", "hw.pagesize"): "16384\n"}
+    mac = tmp_path / "mac"
+    mac.mkdir()
+    assert free_model_memory(system="darwin", root=mac, run=fake_run(out)) == (100 + 200 + 50 + 25) * 16384
+    # No vm_stat answer: unknown, never a guess.
+    assert free_model_memory(system="darwin", root=mac, run=fake_run({})) is None

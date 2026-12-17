@@ -510,7 +510,7 @@ pub fn main(init: std.process.Init) !void {
     var hw_profile: ?component_profiler.HardwareProfile = null;
     defer if (hw_profile) |*p| p.deinit(gpa);
     if (meta_mode != .off) {
-        const base_k_u8: u8 = @intCast(@min(if (spec_k > 0) spec_k else 4, @as(usize, metacontroller.MAX_K)));
+        const base_k_u8: u8 = @intCast(@min(if (spec_k > 0) spec_k else 2, @as(usize, metacontroller.MAX_K)));
         mc = metacontroller.MetaController.init(gpa, .{
             .mode = meta_mode,
             .base_k = base_k_u8,
@@ -602,7 +602,7 @@ pub fn main(init: std.process.Init) !void {
         const end_last = std.c.getenv("LS_DRIVE_NO_END") == null;
         var res: driver.PipeResult = undefined;
         if (managed) {
-            res = try driver.runManagedPipeline(gpa, drv_in, out_ch, &chunks, n_decode, if (spec_k > 0) spec_k else 4, end_last, hooks);
+            res = try driver.runManagedPipeline(gpa, drv_in, out_ch, &chunks, n_decode, if (spec_k > 0) spec_k else 2, end_last, hooks);
         } else if (mc) |*m| {
             res = try driver.runSteeredSpecPipeline(gpa, drv_in, out_ch, &chunks, ids, n_decode, if (drafter) |*d| d else null, alt_target, router_ptr, m, end_last, hooks);
         } else if (spec_k > 0) {

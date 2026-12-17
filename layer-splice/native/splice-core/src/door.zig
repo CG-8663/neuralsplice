@@ -915,7 +915,12 @@ fn runPipelineHooked(
     // A client that left while queued behind another request costs no decode at all.
     if (cancel) |c| if (c.gone(c.ctx)) return error.ClientGone;
     var chunks = [_][]const u32{ids};
-    const spec_k = if (cfg.spec_k > 0) cfg.spec_k else 4;
+    // Default draft depth 2, not 4: the only K sweep in the tree (RTX 3090
+    // Qwen4 DFlash2) had K=2 as its sole winning depth — 1.060x vs 0.995x
+    // at K=3 and 0.959x at the old K=4 default
+    // (receipts/2026-12-16-rtx3090-qwen4-dflash2-managed). No other card has
+    // a K comparison yet; --spec-k overrides.
+    const spec_k = if (cfg.spec_k > 0) cfg.spec_k else 2;
     var wd: ?coherence.Watchdog = null;
     if (cfg.watchdog) {
         wd = try coherence.Watchdog.init(alloc, .{});
@@ -1794,7 +1799,7 @@ fn sessionMcOn(s: anytype) bool {
 /// stats label, spec_decode_active, acceleration and the startup banner all
 /// read this one decision, so the wire can never disagree with the path that
 /// actually ran. cfg.managed drafts with spec_k
-/// defaulted to 4, so a managed door is never plain even when --spec-k is 0.
+/// defaulted to 2, so a managed door is never plain even when --spec-k is 0.
 const PipePath = enum { managed, steered, fixed_k, plain };
 
 fn pipePath(cfg: *const Config, s: anytype) PipePath {
@@ -1848,7 +1853,7 @@ test "serve mode follows actual steering" {
     try std.testing.expectEqualStrings("managed-plain", modeLabel(pipePath(&plain_cfg, &off_session)));
 
     // --managed-decode with --spec-k 0: runPipelineHooked takes the managed
-    // path and drafts with spec_k defaulted to 4, so the wire must say decode.
+    // path and drafts with spec_k defaulted to 2, so the wire must say decode.
     // The old label read this as managed-plain with spec_decode_active=false
     // while the door drafted for real.
     try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &plain_session));
