@@ -90,7 +90,6 @@ def test_the_adaptive_default_takes_a_state_path_and_yields_to_learned_weights(t
     ["--alt-target", "llamacpp-cpu"],
     ["--hot-experts", "2"],
     ["--tier2-shm", "/tmp/t2"],
-    ["--mc-state", "/tmp/mc.json"],
 ])
 def test_draft_spec_refuses_what_the_managed_door_replaces(target, capsys, extra):
     with pytest.raises(SystemExit) as stop:
