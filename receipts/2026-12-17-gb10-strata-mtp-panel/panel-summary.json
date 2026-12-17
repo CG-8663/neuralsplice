@@ -1,0 +1,38 @@
+{
+ "engine": "strata-q4-lite",
+ "host": "DGX Spark GB10",
+ "model": "Qwen4-35B-A3B-Compact.strata",
+ "drafter": "Qwen4-35B-A3B-MTP.strata (engine-native MTP, no NeuralSplice worker)",
+ "n_decode": 192,
+ "prompts_per_leg": 12,
+ "legs_per_k": [
+  "P1",
+  "M1",
+  "M2",
+  "P2"
+ ],
+ "ks": {
+  "1": {
+   "plain_tok_s": 64.4,
+   "spec_tok_s": 91.14,
+   "speedup": 1.4152,
+   "prompt_legs_identical": "24/24",
+   "tokens_per_round": 1.803
+  },
+  "2": {
+   "plain_tok_s": 62.8,
+   "spec_tok_s": 93.13,
+   "speedup": 1.4829,
+   "prompt_legs_identical": "24/24",
+   "tokens_per_round": 2.302
+  },
+  "3": {
+   "plain_tok_s": 65.03,
+   "spec_tok_s": 90.41,
+   "speedup": 1.3902,
+   "prompt_legs_identical": "24/24",
+   "tokens_per_round": 2.54
+  }
+ },
+ "best_k": 2
+}

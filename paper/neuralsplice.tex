@@ -1092,7 +1092,17 @@ across three prompts on the RTX 3090, with draft offers on
 \rv{engines.prismml.drafting} of them
 (\rv{engines.prismml.offered} offered, \rv{engines.prismml.accepted}
 accepted); its verify runs single-row per round on this tree, so it
-carries parity without a speed claim yet. Equation
+carries parity without a speed claim yet. The DGX Spark GB10 panel holds
+host, model and prompt set fixed across three engines: llama.cpp managed
+decode with the DFlash2 drafter measures
+\rv{engines.gb10llama.speedup}$\times$ plain at
+\rv{engines.gb10llama.parity} legs, PrismML measures
+\rv{engines.gb10prism.speedup}$\times$ at
+\rv{engines.gb10prism.parity}, and Strata's own MTP sweep peaks at
+\rv{engines.stratamtp.gb10.best}$\times$ for
+$K=\rv{engines.stratamtp.gb10.best-k}$ with
+\rv{engines.stratamtp.gb10.parity} prompt-legs identical to plain decode
+on every $K$. Equation
 \ref{eq:round} predicts the shape of this table: an engine pays for
 managed decode only when its batched VERIFY is cheap enough relative to
 a plain step, and the receipts now say which side of that line each
