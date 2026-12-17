@@ -271,6 +271,24 @@ def tune(args) -> int:
         print(f"[splice] {moved} recorded launch decision{'' if moved == 1 else 's'} measured on other hardware; "
               "each model measures every arm again on its next start")
     if args.model:
+        # Self-profiling on any machine (the conductor's input): serve only
+        # *suggests* this seed when the component profile is missing; tune is
+        # the machine re-measurement pass, so it runs the same `splice-core
+        # profile` probe itself and the next launch reads a real profile.
+        cached = persist_state.hardware_profile_path(auto_router.profile_model(args.model), args)
+        if not cached.is_file():
+            core = find_splice_core()
+            if core:
+                result = subprocess.run([str(core), "profile", "--profile-out", str(cached)],
+                                        capture_output=True, text=True, timeout=120)
+                if result.returncode == 0 and cached.is_file():
+                    print(f"[splice] component profile seeded: {cached}")
+                else:
+                    print("[splice] component profile seed failed; serve will suggest it again",
+                          file=sys.stderr)
+            else:
+                print("[splice] splice-core binary not found; component profile not seeded",
+                      file=sys.stderr)
         print(f"[splice] measuring every serving arm for {args.model}", file=sys.stderr)
         # The configuration `splice up MODEL` serves, so the decision is the one it replays.
         return main(["serve", "--model", args.model, "--metacontroller", "online", "--retune", "--tune-only"])
@@ -1550,12 +1568,18 @@ def main(argv=None) -> int:
     if args.cmd == "serve":
         managed = bool(managed_flags(args))
         if managed:
-            # splice-core refuses --managed-decode beside these; say so before anything loads.
+            # Managed decode replaces the host-side draft workers and the static
+            # policies that steer them, but not the learning policies: the worker
+            # owns the drafter (its verify width is the K), and an adaptive host
+            # policy reads acceptance and round costs to raise or lower the depth
+            # it asks the worker for. Static on/online keep being refused: they
+            # pin the K the worker already derives from its verify width.
             replaced = [flag for flag, given in (
-                ("--metacontroller " + str(args.metacontroller), args.metacontroller not in (None, "off")),
+                ("--metacontroller " + str(args.metacontroller),
+                 args.metacontroller not in (None, "off", "adaptive")),
                 ("--draft", args.draft), ("--meta-weights", args.meta_weights), ("--alt-target", args.alt_target),
                 ("--hot-experts", args.hot_experts), ("--tier2-shm", args.tier2_shm), ("--tier2-pkg", args.tier2_pkg),
-                ("--mc-state", args.mc_state), ("--component-profile", args.component_profile),
+                ("--component-profile", args.component_profile),
                 ("--router-state", args.router_state)) if given]
             if replaced:
                 ap.error(f"--draft-spec/--draft-model start managed decode, which replaces {', '.join(replaced)}")
