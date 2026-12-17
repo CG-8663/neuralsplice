@@ -359,6 +359,10 @@ def main():
     out = R / f"panel-{os.getpid()}"
     out.mkdir()
     order = [f"{arm}{i}" for i in range(1, PAIRS + 1) for arm in ("AB" if i % 2 else "BA")]  # A1 B1 B2 A2 ...
+    if os.environ.get("ORDER"):  # e.g. "B1 A1 A2 B2 B3 A3 A4 B4 B5 A5 A6 B6": the same legs, a chosen order
+        custom = os.environ["ORDER"].split()
+        assert sorted(custom) == sorted(order), f"ORDER must name exactly {sorted(order)}"
+        order = custom
     meta = {
         "what": "stock llama-server vs NeuralSplice managed decode (LSP1_MANAGED, in-worker DFlash2 drafter)",
         "host": os.uname().nodename, "device": EXPECT_DEVICE, "date_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
