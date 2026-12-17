@@ -187,9 +187,10 @@ class TestVerifyCheckpoint(unittest.TestCase):
             self.assertIsNone(v._ckpt)
             state["fed_rows"].clear()
             v.verify([1, 2, 3, 9, 8], [7])  # committed prefix extended
-            # rewind trims the speculative rows, then feeds the new
-            # committed tail + rows — no re-feed of [1,2]
-            self.assertEqual(state["fed_rows"], [[8, 7]])
+            # rewind trims the speculative rows, then re-feeds the committed
+            # boundary/tail serially before the next verify batch — no
+            # re-feed of [1,2]
+            self.assertEqual(state["fed_rows"], [[3], [9], [8, 7]])
             self.assertIsNone(v._ckpt)
 
     def test_wrapped_rotating_restores_checkpoint_not_refill(self):
@@ -203,9 +204,9 @@ class TestVerifyCheckpoint(unittest.TestCase):
             self.assertFalse(rot.is_trimmable())
             state["fed_rows"].clear()
             v.verify([1, 2, 3, 4, 9, 42], [5])  # emitted 9,42; drafted 5
-            # rewind restores the ckpt (covers [1,2,3]); only the new
-            # committed tokens + the row batch are forwarded
-            self.assertEqual(state["fed_rows"], [[4, 9], [42, 5]])
+            # rewind restores the ckpt (covers [1,2,3]); the new committed
+            # tokens are re-fed serially before the next row batch
+            self.assertEqual(state["fed_rows"], [[4], [9], [42, 5]])
 
     def test_stale_checkpoint_resets(self):
         state = {"fed_rows": []}
@@ -227,7 +228,7 @@ class TestVerifyCheckpoint(unittest.TestCase):
             # ckpt_len 3 > keep 1, so a full reset + re-eval is the
             # honest answer
             v.verify([1, 99, 3, 4], [8])
-            self.assertEqual(state["fed_rows"], [[1, 99, 3], [4, 8]])
+            self.assertEqual(state["fed_rows"], [[1], [99], [3], [4, 8]])
             self.assertIsNone(v._ckpt)  # stale snapshot dropped, not restored
 
     def test_checkpoint_needed_cases(self):

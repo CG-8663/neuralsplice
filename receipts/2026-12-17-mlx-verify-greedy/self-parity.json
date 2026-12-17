@@ -1,0 +1,65 @@
+{
+ "runs": [
+  {
+   "prefix": 64,
+   "run": 0,
+   "parity": true,
+   "first_diff": null,
+   "offered": 136,
+   "accepted": 88
+  },
+  {
+   "prefix": 64,
+   "run": 1,
+   "parity": true,
+   "first_diff": null,
+   "offered": 136,
+   "accepted": 88
+  },
+  {
+   "prefix": 128,
+   "run": 0,
+   "parity": true,
+   "first_diff": null,
+   "offered": 112,
+   "accepted": 104
+  },
+  {
+   "prefix": 128,
+   "run": 1,
+   "parity": true,
+   "first_diff": null,
+   "offered": 112,
+   "accepted": 104
+  },
+  {
+   "prefix": 256,
+   "run": 0,
+   "parity": true,
+   "first_diff": null,
+   "offered": 156,
+   "accepted": 65
+  },
+  {
+   "prefix": 256,
+   "run": 1,
+   "parity": true,
+   "first_diff": null,
+   "offered": 156,
+   "accepted": 65
+  }
+ ],
+ "pin": {
+  "model_dir": "$HOME/.cache/huggingface/hub/models--mlx-community--Qwen3-0.6B-4bit/snapshots/73e3e38d981303bc594367cd910ea6eb48349da8",
+  "exists": true,
+  "config": {
+   "model_type": "qwen3",
+   "num_hidden_layers": 28,
+   "hidden_size": 1024,
+   "num_key_value_heads": 8,
+   "vocab_size": 151936
+  },
+  "mlx_version": "?",
+  "mlx_lm_version": "0.31.4.dev132+g94cdcae13"
+ }
+}

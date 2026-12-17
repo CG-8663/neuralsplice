@@ -17,6 +17,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import random
 import threading
 import urllib.request
@@ -568,6 +569,11 @@ class MlxVerifyGreedy:
         self._cache = make_prompt_cache(self._model)
         self._max_kv = max_kv  # 0 = unlimited; otherwise hard context cap
         self._fed: list[int] = []  # token ids the cache currently holds
+        # _fed[:_serial_len] was fed the way plain decode feeds it (chunked
+        # prefill, then one token per forward); entries past it came from a
+        # batched verify window and must be re-fed solo before they may
+        # condition a committed position.
+        self._serial_len = 0
         # _ckpt snapshots the whole cache list at the committed boundary so
         # caches that cannot rewind (iSWA rotating windows, recurrent state)
         # restore instead of re-evaling the prefix — the O(T)-per-step reset
@@ -612,6 +618,7 @@ class MlxVerifyGreedy:
 
         self._cache = make_prompt_cache(self._model)
         self._fed = []
+        self._serial_len = 0
         self._ckpt = None
         self._ckpt_len = 0
 
@@ -627,28 +634,46 @@ class MlxVerifyGreedy:
         if self._max_kv and len(context) + len(drafted) > self._max_kv:
             raise ProtocolError("context exceeds the verify engine KV cap")
         want = len(context) - 1  # cache must cover context[:-1]
-        if len(self._fed) > want or self._fed[: min(len(self._fed), want)] != context[: min(len(self._fed), want)]:
-            keep = 0
-            for a, b in zip(self._fed, context):
-                if a != b:
-                    break
-                keep += 1
-            if keep >= want:
-                self._rewind(want, keep)
-            else:
-                self._rewind(keep, keep)
-                self._fed = self._fed[:keep]
+        keep = 0
+        for a, b in zip(self._fed, context):
+            if a != b:
+                break
+            keep += 1
+        # Re-serialize any committed token whose KV came from a batched
+        # verify row: trim to the serial boundary and re-feed one token
+        # per forward, the same sequence plain step() decode would run.
+        serial_keep = min(getattr(self, "_serial_len", 0), keep)
+        if len(self._fed) > serial_keep:
+            self._rewind(serial_keep, serial_keep)
+        self._serial_len = min(getattr(self, "_serial_len", 0), len(self._fed))
         if len(self._fed) < want:
             gap = context[len(self._fed) : want]
-            # feed in chunks so a long prompt doesn't build one giant graph
-            for off in range(0, len(gap), 512):
-                self._forward(gap[off : off + 512])
+            if len(gap) <= 8:
+                for token in gap:
+                    self._forward([token])
+            else:
+                # feed in chunks so a long prompt doesn't build one giant graph
+                for off in range(0, len(gap), 512):
+                    self._forward(gap[off : off + 512])
             self._fed.extend(gap)
+            self._serial_len = want
         rows = context[want:] + drafted
         if len(self._fed) == want and self._checkpoint_needed(len(rows)):
             self._ckpt = copy.deepcopy(self._cache)
             self._ckpt_len = want
-        logits = self._forward(rows)
+        # omarchy-mlx slices cached forwards to last-position logits
+        # (MLX_OMARCHY_FULL_LOGITS=0 default in patched mlx_lm); verify
+        # needs an argmax per fed row, so force full logits for this
+        # call only — the gap-fill forwards above keep the fast path.
+        prev_full_logits = os.environ.get("MLX_OMARCHY_FULL_LOGITS")
+        os.environ["MLX_OMARCHY_FULL_LOGITS"] = "1"
+        try:
+            logits = self._forward(rows)
+        finally:
+            if prev_full_logits is None:
+                os.environ.pop("MLX_OMARCHY_FULL_LOGITS", None)
+            else:
+                os.environ["MLX_OMARCHY_FULL_LOGITS"] = prev_full_logits
         import mlx.core as mx  # noqa: PLC0415
 
         argmax = mx.argmax(logits[0], axis=-1).tolist()
@@ -661,6 +686,64 @@ class MlxVerifyGreedy:
             pair = sorted(ids, key=lambda t: -float(logits[0, j, t]))
             shift = float(lse[j])
             top2.append({int(t): float(logits[0, j, t]) - shift for t in pair})
+        return self._recheck_near_ties(rows, want, argmax, top2)
+
+    # A multi-row forward is not bit-identical to a single-row forward on
+    # quantized backends, so a near-tie argmax can flip between batched
+    # verify and plain step() decode. Replay near-tie rows one at a time
+    # to keep the emitted stream token-exact. The margin is deliberately
+    # wider than one quant step: cross-run logit noise on Vulkan has been
+    # measured near ~0.07, so 1.0 keeps genuine wins decisive while
+    # routing every unstable argmax through the canonical lowest-id
+    # policy on both the serial step() and batched verify() paths.
+    _tie_recheck_margin = 1.0
+
+    def _recheck_near_ties(
+        self,
+        rows: list[int],
+        want: int,
+        argmax: list[int],
+        top2: list[dict[int, float]],
+    ) -> tuple[list[int], list[dict[int, float]]]:
+        import mlx.core as mx  # noqa: PLC0415 - optional engine dep
+
+        tied = []
+        for j in range(len(rows)):
+            vals = sorted(top2[j].values(), reverse=True)
+            if (argmax[j] in top2[j] and len(vals) >= 2
+                    and vals[0] - vals[1] < self._tie_recheck_margin):
+                tied.append(j)
+        if not tied:
+            if len(rows) <= 1:
+                self._serial_len = len(self._fed)
+            return argmax, top2
+        if len(rows) <= 1 or not all(
+            getattr(cache, "is_trimmable", lambda: True)() for cache in self._cache
+        ):
+            # Canonical deterministic resolution when a serial replay is not
+            # applicable (single-row step) or possible (non-trimmable cache).
+            for j in tied:
+                argmax[j] = min(top2[j])
+            if len(rows) <= 1:
+                self._serial_len = len(self._fed)
+            return argmax, top2
+        # Rebuild the draft positions' KV the way serial decode produced
+        # it — one row at a time from the committed boundary — then apply
+        # the same lowest-token-id tie policy used by single-row step().
+        self._rewind(want, want)
+        tied_set = set(tied)
+        for j, token in enumerate(rows):
+            solo = self._forward([token])
+            self._fed.append(token)
+            if j not in tied_set:
+                continue
+            solo_logits = solo[0, -1, :]
+            ids = mx.argpartition(-solo_logits, kth=1)[:2].tolist()
+            shift = float(mx.logsumexp(solo_logits))
+            pair = sorted(ids, key=lambda t: -float(solo_logits[t]))
+            top2[j] = {int(t): float(solo_logits[t]) - shift for t in pair}
+            argmax[j] = min(top2[j])
+        self._serial_len = len(self._fed)
         return argmax, top2
 
     def step(self, context: Sequence[int]) -> int:
