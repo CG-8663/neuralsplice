@@ -73,5 +73,7 @@ def table(label, paths, top=16):
 
 if __name__ == "__main__":
     base = sys.argv[1]
-    for arm, label in (("A", "A plain decode"), ("B", "B managed split-VERIFY (ngram-simple, K=3)")):
+    # Optional second argument names the managed arm's drafter and K; the default is the 5060 Ti receipt's.
+    managed = sys.argv[2] if len(sys.argv) > 2 else "ngram-simple, K=3"
+    for arm, label in (("A", "A plain decode"), ("B", f"B managed split-VERIFY ({managed})")):
         print(table(label, sorted(glob.glob(f"{base}/kprof-{arm}-*.json"))))
