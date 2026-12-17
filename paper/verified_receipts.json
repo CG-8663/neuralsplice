@@ -330,7 +330,7 @@
   "MLXQ4MTP": {
     "note": "MLX own-MTP speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's MTP head, K=1/2/3, M1 Max, 12 held-out prompts x 192 tokens; per-prompt ids recorded, parity counted against mlx-lm plain decode (0/12 at every K)",
     "path": "receipts/2026-12-17-m1max-mlx-qwen4-mtp/receipt.json",
-    "sha256": "d76b0be1b2a635253a2458b3bb36081ec6c1de24697462ef3ae0849bea5f1a7f"
+    "sha256": "9c7622bca99e662ff772083bde6ca565cc5615d008643ee8184784367a70cf90"
   },
   "PANEL5060": {
     "note": "RTX 5060 Ti panel setup: the checkpoint's quantization",

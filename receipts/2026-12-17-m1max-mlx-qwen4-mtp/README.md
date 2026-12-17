@@ -40,6 +40,9 @@ managed-decode receipt.
   (median and all values), per-prompt parity (`identical` or `DIFF@<first
   differing index>`), first-diff indices, and draft-accept shares.
 
+Paths in `receipt.json` and `run.sh` are normalized (`$HOME`, the committed
+panel path); nothing else was edited.
+
 ## Results
 
 Decode tok/s, median over the 12 prompts (all 12 per arm; full spread in

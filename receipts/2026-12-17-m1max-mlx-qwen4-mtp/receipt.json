@@ -1,6 +1,6 @@
 {
   "model": "/mnt/ergo-weights/models/Qwen4-35B-A3B-oQ4e-mtp",
-  "panel": "/home/joshuawarren/scratch/wAY-ns-mlx/bench/panel-prompts.json",
+  "panel": "receipts/2026-12-16-m1max-ngram-managed/panel-prompts.json",
   "gen": 192,
   "rows": [
     {
