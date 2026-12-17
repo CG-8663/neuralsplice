@@ -1,0 +1,30 @@
+{
+  "engine": "Strata (native, qwen4exp; engine build ls-q4l / q4_lite geometry, 40 layers, CUDA on GB10)",
+  "claim": "managed decode (draft_verify supported): NextN/MTP speculative rounds in-process via one LSP1 MANAGED op per round — the pack's own NextN head proposes up to K tokens after the anchor, one verifier window checks [anchor, proposals], the window keeps rows to the first rejection",
+  "date": "2026-12-17",
+  "host": "GB10 DGX Spark (linux/aarch64, CUDA 13.0, unified memory); GPU shared with resident llama-server and torchrun co-tenants — both arms measured in the same window under the same contention",
+  "model": "cos401-q3ks pack + cos401-qwen4-35b-r13-Q3KS-trunk40.gguf (--native) + Qwen4-35B-A3B-PLE-Q4.gguf (--ple-gguf) + mtp/rt NextN head (--mtp)",
+  "protocol": "LSP1 u32 tokens in, u32 argmax rows out; FLAG_MANAGED rounds; worker emits a 6-word stats record per round {offered, accepted, verified_rows, draft_us, verify_us, 0}",
+  "offered": 1002,
+  "accepted": 616,
+  "gate": {
+    "command": "pytest -q layer-splice/tests/test_strata_cuda_live.py -k 'not stock_golden'",
+    "result": "18 passed, 1 deselected in 40.93s",
+    "managed_test": "test_managed_rounds_match_the_whole_model_arm — two RESET-separated managed requests token-identical to the whole-model arm; stats invariants accepted <= offered <= k and verified == offered + 1 asserted per round"
+  },
+  "bench": {
+    "tool": "layer-splice/tests/bench_strata_managed.py --tokens 96 --rounds 5 --k 3",
+    "design": "two resident workers on the same binary — control (--first --last, no drafter) vs managed (--mtp mtp/rt) — interleaved A/B/B/A per round on the same prompts; decode wall time excludes prefill; every managed answer asserted token-for-token equal to the control arm's",
+    "control_tok_s": 51.65,
+    "managed_tok_s": 73.48,
+    "speedup": 1.423,
+    "second_run": {"rounds": 4, "speedup": 1.231, "note": "earlier same-day run under heavier torchrun contention; per-run table in the PR"},
+    "offered": 1002,
+    "accepted": 616,
+    "accept_rate": 0.615,
+    "worker_side_us": {"draft": 2604000, "verify": 10347000,
+      "note": "summed steady_clock microseconds inside the worker per round (draft+head_catch_up vs run+resolve); wall tok/s above is the end-to-end decode figure"},
+    "token_parity": "OK — all 20 timed runs (10 control + 10 managed across 2 prompts) returned identical token ids per prompt"
+  },
+  "notes": "First receipted managed decode on a second engine (llama.cpp held the only claim before this, per the managed-decode claim law). The earlier autoregression arm measured slower than plain and carried no counters; this receipt is the NextN managed round with real offered/accepted counters and lossless verify parity. Build fix required for the claim: the worker must compile with the engine's own -D set (STRATA_WITH_LOOP, STRATA_VERIFY_MAX_T, ...) — the Makefile now scrapes DEFINES from the engine's build.ninja (STRATA_DEFINES override); without it inline Verifier accessors read shifted members and managed rounds die on a null R_rows while plain windows still run."
+}
