@@ -21,12 +21,15 @@ python3 -m venv .venv && . .venv/bin/activate
 python -m pip install -e ./composer
 ```
 
-**2. Start an engine with your model.** If you do not have one running, ask what fits this hardware:
+**2. Pick your engine pair and start the engines.** If you do not know what fits this hardware, or you have no engine yet:
 
 ```sh
-splice engines recommend
-splice engines install      # optional, and it asks first
+splice init                       # hardware, engines found, the pair for this machine, what is missing
+splice init --model "$TARGET"     # the pair that can serve this model
+splice init --install             # run the automated installs, asking first
 ```
+
+`splice init` changes nothing without `--install`. It exits 0 when both engines are present and 1 when the pair is incomplete, and it always ends with a runnable command or numbered steps. Run it again after you finish the steps. `splice engines recommend` answers a different question: what would beat the engine you already run.
 
 Then start the engine and wait for its `/health` or `/v1/models` to answer. For example, with llama.cpp:
 
@@ -41,6 +44,25 @@ splice up
 ```
 
 `splice up` discovers the engines running on this machine, measures them, and binds the front door on `127.0.0.1:18092`.
+
+## Two engines on your hardware
+
+The pair is the managed-decode engine (llama.cpp, the engine every NeuralSplice speed receipt is on) plus one more engine for your hardware:
+
+| Hardware | Second engine for a model you did not name | Other engines it lists |
+|---|---|---|
+| NVIDIA CUDA | TensorFold | vLLM (safetensors); Strata for Qwen4-35B-A3B packs; tqLLM beside the PrismML fork for PTQ1_0 ternary weights |
+| macOS, Apple Silicon | oMLX | TensorFold (one Homebrew command); mlx-serve for DeepSeek-V4.1 |
+| Linux, Apple Silicon | omarchy-mlx | TensorFold, a development path (patched, one workload recorded) |
+| AMD RDNA4 (Vulkan or ROCm) | TensorFold (AMD ROCm/HIP, an R9700 check recorded) | omarchy-mlx, a documented development path on non-Apple GPUs; Plasm, as its authors report |
+| Other AMD, Intel Arc | omarchy-mlx, the same development path | Plasm on Strix Halo |
+| CPU only | none verified | |
+
+`splice init --partner ENGINE` pairs llama.cpp with any engine the table lists for your hardware (TensorFold is `--partner tensorfold`), and refuses with the list of engines it does have when you name one it does not.
+
+The table ranks by evidence strength, not by speed. Among rows of equal evidence, the one whose upstream docs name a checked card of your class comes first. `splice init` prints each pair's pinned receipts, including the losses, and says "not measured" for any engine with no receipt on that hardware. Only the managed-decode path has speed receipts today, all on llama.cpp, so a second engine's speed under NeuralSplice is unmeasured until a receipt says otherwise. On your machine, `splice up` benches every engine it finds, and `splice up MODEL.gguf` keeps managed decode only when its text is identical to the standalone server's and its median is lower.
+
+Each engine reads its own weight format: GGUF for llama.cpp, MLX directories for oMLX and omarchy-mlx, `.strata` packs for Strata. Keep one copy of the model per engine. NeuralSplice never downloads weights for you.
 
 ## Repoint the client
 

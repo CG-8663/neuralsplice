@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from hccomposer import discovery, hardware, host_profile, linkprobe, policy_tune, recommend, service
+from hccomposer import discovery, hardware, host_profile, linkprobe, onboard, policy_tune, recommend, service
 from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff
 from hccomposer.hardware import probe_host
 from hccomposer.parity import ParityLedger, run_parity_gate
@@ -390,7 +390,14 @@ def _doctor(args: argparse.Namespace) -> int:
     ok, body = service.readiness(args.url)
     _emit(body)
     _engine_hint(args.state)
+    if not ok:
+        print("splice: no ready front door. New here, or no engine installed yet? "
+              "`splice init` picks the engine pair for this hardware and finishes the install.", file=sys.stderr)
     return 0 if ok else 1
+
+
+def _init(args: argparse.Namespace) -> int:
+    return onboard.run(args)
 
 
 def _prepare(args: argparse.Namespace, *, prior_route=None, prior_plan=None) -> tuple[dict[str, Any] | None, int]:
@@ -426,7 +433,8 @@ def _prepare(args: argparse.Namespace, *, prior_route=None, prior_plan=None) -> 
         choice = _install_choice(recommend.recommendations(snapshot.host, []))
         print(
             f"No local model is serving. Recommended: {choice.title}. "
-            "Run `splice engines install`, start a model, then run `splice up`.",
+            "Run `splice init` for the engine pair and install steps for this hardware "
+            "(or `splice engines install` for this one), start a model, then run `splice up`.",
             file=sys.stderr,
         )
         return None, 1
@@ -1197,6 +1205,23 @@ def _parser() -> argparse.ArgumentParser:
         help="spec-fabric executor service, baked into route.json so a service-managed door wires it on ExecStart",
     )
     command.set_defaults(run=_render)
+
+    command = commands.add_parser(
+        "init",
+        help="first run: detect this hardware and its engines, pick the engine pair, finish the install",
+    )
+    command.add_argument(
+        "--model", default="", help="model id, file or directory: picks the pair that can serve it (default: any)"
+    )
+    command.add_argument(
+        "--partner", default="", help="pair llama.cpp with this engine instead of the first listed for this hardware"
+    )
+    command.add_argument(
+        "--install", action="store_true", help="run the automated installers for missing engines (asks first)"
+    )
+    command.add_argument("--yes", action="store_true", help="with --install: do not ask before an automated installer")
+    command.add_argument("--json", action="store_true", help="print the plan as JSON instead of text")
+    command.set_defaults(run=_init)
 
     command = commands.add_parser("doctor", help="probe a running front door's /v1/splice/ready; exit 1 when not ready")
     command.add_argument("--url", default="http://127.0.0.1:18092")

@@ -11,7 +11,7 @@ splice doctor
 curl -fsS http://127.0.0.1:18092/v1/splice/ready
 ```
 
-`splice doctor` exits 1 when the door is not ready and says which probe failed. Common causes: no engine is running for `splice up` to discover (start one and check its `/v1/models`), the door's port is taken by something else, or the managed path lost its startup trial and a native server took the port — pass `--splice-only` to keep the door and its counters regardless.
+`splice doctor` exits 1 when the door is not ready and says which probe failed. Common causes: no engine is installed yet (run `splice init`: it names the engine pair for this hardware and what is missing), no engine is running for `splice up` to discover (start one and check its `/v1/models`), the door's port is taken by something else, or the managed path lost its startup trial and a native server took the port — pass `--splice-only` to keep the door and its counters regardless.
 
 ## The engine is not discovered
 
