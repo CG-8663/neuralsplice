@@ -43,7 +43,7 @@ Engines adopt OECP-1 incrementally. Each tier unlocks a concrete class of capabi
 |---|---|---:|---|
 | **L0** | **Discovery, Identity & Exactness Contract** | ~80–150 LOC | Automatic engine/hardware/model discovery, canonical tokenizer fingerprinting, hybrid state-topology reporting, reference determinism mode, and standardized telemetry. |
 | **L1** | **Token Execution, Batched Verify & Transactional Rollback** | ~180–350 LOC | Lossless cross-engine speculative decoding, microsecond external steering over local binary IPC/SHM, transactional KV + recurrent-state rollback, and single-RTT in-process managed rounds (MTP/DFlash2/n-gram). |
-| **L2** | **Canonical KV & Recurrent State Transfer** | ~150–350 LOC | Zero-copy local and streaming cross-host KV/MLA/GDN/SSM handoff, prefill/decode disaggregation across heterogeneous engines, and two-segment prefix deduplication. |
+| **L2** | **Canonical KV & Recurrent State Transfer** | ~150–350 LOC | Zero-copy local, non-coherent `cxl_shm` (CXL / TB5 RDMA), and streaming cross-host KV/MLA/GDN/SSM handoff, prefill/decode disaggregation across heterogeneous engines, and two-segment prefix deduplication. |
 | **L3** | **Composable Component & Feature-Tap Hooks** *(optional)* | ~150–450 LOC | Layer-range splits, sub-layer splits (attention, MLP, shared/routed experts, sampler), explicit residual-stream carrier layouts, hidden-state feature taps for DFlash2/EAGLE/MTP, and projection/expert offload hooks. |
 
 ---
@@ -60,8 +60,9 @@ OECP-1 strictly separates control, low-latency decode stepping, and bulk tensor 
      [Control Plane]|        [Fast Decode Plane]         [Bulk Tensor Plane]
      HTTP/JSON      |        C ABI (oecp.h) OR           Zero-copy SHM /
      (TCP or UDS)   |        SPSC SHM (<5 us) OR         memfd / dma-buf /
-                    |        UDS Binary Framing          IOSurface / CUDA|HIP IPC
-                    |        (no JSON, no HTTP)          OR XKV1 over TCP/RDMA
+                    |        UDS Binary Framing          IOSurface / CUDA|HIP IPC /
+                    |        (no JSON, no HTTP)          cxl_shm (CXL/TB5 RDMA) /
+                    |                                    XKV1 over TCP/RDMA
                     v                         v                           v
 +-------------------------------------------------------------------------+
 |                    Conforming Inference Engine (main)                   |
