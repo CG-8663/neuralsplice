@@ -1,6 +1,6 @@
 # frozen4q3c: door-overhead root cause + tier2 overrides (RTX 5090)
 
-Date: 2026-12-15 ~02:20-02:45 UTC. Lane: wAY (Devin/SWE-2). Follow-up to
+Date: 2026-12-15 ~02:20-02:45 UTC. Lane: agent (Devin/SWE-2). Follow-up to
 `2026-12-15-frozen4q3-tier2-neural-conductor.md` (the 87.5 tok/s negative).
 
 ## Root cause of the 42% door-route loss
@@ -74,5 +74,5 @@ path the controller already uses ~56% of steps.
 
 - `2026-12-15-frozen4q3c-rows.jsonl` — 192 rows with token ids + stats.
 - `2026-12-15-frozen4q3c-manifest.json` — legs, arm commands, env pins.
-- Harness: `/tmp/nsbench/frozen4q3c.py` on the (now torn-down) VM;
+- Harness: `bench/frozen4q3c.py` on the (now torn-down) VM;
   diff vs `frozen4q3.py` is the two ctx literals only.

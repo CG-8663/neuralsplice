@@ -1,7 +1,7 @@
 2026-12-16T15:24:53Z
 7.3.0-6-2-egpu-ARCH
 183f8cee-b552-4a4e-a1e0-a2409800814f
--rw-r--r-- 1 joshuawarren joshuawarren 19613355808 Dec 10 06:23 $HOME/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf
+-rw-r--r-- 1 agent agent 19613355808 Dec 10 06:23 $HOME/models/b60/cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf
 Mem:              62          28          17           0          19          33
 Swap:              7           0           7
 some avg10=0.00 avg60=0.06 avg300=0.04 total=293957

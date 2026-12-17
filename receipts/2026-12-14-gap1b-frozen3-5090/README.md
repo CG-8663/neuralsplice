@@ -7,8 +7,8 @@ palindromic evaluation (frozen3). Single CloudRift RTX 5090 window
 07:07-08:35 UTC 2026-12-14, billed 2642 s (~$0.65) under the $15 Main cap.
 VM working storage wiped, instance confirmed Inactive.
 
-wF0 independently re-scored 480/480 raw token arrays exact (`eval3.py`,
-`/tmp/hcg1qa/strategy/resident/scored.json`).
+agent independently re-scored 480/480 raw token arrays exact (`eval3.py`,
+`hcg1qa/strategy/resident/scored.json`).
 
 ## Build
 
@@ -54,7 +54,7 @@ Leg order (palindromic): 0 natorig, 1 fplain, 2 ngram8, 3 dflash, 4 k0,
 |-----|-----------|-------------|
 | all 10 arms | **48/48** | **24/24** |
 
-### Routing (wF0 corrected counts, warmup lines excluded)
+### Routing (agent corrected counts, warmup lines excluded)
 
 - `learned` (sealed `resident-dev.splm` 3b6f4eb0, `LS_REFLEX_PLAIN_US` unset):
   **44 DFlash2 + 4 plain**.
@@ -64,7 +64,7 @@ Leg order (palindromic): 0 natorig, 1 fplain, 2 ngram8, 3 dflash, 4 k0,
 - ngram picks appear only in warmup lines (not in scored rows).
 - Forced `fplain`/`f1res`/`f2res` 100% pinned.
 
-## Corrections vs interim report (wF0 re-score)
+## Corrections vs interim report (agent re-score)
 
 - `text_nonempty=bool(ids)` records token-array presence only; it is **not**
   text evidence. **Text gate: UNVERIFIED** — the panel scored token IDs, not
@@ -82,7 +82,7 @@ Leg order (palindromic): 0 natorig, 1 fplain, 2 ngram8, 3 dflash, 4 k0,
   (`load_bursts`, ~200 cells) on BOTH the original binary and a rebuild vs
   build239 (`a762a1fc`) — crash signature lived in the stage0 worker log on
   the VM (wiped); the hang + manifests are preserved here.
-- wF0 root-caused and staged current post-#223 sources; rebuilt worker
+- agent root-caused and staged current post-#223 sources; rebuilt worker
   `6d6eab447d8621fd` carries `cannot replay imported prefix`
   (`-DHAVE_LLAMA_STATE_SEQ`). Separate both-directions diagnostic:
   **12/12** requests clean through the crash point.

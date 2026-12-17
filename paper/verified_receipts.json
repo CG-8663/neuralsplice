@@ -45,7 +45,7 @@
   "CPUVERIFY": {
     "note": "CPU-only VERIFY round cost in monolith units (prose receipt)",
     "path": "layer-splice/receipts/2026-12-14-gap2-tier2-veto.md",
-    "sha256": "876c9beabbf191fbae6db17381e7153a1f58cd7d845541de7fa99c0ef2bec5bf",
+    "sha256": "e58845ded9dd265eccbff1c136a99e583655aa8ec5f6aa0a9fc62245b97d67c7",
     "values": {
       "cpu.alpha.hi": [
         "3.18",
@@ -72,7 +72,7 @@
   "DFLASH25060": {
     "note": "DFlash2 drafter inside the target worker on the managed split-VERIFY path, RTX 5060 Ti: 0.71x plain, lossless against the stock reference",
     "path": "receipts/2026-12-16-5060ti-dflash2-managed-decode/receipt.json",
-    "sha256": "b978e6886ad3e37aecd101ec6f8071eaf642964348b4b5ad1faeab27e657f4ce"
+    "sha256": "3def9f6aad3e0ea883a089c30545a9a4bcb723e57fdef54ad9b581cb692c4803"
   },
   "DFLASH25060ROWS": {
     "note": "Raw token IDs behind DFLASH25060",
@@ -82,7 +82,7 @@
   "DFLASH2GB10": {
     "note": "Stock DFlash2 drafter on GB10: acceptance and parity (prose receipt, not parity-gated)",
     "path": "receipts/2026-12-15-dflash2-qwen4-spark.md",
-    "sha256": "c049c90271bb23253b082a56bbc43851e7a43a42a61d69514a81a79d11e7679a",
+    "sha256": "f58e1dd4f27a9ab15bc7d6c31e14c3dbafdcb73339467e797331a8b6c9d2ab24",
     "values": {
       "dflash2.gb10.acc.hi": [
         "0.76",
@@ -136,7 +136,7 @@
   "ENGLLAMA3090": {
     "note": "DFlash2 managed decode on RTX 3090, held-out K=2 panel: 1.06x plain, 88/88 legs token-exact (#119)",
     "path": "receipts/2026-12-16-rtx3090-qwen4-dflash2-managed/heldout-k2/receipt.json",
-    "sha256": "e0a62f6ee82e82925e3146343431a3052a4cd1f4089797ae2e861f7317e08582"
+    "sha256": "8a5d12b512bfc1a0a8044ce659145d768e9775c963fff2179add7b0121160624"
   },
   "ENGMLXCPU": {
     "note": "Managed decode through mlx-lm and oMLX workers on CPU: 144/144 ids token-exact each; speed deliberately unmeasured",
@@ -146,7 +146,7 @@
   "ENGNG5060": {
     "note": "ngram-simple managed decode on RTX 5060 Ti: 1.057x plain, 84/84 legs token-exact incl. 48 managed drive legs (#130)",
     "path": "receipts/2026-12-16-5060ti-ngram-managed/receipt.json",
-    "sha256": "f8613e441788aeb511944d4eb745a64a911bdedd3d41565e68e9f9f929e71fb3"
+    "sha256": "c79ef01831b423df64273d188045f712b87014ddc8c4603e2c201d1bcbb4405e"
   },
   "ENGNG5060ROWS": {
     "note": "Per-leg token IDs behind the 5060 Ti ngram receipt; the table counts only the A/B managed drive legs",
@@ -156,7 +156,7 @@
   "ENGNGM1MAX": {
     "note": "ngram-simple managed decode on Apple M1 Max: 1.141x plain, 84/84 legs token-exact incl. 48 managed drive legs, draft = target's own token history (#130)",
     "path": "receipts/2026-12-16-m1max-ngram-managed/receipt.json",
-    "sha256": "f6cb12b1a6ae25dbb262a197cec8b88efcdf668becf3e7382f6a435fc211b178"
+    "sha256": "39512867d83327fce0e05115d508979b4580de577d9a4f10975b648b4087d2bd"
   },
   "ENGNGM1ROWS": {
     "note": "Per-leg token IDs behind the M1 Max ngram receipt; the table counts only the A/B managed drive legs, S1/S2 are stock repeatability legs",
@@ -206,7 +206,7 @@
   "ENGVULKANM1": {
     "note": "Vulkan split-VERIFY on Apple M1 Max: 0.84x plain measured loss, 84/84 legs token-exact of which 72 are independent decode legs and 12 are the stock-reference S0 legs (#124)",
     "path": "receipts/2026-12-16-m1max-vulkan-split-verify/run/receipt.json",
-    "sha256": "468e8aa7bfea80656acaf2507766a3bde5c7c380edabb4b1af4b861831ce288b"
+    "sha256": "f7cfec5238baeab24b90ddb895f8878e65f86b571b6fd37b4fe5d34bcaeb5d6c"
   },
   "ENGVULKANM1ROWS": {
     "note": "Per-leg token IDs behind the Vulkan receipt's 84/84 parity claim; the table counts only the non-S0 independent legs",
@@ -215,7 +215,7 @@
   },
   "FROZEN3": {
     "path": "receipts/2026-12-14-gap1b-frozen3-5090/frozen3.json",
-    "sha256": "93724f070fcf9afd042fd8023b2afadaaecebb85ce96fddb543f3a562a694303"
+    "sha256": "d60a4ffedd13ea79264a3770cac0a1c0b097e4224abb024021ba5aea929be62d"
   },
   "GAP2C": {
     "path": "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/hq0.json",
@@ -224,7 +224,7 @@
   "GAP2CNOTE": {
     "note": "GAP-2C instrumented round costs on Metal (prose receipt)",
     "path": "layer-splice/receipts/2026-12-14-gap2c-qwen4-specsplit/README.md",
-    "sha256": "bdc09594cf472b60d5d145133bf01a6a8e97afebf0134f6c690317d9f3f5c1f2",
+    "sha256": "8d284212f16f0eea8c693b143e97416ebc829f9d5c169a92155002f51a0ef948",
     "values": {
       "gap2c.k8.acceptance": [
         "11",
@@ -335,7 +335,7 @@
   "PANEL5060": {
     "note": "RTX 5060 Ti panel setup: the checkpoint's quantization",
     "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/README.md",
-    "sha256": "cf04ebff5f703cf7df9a4b66a921078509b8921f69026cce7ed1d68fd8905337",
+    "sha256": "f0e5f457f1d6593a901bd935b827faf27c4fe55eda1074f9f4b7dc2f7b856787",
     "values": {
       "quant.5060": [
         "IQ2_XXS mix",
@@ -346,7 +346,7 @@
   "PLACE5060": {
     "note": "Stock llama-server load log of the 5060 Ti ngram receipt: weights resident on the card",
     "path": "receipts/2026-12-16-5060ti-ngram-managed/S0.server.log",
-    "sha256": "0b34abd99c8239565cedac42106062b807b25e7a320f40f13f44cdbb251ff964",
+    "sha256": "6da535aeaaeed532befc6dc04f56ba6a61e9d2ce3ad2556c072444f7f9edbf3c",
     "values": {
       "place.5060.gpu": [
         "6875.09",
@@ -610,13 +610,13 @@
   },
   "XKV64K": {
     "note": "64K same-host R,L,L,R raw legs with top-5 logits",
-    "path": "xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/RESULT-64k-abba.json",
+    "path": "xkv-bridge/receipts/2026-12-14-agent-64k-abba-samehost/RESULT-64k-abba.json",
     "sha256": "3b11bfe3a116e2b21a517e6237df2547ed959e596f1a11ecb31a7f6dca6489e1"
   },
   "XKV64KNOTE": {
     "note": "64K run setup: device topology, prefill residency, payload",
-    "path": "xkv-bridge/receipts/2026-12-14-w7z-64k-abba-samehost/README.md",
-    "sha256": "3a6646da57b48d1b96ab40393f62ac623643fab9844b4c141c6ee5573496bfd1",
+    "path": "xkv-bridge/receipts/2026-12-14-agent-64k-abba-samehost/README.md",
+    "sha256": "eb4e5a2467778e3f73c96a083565b87b37e214c9625a43e9b752ef8fd3ae0f15",
     "values": {
       "xkv.64k.payload-gb": [
         "7.5",
@@ -635,7 +635,7 @@
   "XKVSAMEHOST": {
     "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from w7Z ABBA (7.16x, exact, zero ties); its device field says 'CUDA decode' while its 64K row and the 64K setup receipt (XKV64KNOTE) place the MLX decoder on the Apple GPU. The paper follows the latter; the label needs a correction or a counter-receipt from the owning lane",
     "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
-    "sha256": "c4e5491aa425145fef9fbd75b660d6e497e29970bfa1ad885681e693de373502"
+    "sha256": "05b2d954611b6560cf8248fc8f08e81caea69f5cde84b8ff347e5237e71fcdac"
   },
   "STRATABGB10": {
     "note": "Strata own-MTP K sweep on GB10, matched ABBA panel: K=1/2/3, 12 prompts x 192 tokens, P1 M1 M2 P2 legs per K, every spec prompt-leg IDENTICAL to plain; pool.py --check recomputes panel-summary.json from raw legs (#13295)",

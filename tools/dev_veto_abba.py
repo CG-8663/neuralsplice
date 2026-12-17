@@ -78,7 +78,7 @@ def train_veto_head(X, aux, mu, sd, oc, veto, epochs=60, seed=791):
 
 def kill_evidence(real_trajs):
     """Compute the receipt's kill-section numbers so the committed receipt is
-    exactly what this harness emits (w74 CHANGES on #5).
+    exactly what this harness emits (agent CHANGES on #5).
 
     oracle_margin_tail: veto the lowest-margin 2% of spec steps -> achievable
       precision ceiling; with wrong vetoes costing a multi-token advance no
@@ -223,7 +223,7 @@ def main():
         - sum(1 for r in rows if not r["actually_loses"] and r["veto_bypassed"]),
     }
     # Kill-section evidence is computed HERE so the receipt is fully produced
-    # by this harness (w74 CHANGES on #5: no hand-entered numbers).
+    # by this harness (agent CHANGES on #5: no hand-entered numbers).
     out.update(kill_evidence(rt + rv))
     dest = ROOT / "receipts" / "dev-veto-abba.json"
     dest.write_text(json.dumps(out, indent=2))

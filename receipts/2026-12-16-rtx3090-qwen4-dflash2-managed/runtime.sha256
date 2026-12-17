@@ -7,4 +7,4 @@ d1926a4c5abf307b686c8e5049a6f7625fbcdc27cffc37775734aff82c105a74  ns/layer-splic
 ea8ab12150d5c2d4413732146c5447f655de84433b4306bdcaa79baebceeb213  ns/layer-splice/native/test_cuda_verify
 1e572567ca39344240f47f35519721472b292d8ac3a6d1f30d2f96dfed756e1d  verify-cost
 2bf1bf6dd9dd3e2cebe637d53d120713a6b64bdd466b7067b68a09e172bfc64a  ns/layer-splice/native/splice-core/zig-out/bin/splice-core
-a337e346fd9b81dc26f3b5631b9c555d2e8291d1664ef188715020ab58b01b9e  $HOME/scratch/wFE-ampere.oAkNXPwd/stock-bin/llama-server
+a337e346fd9b81dc26f3b5631b9c555d2e8291d1664ef188715020ab58b01b9e  $HOME/scratch/agent-ampere/stock-bin/llama-server

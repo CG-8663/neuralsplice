@@ -1,11 +1,11 @@
 # DFlash2 native-spec first numbers: Qwen4-35B-A3B on DGX Spark GB10
 
-Date: 2026-12-15 ~10:30-11:00 CST. Lane: wAY (Devin/SWE-2). Follow-up to the
+Date: 2026-12-15 ~10:30-11:00 CST. Lane: agent (Devin/SWE-2). Follow-up to the
 Plasm study (`ROCm/plasm` OPTIMIZATION_PLAYBOOK + `qwen4-dflash2` engine).
 
 ## What ran
 
-`llama-server` from `/tmp/llama-q4` — pinned `fb8774a79` +
+`llama-server` from `llama-q4` — pinned `fb8774a79` +
 `llama-cuda-verify.patch` + the SM121 proc-gate fix (PR #67 stack), build
 `build-ls`, on the DGX Spark GB10.
 
@@ -33,15 +33,15 @@ not a same-session pair)
 - foobarbif README constraints observed: `n_max` clamped to 4, no
   `--spec-draft-p-min`.
 
-## Second run: wFP 8-prompt panel, gufo Q4_K_M drafter (same day, ~13:00 CST)
+## Second run: agent 8-prompt panel, gufo Q4_K_M drafter (same day, ~13:00 CST)
 
 Same `build-ls` server and Swift Q4_K_M target; drafter swapped to
-`gufo` DFlash2 Q4_K_M. Prompts: `wFP-q4panel-prompts.json` — 8 prompts
+`gufo` DFlash2 Q4_K_M. Prompts: `agent-q4panel-prompts.json` — 8 prompts
 (code x2, reasoning x2, editing x2, summarization x2), one user message on
 `/v1/chat/completions`, `max_tokens=128`, `temperature=0`, `seed=1`.
 Driver order plain,dflash2,dflash2,plain — a real paired same-session arm.
 
-- Acceptance (`draft_n_accepted/draft_n`), Q4_K_M vs wFP's IQ2X run:
+- Acceptance (`draft_n_accepted/draft_n`), Q4_K_M vs agent's IQ2X run:
   code-1 0.55/0.47, code-2 0.39/0.24, reason-1 0.74/0.34, reason-2 0.37/0.39,
   edit-1 0.76/0.44, edit-2 0.40/0.36, sum-1 0.35/0.41, sum-2 0.55.
   Q4_K_M accepts markedly better on 6/7 shared prompts — the low IQ2X
@@ -67,5 +67,5 @@ Driver order plain,dflash2,dflash2,plain — a real paired same-session arm.
 - Whether Proof 2 counts engine-internal `draft-dflash2` spec behind the
   door or requires the splice verify path itself — flagged to Main.
 - B=8 verify widening for the 8-token DFlash2 draft width is PR #68
-  (`wAY/q4exp-verify-limit`), superseded by the 4+4 physical-ubatch
+  (`agent/q4exp-verify-limit`), superseded by the 4+4 physical-ubatch
   approach; untested pending Spark.

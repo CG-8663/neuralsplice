@@ -485,7 +485,7 @@ test "tier2_bridge: shm publish, poll, TTL expiry, and odd-seqlock fail-open" {
 test "tier2_bridge: lag-1 outcome and margin telemetry round-trips through shm" {
     // Owner C lever: offered_last/matched_last/zero_match_run/margin_last must
     // cross the seqlock intact; entries past margin_proposals_n read as zero,
-    // never stale (w71 review probe).
+    // never stale (agent review probe).
     const alloc = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

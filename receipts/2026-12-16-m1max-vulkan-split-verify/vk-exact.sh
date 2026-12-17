@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# jw16 M1 Max: every logit of batched rows vs serial decode, stock dispatch (control) vs the Vulkan split VERIFY mode.
+# m1max-host M1 Max: every logit of batched rows vs serial decode, stock dispatch (control) vs the Vulkan split VERIFY mode.
 #   dense Qwen3-0.6B: vk-dense-probe (--off = control); Qwen4: test_cuda_verify --resident --kv-blocks, LS_Q4_SPLIT_VERIFY unset/1.
-# One GPU lock for the whole run, the Apple ICD only (the B60 eGPU is never opened). jw16 is shared: refuse without
+# One GPU lock for the whole run, the Apple ICD only (the B60 eGPU is never opened). m1max-host is shared: refuse without
 # headroom and kill our own probe if the host stalls on memory (PSI full avg10 > 50 for 30 s).
 set -uo pipefail
 R=${R:-/dev/shm/opus-ns-apple-vfy}
@@ -13,7 +13,7 @@ export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/asahi_icd.aarch64.json
 unset LS_Q4_SPLIT_VERIFY
 avail_gb() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
 [ "$(avail_gb)" -ge "${MIN_AVAIL_GB:-30}" ] || { echo "REFUSED MemAvailable=$(avail_gb)G"; exit 3; }
-exec 9>/tmp/m1-gpu.lock
+exec 9>m1-gpu.lock
 flock -w 900 9 || { echo LOCK_TIMEOUT; exit 4; }
 { date -u +%FT%TZ; uname -r; cat /proc/sys/kernel/random/boot_id; ls -l "$Q4" "$Q3"; free -g | sed -n 2,3p; cat /proc/pressure/memory
   df -h / /dev/shm | tail -2; for f in /dev/dri/renderD*; do echo "$f holders: $(fuser "$f" 2>/dev/null)"; done; } > "$O/pre.txt" 2>&1

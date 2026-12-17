@@ -1,5 +1,5 @@
 import json,urllib.request,socket,subprocess,time,sys,os,hashlib
-W='/tmp/astra3'; SRV=open('/tmp/astra3/srv-path.txt').read().strip()
+W='astra3'; SRV=open('astra3/srv-path.txt').read().strip()
 M=W+'/models/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf'
 ROOT='Explain how a cold front causes thunderstorms. Walk through the physics step by step with an example from the Great Plains.'
 SHARED=[ROOT+' Write plainly.' ,ROOT+' Use technical terms.',ROOT+' Give one paragraph.',ROOT+' Include a diagram in words.']

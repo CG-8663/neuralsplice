@@ -3,7 +3,7 @@
 # usage: [MIN_GB=N] when-free.sh MAX_WAIT_SECONDS command [args...]   (MIN_GB: also wait for that much free memory)
 set -uo pipefail
 R=$HOME/scratch/fable-ns-proof3
-LOCK=/tmp/yukon-gpu.owner
+LOCK=yukon-gpu.owner
 max=${1:?seconds}; shift
 # Residents that are always loaded: sglang and the two ~/llama.cpp servers. Anything else on the card, or another
 # lane's panel driver between legs, is a benchmark that this lane must not overlap.

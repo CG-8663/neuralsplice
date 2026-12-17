@@ -1,0 +1,2 @@
+20486f99d6f89125eb2564e5622a00d9fd9e6da0ad1e1ba55713505832f6062d  bench/verify-build/bin/libggml-cuda.so
+09188002f44d88bbf0e3c4154cd5b884624b5bd438e0f95056195236b2adf001  test_cuda_ple_fattn

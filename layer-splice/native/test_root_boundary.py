@@ -1,4 +1,4 @@
-"""Near-boundary root-fork proof (2609.15030 / wF0 ask): root_n at
+"""Near-boundary root-fork proof (2609.15030 / agent ask): root_n at
 ubatch-1, ubatch, ubatch+1 vs unchanged unsplit cold. Minimal variant of
 test_root_fork_live.py: one cold sibling reference, one warm
 SNAP/RESTORE/verify, bit-exact compare of the suffix argmaxes.

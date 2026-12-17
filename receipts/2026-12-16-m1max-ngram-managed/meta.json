@@ -1,6 +1,6 @@
 {
  "what": "stock llama-server vs NeuralSplice managed decode (LSP1_MANAGED, in-worker DFlash2 drafter)",
- "host": "jw16-linux",
+ "host": "m1max-host-linux",
  "device": "Apple M1 Max",
  "date_utc": "2026-12-16T22:15:45Z",
  "commit": "2ce2926671113a12f19adc9678ab29af050cb28d",

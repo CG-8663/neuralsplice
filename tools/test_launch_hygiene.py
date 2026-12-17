@@ -97,7 +97,7 @@ def test_external_patch_budget():
     # coordination.
     # Budget 10676 -> 10699: the checkpoint-restore path now stashes the
     # rejecting verify's real offered/matched on the slot and the replay
-    # round's record reports them (wFP CHANGES on 2a366a53).
+    # round's record reports them (agent CHANGES on 2a366a53).
     # Measured total at this commit is 10699.
     # Count raised 14 -> 15 and budget 10699 -> 10868: llama-aldrise.patch
     # (+169) adds the opt-in GB10 singleton verify route (ggml_cuda_use_singleton_verify)
@@ -111,7 +111,7 @@ def test_external_patch_budget():
     # total at this commit is 10959.
     # Budget 10959 -> 10962: --capabilities writes its manifest to stdout
     # through sushi's own writerStreaming idiom instead of std.debug.print,
-    # which went to stderr and failed the live test's stdout assert (wFP
+    # which went to stderr and failed the live test's stdout assert (agent
     # CHANGES on 870c619). Measured total at this commit is 10962.
     # Budget 10962 -> 10963: llama-cuda-verify.patch +1 widens the per-column
     # MMVQ split from the Qwen4 mode to dense verify on the GB10 table, where

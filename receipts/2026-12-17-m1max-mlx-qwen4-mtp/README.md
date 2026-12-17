@@ -1,6 +1,6 @@
 # MLX own-MTP speculation: Qwen4-35B-A3B oQ4e-mtp on M1 Max
 
-Engine: `mlx-lm` inside the production `omarchy-mlx` venv on jw16 (MacBook Pro
+Engine: `mlx-lm` inside the production `omarchy-mlx` venv on m1max-host (MacBook Pro
 16" M1 Max, G13C, 64 GB unified memory, Linux). The checkpoint is the public
 oQ4e-mtp build (`/mnt/ergo-weights/models/Qwen4-35B-A3B-oQ4e-mtp`, 33 GB
 safetensors, `qwen4_moe` hybrid: 30 linear-attention + 10 full-attention
@@ -34,7 +34,7 @@ managed-decode receipt.
   `mtp3` — 192 tokens each, greedy, rotating arm order per prompt. Every arm
   records its full token-id list, decode/prefill seconds and, for the MTP
   arms, how many emitted tokens the draft produced.
-- `run.sh`: the driver used on jw16 (env vars above).
+- `run.sh`: the driver used on m1max-host (env vars above).
 - `run.log`: the bench stdout for this run.
 - `receipt.json`: the machine-readable result — per-arm decode tok/s
   (median and all values), per-prompt parity (`identical` or `DIFF@<first

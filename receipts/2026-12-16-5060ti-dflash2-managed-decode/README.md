@@ -1,6 +1,6 @@
 # DFlash2 + managed split VERIFY on a 16 GB consumer card (RTX 5060 Ti, sm_120)
 
-Date: 2026-12-16. Host: jw16mbp1-linux (RTX 5060 Ti 16 GB, driver 580.x,
+Date: 2026-12-16. Host: m1max-host-linux (RTX 5060 Ti 16 GB, driver 580.x,
 CUDA_VISIBLE_DEVICES=0). Same proof shape as
 `receipts/2026-12-15-gb10-dflash2-managed-decode` (GB10), re-run against a
 consumer card.
@@ -60,6 +60,6 @@ build.
 
 - `receipt.json`, `rows.json`, `runtime.sha256` (binary pins).
 - Harness: `receipts/2026-12-15-gb10-dflash2-managed-decode/` unmodified except
-  the three env knobs above (run on jw16 under a lane scratch dir, from an
+  the three env knobs above (run on m1max-host under a lane scratch dir, from an
   exported tree -- receipt `commit` reads `unknown`; binaries pinned in
   `runtime.sha256`).

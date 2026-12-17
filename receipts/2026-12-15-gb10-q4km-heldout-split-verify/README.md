@@ -77,14 +77,14 @@ step here (2.3x on the RTX 5060 Ti), and the ring costs plain decode about 0.2% 
 
 ## Host conditions
 
-Shared host. For the run, Remnic's core llama-server, josh-voice and the 2B draft server were stopped (by lane w86) to
+Shared host. For the run, Remnic's core llama-server, josh-voice and the 2B draft server were stopped (by lane agent) to
 free memory; an sglang container (`jev-latest`) and a reranker stayed up. Their request load was not controlled.
 
 ## Reproduce
 
 `zig-fetch.sh`, `build.sh`, then `run.sh` (exactness, costs, panel) on a GB10 with at least 36 GB available;
 `panel-only.sh` reruns only the panel; `summarize.py` rebuilds `summary.json`. Scripts expect the run directory at
-`$HOME/scratch/wFP-q4ho` and the model under `$HOME/models/gguf`.
+`$HOME/scratch/agent-q4ho` and the model under `$HOME/models/gguf`.
 
 ## Not checked
 

@@ -70,13 +70,13 @@ class DraftWorker:
         self.sid = f"h{os.getpid()}x{int(time.time() * 1e3) % 100000}"
         for ch in ("d2w", "w2d"):
             mb.ChannelWriter.create(self.sid, ch, (1, width), "u32").close()
-        ready = f"/tmp/ls-rd-{self.sid}"
-        self.log = open(f"/tmp/ls-draft-{self.sid}.log", "w")
+        ready = f"ls-rd-{self.sid}"
+        self.log = open(f"ls-draft-{self.sid}.log", "w")
         self.proc = subprocess.Popen(
             [worker, "--model", model, "--session", self.sid, "--layers", f"0:{layers}", "--chan-in", "d2w",
              "--chan-out", "w2d", "--first", "--last", "--n-ctx", "8192", "--n-gpu-layers", "0",
              "--threads", str(threads), "--n-rs-seq", "0", "--ready-file", ready,
-             "--report", f"/tmp/ls-d-{self.sid}.json"],
+             "--report", f"ls-d-{self.sid}.json"],
             env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), stdout=self.log, stderr=self.log)
         deadline = time.monotonic() + 600
         while not os.path.exists(ready):

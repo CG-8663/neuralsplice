@@ -13,7 +13,7 @@ in a running decoder. This receipt predates the `--tier2-shm` serving path.
 ## 1. Hardware & Toolchain
 
 - **ANE Target:** Apple M1 Max (`T6001`, `apple,t6000-ane`, `aarch64`, Linux `7.3.0-6-2-egpu-ARCH`).
-- **Compiler & Runtime:** `mil-hwxc --target H13 --schedule chain` -> `layer1/program-0.anec` (`composed-chain`, 136,320 B), `layer2/program-0.anec` (`composed-chain`, 136,320 B), `head/program-0.anec` (`h13-source-qualified`, 529,024 B), executed in-process via `libane_python.so` under `/var/tmp/ane-run.lock`.
+- **Compiler & Runtime:** `mil-hwxc --target H13 --schedule chain` -> `layer1/program-0.anec` (`composed-chain`, 136,320 B), `layer2/program-0.anec` (`composed-chain`, 136,320 B), `head/program-0.anec` (`h13-source-qualified`, 529,024 B), executed in-process via `libane_python.so` under `/varane-run.lock`.
 - **Shared-Memory Control Plane:** `layer-splice/tier2-ane/include/tier2_shm.h` (4 KiB C99 seqlock ABI) <-> `layer-splice/native/splice-core/src/tier2_bridge.zig` <-> `layer-splice/tier2-ane/tier2_ane/shm_bridge.py`.
 
 ## 2. Commands Run
@@ -26,11 +26,11 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 train_and_compile.py --target H
 # 2. Zig lock-free poll benchmark (aarch64 M1 Max & x86_64):
 cd layer-splice/native/splice-core
 zig build -Doptimize=ReleaseFast
-./zig-out/bin/tier2-shm-tool bench /tmp/t2.shm 500000
+./zig-out/bin/tier2-shm-tool bench t2.shm 500000
 
 # 3. Live ANE verification + zero GPU contention check (on Apple Silicon ANE host):
 cd layer-splice/tier2-ane
-python3 live_ane_verify.py --pkg artifacts/h13 --receipts ../receipts --backend ane --iters 300 --out-json /tmp/live_ane_result.json
+python3 live_ane_verify.py --pkg artifacts/h13 --receipts ../receipts --backend ane --iters 300 --out-json live_ane_result.json
 
 # 4. Unit + integration tests (both ANE and non-ANE hosts):
 cd layer-splice

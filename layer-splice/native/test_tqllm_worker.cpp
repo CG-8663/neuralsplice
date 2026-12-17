@@ -179,7 +179,7 @@ static void test_trim_paths() {
 
 // A trim that lands exactly on a record boundary replays nothing, so the id at
 // the new cursor must come from the record it lands on — not the live token_.
-// Kills the at_goal = token_ mutant (w71 #23: boundary seed gives 2 vs 412).
+// Kills the at_goal = token_ mutant (agent #23: boundary seed gives 2 vs 412).
 static void test_trim_to_a_record_boundary_pins_its_token() {
     static FakeEngine engine;
     engine = FakeEngine();

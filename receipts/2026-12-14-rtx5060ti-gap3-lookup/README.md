@@ -1,6 +1,6 @@
 # RTX 5060 Ti Gap-3 cell: baseline vs prompt-lookup self-spec (Qwen3.5-9B-4bit)
 
-Lane w7B, 2026-12-14. One-box arm pair on a single NVIDIA GeForce RTX 5060 Ti
+Lane agent, 2026-12-14. One-box arm pair on a single NVIDIA GeForce RTX 5060 Ti
 (16.31 GB eGPU, aarch64 Arch, kernel 7.3.0-6-2-egpu-ARCH, driver 620.73.04,
 known NVRM 615/620 client mismatch on this host).
 Engine: omarchy-mlx Vulkan (mlx_omarchy-0.32.4.dev202612140930+141b0b2) with

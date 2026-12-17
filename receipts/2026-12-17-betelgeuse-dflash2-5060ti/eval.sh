@@ -1,6 +1,6 @@
 #!/bin/bash
 set -u
-exec > >(tee -a /tmp/bel-5060-eval.log) 2>&1
+exec > >(tee -a bel-5060-eval.log) 2>&1
 echo "=== bel-5060 eval start $(date -Is) ==="
 BIN=$HOME/betelgeuse-src/build/bin/bel-server
 TARGET=$MODELS/qwen4-35b-q4km/cos401-qwen4-35b-jwcore-r13-Q4_K_M.gguf

@@ -5,7 +5,7 @@ hardware — the first non-simulated data point for the mechanism.
 
 ## Environment
 
-- Host: 16m1mbp — 16-inch M1 Max (aarch64, 10 P-cores, 62 GiB RAM). GPUs attach
+- Host: m1max-host — 16-inch M1 Max (aarch64, 10 P-cores, 62 GiB RAM). GPUs attach
   over Thunderbolt-class PCIe: fetch latency is materially worse than x16
   servers — this is the regime mechanism #4 targets.
 - GPU: Vulkan1 = NVIDIA GeForce RTX 5060 Ti (16,311 MiB, idle at start).
@@ -14,10 +14,10 @@ hardware — the first non-simulated data point for the mechanism.
   Q4_K_M). Host-resident side under `-cmoe`: 41 MoE layers, 256 experts,
   top-8, **18.6 GiB of expert weights** — genuine spill over 16 GB VRAM.
 - Engine: llama.cpp `build-vulkan-b60` (fb8774a7, build 232) on branch
-  `w93/layersplice-partial`; `--moe-cache-mib` is the shipped CRF-classed LRU
+  `agent/layersplice-partial`; `--moe-cache-mib` is the shipped CRF-classed LRU
   cache (classed lists, CRF decay, cpu-share bypass knob). Arm E adds my pin
   patch (`m4-pin.patch`, +107/-13 in `llama-moe-cache.cpp`).
-- Run: `scratch/m4-abba/abba.py` on jw16 — ABBA rotation, temp=0, seed=0,
+- Run: `scratch/m4-abba/abba.py` on m1max-host — ABBA rotation, temp=0, seed=0,
   `cache_prompt:false`, n_predict=128, ids captured per arm for parity.
 
 ## Decode tok/s (n_predict=128, server `predicted_per_second`)
@@ -89,7 +89,7 @@ Means: cpu **11.34**, lru rep0 (cold) **11.15**, lru rep1 (warm) **17.05**.
   `{il, n_used, n_ids, ids[]}`) — ingests into the Zig replay harness and
   drives the pins profile (`pins.txt`, top-100/layer by count).
 
-## Artifacts (apple-silicon-lab, wH4/m4-abba-20261214/)
+## Artifacts (apple-silicon-lab, agent/m4-abba-20261214/)
 
 `abba.json` (all ids+timings), `cshare.json`, `pins.json`, `lru1.mct`
 (982,512 B real trace), `pins.txt` (4,002 pins), `m4-pin.patch` (the
@@ -101,6 +101,6 @@ llama-moe-cache diff, 197 lines), `m4-pinverify.log` (preload proof),
 - bs=1 decode only; Ferry's bs=8 admission collapse not exercised (single
   slot `id_slot:0`, one prompt at a time).
 - No B60 cpu-baseline arm — B60 numbers are context, not a verdict.
-- Pin patch is local to jw16's `w93/layersplice-partial` tree; not proposed
+- Pin patch is local to m1max-host's `agent/layersplice-partial` tree; not proposed
   upstream. Its steady-state regression under drift is measured, not
   hypothesized.

@@ -11,7 +11,7 @@ GATE_EXIT rc=0 mode=gate1
 --- bounded-run.log (pytest output; verbatim except rootdir, reduced to its last two directories) ---
 ============================= test session starts ==============================
 platform darwin -- Python 3.9.6, pytest-8.4.2, pluggy-1.6.0
-rootdir: wB4-nanoattention/hc-final
+rootdir: agent-nanoattention/hc-final
 plugins: anyio-12.1
 collected 16 items / 7 deselected / 9 selected
 

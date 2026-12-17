@@ -1,6 +1,6 @@
 # RTX 5060 Ti: Qwen4-35B-A3B split VERIFY at width 4 with ring rollback
 
-Lane wFP, 2026-12-14. One NVIDIA GeForce RTX 5060 Ti 16 GB (CUDA sm_120, driver and
+Lane agent, 2026-12-14. One NVIDIA GeForce RTX 5060 Ti 16 GB (CUDA sm_120, driver and
 libcuda 620.73.04) on an aarch64 Linux eGPU host. Model `cos401-qwen4-35b-jwcore-r13-IQ2X-mix.gguf`
 (qwen4exp, IQ2_XXS mix, sha256 `baab1b276429c3c7146dc6b130ea4312f5439fdac6ac34b5ecedbc35a9d45cd0`),
 full offload 42/42 (the 11 GB `per_layer_token_embd` table stays in host memory).

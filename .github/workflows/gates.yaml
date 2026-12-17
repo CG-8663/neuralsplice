@@ -91,7 +91,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.python == 'true'
     runs-on: [self-hosted]
-    # 25, not 10: 9 of the last 10 green runs took 586-1021s (w71 on #129) — a 10-minute
+    # 25, not 10: 9 of the last 10 green runs took 586-1021s (agent on #129) — a 10-minute
     # ceiling cancels nearly every PR. Revisit once a post-change p95 is measured.
     timeout-minutes: 25
     outputs:
@@ -127,7 +127,7 @@ jobs:
         if: needs.scope.outputs.packaging == 'true'
         run: |
           set -e
-          python3 -m venv /tmp/wheels
+          python3 -m venv --clear /tmp/wheels
           /tmp/wheels/bin/pip install ./composer ./layer-splice ./spec-fabric ./xkv-bridge
           /tmp/wheels/bin/python -I - <<'PY'
           import hccomposer.cli, layersplice.engines.vllm_backend, specfabric.drivers, xkv.engines

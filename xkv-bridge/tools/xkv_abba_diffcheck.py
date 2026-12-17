@@ -1,4 +1,4 @@
-"""Same-host XKV ABBA parity + timing harness (w7Z; extends the wAX 48K script).
+"""Same-host XKV ABBA parity + timing harness (agent; extends the agent 48K script).
 
 Runs a loopback XKV pair (remote handoff leg: fetch -> import -> greedy decode
 on imported KV; local cold leg: chunked prefill into a fresh prompt cache ->
@@ -11,13 +11,13 @@ Remote legs need a prefill node serving on ADDR:
 
     LD_LIBRARY_PATH=<llama.cpp-cuda-bin> XKV_NCTX=66560 XKV_NUBATCH=1024 \
     XKV_NGL=99 XKV_THREADS=8 GGML_CUDA_NO_PINNED=1 \
-    python -m xkv.engines.llama_serve serve ...   (or wAX-serve.py)
+    python -m xkv.engines.llama_serve serve ...   (or agent-serve.py)
 
 GGML_CUDA_NO_PINNED=1 skips the cudaHostRegister of the whole KV span in
 ggml_cuda_batch_copy_mapping; the ordered-copy fallback serves resident at
 9298 MiB on a 16 GB RTX 5060 Ti at NCTX=66560.
 
-Local legs: LOCAL_STEP bounds the prefill chunk length. On jw16's Asahi
+Local legs: LOCAL_STEP bounds the prefill chunk length. On m1max-host's Asahi
 Vulkan path a single device BO cannot exceed the ~4 GiB USC window; at
 LOCAL_STEP=2048 a 65536-token prefill requests a 4026531840-byte buffer and
 vkAllocateMemory fails with VK_ERROR_OUT_OF_DEVICE_MEMORY. LOCAL_STEP=512
@@ -26,9 +26,9 @@ keeps every transient ~<=1 GiB. Chunked prefill is numerically identical
 
 Env:
   MODEL      HF snapshot dir         (default: $HF cache Qwen3-0.6B snapshot)
-  XKV_PKG    path to the xkv package (default: $HOME/src/xkv-w7p)
+  XKV_PKG    path to the xkv package (default: $HOME/src/xkv-agent)
   ADDR       host:port               (default: 127.0.0.1:47621)
-  PROMPT     u32 token file          (default: /tmp/w7p-prompt64k.u32)
+  PROMPT     u32 token file          (default: /tmp/agent-prompt64k.u32)
   N_GEN      greedy tokens           (default: 24)
   LEGS       e.g. RLLR for ABBA      (default: RLLR)
   LOCAL_STEP prefill chunk tokens    (default: 512)
@@ -46,7 +46,7 @@ from pathlib import Path
 
 import numpy as np
 
-_pkg = os.environ.get("XKV_PKG", str(Path.home() / "src" / "xkv-w7p"))
+_pkg = os.environ.get("XKV_PKG", str(Path.home() / "src" / "xkv-agent"))
 if os.path.isdir(_pkg):
     sys.path.insert(0, _pkg)
 
@@ -70,7 +70,7 @@ HF = os.environ.get(
 )
 ADDR = tuple(os.environ.get("ADDR", "127.0.0.1:47621").rsplit(":", 1))
 ADDR = (ADDR[0], int(ADDR[1]))
-PROMPT = os.environ.get("PROMPT", "/tmp/w7p-prompt64k.u32")
+PROMPT = os.environ.get("PROMPT", "/tmp/agent-prompt64k.u32")
 N_GEN = int(os.environ.get("N_GEN", "24"))
 LEGS = os.environ.get("LEGS", "RLLR")  # ABBA
 LOCAL_STEP = int(os.environ.get("LOCAL_STEP", "512"))

@@ -2141,7 +2141,7 @@ test "Dynamic K ramps up on high accept streak and shrinks/drops to monolith on 
 
 test "Lag-1 outcome telemetry: spec misses count, recovery resets, monolith clears, run caps at 8" {
     // Owner C lever: recordOutcome exposes the realized last round so the next
-    // decision's telemetry carries causal evidence (w71 review probe).
+    // decision's telemetry carries causal evidence (agent review probe).
     const alloc = std.testing.allocator;
     var mc = MetaController.init(alloc, .{ .mode = .on, .base_k = 4, .has_drafter = true });
     defer mc.deinit();
@@ -2415,7 +2415,7 @@ test "self-drafting engine stands down door-side speculation" {
 }
 
 test "self-draft stand-down survives every decide round" {
-    // w71: init/resetSession arming is not enough — the first real
+    // agent: init/resetSession arming is not enough — the first real
     // decision must not re-arm door-side speculation. Drive 8 heuristic
     // rounds under repeat-recovery pressure (repeat 0.9, fallback 3+):
     // pre-fix, round 4+ probes spec_ngram_draft.

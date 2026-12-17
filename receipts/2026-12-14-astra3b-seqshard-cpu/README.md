@@ -1,4 +1,4 @@
-# ASTRA Mechanism #3b (wAY) — lossless batch-invariance on CPU via seq-sharded ubatches
+# ASTRA Mechanism #3b (agent) — lossless batch-invariance on CPU via seq-sharded ubatches
 
 Verdict: **a zero-kernel-change env pin (`LLAMA_SEQ_SHARD`) restores BIT-EXACT
 stock parity under `--parallel 4`** — stock-serial greedy token IDs match the
@@ -7,7 +7,7 @@ identical, 64 tokens each). Mechanism: one ubatch per seq-set
 (`balloc.split_seq`, `n_seqs=1`) makes every batch-dependent kernel selector
 see the serial per-seq shape by construction. This is **serialized execution
 with batched scheduling** (one serial graph per seq per step), not a
-kernel-width batching gain — honest label per wF0.
+kernel-width batching gain — honest label per agent.
 
 ## Stack
 
@@ -15,7 +15,7 @@ kernel-width batching gain — honest label per wF0.
   cmake build, AVX2 x86 host.
 - Model: Qwen3-0.6B Q4_K_M (GGUF).
 - Server: `--parallel 4 -c 4096 -t 4`; greedy `temperature=0`, `n_predict=64`,
-  `cache_prompt=false`, `return_tokens=true`; full-ID-veto per wF0.
+  `cache_prompt=false`, `return_tokens=true`; full-ID-veto per agent.
 - Denominator: untouched stock serial (`--parallel 4` server, one request at a
   time), saved before any patch — `astra3-{,dist-}serial.json`.
 
@@ -38,7 +38,7 @@ has an AVX2 repack traits entry (`q4_K_8x8_q8_K`); Q6_K does not — explains
 the type-selective split. `use_ref` does not gate repack
 (`ggml_cpu_extra_compute_forward` runs before op dispatch).
 
-## Graph-launch count + wall (wF0 asks)
+## Graph-launch count + wall (agent asks)
 
 - Sharded par4: **1008** `n_tokens=1` decode graphs (4 seqs × 63 steps ×
   fwd+rev passes) + per-seq prefill graphs at native prompt lengths

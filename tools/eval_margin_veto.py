@@ -6,7 +6,7 @@ draft+verify capture: Qwen3-0.6B -> Qwen3-4B on Studio ANE path), trains a
 logistic cost-veto on the first prompts' rounds, calibrates the veto
 threshold on TRAIN at the point maximizing avoided-net-of-wrong vetoes,
 then scores held-out prompts. Receipt JSON is emitted verbatim by this
-harness (w74 CHANGES on #5 - no hand-entered numbers).
+harness (agent CHANGES on #5 - no hand-entered numbers).
 """
 import json
 import sys

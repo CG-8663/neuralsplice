@@ -1,5 +1,5 @@
 {
- "host": "jarvis-ml",
+ "host": "rtx3090-host",
  "gpu": "RTX 3090 sm_86",
  "date": "2026-12-14",
  "extraction_unit": "qwen38-server.service (restored, :8091 415)",

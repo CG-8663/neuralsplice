@@ -1,7 +1,7 @@
 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 24119 MiB):
   Device 0: NVIDIA GeForce RTX 3090, compute capability 8.6, VMM: yes, VRAM: 24119 MiB
 llama_model_loader: additional 1 GGUFs metadata loaded.
-llama_model_loader: loaded meta data with 68 key-value pairs and 912 tensors from /opt/jarvis-ml/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf (version GGUF V3 (latest))
+llama_model_loader: loaded meta data with 68 key-value pairs and 912 tensors from /opt/rtx3090-host/fast/agent-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf (version GGUF V3 (latest))
 llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
 print_info: file format = GGUF V3 (latest)
 print_info: file type   = IQ3_XXS - 3.0625 bpw

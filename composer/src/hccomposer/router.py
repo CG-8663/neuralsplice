@@ -690,7 +690,7 @@ class Router:
                                   else "stop" if stop_type in ("eos", "word") or reply.get("stop")
                                   else "length"),
             }]
-        # wF0 denominator contract (#12405): raw ids in choices AND at top
+        # agent denominator contract (#12405): raw ids in choices AND at top
         # level, plus the timings block carrying root-lease evidence. Engines
         # emit them as `tokens` (llama-server return_tokens), the xkv surface
         # already as `token_ids`.

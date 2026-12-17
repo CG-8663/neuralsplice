@@ -191,7 +191,7 @@ def _hist_of(tokens, V):
 
 @pytest.mark.parametrize("temp,top_p", [(0.5, 0.0), (0.5, 0.9), (0.7, 0.8)])
 def test_dense_fallback_preserves_sampler_distribution(temp, top_p):
-    # wFW repro + w71 ordering: the dense per-row fallback must emit the
+    # agent repro + agent ordering: the dense per-row fallback must emit the
     # sampler's own distribution - tempered, filtered on the unscaled
     # log-probs (mlx-lm order), renormalized. Compares the verify path
     # against direct sampler draws, so the reference is not circular.
@@ -230,7 +230,7 @@ def test_dense_fallback_preserves_sampler_distribution(temp, top_p):
 
 
 def test_dense_fallback_top_p_temperature_matches_closed_form():
-    # wFW's separating case: logits [2,1,.5,0,-.5,-1], top_p=0.8, T=0.5.
+    # agent's separating case: logits [2,1,.5,0,-.5,-1], top_p=0.8, T=0.5.
     # mlx-lm order (filter unscaled, then temper) keeps {0,1,2} and emits
     # [0.844,0.114,0.042,0,0,0]. The scale-first mutant keeps only {0}
     # (tempered top-p sees 0.844 >= 0.8) and emits token 0 always, so this

@@ -1,6 +1,6 @@
 # Apple M1 Max (Linux, Vulkan): why managed decode is lossless but not faster on Apple Silicon
 
-Date: 2026-12-16. Host: jw16 (MacBook Pro 16-inch, M1 Max, 64 GB), Linux 7.3.0-6-2-egpu-ARCH. Vulkan device
+Date: 2026-12-16. Host: m1max-host (MacBook Pro 16-inch, M1 Max, 64 GB), Linux 7.3.0-6-2-egpu-ARCH. Vulkan device
 `Apple M1 Max (G13C C0)`, Mesa 26.3.0-devel Borealis (Honeykrisp), ICD pinned to `asahi_icd.aarch64.json`.
 llama.cpp `fb8774a7` + `layer-splice/native/llama-cuda-verify.patch` (its llama-side hunks; no CUDA), built with
 `-DGGML_VULKAN=ON` (`vk-build.sh`).
@@ -75,11 +75,11 @@ the Apple GPU before any ABBA.
   page cache plus the GPU copies exceeded RAM next to other lanes' work.
 - The first attempt (14:17Z) hung in D state: the host's kswapd was blocked on a hung NFS mount
   (`/mnt/ergo-weights`). It was reported and the host was rebooted (boot `183f8cee...`); every row above is from that
-  boot. Every GPU command ran under `flock /tmp/m1-gpu.lock`.
+  boot. Every GPU command ran under `flock m1-gpu.lock`.
 
 ## Not checked
 
-- The M2 Max (jw14m2) and the M5 Max: the M2 was unreachable on both routes during this window; the M5 refuses this
+- The M2 Max (m2-host) and the M5 Max: the M2 was unreachable on both routes during this window; the M5 refuses this
   lane. The kernel paths are the same Honeykrisp driver and llama.cpp Vulkan backend; per-chip results may differ.
 - The omarchy-mlx worker (`layersplice/worker_omlx.py`): it implements the VERIFY op but its capabilities keep
   `verify: false`. MLX picks different kernels for one row and several rows (qmv/qmm), so its batched exactness needs
