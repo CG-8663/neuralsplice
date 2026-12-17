@@ -2,7 +2,7 @@
 
 Date: 2026-12-17. Host: RTX 5060 Ti 16 GB under Linux, CUDA 13.5.37 toolkit,
 GPU idle (flock respected). Mandatory pre-patch analysis for the NeuralSplice 1.0
-multi-x decode work (Joshua #13295 via Main, 21:07 CST).
+multi-x decode work (21:07 CST).
 
 ## Method
 

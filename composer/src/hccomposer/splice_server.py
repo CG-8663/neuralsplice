@@ -513,7 +513,7 @@ class Splice:
         # A token-id array is the root-lease path: ids are exact already and
         # forward verbatim (never detok/retok a cache boundary), along with
         # the session contract - session, root_prefix, cache_prompt,
-        # return_tokens (#12405 agent denominator).
+        # return_tokens (agent denominator).
         prompt_ids = body["prompt"] if isinstance(body.get("prompt"), list) else None
         prompt = prompt_ids if prompt_ids is not None else self._prompt_text(body)
         decision = self._decide(prompt, max_tokens, model)

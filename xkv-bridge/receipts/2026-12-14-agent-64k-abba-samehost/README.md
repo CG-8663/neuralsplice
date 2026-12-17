@@ -7,7 +7,7 @@ pairs and the exact token parity audit at 65536 tokens.
 
 ## Pair and identity
 
-- Host: m1max-host-linux — 16-inch M1 Max on Asahi Linux
+- Host: m1-max-linux — 16-inch M1 Max on Asahi Linux
   (`7.3.0-6-2-egpu-ARCH`), RTX 5060 Ti 16 GB eGPU (driver 620.73.04, sm120).
 - Remote: llama.cpp CUDA prefill (`xkv_llama_tool_cuda`, llama.cpp
   `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`) -> XKV f16 over loopback ->
@@ -66,9 +66,9 @@ a time.
 - `run.log` / `run.err` — raw harness stdout/stderr.
 - Harness: `tools/xkv_abba_diffcheck.py` (env `LEGS=RLLR LOCAL_STEP=512
   N_GEN=24 PROMPT=agent-prompt64k.u32`), ran under
-  a dedicated venv python on m1max-host; scratch copy at
-  `m1max-host:agent-64k-diffcheck.py`.
-- Prefill server: `m1max-host:run-serve64k.sh`
+  a dedicated venv python on m1-max; scratch copy at
+  `m1-max:agent-64k-diffcheck.py`.
+- Prefill server: `m1-max:run-serve64k.sh`
   (agent-serve.py + `LD_LIBRARY_PATH=<llama.cpp CUDA build dir>`; the earlier `llama-cpp-ergo/build-sm120` path no
   longer exists — the same pinned build at `fb8774a`).
 

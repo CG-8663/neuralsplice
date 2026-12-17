@@ -131,7 +131,7 @@ fn nowNs() i128 {
 pub const MAX_ROOTS: usize = 64;
 
 /// A session-owned causal-prefix root retained on one arm's worker —
-/// the native mirror of hccomposer.router._RootLease (#12405 M2). The
+/// the native mirror of hccomposer.router._RootLease (mechanism M2). The
 /// image lives inside the arm's worker via LSP1_ROOT_SNAP; this table is
 /// only the lease bookkeeping: which arm owns it, which generation,
 /// who may be evicted under pressure. `epoch` doubles as the
@@ -502,7 +502,7 @@ pub const ComponentRouter = struct {
         }
     }
 
-    /// Evict one lease under budget pressure (#12454 order): dead
+    /// Evict one lease under budget pressure (eviction order): dead
     /// suffixes first, then duplicate digest copies (freshest survives),
     /// then the largest overdue ratio — interleaved-request gap over the
     /// session's mean inter-arrival. In-flight leases are never evicted.

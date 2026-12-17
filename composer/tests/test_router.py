@@ -119,7 +119,7 @@ class FakeLlama:
             self.entered.set()
             self.hold.wait(10)
         slot = body.get("id_slot", len(self.slots) - 1)
-        # Real llama-server accepts a raw token-id array (#12405); keep it verbatim.
+        # Real llama-server accepts a raw token-id array; keep it verbatim.
         self.last_prompt = body["prompt"]
         prompt = body["prompt"] if isinstance(body["prompt"], list) else None
         words = [str(t) for t in prompt] if prompt is not None else body["prompt"].split()
@@ -1298,7 +1298,7 @@ IDS = [11, 22, 33, 44, 55]
 
 
 def test_v1_completions_accepts_a_raw_id_prompt(lab):
-    """#12405/agent contract: prompt:[int] in; raw ids + timings out, verbatim to the engine."""
+    """Agent contract: prompt:[int] in; raw ids + timings out, verbatim to the engine."""
     _, url = lab.router()
     status, reply = call(url, {
         "prompt": IDS, "max_tokens": 4, "temperature": 0,
@@ -1413,7 +1413,7 @@ def _acquire(router, session, ids, engine="apple"):
 
 
 def test_dead_suffix_evicted_before_live_roots(lab):
-    """#12454 rule 1: a root orphaned by a session's context rewrite dies first."""
+    """Rule 1: a root orphaned by a session's context rewrite dies first."""
     router, _ = lab.router()
     router._max_roots = 4
     _acquire(router, "sA", [1, 2, 3, 4, 5])
@@ -1430,7 +1430,7 @@ def test_dead_suffix_evicted_before_live_roots(lab):
 
 
 def test_revisit_gap_ranks_in_request_count_not_time(lab):
-    """#12454 rule 2: eviction picks the largest interleaved-request revisit gap."""
+    """Rule 2: eviction picks the largest interleaved-request revisit gap."""
     router, _ = lab.router()
     router._max_roots = 2
     _acquire(router, "sA", [1, 1, 1])
@@ -1443,7 +1443,7 @@ def test_revisit_gap_ranks_in_request_count_not_time(lab):
 
 
 def test_duplicate_root_copies_reclaimed_before_unique(lab):
-    """#12454 rule 3: two sessions holding one digest lose a copy before any unique root."""
+    """Rule 3: two sessions holding one digest lose a copy before any unique root."""
     router, _ = lab.router()
     router._max_roots = 3
     _acquire(router, "sA", [8, 8, 8])

@@ -2088,5 +2088,5 @@
    }
   ]
  },
- "host": "m2-linux-lan (RX 9070 16GB Vulkan, ls5a worker build; split2_cont 4/4 errs = amdgpu pinned-VRAM environmental, not pipeline)"
+ "host": "linux-host (RX 9070 16GB Vulkan, ls5a worker build; split2_cont 4/4 errs = amdgpu pinned-VRAM environmental, not pipeline)"
 }

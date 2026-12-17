@@ -17,7 +17,7 @@ GGML_CUDA_NO_PINNED=1 skips the cudaHostRegister of the whole KV span in
 ggml_cuda_batch_copy_mapping; the ordered-copy fallback serves resident at
 9298 MiB on a 16 GB RTX 5060 Ti at NCTX=66560.
 
-Local legs: LOCAL_STEP bounds the prefill chunk length. On m1max-host's Asahi
+Local legs: LOCAL_STEP bounds the prefill chunk length. On m1-max's Asahi
 Vulkan path a single device BO cannot exceed the ~4 GiB USC window; at
 LOCAL_STEP=2048 a 65536-token prefill requests a 4026531840-byte buffer and
 vkAllocateMemory fails with VK_ERROR_OUT_OF_DEVICE_MEMORY. LOCAL_STEP=512

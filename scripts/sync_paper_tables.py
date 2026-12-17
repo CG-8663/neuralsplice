@@ -46,7 +46,7 @@ FAMILIES = (
     ("Qwen4 family", "Qwen4", ""),
     ("Inkling-2-Mini", "Inkling-2-Mini", "_INKLING"),
 )
-# Managed-decode coverage across worker engines (#13295): each key pins one
+# Managed-decode coverage across worker engines: each key pins one
 # engine's newest verified receipt. ENGPRISMML is optional; the row renders
 # pending without it. ENGVULKANM1ROWS pins the per-leg IDs behind
 # ENGVULKANM1 so the table can count only the independent decode legs.
@@ -54,8 +54,7 @@ ENGINE_KEYS = (
     "ENGLLAMA3090", "ENGADAPT5060", "ENGVULKANM1", "ENGVULKANM1ROWS",
     "ENGMLXCPU", "ENGSTRATA", "ENGPRISMML",
     "ENGNGM1MAX", "ENGNGM1ROWS", "ENGNG5060", "ENGNG5060ROWS",
-    "ENGLLAMAGB10", "ENGPRISMGB10", "STRATABGB10", "BETELGEUSE3090",
-    "BETELPLAIN", "BETELSEQ", "BETELBATCH",
+    "ENGLLAMAGB10", "ENGPRISMGB10", "STRATABGB10",
 )
 REQUIRED = {
     "C14", "X32", "X14", "FROZEN3", "GAP2C", "GAP2C_HQ1", "GAP2C_HQ2",
@@ -286,7 +285,7 @@ def xkv_row(label, receipt, receiver, out):
 def gap_row(root, pins, gap, prefix, suffix):
     key = f"GAP{gap}{suffix}"
     if key not in pins:
-        return rf"Gap {gap} & \multicolumn{{3}}{{l}}{{\texttt{{PENDING\_RECEIPT}}}}"
+        return rf"Gap {gap} & \multicolumn{{3}}{{l}}{{\emph{{open}}}}"
     receipt = verified(root, pins[key])
     model = receipt.get("model")
     if not isinstance(model, str) or not re.fullmatch(
@@ -1255,7 +1254,7 @@ def tier2_table(ane, m6, thermal, veto, out):
     out.put("ane.iters", lat["iterations"])
     out.put("ane.windows", par["samples"])
     out.put("ane.max-logit-diff", f"{par['max_abs_logit_diff']:.3f}")
-    out.put("ane.poll-ns", f"{ane['hardware']['shm_poll_hosts']['aarch64_m1max_ns_per_poll']:.1f}")
+    out.put("ane.poll-ns", f"{ane['hardware']['shm_poll_hosts']['aarch64_m1_max_ns_per_poll']:.1f}")
     out.put("m6.single", f"{m6['arms_us']['ane0_serial']:.1f}")
     out.put("m6.dual", f"{m6['arms_us']['ane_split_dual']:.1f}")
     out.put("m6.call-ms", f"{m6['per_call_split_ms']['wall_avg']:.3f}")
@@ -1297,40 +1296,6 @@ def tier2_table(ane, m6, thermal, veto, out):
         "decode loop.",
         "tab:tier2",
     )
-
-
-def betelgeuse_rate(run, stated):
-    timing = run["timings"]
-    if not (timing["predicted_n"] == run["usage"]["completion_tokens"] == 256):
-        raise ValueError("BETELGEUSE3090: length mismatch")
-    # The first token belongs to prompt evaluation, leaving 255 decode intervals.
-    ms = timing["predicted_ms"]
-    if not math.isfinite(ms) or ms <= 0:
-        raise ValueError("BETELGEUSE3090: timing must be positive and finite")
-    rate = 1000 * (timing["predicted_n"] - 1) / ms
-    if not all(math.isclose(rate, v) for v in (timing["predicted_per_second"], stated)):
-        raise ValueError("BETELGEUSE3090: timing does not reproduce the reported rate")
-    return rate
-
-
-def betelgeuse_rates(root, pins):
-    arms = verified(root, pins["BETELGEUSE3090"])["arms"]
-    texts, rates = {}, {}
-    models = set()
-    for arm, key in (("plain", "BETELPLAIN"), ("spec_sequential", "BETELSEQ"), ("spec_batched", "BETELBATCH")):
-        run = verified(root, pins[key])
-        models.add(run["model"])
-        choice, = run["choices"]
-        if choice["finish_reason"] != "length" or run["usage"]["prompt_tokens"] != 25:
-            raise ValueError("BETELGEUSE3090: length or prompt changed")
-        texts[arm] = choice["text"]
-        rates[arm] = betelgeuse_rate(run, arms[arm]["decode_tok_s"])
-    if len(models) != 1 or not all(isinstance(t, str) and t for t in texts.values()):
-        raise ValueError("BETELGEUSE3090: missing text or mismatched models")
-    if not (texts["plain"] == texts["spec_sequential"] != texts["spec_batched"]
-            and "byte-identical" in arms["spec_sequential"]["parity"]):
-        raise ValueError("BETELGEUSE3090: parity must hold only for sequential verification")
-    return rates
 
 
 def engines_table(root, pins, out, df5060):
@@ -1518,7 +1483,7 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.stratamtp.speedup", k1["sp.k1.x"])
     out.put("engines.stratamtp.parity", f"{k1['sp.k1.n']}/{k1['sp.k1.n']}")
 
-    # GB10 matched panel (#13295): one host, one 12-prompt x 192-token decode
+    # GB10 matched panel: one host, one 12-prompt x 192-token decode
     # panel, stock reference legs plus ABBA plain/managed legs per engine.
     # llama.cpp and PrismML rows are managed decode with the same DFlash2
     # drafter; the Strata row is the engine's own MTP K sweep, labelled
@@ -1671,27 +1636,6 @@ def engines_table(root, pins, out, df5060):
             out.put(f"engines.mlxmtp.k{kk}.speedup",
                     r2(qarms[f'mtp{kk}']["speedup_vs_plain"]))
 
-    # Betelgeuse own DFlash2 speculation (Sagittarius-A drafter), engine-native
-    # and not managed decode: sequential greedy verify is byte-identical to the
-    # engine's own plain decode on the measured prompt; batched verify is
-    # faster-per-round but not bitwise and is reported, not hidden.
-    rates = betelgeuse_rates(root, pins)
-    plain_b = rates["plain"]
-    spec_b = rates["spec_sequential"]
-    speed_b = spec_b / plain_b
-    rows.append(" & ".join((
-        r"Betelgeuse (own DFlash2, no worker)", "RTX 3090",
-        r"Qwen4-35B-A3B GSQ-RCO IQ3\_XXS",
-        rf"{r2(speed_b)}$\times$", "1/1 prompt byte-identical",
-    )))
-    if "no worker" not in rows[-1]:
-        raise ValueError("BETELGEUSE3090: the row must say no worker took part")
-    out.put("engines.betelgeuse.speedup", r2(speed_b))
-    out.put("engines.betelgeuse.managed", r2(spec_b))
-    out.put("engines.betelgeuse.plain", r2(plain_b))
-    out.put("engines.betelgeuse.parity", "1/1")
-    out.put("engines.betelgeuse.batched", r2(rates["spec_batched"]))
-
     return table(
         "lllrl",
         "Engine & Host & Target & Speedup & Parity",
@@ -1716,11 +1660,7 @@ def engines_table(root, pins, out, df5060):
         r"GB10 rows come from one matched panel: the same 12-prompt $\times$ 192-token "
         r"decode set on one host, stock reference legs plus ABBA plain/managed "
         r"legs; the two managed rows share the DFlash2 drafter, and the Strata "
-        r"row is the engine's own MTP at its best verified $K$. The last row is "
-        r"Betelgeuse's own DFlash2 speculation with the Sagittarius-A drafter on "
-        r"a Qwen4-35B-A3B GSQ-RCO IQ3\_XXS target in a CPU-expert regime: sequential greedy "
-        r"verify is byte-identical to the engine's plain decode on the measured "
-        r"prompt, while its batched verify is not bitwise and is not tabled here.",
+        r"row is the engine's own MTP at its best verified $K$.",
         "tab:engines",
         wide=True,
         font_size=r"\footnotesize",
@@ -1809,8 +1749,8 @@ def render(root, pins):
         "lrrr",
         "Cell & Base tok/s & New tok/s & Exact",
         gap_rows,
-        r"Pre-registered headline matrix. A pending cell has no reviewed counterbalanced "
-        "quartet in the registry.",
+        r"Pre-registered headline matrix. An open cell has no reviewed counterbalanced "
+        "quartet in the registry yet.",
         "tab:gaps",
     )
     out.tables["frozen3"] = frozen3_table(get("FROZEN3"), out)

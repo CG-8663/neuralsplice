@@ -3,7 +3,7 @@
 # usage: run.sh prep|probe|calib|train|abba   (each stage is one bounded GPU window; prep uses no GPU)
 # Preregistered in the private notebook before the first GPU stage. Stops on the first failed precondition.
 set -uo pipefail
-K=$HOME/scratch/fable-ns-proof3            # this kit, copied from the lane host
+K=$HOME/scratch/agent-ns-proof3            # this kit, copied from the lane host
 W=$HOME/scratch/agent-q4ho                   # lane agent's verified build: main c57d0b8 worker on fb8774a7 + llama-cuda-verify.patch
 WORKER=$K/layer-splice/native/ls-worker-llamacpp   # this lane's build: main patch + the GB10 dense split (build.sh)
 STOCK=$W/llama-s/build/bin/llama-server    # unpatched fb8774a7, used only to apply the chat template and tokenize on CPU
@@ -20,11 +20,11 @@ export CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$K/layer-splice LS_ENGINE=llamacpp
 mkdir -p "$OUT"
 
 avail_gb() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
-foreign() { nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | grep -v -E "sglang|$HOME/llama.cpp/build/bin/llama-server|fable-ns-proof3" || true; }
+foreign() { nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | grep -v -E "sglang|$HOME/llama.cpp/build/bin/llama-server|agent-ns-proof3" || true; }
 gpu_window() {
     # Another lane's benchmark on the card voids both runs; the pool lock must name this lane.
     [ -z "$(foreign)" ] || { echo "REFUSED foreign GPU job: $(foreign)"; exit 3; }
-    head -1 yukon-gpu.owner | grep -qx fable-ns-proof3 || { echo "REFUSED pool lock is not ours: $(head -1 yukon-gpu.owner)"; exit 3; }
+    head -1 yukon-gpu.owner | grep -qx agent-ns-proof3 || { echo "REFUSED pool lock is not ours: $(head -1 yukon-gpu.owner)"; exit 3; }
     [ "$(avail_gb)" -ge "$MIN_GB" ] || { echo "REFUSED MemAvailable=$(avail_gb)GB < $MIN_GB"; exit 3; }
     nvidia-smi --query-gpu=name,utilization.gpu --format=csv,noheader
 }

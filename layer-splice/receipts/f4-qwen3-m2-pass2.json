@@ -2748,5 +2748,5 @@
    }
   ]
  },
- "host": "m2-linux-lan (RX 9070 16GB Vulkan, ls5a worker build); reversed ABBA order"
+ "host": "linux-host (RX 9070 16GB Vulkan, ls5a worker build); reversed ABBA order"
 }

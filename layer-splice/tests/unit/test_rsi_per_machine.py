@@ -1,4 +1,4 @@
-"""#13401: adaptive learns the draft depth from measured acceptance, so it is the
+"""Adaptive learns the draft depth from measured acceptance, so it is the
 one policy that can prove a managed arm lossless on the machine it runs on —
 a static K cannot. Two links were missing:
 

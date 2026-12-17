@@ -1553,7 +1553,7 @@ pub const MetaController = struct {
             if (act == 13 and self.cfg.has_drafter and f.ngram_repeat_score < 0.30) continue;
             // Cold-start exploration is explicit; no infinite UCB bonus.
             // Arm 0 explores last: its first sample carries no draft cost, so
-            // it flatters against warmup-priced spec rounds (#12718).
+            // it flatters against warmup-priced spec rounds.
             if (self.bandit.cnt[act] == 0) {
                 if (act != 0) {
                     best_act = act;
@@ -2833,7 +2833,7 @@ test "online without a draft model spends no rows without a real history match" 
     try std.testing.expectEqual(0, mc.decideWithCopy(true).draft_k);
 }
 
-test "online measures spec widths before the flattering monolith sample (#12718)" {
+test "online measures spec widths before the flattering monolith sample" {
     var mc = MetaController.init(std.testing.allocator, .{
         .mode = .online,
         .shared_gpu = true,

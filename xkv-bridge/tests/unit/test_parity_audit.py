@@ -21,7 +21,7 @@ def test_length_mismatch_is_not_tokens_equal():
 
 
 def test_single_flip_at_zero_margin_is_a_tie_flip():
-    # The m1max-host 48K case: both engines near-indifferent, one picks the other token,
+    # The m1-max 48K case: both engines near-indifferent, one picks the other token,
     # then the sequences resynchronize.
     remote = run([7, 8, 9, 10, 11, 12], [None, 0.2, 0.3, 0.1, 0.039, 0.4])
     local = run([7, 8, 9, 10, 99, 12], [0.04, 0.2, 0.3, 0.1, 0.0, 0.4])

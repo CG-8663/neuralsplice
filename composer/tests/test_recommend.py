@@ -538,7 +538,7 @@ def nvidia_host():
 
 
 def test_ptq1_ternary_leads_prism_not_generic_engines(tmp_path):
-    """Wiktor's case: a PTQ1_0 ternary pack must surface the PrismML
+    """PrismML PTQ1_0 case: a PTQ1_0 ternary pack must surface the PrismML
     llama.cpp fork — stock llama.cpp/vLLM/SGLang cannot decode 1.58-bit."""
     recs = recommend.recommendations(
         nvidia_host(), [], "*", model_path=_ptq_dir(tmp_path))

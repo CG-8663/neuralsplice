@@ -1,4 +1,4 @@
-# RTX 3090 Strata managed-decode integration — findings + design (Joshua #12956 item 2)
+# RTX 3090 Strata managed-decode integration — findings + design
 
 Status: DESIGN + INTERFACE AUDIT. No GB10/RTX host was reachable from this
 container during the audit; every claim below is grounded in named files.
@@ -30,13 +30,13 @@ host runs them — the existing `test_strata_cuda_live.py` gate is the vehicle.
   spec paths: (a) in-engine NextN MTP head (MTPLX-shaped: same cache, no trim
   seam needed), (b) the LSP1 external-draft path through the worker loop.
 
-## 2. Wiktor's diagnosis, confirmed
+## 2. The PrismML diagnosis, confirmed
 
 `splice-engine-door` in front of Strata is mode=http-proxy — a model-ID router
 over plain HTTP (engine_door.zig). Zero spec-decode crosses it; the spec
 counters were absent entirely (PR #74 now makes that honest on the wire and in
 the startup log). The acceleration claim lived nowhere. `ls_worker_strata.cpp`
-is the experimental CPU-expert layer-split proof — it never touched Wiktor's
+is the experimental CPU-expert layer-split proof — it never touched the PrismML work's
 serving path.
 
 ## 3. Design: managed-decode on RTX 3090 (experts stay on GPU, Q8 engrams + vision + concurrency preserved)
@@ -88,7 +88,7 @@ NextN tensor — the worker's draft/verify caps are already declared.
   `set_handoff_rows`). Managed-decode adds one draft width k per step — no
   second session, no second model.
 - **Counters**: door.zig already exposes `spec.offered/accepted/accept_rate`
-  and per-engine `native_equiv_us/saved_us` (Joshua #12286 contract). Managed
+  and per-engine `native_equiv_us/saved_us`. Managed
   mode feeds these from the worker's verify records — real numbers, no
   proxy-style zeros.
 

@@ -48,34 +48,48 @@ splice up              your app ──> NeuralSplice :18092 ──forwards as is
 
 ## Measured speedups
 
-Real runs on real hardware; every row links its receipt or doc page. Losses
-count the same as wins, and rows the engine ran without a NeuralSplice worker
-are marked engine-native. Decode tok/s unless noted.
+Every row below is a run where a NeuralSplice worker executed the decode
+loop. Real runs on real hardware; every row links its receipt. Losses count
+the same as wins. Decode tok/s unless noted.
 
 | Path | Hardware | Model | Speedup | Parity |
 |---|---|---|---:|---|
 | xkv-bridge 64K KV streaming, wall-clock (not speculation) | M1 Max iGPU (Vulkan) + RTX 5060 Ti | Qwen3-0.6B bf16 | 7.16x | exact, 4/4 ABBA pairs |
-| Betelgeuse + Sagittarius-A DFlash2 (engine-native) | RTX 3090 | Qwen4-35B-A3B IQ3_XXS | 2.69x | byte-identical |
 | NeuralSplice managed decode, static K=3 + 1.7B draft | DGX Spark GB10 | Qwen3-32B Q4_K_M | 1.84x | 48/48 runs token-identical |
-| Strata own MTP K=2 (engine-native) | DGX Spark GB10 | Qwen4-35B-A3B Compact | 1.48x | 24/24 legs IDENTICAL |
-| Strata own MTP K=1 (engine-native) | RTX 5060 Ti | Qwen4-35B-A3B Compact | 1.42x | 12/12 prompts IDENTICAL |
-| NeuralSplice managed decode, llama.cpp + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B Q4_K_M | 1.37x | 132/132 legs |
-| MLX own MTP, K=2 (engine-native) | M1 Max | Qwen4-35B-A3B oQ4e-mtp | 1.35x | not token-exact (0/12 identical) |
-| NeuralSplice managed decode, ngram-simple drafter | Apple M1 Max (Vulkan) | Qwen4-35B-A3B IQ2X-mix | 1.13x | 5/5 legs token-identical |
-| Betelgeuse + DFlash2, sm_120 source build (engine-native) | RTX 5060 Ti | Qwen4-35B-A3B Q4_K_M | 0.94x | byte-identical |
-| PrismML + DFlash2 (engine-native) | DGX Spark GB10 | Qwen4-35B-A3B Q4_K_M | 0.89x | 84/84 legs |
+| NeuralSplice managed decode, static K=3 + 1.7B draft | DGX Spark GB10 | Qwen3-14B Q4_K_M fine-tune | 1.43x | 48/48 runs token-identical |
+| NeuralSplice managed decode, llama.cpp + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B-UD-Q4_K_M | 1.37x | 132/132 legs |
+| NeuralSplice managed decode, ngram-simple drafter | Apple M1 Max (Vulkan) | Qwen4-35B-A3B IQ2X-mix | 1.14x | 84/84 legs token-identical |
+| NeuralSplice managed decode, DFlash2 at manual K=2 (K=3 break-even) | RTX 3090 | Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS | 1.06x | 88/88 legs |
+| NeuralSplice managed decode, ngram-simple drafter | RTX 5060 Ti | Qwen4-35B-A3B IQ2X-mix | 1.06x | 84/84 legs token-identical |
+| NeuralSplice managed decode, PrismML + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B-UD-Q4_K_M | 0.89x | 84/84 legs |
 
 Receipts: [xkv-bridge long context](docs/benchmarking-and-parity.md) ·
-[Betelgeuse RTX 3090](receipts/2026-12-17-betelgeuse-dflash2-3090/README.md) ·
 [GB10 margin veto](receipts/2026-12-16-gb10-margin-veto/README.md) ·
-[GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md) ·
-[5060 Ti Strata MTP](receipts/2026-12-17-strata-qwen4-compact-5060ti/README.md) ·
 [GB10 llama.cpp](receipts/2026-12-17-gb10-llamacpp-dflash2-managed/README.md) ·
-[MLX own-MTP](receipts/2026-12-17-m1max-mlx-qwen4-mtp/README.md) ·
-[M1 Max Vulkan managed](receipts/2026-12-16-m1max-vulkan-prefill-init/README.md) ·
-[Betelgeuse RTX 5060 Ti](receipts/2026-12-17-betelgeuse-dflash2-5060ti/README.md) ·
+[M1 Max Vulkan managed](receipts/2026-12-16-m1-max-ngram-managed/README.md) ·
+[RTX 3090 managed](receipts/2026-12-16-rtx3090-qwen4-dflash2-managed/README.md) ·
+[5060 Ti ngram managed](receipts/2026-12-16-5060ti-ngram-managed/README.md) ·
 [GB10 PrismML](receipts/2026-12-17-gb10-prismml-dflash2-managed/README.md) ·
 [full paper table](paper/neuralsplice.pdf)
+
+### Engine-native reference runs (no NeuralSplice worker)
+
+These receipts measure the underlying engines running **by themselves** —
+no NeuralSplice worker took part. They are context for what each engine
+achieves unaided, **not** NeuralSplice speedups, and none count toward the
+table above.
+
+| Engine run | Hardware | Model | Speedup | Parity |
+|---|---|---|---:|---|
+| Strata own MTP K=2 | DGX Spark GB10 | Qwen4-35B-A3B Compact | 1.48x | 24/24 legs IDENTICAL |
+| Strata own MTP K=1 | RTX 5060 Ti | Qwen4-35B-A3B Compact | 1.42x | 12/12 prompts IDENTICAL |
+| MLX own MTP, K=2 | M1 Max | Qwen4-35B-A3B oQ4e-mtp | 1.35x | **not token-exact (0/12 identical)** |
+| Betelgeuse + DFlash2, sm_120 source build | RTX 5060 Ti | Qwen4-35B-A3B Q4_K_M | 0.94x | byte-identical |
+
+Receipts: [GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md) ·
+[5060 Ti Strata MTP](receipts/2026-12-17-strata-qwen4-compact-5060ti/README.md) ·
+[MLX own-MTP](receipts/2026-12-17-m1-max-mlx-qwen4-mtp/README.md) ·
+[Betelgeuse RTX 5060 Ti](receipts/2026-12-17-betelgeuse-dflash2-5060ti/README.md)
 
 ## Quickstart (4 steps)
 
@@ -141,7 +155,7 @@ log prints it:
 - **`http-proxy`** — `splice-engine-door` routes by model ID to engine-native
   decode over plain HTTP. **No Splice spec-decode is active**: token counts
   come from the engine; `spec.offered`/`accepted` are honestly zero. Do not
-  read proxying as acceleration (Joshua #12956).
+  read proxying as acceleration.
 - **`managed-decode`** — the single-model splice door drives the decode loop
   itself with draft/verify active; `spec` counters and `decode_tok_s` are
   real ([formats](docs/metacontroller-formats.md#native-serving-floor-splice-door-serve)).

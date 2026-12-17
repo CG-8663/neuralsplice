@@ -76,11 +76,6 @@
 \@namedef{rv@engines.adapt5060.pooled}{165.97}
 \@namedef{rv@engines.adapt5060.speedup}{1.45}
 \@namedef{rv@engines.adapt5060.vs-static}{1.26}
-\@namedef{rv@engines.betelgeuse.batched}{65.44}
-\@namedef{rv@engines.betelgeuse.managed}{102.71}
-\@namedef{rv@engines.betelgeuse.parity}{1/1}
-\@namedef{rv@engines.betelgeuse.plain}{38.18}
-\@namedef{rv@engines.betelgeuse.speedup}{2.69}
 \@namedef{rv@engines.gb10llama.managed}{72.46}
 \@namedef{rv@engines.gb10llama.parity}{132/132}
 \@namedef{rv@engines.gb10llama.plain}{52.93}
@@ -480,10 +475,9 @@ Strata (own MTP, no worker) & GB10 & Qwen4-35B-A3B Compact & 1.48$\times$ & 24/2
 PrismML & RTX 3090 & Ternary-Bonsai-2.5-27B \texttt{PTQ1\_0} & -- & 192/192 IDs \\
 MLX (mlx-lm, oMLX) & CPU & tiny Qwen3 & -- & 2 engines, 144/144 IDs each \\
 MLX (own MTP, no worker) & M1 Max & Qwen4-35B-A3B oQ4e-mtp, $K=2$ & 1.35$\times$ & 0/12 prompts \\
-Betelgeuse (own DFlash2, no worker) & RTX 3090 & Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} & 2.69$\times$ & 1/1 prompt byte-identical \\
 \bottomrule
 \end{tabular}
-\caption{Decode coverage by engine. Speedup compares managed or engine-native speculation with plain tok/s on the same host and target: decode tok/s with prefill excluded for the worker panels, and emitted tokens over HTTP wall seconds with prefill included for the adaptive-depth row. ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps, prompts or IDs equal to the plain or stock reference. The first Strata row is a greedy layer-split parity check with no draft round. The second is the engine's own MTP speculation at $K=1$, identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so it is not managed decode. The PrismML row's draft offers covered one of its three prompts, with single-row verify per round. The MLX row is the same kind of engine-native speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, counted per prompt against mlx-lm's own plain decode; prompts that diverge are counted in the Parity cell rather than hidden, and no NeuralSplice worker took part, so it is not managed decode. The three GB10 rows come from one matched panel: the same 12-prompt $\times$ 192-token decode set on one host, stock reference legs plus ABBA plain/managed legs; the two managed rows share the DFlash2 drafter, and the Strata row is the engine's own MTP at its best verified $K$. The last row is Betelgeuse's own DFlash2 speculation with the Sagittarius-A drafter on a Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} target in a CPU-expert regime: sequential greedy verify is byte-identical to the engine's plain decode on the measured prompt, while its batched verify is not bitwise and is not tabled here.}
+\caption{Decode coverage by engine. Speedup compares managed or engine-native speculation with plain tok/s on the same host and target: decode tok/s with prefill excluded for the worker panels, and emitted tokens over HTTP wall seconds with prefill included for the adaptive-depth row. ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps, prompts or IDs equal to the plain or stock reference. The first Strata row is a greedy layer-split parity check with no draft round. The second is the engine's own MTP speculation at $K=1$, identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so it is not managed decode. The PrismML row's draft offers covered one of its three prompts, with single-row verify per round. The MLX row is the same kind of engine-native speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, counted per prompt against mlx-lm's own plain decode; prompts that diverge are counted in the Parity cell rather than hidden, and no NeuralSplice worker took part, so it is not managed decode. The three GB10 rows come from one matched panel: the same 12-prompt $\times$ 192-token decode set on one host, stock reference legs plus ABBA plain/managed legs; the two managed rows share the DFlash2 drafter, and the Strata row is the engine's own MTP at its best verified $K$.}
 \label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%
@@ -558,18 +552,18 @@ mean & 32.07 & 8.78 & 0 & 271/948 \\
 Cell & Base tok/s & New tok/s & Exact \\
 \midrule
 \multicolumn{4}{@{}l}{\textit{Qwen4 family}} \\
-Gap 1 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
-Gap 2 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
-Gap 3A & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
-Gap 3B & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+Gap 1 & \multicolumn{3}{l}{\emph{open}} \\
+Gap 2 & \multicolumn{3}{l}{\emph{open}} \\
+Gap 3A & \multicolumn{3}{l}{\emph{open}} \\
+Gap 3B & \multicolumn{3}{l}{\emph{open}} \\
 \multicolumn{4}{@{}l}{\textit{Inkling-2-Mini}} \\
-Gap 1 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
-Gap 2 & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
-Gap 3A & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
-Gap 3B & \multicolumn{3}{l}{\texttt{PENDING\_RECEIPT}} \\
+Gap 1 & \multicolumn{3}{l}{\emph{open}} \\
+Gap 2 & \multicolumn{3}{l}{\emph{open}} \\
+Gap 3A & \multicolumn{3}{l}{\emph{open}} \\
+Gap 3B & \multicolumn{3}{l}{\emph{open}} \\
 \bottomrule
 \end{tabular}
-\caption{Pre-registered headline matrix. A pending cell has no reviewed counterbalanced quartet in the registry.}
+\caption{Pre-registered headline matrix. An open cell has no reviewed counterbalanced quartet in the registry yet.}
 \label{tab:gaps}
 \end{table}}
 \@namedef{rt@gb10}{%

@@ -552,11 +552,11 @@ pub export fn ls_engine_capabilities() [*:0]const u8 {
         "cap=lm_head supported\n" ++
         "cap=kv_export supported (native BF16 dense unwrapped only; any other dtype is a named refusal on size query and copy)\n" ++
         "cap=kv_import supported (native BF16 dense unwrapped only; the full span validates before any install)\n" ++
-        // Joshua #12960: the serial drafter mechanics are real (#63: DRAFT +
+        // The serial drafter mechanics are real (DRAFT +
         // transactional rewind, raw-ID gate receipts), but a managed-decode
         // claim needs offered/accepted counters on lossless parity. None
         // exists yet; this flips to supported when the receipt lands.
-        "cap=draft stub (serial full-model drafter in tree; managed receipt pending per #12960)\n" ++
+        "cap=draft stub (serial full-model drafter in tree; managed receipt pending)\n" ++
         "cap=verify supported (exact snapshot restore after DRAFT, else the pre-verify checkpoint, else the replay sentinel)\n" ++
         "cap=commit_trim full-partial-zero-acceptance\n" ++
         "cap=sample argmax\n" ++

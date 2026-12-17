@@ -20,5 +20,5 @@
     "mlx-lm": {"worker": "worker_mlx.py", "token_exact": "3/3 prompts, 144/144 ids",
                "mode": "managed-decode", "offered": 109, "accepted": 70}
   },
-  "not_measured": "speed: a 4-layer random model on a loaded CPU says nothing about tokens/s; no draft_verify manifest claim is made from this run (#12960)"
+  "not_measured": "speed: a 4-layer random model on a loaded CPU says nothing about tokens/s; no draft_verify manifest claim is made from this run"
 }

@@ -1,6 +1,6 @@
 # PrismML managed decode, DFlash drafter, Qwen4-35B-A3B on DGX Spark GB10
 
-Matched ABBA panel (#13295): stock PrismML `llama-server` reference legs
+Matched ABBA panel: stock PrismML `llama-server` reference legs
 (S0/S1/S2) plus plain (A) and managed-decode (B) worker legs over the same
 12-prompt x 192-token decode panel, `--spec-k 3`, DFlash2 drafter
 `dflash2-Q8_0.gguf`. Order S0 S1 A1 B1 B2 A2 S2 (two ABBA pairs).

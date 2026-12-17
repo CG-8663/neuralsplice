@@ -3,7 +3,7 @@
 Work from the checkout root. Use a user-approved model and local endpoints only.
 Ask before installing drivers, downloading weights or replacing a running service.
 
-## PERMANENT DIRECTIVE (#12960): no proxy-only fakes
+## PERMANENT DIRECTIVE: no proxy-only fakes
 
 NeuralSplice must actively participate in managed decoding on every engine it
 lists as supported/accelerated. A plain HTTP proxy in front of an engine is

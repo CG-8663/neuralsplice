@@ -10,7 +10,7 @@
     "kernel": "7.3.0-6-2-egpu-ARCH",
     "runtime": "libane_python.so + mil-hwxc --target H13 --schedule chain",
     "shm_poll_hosts": {
-      "aarch64_m1max_ns_per_poll": 2.024,
+      "aarch64_m1_max_ns_per_poll": 2.024,
       "x86_64_host_ns_per_poll": 3.126
     }
   },

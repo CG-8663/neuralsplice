@@ -22,7 +22,7 @@ import urllib.request
 
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
-R = Path(os.environ.get("R", HOME / "scratch/fable-ns-proof2"))
+R = Path(os.environ.get("R", HOME / "scratch/agent-ns-proof2"))
 MODEL = Path(os.environ.get("MODEL", HOME / "models/gguf/Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf"))
 DRAFT = Path(os.environ.get("DRAFT", HOME / "scratch/agent-q4/dflash2-Q8_0.gguf"))
 PANEL = Path(os.environ.get("PANEL", HERE / "panel-prompts.json"))

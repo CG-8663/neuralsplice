@@ -1,6 +1,6 @@
 # llama.cpp managed decode, DFlash2 drafter, Qwen4-35B-A3B on DGX Spark GB10
 
-Matched ABBA panel (#13295): stock `llama-server` reference legs (S0/S1/S2)
+Matched ABBA panel: stock `llama-server` reference legs (S0/S1/S2)
 plus plain (A) and managed-decode (B) worker legs over the same
 12-prompt x 192-token decode panel, `--spec-k 3`, DFlash2 drafter
 `dflash2-Q8_0.gguf`. Order S0 S1 A1 B1 B2 A2 A3 B3 B4 A4 S2 (four ABBA pairs).

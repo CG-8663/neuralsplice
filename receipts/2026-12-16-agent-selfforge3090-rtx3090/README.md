@@ -1,6 +1,6 @@
 # agent SelfForge-35B IQ2_XS 24GB-fit decode ABBA — RTX 3090 (rtx3090-host, 2026-12-16)
 
-Joshua #12615/#12727. Paired interleaved ABBA decode benchmark on the RTX 3090:
+Paired interleaved ABBA decode benchmark on the RTX 3090:
 **arm A** = stock direct decode via agent's CUDA llama-server
 (`scratch/agent-ampere/stock-bin/llama-server`, llama.cpp fb8774a);
 **arm B** = NeuralSplice xkv-bridge managed decode (`xkv_llama_tool export` -> state

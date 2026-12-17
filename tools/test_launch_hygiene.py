@@ -12,6 +12,35 @@ PRIVATE = re.compile(
     re.IGNORECASE,
 )
 RECEIPT = re.compile(r"[\w./-]*receipts/[\w./-]+\.jsonl?\b")
+# Internal fleet identifiers that must never re-enter tracked files: broker
+# ticket numbers, lane tokens, lab hostnames/aliases, internal domains and
+# agent-workstream names. Fragments keep the patterns themselves from
+# matching this file.
+_INTERNAL = "|".join(
+    [
+        r"#1" r"[0-9]{4}",  # broker ticket id range
+        r"Joshua" r"\s+#",
+        r"Wiktor" r"\s+#",
+        r"\bw" r"[789]" r"[0-9a-z]\b",  # lane token family
+        r"\bwg" r"[0-9]",  # workgroup tokens
+        r"(?-i:\bw" r"[A-Z]" r"[0-9A-Z]{1,2}\b)",  # lettered lane tokens
+        r"\bm1" r"max",  # lab host alias family
+        r"gn100" r"-7f30",
+        r"m2-" r"linux-" r"lan",
+        r"jw1" r"6\w*",  # lab host prefix
+        r"jarvis" r"-ml",
+        r"mac" r"studio",
+        r"16m1" r"mbp",
+        r"jw14" r"m2",
+        r"mbp1" r"6",
+        r"jwm" r"1\b",
+        r"lab" r"-ARCH",
+        r"xami" r"r",
+        r"fable" r"-ns",
+        r"fable" r"-frontier",
+    ]
+)
+INTERNAL = re.compile(_INTERNAL, re.IGNORECASE)
 
 
 def test_launch_hygiene():
@@ -35,6 +64,8 @@ def test_launch_hygiene():
         for i, line in enumerate(text.splitlines(), 1):
             if match := PRIVATE.search(line):
                 hits.append(f"{name}:{i}: {match[0]}")
+            if match := INTERNAL.search(line):
+                hits.append(f"{name}:{i}: internal-id {match[0]}")
     assert not hits, '\n' + '\n'.join(hits)
 
 

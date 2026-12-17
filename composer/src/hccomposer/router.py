@@ -292,20 +292,20 @@ class Router:
         self._quarantined: set[str] = set()
         self._retries: dict[str, threading.Thread] = {}
         self._retry_lock = threading.Lock()
-        # Astra M2 (#12405): session-owned root leases retained across waves,
+        # Session-owned root leases retained across waves,
         # outside the disposable transfer slots. Key: (session, root digest).
         # Generation is a monotonic counter: a dropped or expired lease never
         # validates again - the next request re-fills under a new generation.
         self._roots: dict[tuple[str, str], _RootLease] = {}
         self._root_generation = 0
         self._root_ttl_s = 3600.0
-        # Eviction budget and ranking counter (#12454 CoRE/APP): the gap a
+        # Eviction budget and ranking counter (CoRE/APP): the gap a
         # root went unreferenced is counted in interleaved requests, so
         # ranking survives bursty wall-clock traffic. A session can pin
         # several roots; the budget bounds the total across sessions.
         self._max_roots = 64
         self._root_counter = 0
-        # PARK (#12457): a session idle near its mean inter-arrival is closest
+        # PARK: a session idle near its mean inter-arrival is closest
         # to returning - raw LRU evicts exactly the wrong root. Track each
         # session's inter-arrival EWMA in request count and evict by overdue
         # ratio (gap / mu), not absolute gap.
@@ -441,7 +441,7 @@ class Router:
         with self._retry_lock:
             self._root_counter += 1
             ids = tuple(root_ids)
-            # Dead-suffix marking (#12454 rule 1): another root of the same
+            # Dead-suffix marking (rule 1): another root of the same
             # session that the new root does not extend is an orphaned
             # branch - the context was rewritten or compacted past it. An
             # extension keeps its ancestors alive; only forks/shrinks kill.
@@ -498,7 +498,7 @@ class Router:
         """Evict one root lease under budget pressure; False when nothing is
         evictable (every live lease is held in-flight - never evict those).
 
-        Order (#12454, CoRE/APP): dead suffixes orphaned by a context rewrite
+        Order (CoRE/APP): dead suffixes orphaned by a context rewrite
         first; then extra copies of a digest several sessions share (the
         freshest copy stays); then the largest revisit gap in interleaved
         requests. In-flight leases (refcount > 0) are never evicted.
@@ -690,7 +690,7 @@ class Router:
                                   else "stop" if stop_type in ("eos", "word") or reply.get("stop")
                                   else "length"),
             }]
-        # agent denominator contract (#12405): raw ids in choices AND at top
+        # agent denominator contract: raw ids in choices AND at top
         # level, plus the timings block carrying root-lease evidence. Engines
         # emit them as `tokens` (llama-server return_tokens), the xkv surface
         # already as `token_ids`.

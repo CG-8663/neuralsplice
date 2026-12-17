@@ -86,9 +86,7 @@ reaches a lossless \rv{gb10veto.32b.static-vs-plain}$\times$ on dense
 Qwen3-32B and \rv{engines.gb10llama.speedup}$\times$ with DFlash2 on
 \qwen{}; engine-native speculation reaches
 \rv{engines.stratamtp.speedup}$\times$ (RTX 5060 Ti) and
-\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP and
-\rv{engines.betelgeuse.speedup}$\times$ byte-identical decode on an RTX
-3090 in Betelgeuse with a Sagittarius-A DFlash2 drafter, while managed
+\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP, while managed
 DFlash2 on a 16\,GB card is exact and slower than plain
 (\rv{df5060.pooled}$\times$). A state bridge lets an MLX decoder inherit
 a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster than its
@@ -521,7 +519,7 @@ I10 & A failed sample returns the local policy within five reader loads,
   & \texttt{Seqlock.fallback\_bound} \\
 \bottomrule
 \end{tabularx}
-\caption{Machine-checked invariants (namespace \texttt{Hcf}): $r$ is the
+\caption{Machine-checked invariants (namespace \texttt{NeuralSplice}): $r$ is the
 reference stream, $v$ the committed context, $p$ a proposal and $n$ the
 accepted count. I1--I4 cover commit and retransmission, I5--I8 recurrent
 rollback and guarded replay, I9--I10 the advisory channel.}
@@ -547,7 +545,7 @@ the VERIFY comparison in Figure~\ref{fig:round} discharges it at run
 time.
 
 \paragraph{Recurrent rollback and guarded replay (I5--I8).}
-\texttt{Hcf.Ring} models the worker's recurrent cache as a materialized
+\texttt{NeuralSplice.Ring} models the worker's recurrent cache as a materialized
 base, a pending tail and a rollback budget. A submit of two to four rows
 leaves them pending with a budget one less than their count; any other
 submit materializes immediately. A commit that trims $t$ rows rewinds in
@@ -571,7 +569,7 @@ corrected rule is I7, and a pipeline regression test that failed on all
 guarded cases before the fix passes after it.
 
 \paragraph{Advisory publication (I9--I10).}
-\texttt{Hcf.Seqlock} models a single ordered writer that brackets body
+\texttt{NeuralSplice.Seqlock} models a single ordered writer that brackets body
 writes with an odd then an even counter. If the two counter samples read
 the same initialized even value, every sampled field comes from one
 publication, and the issue and expiry checks establish freshness for the
@@ -1094,13 +1092,10 @@ decode with the DFlash2 drafter measures
 \rv{engines.stratamtp.gb10.best}$\times$ for
 $K=\rv{engines.stratamtp.gb10.best-k}$ with
 \rv{engines.stratamtp.gb10.parity} prompt-legs identical to plain decode
-on every $K$. Outside the door as well, Betelgeuse's own DFlash2
-speculation with the Sagittarius-A drafter measures
-\rv{engines.betelgeuse.speedup}$\times$ plain on the RTX 3090
-(\rv{engines.betelgeuse.managed} against \rv{engines.betelgeuse.plain}
-tok/s) with byte-identical greedy text on the sole measured prompt.
-No token IDs were returned. Batched verification diverged and is
-excluded from the speedup row. Equation
+on every $K$. An earlier Betelgeuse DFlash2 headline on the RTX 3090 was
+withdrawn during review: its plain-decode arm ran cold, which inflated
+the ratio, and a warmed rerun shows no gain, so no Betelgeuse row
+appears in Table~\ref{tab:engines}. Equation
 \ref{eq:round} predicts the shape of this table: an engine pays for
 managed decode only when its batched VERIFY is cheap enough relative to
 a plain step, and the verified runs now show which side of that line each
@@ -1266,9 +1261,7 @@ depth, \rv{frozen3.dflash.vs-ref}\% on RTX 5090 and
 and where a receiver's prefill is slow (\rv{xkv.64k.speedup}$\times$ at
 64K on a 16\,GB GPU). Outside managed decode, engine-native speculation
 reaches \rv{engines.stratamtp.speedup}$\times$ (RTX 5060 Ti) and
-\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP and
-\rv{engines.betelgeuse.speedup}$\times$ byte-identical decode on an RTX
-3090 in Betelgeuse with a Sagittarius-A DFlash2 drafter. It loses where
+\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP. It loses where
 rows are serial (\rv{gap2c.ratio}$\times$ on Metal,
 \rv{engines.gb10prism.speedup}$\times$ in PrismML single-row verify),
 where the receiver is already fast (\rv{xkv3090.48k.speedup}$\times$ on
@@ -1364,11 +1357,11 @@ Section~\ref{sec:proofs} leaves to measurement.
 \toprule
 Claim & Artifact and status \\
 \midrule
-Greedy commit composes & \texttt{Hcf.Rollback}, Lean~4. Proven; assumes valid acceptance. \\
-Recurrent rollback and guarded replay & \texttt{Hcf.Ring}, Lean~4. Proven for an unshared sequence with complete replay history and deterministic transitions. \\
-Advisory publication is tear-free and fresh & \texttt{Hcf.Seqlock}, Lean~4. Proven on the modeled memory order, no counter wrap. \\
+Greedy commit composes & \texttt{NeuralSplice.Rollback}, Lean~4. Proven; assumes valid acceptance. \\
+Recurrent rollback and guarded replay & \texttt{NeuralSplice.Ring}, Lean~4. Proven for an unshared sequence with complete replay history and deterministic transitions. \\
+Advisory publication is tear-free and fresh & \texttt{NeuralSplice.Seqlock}, Lean~4. Proven on the modeled memory order, no counter wrap. \\
 Protocol safety and termination & \path{SpecFabricRollback.tla}, TLC on the bounded instance; three planted bugs falsified. \\
-Bandit unit invariance, Hadamard involution & \texttt{Hcf.Bandit}, \texttt{Hcf.Wht}, Lean~4. Integer algebra only. \\
+Bandit unit invariance, Hadamard involution & \texttt{NeuralSplice.Bandit}, \texttt{NeuralSplice.Wht}, Lean~4. Integer algebra only. \\
 \midrule
 Split-VERIFY kernel equivalence & Open. Measured bit-identical in Table~\ref{tab:exact}; no kernel proof. \\
 XKV translation roundtrip under quantization & Open. Integer involution proven; the floating-point bound is empirical. \\
@@ -1385,7 +1378,7 @@ only when a reviewed baseline, candidate, candidate, baseline quartet
 with full IDs and measured wall times is registered for a canonical
 \qwen{} or \inkling{} model. The cells of Section~\ref{sec:eval} are
 measured on these and neighboring models under the same protocol but
-were not run as that quartet, so the matrix stays unfilled and
+were not run as that quartet, so the matrix cells stay open and
 Table~\ref{tab:cells} maps each registry key to what it measures.
 \rtab{gaps}
 
@@ -1409,7 +1402,7 @@ Registry keys & Measures \\
 \texttt{GB10DENSEVERIFY} & dense Qwen3 VERIFY exactness on GB10 (Table~\ref{tab:exact}) \\
 \texttt{GB10VETO32}, \texttt{GB10VETO14} & static speculation and the margin veto on dense Qwen3, GB10 (Table~\ref{tab:gb10veto}) \\
 \texttt{DFLASH25060}, \texttt{DFLASH25060ROWS} & managed DFlash2 decode on a 16\,GB card (Tables~\ref{tab:verifyrows}, \ref{tab:engines}) \\
-\texttt{ENGLLAMA3090}, \texttt{ENGADAPT5060}, \texttt{ENGVULKANM1}, \texttt{ENGVULKANM1ROWS}, \texttt{ENGNGM1MAX}, \texttt{ENGNGM1ROWS}, \texttt{ENGNG5060}, \texttt{ENGNG5060ROWS}, \texttt{ENGSTRATA}, \texttt{ENGMLXCPU}, \texttt{ENGPRISMML}, \texttt{ENGLLAMAGB10}, \texttt{ENGPRISMGB10}, \texttt{STRATABGB10}, \texttt{MLXQ4MTP}, \texttt{BETELGEUSE3090}, \texttt{BETELPLAIN}, \texttt{BETELSEQ}, \texttt{BETELBATCH} & multi-engine rates and parity by unit (Table~\ref{tab:engines}) \\
+\texttt{ENGLLAMA3090}, \texttt{ENGADAPT5060}, \texttt{ENGVULKANM1}, \texttt{ENGVULKANM1ROWS}, \texttt{ENGNGM1MAX}, \texttt{ENGNGM1ROWS}, \texttt{ENGNG5060}, \texttt{ENGNG5060ROWS}, \texttt{ENGSTRATA}, \texttt{ENGMLXCPU}, \texttt{ENGPRISMML}, \texttt{ENGLLAMAGB10}, \texttt{ENGPRISMGB10}, \texttt{STRATABGB10}, \texttt{MLXQ4MTP}, & multi-engine rates and parity by unit (Table~\ref{tab:engines}) \\
 \bottomrule
 \end{tabularx}
 \caption{Registry keys and the tables they generate.}

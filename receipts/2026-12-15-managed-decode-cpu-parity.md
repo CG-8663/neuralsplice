@@ -1,6 +1,6 @@
 # Managed decode (LSP1_MANAGED) with an in-worker drafter: CPU raw-ID parity
 
-Date: 2026-12-15. Lane: fable-frontier. Host: x86_64 Linux container, 24
+Date: 2026-12-15. Lane: agent-frontier. Host: x86_64 Linux container, 24
 cores, no GPU, shared with other lanes (load average 80-130 during every
 run). **Correctness receipt only: every microsecond figure taken here was
 measured under that load and says nothing about speed.**
@@ -100,7 +100,7 @@ Qwen3-0.6B with `ngram-simple`:
   reference had not finished after 34 minutes. Stopped; no result.
 - **CUDA**: the calibrated 4-row VERIFY, the Qwen4 split-verify rollback
   ring and the top-2 sampler path. A managed round calls the same VERIFY and
-  COMMIT code as the wire ops, and `formal/lean/Hcf/Ring.lean` proves the
+  COMMIT code as the wire ops, and `formal/lean/NeuralSplice/Ring.lean` proves the
   ring covers every managed round, but none of it ran on a GPU here.
 - No speed measurement of any kind.
 

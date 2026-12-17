@@ -2,12 +2,12 @@
 # Exactness of batched CUDA VERIFY on this GB10 build: every logit of every batched row against serial decode.
 # usage: exact.sh dense|q4
 set -uo pipefail
-R=$HOME/scratch/fable-ns-proof3
+R=$HOME/scratch/agent-ns-proof3
 T=$R/layer-splice/native/test_cuda_verify
 log=$R/logs
 export CUDA_VISIBLE_DEVICES=0
-head -1 yukon-gpu.owner | grep -qx fable-ns-proof3 || { echo "REFUSED pool lock is not ours"; exit 3; }
-[ -z "$(nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | grep -v -E "sglang|$HOME/llama.cpp/build/bin/llama-server|fable-ns-proof3")" ] || { echo "REFUSED foreign GPU job"; exit 3; }
+head -1 yukon-gpu.owner | grep -qx agent-ns-proof3 || { echo "REFUSED pool lock is not ours"; exit 3; }
+[ -z "$(nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | grep -v -E "sglang|$HOME/llama.cpp/build/bin/llama-server|agent-ns-proof3")" ] || { echo "REFUSED foreign GPU job"; exit 3; }
 [ "$(awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo)" -ge 30 ] || { echo "REFUSED MemAvailable < 30 GB"; exit 3; }
 case "${1:?which}" in
 dense)

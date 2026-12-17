@@ -1,4 +1,4 @@
-# GB10 verify-kernel static profile (#13295 profile-first step)
+# GB10 verify-kernel static profile (profile-first step)
 
 SASS/resource analysis of the NeuralSplice verify path in the patched
 llama.cpp CUDA backend (`llama-cuda-verify.patch` on fb8774a7,

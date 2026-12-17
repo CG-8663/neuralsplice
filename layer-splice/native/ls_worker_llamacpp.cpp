@@ -693,7 +693,7 @@ int main(int argc, char ** argv) {
                     snap_len, (int) snap_pos);
     };
 
-    /* Astra M1 root fork (#12405): an OWNED HOST image of the whole seq,
+    /* Root-fork mechanism M1: an OWNED HOST image of the whole seq,
      * independent of the COMMIT window's on-device snapshot. Sibling
      * switches restore it serially; mutating a sibling can never alias
      * back into the frozen bytes. One root per worker; a new SNAP or a
@@ -1485,7 +1485,7 @@ int main(int argc, char ** argv) {
                 "\"kv_import\":%s,"
                 "\"norm_tail\":false,"
                 "\"hop\":%s,"
-                /* Joshua #12960: draft/verify advertise only with a managed
+                /* Draft/verify advertise only with a managed
                  * receipt (offered/accepted + lossless parity). The shared
                  * source has none; llama.cpp row 5 re-asserts the claim from
                  * receipts/2026-12-14-rtx5060ti-qwen4-split-verify. */

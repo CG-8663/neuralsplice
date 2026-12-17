@@ -67,7 +67,7 @@ def test_absent_caps_not_wired():
     """Every hook-backed cap is declared supported, absent, or stub. An absent
     one is not wired (weak fallback = silent no-op); a stub one may stay wired
     but must not advertise support and must name its managed receipt gate
-    (#12960: no silent advertised no-ops)."""
+    (no silent advertised no-ops)."""
     src = _backend()
     manifest = src.split("ls_engine_capabilities", 1)[1]
     for cap, hook in CAP_TO_HOOK.items():

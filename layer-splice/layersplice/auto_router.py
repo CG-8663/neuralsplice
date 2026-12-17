@@ -396,7 +396,7 @@ def probe_engines() -> dict:
     worker answers FLAG_VERIFY with one argmax per row and rolls back on
     COMMIT, so the door may draft against it (n-gram or a draft worker) and
     every emitted token is still the target's argmax. It is not a manifest
-    draft_verify claim: that still needs a managed receipt (#12960)."""
+    draft_verify claim: that still needs a managed receipt."""
     out = {}
     for eng, spec in adapters.SPECS.items():
         eu = eng.upper().replace("-", "_")

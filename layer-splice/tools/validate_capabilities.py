@@ -431,7 +431,7 @@ def adapters(root: str) -> list:
         return (raw, "static", None) if raw else (None, "none",
                                                   "no capability surface")
 
-    # Joshua #12960: the shared llama worker source advertises
+    # The shared llama worker source advertises
     # draft/verify false (no receipt of its own); the llama.cpp row alone
     # re-asserts the claim backed by the real managed-decode receipt
     # (RTX 5060 Ti split-verify: offered=108, accepted=88, speedup>1).
@@ -491,7 +491,7 @@ def adapters(root: str) -> list:
 
 # ------------------------------------------------- matrix + receipts --------
 
-# Joshua #12960: a draft_verify "supported" claim is only legal with a real
+# A draft_verify "supported" claim is only legal with a real
 # managed-decode receipt — spec tokens offered AND accepted plus lossless
 # verify parity. engine -> (receipt json, offered key, accepted key).
 # Engines not listed here must not advertise draft_verify as supported; the

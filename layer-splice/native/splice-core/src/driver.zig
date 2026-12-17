@@ -150,7 +150,7 @@ pub const Stats = struct {
     rollback_us: i128 = 0,
     abort_streak: usize = 0,
     // Per target-arm attribution for door-side per-engine telemetry
-    // (Joshua #12286): committed tokens, offered/accepted drafts and net
+    // Committed tokens, offered/accepted drafts and net
     // decode time per engine arm. Arm 0 is the primary worker, arm 1 the
     // router's alternate.
     arm_toks: [component_router.MAX_ENGINES]u32 = @splat(0),

@@ -1,6 +1,6 @@
 # Real two-machine XKV short-pair qualification (2026-12-14, agent)
 
-Pair: m1max-host-linux (RTX 5060 Ti 16GB, CUDA sm120 llama.cpp `fb8774a` ergo build)
+Pair: m1-max-linux (RTX 5060 Ti 16GB, CUDA sm120 llama.cpp `fb8774a` ergo build)
 prefill -> mac-desktop (M1 Ultra, mlx 0.32.5 + mlx-lm 0.32.2) decode.
 Model: Qwen3-0.6B bf16 matched pair (matched_gguf from HF snapshot c1899de);
 link: wired LAN (~2.5GbE).
@@ -8,16 +8,16 @@ link: wired LAN (~2.5GbE).
 ## Checkpoint identity (qualified)
 - content_hash (tools/weight_hash.py, sha256 over HF-name/shape/f32 bytes):
   gguf == hf == 6d04e0dd8a34af813c0c3e461f3cfce6d34e5919c40fad771356ac6227a6543c
-- 311/311 tensors bit-identical, same orientation (diagnostic, m1max-host).
+- 311/311 tensors bit-identical, same orientation (diagnostic, m1-max).
 - Strict parity (tests/cross_engine/parity.py --strict, f32 KV): parity_ok=true,
   fidelity_ok=true; all three directions token-equal (24 greedy tokens).
 - State ABI dense: n_layer=28, n_head_kv=8, head_dim=128, rope split_half, f16 KV.
 
 ## Live handoff, 4096-token prompt + 24 greedy tokens
-- Remote (m1max-host CUDA prefill -> wire -> Mac MLX import+decode): total 4.482 s
+- Remote (m1-max CUDA prefill -> wire -> Mac MLX import+decode): total 4.482 s
   ttft 1.618 s; split: pfast 0.422 / export 1.175 / wire 1.739 / import 0.316 / dfast 0.828 s
 - Mac local MLX: total 1.216 s (prefill 960 ms)
-- m1max-host llama standalone: total 3.408 s (prefill 394 ms)
+- m1-max llama standalone: total 3.408 s (prefill 394 ms)
 - Wire payload: 469.8 MB KV.
 - Correctness: remote tokens == local tokens (byte-identical IDs), prompt_ids_equal,
   recurrent_ok, clocks_consistent.
@@ -46,12 +46,12 @@ link: wired LAN (~2.5GbE).
 - No win at 4K/0.6B: wire+export (~2.9 s) exceeds a 0.96 s local prefill. Win
   regime needs a Mac-slow prefill (compute-bound model like Qwen4-35B-A3B)
   where CUDA prefill is fast and the KV stream is amortized.
-- Env notes: m1max-host dec26-venv ships mlx_lm 0.31.3 (2-tuple KVCache.state) —
-  used agent-od-venv (0.32.2); m1max-host /tmp is a 3G tmpfs at 100% — state files
+- Env notes: m1-max dec26-venv ships mlx_lm 0.31.3 (2-tuple KVCache.state) —
+  used agent-od-venv (0.32.2); m1-max /tmp is a 3G tmpfs at 100% — state files
   must go under ~. GGUF bf16 tensors parse as uint8 views; weight_hash.py
   decodes them.
 
-## Same-host cross-engine (m1max-host loopback, llama.cpp CUDA prefill -> mlx-omarchy CUDA decode, RTX 5060Ti 16GB, Qwen3-0.6B bf16)
+## Same-host cross-engine (m1-max loopback, llama.cpp CUDA prefill -> mlx-omarchy CUDA decode, RTX 5060Ti 16GB, Qwen3-0.6B bf16)
 - 16K prompt + 24 greedy: remote 10.256 s (pfast 1.875 / export 4.208 /
   wire 1.171 / import 1.154 / dfast 1.848) vs mlx-local 45.227 s
   (prefill 41.124 s) - 4.4x win, lossless (tokens_equal, prompt_ids_equal,
@@ -66,7 +66,7 @@ link: wired LAN (~2.5GbE).
   (margin 0.039), local an exact 0.0 logit tie over the identical
   top-5 candidate set; all other margins healthy, resync at step 5.
   The KV transfer itself is lossless; the flip is borderline numerics.
-  Raw: m1max-host ~agent-xkv/RESULT-48k.json.
+  Raw: m1-max ~agent-xkv/RESULT-48k.json.
 - KV payload 5.5 GB @48K loopback: export dominates (14.3 s) over wire
   (1.4 s) - same-host transport is cheap; the win is the prefill gap.
 - 64K (agent, same card): the remote bridge path completes end-to-end at
@@ -78,5 +78,5 @@ link: wired LAN (~2.5GbE).
   reference for 64K KV needs a >4GB device BO and hits an Asahi driver
   window limit (VK_ERROR_OUT_OF_DEVICE_MEMORY), so tokens_equal at 64K
   is unmeasurable on this host until that moves (bigger Mac or the
-  100GbE pair). Raw: m1max-host ~agent-xkv/RESULT-64k-remote.json.
+  100GbE pair). Raw: m1-max ~agent-xkv/RESULT-64k-remote.json.
   Qwen4-35B-A3B 4bit (~20 GB) still fits neither card.

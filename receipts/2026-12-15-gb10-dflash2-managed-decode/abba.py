@@ -24,7 +24,7 @@ import urllib.request
 
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
-R = Path(os.environ.get("R", HOME / "scratch/fable-ns-proof2"))
+R = Path(os.environ.get("R", HOME / "scratch/agent-ns-proof2"))
 MODEL = Path(os.environ.get("MODEL", HOME / "models/gguf/Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf"))
 DRAFT = Path(os.environ.get("DRAFT", HOME / "scratch/agent-q4/dflash2-Q8_0.gguf"))
 PANEL = Path(os.environ.get("PANEL", HERE / "panel-prompts.json"))
@@ -145,7 +145,7 @@ assert drm_compute_ns(["drm-driver:\taurora\ndrm-client-id:\t7\ndrm-engine-compu
 def require_gpu(pid, label):
     """The timed stock pass must run on the GPU: its resident MiB (nvidia-smi), else its DRM compute
     time. Compute time is zero until the server decodes, and a host with an NVIDIA card next to the
-    GPU under test reports 0 MiB for a server on the other device (m1max-host: RTX 5060 Ti next to the
+    GPU under test reports 0 MiB for a server on the other device (m1-max: RTX 5060 Ti next to the
     Apple M1 Max under Vulkan). When residency does not prove it, return the DRM check for the
     caller to run once the first reply is in."""
     mib = None

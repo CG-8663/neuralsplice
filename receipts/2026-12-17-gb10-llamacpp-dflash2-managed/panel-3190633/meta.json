@@ -1,6 +1,6 @@
 {
  "what": "stock llama-server vs NeuralSplice managed decode (LSP1_MANAGED, in-worker DFlash2 drafter)",
- "host": "gn100-7f30",
+ "host": "dgx-spark",
  "device": "GB10",
  "date_utc": "2026-12-17T11:07:02Z",
  "commit": "f9c6fb5e0533ce43357ed3856e4a3d1fcb89f091",

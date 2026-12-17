@@ -72,7 +72,7 @@
   "DFLASH25060": {
     "note": "DFlash2 drafter inside the target worker on the managed split-VERIFY path, RTX 5060 Ti: 0.71x plain, lossless against the stock reference",
     "path": "receipts/2026-12-16-5060ti-dflash2-managed-decode/receipt.json",
-    "sha256": "3def9f6aad3e0ea883a089c30545a9a4bcb723e57fdef54ad9b581cb692c4803"
+    "sha256": "a614d05bcf968b856c3ab6a4b2b044853704d75ff5737527b021b81fe04c73db"
   },
   "DFLASH25060ROWS": {
     "note": "Raw token IDs behind DFLASH25060",
@@ -141,12 +141,12 @@
   "ENGMLXCPU": {
     "note": "Managed decode through mlx-lm and oMLX workers on CPU: 144/144 ids token-exact each; speed deliberately unmeasured",
     "path": "receipts/2026-12-16-mlx-family-managed-door-cpu/summary.json",
-    "sha256": "8d4993ebb25bae534158eff857002b5960a28ab98dd622a597089f1eeaf8b238"
+    "sha256": "72f7c9bd5c17cdb38d38d39f335f79d89f4cec627e6a1c49d41fe7daaebf41e0"
   },
   "ENGNG5060": {
     "note": "ngram-simple managed decode on RTX 5060 Ti: 1.057x plain, 84/84 legs token-exact incl. 48 managed drive legs (#130)",
     "path": "receipts/2026-12-16-5060ti-ngram-managed/receipt.json",
-    "sha256": "c79ef01831b423df64273d188045f712b87014ddc8c4603e2c201d1bcbb4405e"
+    "sha256": "5c414ee167ec90b792ae91fdfc59df634c4bed0718b4e30bf5defa739cf0d33b"
   },
   "ENGNG5060ROWS": {
     "note": "Per-leg token IDs behind the 5060 Ti ngram receipt; the table counts only the A/B managed drive legs",
@@ -155,12 +155,12 @@
   },
   "ENGNGM1MAX": {
     "note": "ngram-simple managed decode on Apple M1 Max: 1.141x plain, 84/84 legs token-exact incl. 48 managed drive legs, draft = target's own token history (#130)",
-    "path": "receipts/2026-12-16-m1max-ngram-managed/receipt.json",
-    "sha256": "39512867d83327fce0e05115d508979b4580de577d9a4f10975b648b4087d2bd"
+    "path": "receipts/2026-12-16-m1-max-ngram-managed/receipt.json",
+    "sha256": "ee5d192056ac890d881a2671de3de0d094e04485de5ad0024d761f993d043a8e"
   },
   "ENGNGM1ROWS": {
     "note": "Per-leg token IDs behind the M1 Max ngram receipt; the table counts only the A/B managed drive legs, S1/S2 are stock repeatability legs",
-    "path": "receipts/2026-12-16-m1max-ngram-managed/rows.json",
+    "path": "receipts/2026-12-16-m1-max-ngram-managed/rows.json",
     "sha256": "bd6d9f2811f4e6e048d97ffd4881f6e12504206c7d5219a0366ffe8dbb7bb8ad"
   },
   "ENGPRISMML": {
@@ -205,12 +205,12 @@
   },
   "ENGVULKANM1": {
     "note": "Vulkan split-VERIFY on Apple M1 Max: 0.84x plain measured loss, 84/84 legs token-exact of which 72 are independent decode legs and 12 are the stock-reference S0 legs (#124)",
-    "path": "receipts/2026-12-16-m1max-vulkan-split-verify/run/receipt.json",
-    "sha256": "f7cfec5238baeab24b90ddb895f8878e65f86b571b6fd37b4fe5d34bcaeb5d6c"
+    "path": "receipts/2026-12-16-m1-max-vulkan-split-verify/run/receipt.json",
+    "sha256": "1fb63d2219d52242ade1784fbc3fe85aabd2dc35ba67553bbc3c0769d0ab42e6"
   },
   "ENGVULKANM1ROWS": {
     "note": "Per-leg token IDs behind the Vulkan receipt's 84/84 parity claim; the table counts only the non-S0 independent legs",
-    "path": "receipts/2026-12-16-m1max-vulkan-split-verify/run/rows.json",
+    "path": "receipts/2026-12-16-m1-max-vulkan-split-verify/run/rows.json",
     "sha256": "fefb3d95921df348ce053421e8a2e12125e3a5055a39515ad432c0e70892b577"
   },
   "FROZEN3": {
@@ -329,8 +329,8 @@
   },
   "MLXQ4MTP": {
     "note": "MLX own-MTP speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's MTP head, K=1/2/3, M1 Max, 12 held-out prompts x 192 tokens; per-prompt ids recorded, parity counted against mlx-lm plain decode (0/12 at every K)",
-    "path": "receipts/2026-12-17-m1max-mlx-qwen4-mtp/receipt.json",
-    "sha256": "9c7622bca99e662ff772083bde6ca565cc5615d008643ee8184784367a70cf90"
+    "path": "receipts/2026-12-17-m1-max-mlx-qwen4-mtp/receipt.json",
+    "sha256": "fabf154fea3d9b8cbe8c49ab20fbe91bc2f5ecae3ebb7ce293e0e43a95a55d96"
   },
   "PANEL5060": {
     "note": "RTX 5060 Ti panel setup: the checkpoint's quantization",
@@ -377,7 +377,7 @@
     "sha256": "91157b19f47e449b78e1d51f0702f5a245d4ba59fe608b777c7f56111d0d6197"
   },
   "SPLITVERIFY5060": {
-    "note": "wFP PR #31: Qwen4-35B-A3B split VERIFY width 4 + ring, RTX 5060 Ti sm_120, 1.117x pooled, 64/64 parity, default-on",
+    "note": "PR #31: Qwen4-35B-A3B split VERIFY width 4 + ring, RTX 5060 Ti sm_120, 1.117x pooled, 64/64 parity, default-on",
     "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json",
     "sha256": "a591c6f81c13fcbc5aa88f074561220416a59142f766fc55da655d29e398b58d"
   },
@@ -583,7 +583,7 @@
   "TIER2ANE": {
     "note": "Tier-2 advisory model on Apple Neural Engine (M1 Max): latency, decision agreement with CPU fp32, zero GPU jobs",
     "path": "layer-splice/receipts/tier2-ane-prototype-verify.json",
-    "sha256": "56a38ffa656d464581bbe14cddd787c6fddb4403aa445f257bd147db3bf20d16"
+    "sha256": "938fa0c0c6dc5b6fb85e9345e582219c591e14a2f647f88a975c3aa56816afdf"
   },
   "VROWS3090": {
     "note": "Per-leg rows behind the RTX 3090 DFlash2 held-out K=2 receipt; the row-cost fit reads plain-leg step times and managed-leg verify rounds",
@@ -600,12 +600,12 @@
   },
   "XKV3090_16K": {
     "note": "RTX 3090 CUDA/CUDA R,L,L,R at 16K, raw legs",
-    "path": "receipts/2026-12-14-rtx3090-xkv-recon/wg5-16k-result.json",
+    "path": "receipts/2026-12-14-rtx3090-xkv-recon/xkv-16k-result.json",
     "sha256": "2297619a1c35ee2098dbccc339ade0994ec2cabadb9495fded5f0b0f6874f7a3"
   },
   "XKV3090_48K": {
     "note": "RTX 3090 CUDA/CUDA R,L,L,R at 48K, raw legs",
-    "path": "receipts/2026-12-14-rtx3090-xkv-recon/wg5-48k-result.json",
+    "path": "receipts/2026-12-14-rtx3090-xkv-recon/xkv-48k-result.json",
     "sha256": "70267a8c751f9dc5869f2dc13405a446b4f3a35372ef111d1839af31d77c21d0"
   },
   "XKV64K": {
@@ -616,7 +616,7 @@
   "XKV64KNOTE": {
     "note": "64K run setup: device topology, prefill residency, payload",
     "path": "xkv-bridge/receipts/2026-12-14-agent-64k-abba-samehost/README.md",
-    "sha256": "eb4e5a2467778e3f73c96a083565b87b37e214c9625a43e9b752ef8fd3ae0f15",
+    "sha256": "b9b9c8dad433a6a23aef5e507a9c20d5763b260606d2850533521f3735822bd2",
     "values": {
       "xkv.64k.payload-gb": [
         "7.5",
@@ -633,40 +633,23 @@
     }
   },
   "XKVSAMEHOST": {
-    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from w7Z ABBA (7.16x, exact, zero ties); its device field says 'CUDA decode' while its 64K row and the 64K setup receipt (XKV64KNOTE) place the MLX decoder on the Apple GPU. The paper follows the latter; the label needs a correction or a counter-receipt from the owning lane",
+    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from an ABBA run (7.16x, exact, zero ties); its device field says 'CUDA decode' while its 64K row and the 64K setup receipt (XKV64KNOTE) place the MLX decoder on the Apple GPU. The paper follows the latter; the label needs a correction or a counter-receipt",
     "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
-    "sha256": "05b2d954611b6560cf8248fc8f08e81caea69f5cde84b8ff347e5237e71fcdac"
+    "sha256": "4970c9b7199dad4c5aa87c317510320de9ab9842d582e5b0d948f35018d9ebdf"
   },
   "STRATABGB10": {
-    "note": "Strata own-MTP K sweep on GB10, matched ABBA panel: K=1/2/3, 12 prompts x 192 tokens, P1 M1 M2 P2 legs per K, every spec prompt-leg IDENTICAL to plain; pool.py --check recomputes panel-summary.json from raw legs (#13295)",
+    "note": "Strata own-MTP K sweep on GB10, matched ABBA panel: K=1/2/3, 12 prompts x 192 tokens, P1 M1 M2 P2 legs per K, every spec prompt-leg IDENTICAL to plain; pool.py --check recomputes panel-summary.json from raw legs",
     "path": "receipts/2026-12-17-gb10-strata-mtp-panel/panel-summary.json",
     "sha256": "b87070ce579554314876fdc6f12de82a350fd43ec29bfd653ca9cf1e955c1a75"
   },
   "ENGLLAMAGB10": {
-    "note": "DFlash2 managed decode on DGX Spark GB10, matched 12x192 panel: 1.369x plain (72.46 vs 52.93 tok/s), 132/132 legs token-exact, spec_k=3 accept_len 1.399, commit f9c6fb5 (#13295)",
+    "note": "DFlash2 managed decode on DGX Spark GB10, matched 12x192 panel: 1.369x plain (72.46 vs 52.93 tok/s), 132/132 legs token-exact, spec_k=3 accept_len 1.399, commit f9c6fb5",
     "path": "receipts/2026-12-17-gb10-llamacpp-dflash2-managed/panel-3190633/receipt.json",
-    "sha256": "5f8c039b1142cde86928a6bbb511035726f05fca32db5ebb26bb856985014edf"
+    "sha256": "8c043c891d4c640d60f645a3fa06f5456a1c48a41668ffa6346002669aa19c47"
   },
   "ENGPRISMGB10": {
-    "note": "PrismML managed decode on GB10, matched 12x192 panel: 0.892x plain (46.80 vs 52.48 tok/s) \u2014 honest falsification, lossless; 84/84 legs token-exact, verify_limit=1 single-row (no verify patch on prism tree), commit 751851bf (#13295)",
+    "note": "PrismML managed decode on GB10, matched 12x192 panel: 0.892x plain (46.80 vs 52.48 tok/s) — honest falsification, lossless; 84/84 legs token-exact, verify_limit=1 single-row (no verify patch on prism tree), commit 751851bf",
     "path": "receipts/2026-12-17-gb10-prismml-dflash2-managed/panel-3286775/receipt.json",
-    "sha256": "79dd36f0a345c4030fc546c465bf249721d8f0d1eb416de665dafb3f1f0e0a6d"
-  },
-  "BETELPLAIN": {
-    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/plain-run.json",
-    "sha256": "0034967c257b350c19990edfef718960526d971712c0d6f35cdcd9226167894c"
-  },
-  "BETELSEQ": {
-    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/seq-run.json",
-    "sha256": "a9a844d7c2c52bd5b459fe402207b042f6fe76866a493490af4165241cee4e9a"
-  },
-  "BETELBATCH": {
-    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/spec-run.json",
-    "sha256": "e9fde02385de628413bd110515fbe2cffc46e6ec176692519c13bd9ea5775e43"
-  },
-  "BETELGEUSE3090": {
-    "note": "Betelgeuse 0.10.0 bel-server own DFlash2 (Sagittarius-A drafter) on RTX 3090, Qwen4-35B-A3B GSQ-RCO IQ3_XXS CPU-expert regime: sequential verify 102.71 vs plain 38.18 tok/s (2.69x), byte-identical greedy on 1/1 prompt; batched verify 65.44 tok/s not bitwise; no NeuralSplice worker (#158)",
-    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/summary.json",
-    "sha256": "7e3a2c65f8bb1bde7c5743ab9838d1092983c6b13c0570912c39f6414deb49c2"
+    "sha256": "518d64eac3e2db67b260206f4f6ffde4697a5bca3ff93b3cf9bb708d7c32810d"
   }
 }

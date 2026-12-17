@@ -138,10 +138,10 @@ static void print_capabilities() {
     printf("cap=norm_tail %s\n",          cap_state(patched));
     printf("cap=kv_export %s\n",          cap_state(patched));
     printf("cap=kv_import %s\n",          cap_state(patched));
-    /* Joshua #12960: draft claims need a managed receipt (offered/accepted
+    /* Draft claims need a managed receipt (offered/accepted
      * + lossless parity). The NextN managed round is wired (--mtp); this
      * line flips supported on the first live gate run with real counters. */
-    printf("cap=draft %s\n",              eng ? "stub (NextN managed rounds with --mtp; managed receipt pending per #12960)" : "stub");
+    printf("cap=draft %s\n",              eng ? "stub (NextN managed rounds with --mtp; managed receipt pending)" : "stub");
     printf("cap=verify %s\n",             eng ? "supported (per-row argmax record)" : "stub");
     printf("cap=commit_trim %s\n",        eng ? "supported within the last window" : "stub");
     printf("cap=hop %s\n",                cap_state(patched));
