@@ -64,13 +64,17 @@ if [ "$PDF" -eq 1 ]; then
   if command -v latexmk >/dev/null 2>&1; then
     # Build in a temp dir so the tracked paper/neuralsplice.pdf is never rewritten by a check.
     cp -r paper "$TMP/paper"
-    ( cd "$TMP/paper" && latexmk -pdf -interaction=nonstopmode neuralsplice.tex >"$TMP/latex.log" 2>&1 \
-        && latexmk -pdf -interaction=nonstopmode neuralsplice.tex >"$TMP/latex.log" 2>&1 )
+    ( cd "$TMP/paper" && latexmk -pdf -interaction=nonstopmode neuralsplice.tex >"$TMP/latex.log" 2>&1 )
     LATEX_RC=$?
-    if [ $LATEX_RC -eq 0 ] && ! grep -qE 'Undefined|undefined' "$TMP/latex.log"; then
-      echo "-- 6 pdf: ok ($(grep -c Overfull "$TMP/latex.log") overfull boxes)"
+    TEX_LOG="$TMP/paper/neuralsplice.log"
+    OVERFULL=0
+    [ -f "$TEX_LOG" ] && OVERFULL=$(grep -c 'Overfull \\hbox' "$TEX_LOG" || true)
+    if [ $LATEX_RC -eq 0 ] && [ -f "$TEX_LOG" ] && ! grep -qE 'Undefined|undefined' "$TEX_LOG" && [ "$OVERFULL" -eq 0 ]; then
+      echo "-- 6 pdf: ok (0 overfull boxes)"
     else
-      echo "-- 6 pdf: FAILED (see below)"; grep -E '^!|Undefined|undefined' "$TMP/latex.log" | head -5; FAILED+=("6 pdf")
+      echo "-- 6 pdf: FAILED (rc=$LATEX_RC, overfull=$OVERFULL; see below)"
+      [ -f "$TEX_LOG" ] && grep -E '^!|Undefined|undefined|Overfull \\hbox' "$TEX_LOG" | head -10
+      FAILED+=("6 pdf")
     fi
   else
     echo "-- 6 pdf: NOT RUN (latexmk not installed)"; SKIPPED+=("skip     pdf  latexmk not installed")

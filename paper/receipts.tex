@@ -425,18 +425,18 @@
 \centering\small\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{@{}llll@{}}
 \toprule
-Engine & Harness & Status & Receipted \\
+Engine & Harness & Status & Verified run \\
 \midrule
 llama.cpp CUDA & \texttt{tools/\texttt{live\_veto\_abba}.py} & needs-host & 1.06$\times$, 88/88 legs \\
 Strata & \texttt{tools/\texttt{real\_prose\_abba}.py} & needs-host & -- \\
 PrismML & \texttt{tools/\texttt{dflash2\_bench}.py} & needs-host & -- \\
 MLX/oMLX & \texttt{tools/\texttt{margin\_collect}.py} & needs-host & -- \\
-host recompute & \texttt{layer-splice/tests/unit/\texttt{test\_heldout}.py} & host-runnable \\
-host recompute & \texttt{tools/\texttt{test\_boundaries}.py} & host-runnable \\
-host recompute & \texttt{tools/\texttt{test\_launch\_hygiene}.py} & host-runnable \\
+host recompute & \texttt{layer-splice/tests/unit/\texttt{test\_heldout}.py} & host-runnable & -- \\
+host recompute & \texttt{tools/\texttt{test\_boundaries}.py} & host-runnable & -- \\
+host recompute & \texttt{tools/\texttt{test\_launch\_hygiene}.py} & host-runnable & -- \\
 \bottomrule
 \end{tabular}
-\caption{Reproduction coverage from \texttt{scripts/\texttt{run\_ablations}.py} (harness SHA-256 \texttt{daee735711c7}). A \texttt{needs-host} row runs only on the receipted host named by its environment; \texttt{host-runnable} rows re-execute on any checkout.}
+\caption{Reproduction coverage from \texttt{scripts/\texttt{run\_ablations}.py} (harness SHA-256 \texttt{daee735711c7}). A \texttt{needs-host} row runs only on the measured host named by its environment; \texttt{host-runnable} rows re-execute on any checkout.}
 \label{tab:ablations}
 \end{table*}}
 \@namedef{rt@cuda}{%
@@ -461,7 +461,7 @@ Learned SPLM & 65.45 & 6/6 & 77.31 & 57.38 & 64.61 \\
 \end{table*}}
 \@namedef{rt@engines}{%
 \begin{table*}[t]
-\centering\small\setlength{\tabcolsep}{4.5pt}
+\centering\footnotesize\setlength{\tabcolsep}{2.2pt}
 \begin{tabular}{@{}lllrl@{}}
 \toprule
 Engine & Host & Target & Managed/plain & Parity \\
@@ -483,7 +483,7 @@ MLX (own MTP, no worker) & M1 Max & Qwen4-35B-A3B oQ4e-mtp, $K=2$ & 1.35$\times$
 Betelgeuse (own DFlash2, no worker) & RTX 3090 & Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} & 2.69$\times$ & 1/1 prompt byte-identical \\
 \bottomrule
 \end{tabular}
-\caption{Token-exact decode coverage by worker engine, one newest verified receipt per engine. Managed/plain is managed over plain tok/s on the same host and target: decode tok/s with prefill excluded for the worker panels, and emitted tokens over HTTP wall seconds with prefill included for the adaptive-depth row. ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps, prompts or IDs equal to the plain or stock reference. The first Strata row is a greedy layer-split parity check with no draft round. The second is the engine's own MTP speculation at $K=1$, identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so it is not managed decode. The PrismML row's draft offers covered one of its three prompts, with single-row verify per round. The MLX row is the same kind of engine-native speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, counted per prompt against mlx-lm's own plain decode; prompts that diverge are counted in the Parity cell rather than hidden, and no NeuralSplice worker took part, so it is not managed decode. The three GB10 rows come from one matched panel: the same 12-prompt x 192-token decode set on one host, stock reference legs plus ABBA plain/managed legs; the two managed rows share the DFlash2 drafter, and the Strata row is the engine's own MTP at its best verified $K$. The last row is Betelgeuse's own DFlash2 speculation with the Sagittarius-A drafter on a Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} target in a CPU-expert regime: sequential greedy verify is byte-identical to the engine's plain decode on the measured prompt, while its batched verify is not bitwise and is not tabled here.}
+\caption{Token-exact decode coverage by worker engine, one newest verified run artifact per engine. Managed/plain is managed over plain tok/s on the same host and target: decode tok/s with prefill excluded for the worker panels, and emitted tokens over HTTP wall seconds with prefill included for the adaptive-depth row. ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps, prompts or IDs equal to the plain or stock reference. The first Strata row is a greedy layer-split parity check with no draft round. The second is the engine's own MTP speculation at $K=1$, identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so it is not managed decode. The PrismML row's draft offers covered one of its three prompts, with single-row verify per round. The MLX row is the same kind of engine-native speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, counted per prompt against mlx-lm's own plain decode; prompts that diverge are counted in the Parity cell rather than hidden, and no NeuralSplice worker took part, so it is not managed decode. The three GB10 rows come from one matched panel: the same 12-prompt $\times$ 192-token decode set on one host, stock reference legs plus ABBA plain/managed legs; the two managed rows share the DFlash2 drafter, and the Strata row is the engine's own MTP at its best verified $K$. The last row is Betelgeuse's own DFlash2 speculation with the Sagittarius-A drafter on a Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} target in a CPU-expert regime: sequential greedy verify is byte-identical to the engine's plain decode on the measured prompt, while its batched verify is not bitwise and is not tabled here.}
 \label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%
@@ -677,7 +677,7 @@ Door, Tier 1 + Tier 2 & 160.8 & +7.5\% \\
 \label{tab:proof3}
 \end{table}}
 \@namedef{rt@strataspec}{%
-\begin{table}[t]
+\begin{table*}[t]
 \centering\small\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{@{}rrrrrl@{}}
 \toprule
@@ -688,9 +688,9 @@ $K$ & Plain tok/s & Spec tok/s & Speedup & Tokens/round & Accept by step \\
 3 & 93.51 & 107.94 & 1.15$\times$ & 2.47 & 0.738 / 0.644 / 0.477 \\
 \bottomrule
 \end{tabular}
-\caption{Strata native MTP speculation on the RTX 5060 Ti (Compact build, every routed expert on the card), twelve held-out prompts of four kinds, 192 tokens each. Every prompt is identical to Strata's own plain decode. This is the engine's own speculation, not managed decode through a NeuralSplice worker.}
+\caption{Strata native MTP speculation on the RTX 5060 Ti (Compact build, every routed expert on the card), twelve held-out prompts of four kinds, 192 tokens each. Every prompt is identical to Strata's own plain decode. Engine-native speculation without a NeuralSplice worker.}
 \label{tab:strataspec}
-\end{table}}
+\end{table*}}
 \@namedef{rt@stratawin}{%
 \begin{table}[t]
 \centering\small\setlength{\tabcolsep}{4.5pt}
@@ -777,14 +777,14 @@ M1 Ultra Metal, \texttt{Q4\_K\_M} & 31 & \multicolumn{3}{r}{105--120 at $W=5$} &
 \centering\small\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{@{}lrrrrr@{}}
 \toprule
-Receipt & Plain & Rows/round & VERIFY & Ratio & Line \\
+Run & Plain & Rows/round & VERIFY & Ratio & Line \\
 \midrule
 RTX 5060 Ti, ngram-simple & 9.88 & 1.21 & 11.13 & 1.13 & 1.09 \\
 RTX 5060 Ti, DFlash2 & 10.03 & 3.53 & 22.71 & 2.26 & 2.15 \\
 RTX 3090, DFlash2, $K=2$ & 8.61 & 2.98 & 15.05 & 1.75 & 1.90 \\
 \bottomrule
 \end{tabular}
-\caption{VERIFY cost against rows per round, from serving receipts. Plain and VERIFY are milliseconds per step and per round; Ratio is VERIFY over the same receipt's plain step; Line is the least-squares fit to these rows.}
+\caption{VERIFY cost against rows per round, from serving runs. Plain and VERIFY are milliseconds per step and per round; Ratio is VERIFY over the same run's plain step; Line is the least-squares fit to these rows.}
 \label{tab:verifyrows}
 \end{table*}}
 \@namedef{rt@xkv}{%
