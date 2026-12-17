@@ -187,9 +187,27 @@ def close(got, want, tol, what):
 IDENTIFIER = re.compile(r"(?<![{\\\w])([A-Za-z0-9-]+(?:\\_[A-Za-z0-9]+)+)")
 
 
+def _row_cells(row):
+    """Cells in a row, counting \\multicolumn spans."""
+    n = row.count(" & ") + 1
+    for m in re.finditer(r"\\multicolumn\{(\d+)\}", row):
+        n += int(m.group(1)) - 1
+    return n
+
+
 def table(columns, heading, rows, caption, label, *, wide=False):
     row_end = r" \\"
     env = "table*" if wide else "table"
+    # A row wider than the column spec is a fatal pdflatex error
+    # ("Extra alignment tab"), so refuse to emit one.
+    for r in rows:
+        if r.startswith(RULE):
+            continue
+        if _row_cells(r) > len(columns):
+            raise ValueError(
+                f"{label}: row has {_row_cells(r)} cells for {len(columns)} "
+                f"columns: {r[:90]}"
+            )
     return IDENTIFIER.sub(r"\\texttt{\1}", "\n".join(
         (
             rf"\begin{{{env}}}[t]",
@@ -1497,19 +1515,26 @@ def render(root, pins):
                 def fmt(x):
                     rec = next((x2 for x2 in receipts if x2.get("speedup")), None)
                     if rec:
-                        return rf"{rec['speedup']:.2f}$\times$ & {rec['parity']} legs"
+                        # One cell: the column spec declares a single
+                        # "Receipted" column, and an alignment tab here
+                        # overflows the tabular (fatal in pdflatex).
+                        return rf"{rec['speedup']:.2f}$\times$, {rec['parity']} legs"
                     return "--"
                 cells.append(fmt(receipts))
             rows.append(" & ".join(cells))
+        # The receipted column makes the row too wide for one column
+        # (162pt overfull, content clipped), so span both when it is present.
+        receipted = any("receipts" in r for r in abl.get("rows", []))
         out.tables["ablations"] = table(
-            "llll" if any("receipts" in r for r in abl.get("rows", [])) else "lll",
-            "Engine & Harness & Status & Receipted" if any("receipts" in r for r in abl.get("rows", [])) else "Engine & Harness & Status",
+            "llll" if receipted else "lll",
+            "Engine & Harness & Status & Receipted" if receipted else "Engine & Harness & Status",
             rows,
             r"Reproduction coverage from \texttt{scripts/run\_ablations.py} "
             rf"(harness SHA-256 \texttt{{{abl['harness_sha256'][:12]}}}). "
             r"A \texttt{needs-host} row runs only on the receipted host named by its "
             r"environment; \texttt{host-runnable} rows re-execute on any checkout.",
             "tab:ablations",
+            wide=receipted,
         )
     return out
 
