@@ -160,6 +160,10 @@ def test_external_patch_budget():
     # override, mmq-few/rope/fattn width caps, physical_batch 8 — plus the two
     # reduction-order fixes that keep widths 5-8 bit-exact on sm_120a.
     # Measured total at this commit is 11272.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11272
+    # Budget 11272 -> 11285: llama-cuda-verify.patch +13 keeps MUL_MAT_ID on MMVQ at
+    # every verify width up to 8 on Turing/Ampere (get_mmvq_mmid_max_batch returned its
+    # per-type column caps, 5-7, so width 7-8 expert rows fell to MMQ and failed the
+    # bit-identity calibration on an RTX 3090). Measured total at this commit is 11285.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11285
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

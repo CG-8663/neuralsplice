@@ -20,10 +20,10 @@ int main(int argc, char ** argv) {
     auto cp = llama_context_default_params();
     cp.n_ctx = cp.n_batch = 2048;
     cp.n_ubatch = 512;
-    // A resident DFlash-3 context must retain four rollback rows even when lookup wins.
-    if (resident) cp.n_rs_seq = 3;
+    // A resident context retains the worker's ring (CUDA_VERIFY_ROWS - 1 rows) so every trim the rollback probe tries is legal.
+    if (resident) cp.n_rs_seq = CUDA_VERIFY_ROWS - 1;
     auto * ctx = llama_init_from_model(model, cp);
-    if (!ctx || (resident && llama_n_rs_seq(ctx) != 3)) return 2;
+    if (!ctx || (resident && llama_n_rs_seq(ctx) != CUDA_VERIFY_ROWS - 1)) return 2;
     auto * batch = llama_batch_ext_init(ctx);
     const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
     const auto prefixes = {48, 90, 128, 255};

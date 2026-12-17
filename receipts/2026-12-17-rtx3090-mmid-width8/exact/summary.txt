@@ -1,0 +1,56 @@
+## pre-fix plain
+80/140 rows bit-identical (248320 logits/row)
+rc=1
+failing rows by width (prefix:width -> count):
+      7 128:7;      8 128:8;      7 255:7;      8 255:8;      7 48:7;      8 48:8;      7 90:7;      8 90:8;
+rollback refusals: 0; rollback numeric mismatches: 0
+## pre-fix resident
+0/32 rollbacks bit-identical
+116/176 rows bit-identical (248320 logits/row)
+rc=1
+failing rows by width (prefix:width -> count):
+      7 128:7;      8 128:8;      7 255:7;      8 255:8;      7 48:7;      8 48:8;      7 90:7;      8 90:8;
+rollback refusals: 28; rollback numeric mismatches: 4
+peak MiB: 14424
+## post-fix plain
+140/140 rows bit-identical (248320 logits/row)
+rc=0
+failing rows by width (prefix:width -> count):
+
+rollback refusals: 0; rollback numeric mismatches: 0
+## post-fix resident
+4/32 rollbacks bit-identical
+176/176 rows bit-identical (248320 logits/row)
+rc=1
+failing rows by width (prefix:width -> count):
+
+rollback refusals: 28; rollback numeric mismatches: 0
+peak MiB: 15143
+## pre-fix2 plain
+80/140 rows bit-identical (248320 logits/row)
+rc=1
+failing rows by width (prefix:width -> count):
+      7 128:7;      8 128:8;      7 255:7;      8 255:8;      7 48:7;      8 48:8;      7 90:7;      8 90:8;
+rollback refusals: 0; rollback numeric mismatches: 0
+## pre-fix2 resident
+0/32 rollbacks bit-identical
+84/176 rows bit-identical (248320 logits/row)
+rc=1
+failing rows by width (prefix:width -> count):
+      7 128:7;      8 128:8;      8 128:9;      7 255:7;      8 255:8;      8 255:9;      7 48:7;      8 48:8;      8 48:9;      7 90:7;      8 90:8;      8 90:9;
+rollback refusals: 0; rollback numeric mismatches: 32
+peak MiB: 15185
+## post-fix2 plain
+140/140 rows bit-identical (248320 logits/row)
+rc=0
+failing rows by width (prefix:width -> count):
+
+rollback refusals: 0; rollback numeric mismatches: 0
+## post-fix2 resident
+32/32 rollbacks bit-identical
+176/176 rows bit-identical (248320 logits/row)
+rc=0
+failing rows by width (prefix:width -> count):
+
+rollback refusals: 0; rollback numeric mismatches: 0
+peak MiB: 15147
