@@ -1,0 +1,39 @@
+0.00.060.587 I srv  llama_server: initializing ...
+0.00.060.614 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.060.936 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.070.735 I srv    load_model: loading model '$MODELS/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf'
+0.00.070.761 I bel config: ctx=8192 kv=f16/f16 placement=host host_mib=0 hot_mib=0 expert_cache_mib=0 prefill_min=512 prefill_ubatch=0 graph_min_free_mib=256 verify=sequential
+0.01.245.548 E llama_init_from_model: failed to initialize the context: dflash requires ctx_other to be set (this warning is normal during memory fitting)
+0.01.350.846 W operator(): failed to measure the memory of the extra model, fitting without it: failed to create llama_context from model
+0.05.189.047 I cmn          init: llama threadpool init, n_threads = 32
+0.05.395.574 I common_speculative_init_result: loading draft model '$MODELS/betelgeuse/Qwen4-35B-A3B-DFlash2-MXFP4.gguf'
+0.05.884.382 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 8192, kv_unified = 'true'
+0.05.884.510 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dflash2'
+0.05.884.514 I common_speculative_impl_draft_dflash: - n_max=3, n_min=0, p_min=0.00
+0.05.884.514 I common_speculative_impl_draft_dflash: - block_size=8, mask_token_id=248077, n_extract=5
+0.05.884.913 I init: DFlash target features via device buffer
+0.05.916.261 I srv    load_model: Qwen4 DFlash2 uses sequential greedy target verification
+0.05.922.779 W srv          init: chat template supports preserving reasoning, it is enabled by default (may use more tokens, disable via --no-reasoning-preserve)
+0.05.923.122 I srv  server_run_i: model loaded
+0.05.923.319 I srv  server_on_li: listening on http://127.0.0.1:8095
+0.07.359.180 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.07.359.266 I slot launch_slot_: id  0 | task -1 | gpu_greedy_verify=0 eligible=0 backend_sampling=0
+0.07.359.271 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.08.356.358 I slot print_timing: id  0 | task 0 | prompt eval time =     496.11 ms /    25 tokens (   19.84 ms per token,    50.39 tokens per second)
+0.08.356.369 I slot print_timing: id  0 | task 0 |        eval time =     500.89 ms /    48 tokens (   10.66 ms per token,    93.83 tokens per second)
+0.08.356.370 I slot print_timing: id  0 | task 0 |       total time =     997.01 ms /    73 tokens
+0.08.356.376 I slot print_timing: id  0 | task 0 |    graphs reused =         46
+0.08.356.377 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.08.356.382 I slot print_timing: id  0 | task 0 | draft acceptance = 0.53846 (   28 accepted /    52 generated), mean len =  2.56
+0.08.356.492 I slot      release: id  0 | task 0 | stop processing: n_tokens = 72, truncated = 0
+0.08.370.359 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.347
+0.08.424.140 I slot launch_slot_: id  0 | task -1 | gpu_greedy_verify=0 eligible=0 backend_sampling=0
+0.08.424.160 I slot launch_slot_: id  0 | task 50 | processing task, is_child = 0
+0.10.988.295 I slot print_timing: id  0 | task 50 | prompt eval time =      81.26 ms /     4 tokens (   20.31 ms per token,    49.23 tokens per second)
+0.10.988.465 I slot print_timing: id  0 | task 50 |        eval time =    2482.83 ms /   256 tokens (    9.74 ms per token,   102.71 tokens per second)
+0.10.988.607 I slot print_timing: id  0 | task 50 |       total time =    2564.09 ms /   260 tokens
+0.10.988.713 I slot print_timing: id  0 | task 50 |    graphs reused =        298
+0.10.988.819 I slot print_timing: id  0 | task 50 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.10.988.933 I slot print_timing: id  0 | task 50 | draft acceptance = 0.65504 (  169 accepted /   258 generated), mean len =  2.97
+0.10.989.562 I slot      release: id  0 | task 50 | stop processing: n_tokens = 280, truncated = 0
+0.11.033.671 I srv    operator(): operator(): cleaning up before exit...

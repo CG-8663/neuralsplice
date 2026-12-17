@@ -1,0 +1,43 @@
+0.00.067.108 I srv  llama_server: initializing ...
+0.00.067.331 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.067.784 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.074.699 I srv    load_model: loading model '$MODELS/fast/wFE-qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf'
+0.00.074.720 I bel config: ctx=8192 kv=f16/f16 placement=host host_mib=0 hot_mib=0 expert_cache_mib=0 prefill_min=512 prefill_ubatch=0 graph_min_free_mib=256 verify=batched
+0.01.308.501 E llama_init_from_model: failed to initialize the context: dflash requires ctx_other to be set (this warning is normal during memory fitting)
+0.01.413.328 W operator(): failed to measure the memory of the extra model, fitting without it: failed to create llama_context from model
+0.05.490.423 I cmn          init: llama threadpool init, n_threads = 32
+0.05.695.754 I common_speculative_init_result: loading draft model '$MODELS/betelgeuse/Qwen4-35B-A3B-DFlash2-MXFP4.gguf'
+0.06.247.416 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 8192, kv_unified = 'true'
+0.06.247.505 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dflash2'
+0.06.247.507 I common_speculative_impl_draft_dflash: - n_max=3, n_min=0, p_min=0.00
+0.06.247.507 I common_speculative_impl_draft_dflash: - block_size=8, mask_token_id=248077, n_extract=5
+0.06.247.860 I init: DFlash target features via device buffer
+0.06.279.231 I srv    load_model: Qwen4 DFlash2 uses confidence-driven adaptive verification (n_min=0, n_max=3, switch_ms=5.00, cooldown=0/0)
+0.06.279.247 I srv    load_model: Qwen4 DFlash2 uses fast batched target verification (experimental)
+0.06.285.650 W srv          init: chat template supports preserving reasoning, it is enabled by default (may use more tokens, disable via --no-reasoning-preserve)
+0.06.286.006 I srv  server_run_i: model loaded
+0.06.286.232 I srv  server_on_li: listening on http://127.0.0.1:8095
+0.07.512.219 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.07.512.298 I slot launch_slot_: id  0 | task -1 | gpu_greedy_verify=0 eligible=0 backend_sampling=0
+0.07.512.308 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.08.908.178 I slot print_timing: id  0 | task 0 | prompt eval time =     559.25 ms /    25 tokens (   22.37 ms per token,    44.70 tokens per second)
+0.08.908.187 I slot print_timing: id  0 | task 0 |        eval time =     836.55 ms /    48 tokens (   17.80 ms per token,    56.18 tokens per second)
+0.08.908.188 I slot print_timing: id  0 | task 0 |       total time =    1395.80 ms /    73 tokens
+0.08.908.194 I slot print_timing: id  0 | task 0 |    graphs reused =         16
+0.08.908.195 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.08.908.199 I slot print_timing: id  0 | task 0 | draft acceptance = 0.52830 (   28 accepted /    53 generated), mean len =  2.56
+0.08.908.200 I slot print_timing: id  0 | task 0 | adaptive dflash2 = rounds=18 widths=[0,0,1,17,0,0,0,0] pre_fb=0 post_fb=0 draft_ms=3.69 rem_ms=42.74
+0.08.908.281 I slot      release: id  0 | task 0 | stop processing: n_tokens = 72, truncated = 0
+0.08.923.487 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.347
+0.08.973.541 I slot launch_slot_: id  0 | task -1 | gpu_greedy_verify=0 eligible=0 backend_sampling=0
+0.08.973.562 I slot launch_slot_: id  0 | task 22 | processing task, is_child = 0
+0.12.074.016 I slot print_timing: id  0 | task 22 | n_gen =    209, tg =  69.15 t/s, tg_3s =  69.48 t/s
+0.12.962.425 I slot print_timing: id  0 | task 22 | prompt eval time =      92.21 ms /     4 tokens (   23.05 ms per token,    43.38 tokens per second)
+0.12.962.441 I slot print_timing: id  0 | task 22 |        eval time =    3896.58 ms /   256 tokens (   15.28 ms per token,    65.44 tokens per second)
+0.12.962.442 I slot print_timing: id  0 | task 22 |       total time =    3988.79 ms /   260 tokens
+0.12.962.443 I slot print_timing: id  0 | task 22 |    graphs reused =         93
+0.12.962.444 I slot print_timing: id  0 | task 22 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.12.962.450 I slot print_timing: id  0 | task 22 | draft acceptance = 0.73222 (  175 accepted /   239 generated), mean len =  3.19
+0.12.962.451 I slot print_timing: id  0 | task 22 | adaptive dflash2 = rounds=80 widths=[0,0,1,79,0,0,0,0] pre_fb=0 post_fb=0 draft_ms=2.63 rem_ms=46.03
+0.12.962.523 I slot      release: id  0 | task 22 | stop processing: n_tokens = 280, truncated = 0
+0.13.005.720 I srv    operator(): operator(): cleaning up before exit...
