@@ -127,9 +127,10 @@ jobs:
         if: needs.scope.outputs.packaging == 'true'
         run: |
           set -e
-          python3 -m venv --clear /tmp/wheels
-          /tmp/wheels/bin/pip install ./composer ./layer-splice ./spec-fabric ./xkv-bridge
-          /tmp/wheels/bin/python -I - <<'PY'
+          wheels="${RUNNER_TEMP:?}/wheels"
+          python3 -m venv --clear "$wheels"
+          "$wheels/bin/pip" install ./composer ./layer-splice ./spec-fabric ./xkv-bridge
+          "$wheels/bin/python" -I - <<'PY'
           import hccomposer.cli, layersplice.engines.vllm_backend, specfabric.drivers, xkv.engines
           from importlib.metadata import metadata
           for dist in ("neuralsplice", "layersplice", "spec-fabric", "xkv"):
