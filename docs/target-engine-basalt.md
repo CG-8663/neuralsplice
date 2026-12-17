@@ -9,16 +9,21 @@ GLM-5.3-Flash.
 
 ## Scope limit
 
-- **NVIDIA Blackwell only**: sm_120 (x64) or sm_121 (GB10/DGX Spark, RTX Spark
-  laptops, Arm64). No CPU/AMD/Intel/Metal path in-tree — `src/kernels` is
-  `cuda/` + `cpu/` (host-side expert pool only). Vulkan/Metal/RadV: none.
+- **Main kernels are Blackwell-only**: sm_120 (x64) or sm_121 (GB10/DGX Spark,
+  RTX Spark laptops, Arm64). The peer-tier kernels have two optional builds,
+  `PEER_ADA` (sm_89) and `PEER_AMPERE` (sm_86 and sm_80), both default OFF
+  (`CMakeLists.txt:35-36`); they let a non-Blackwell card serve as the expert
+  tier, not run the engine. No CPU/AMD/Intel/Metal path in-tree —
+  `src/kernels` is `cuda/` + `cpu/` (host-side expert pool only).
+  Vulkan/Metal/RadV: none.
 - Linux x86-64 AVX2 or Windows; CUDA 13 toolkit, driver R580+.
 
 ## Seams for managed decode (#12960 check)
 
 The engine's public C++ interface is `basalt::model::ModelSession`
-(`include/basalt/model/adapter.hpp`), and every seam a native splice adapter
-needs exists — **draft/verify/KV are native, not HTTP**. `basalt serve` does
+(`include/basalt/model/adapter.hpp`), and the seams a native splice adapter
+needs are declared on it — **draft/verify/KV are native, not HTTP**. They are
+per-model overrides, not uniform: see "Seams differ by model" below. `basalt serve` does
 NOT expose draft control over HTTP; the seam is library linkage (static libs
 `model`, `dense`, `core`, `models` in `cmake/model_libs.cmake`,
 `cmake/core_libs.cmake`).
@@ -29,13 +34,18 @@ NOT expose draft control over HTTP; the seam is library linkage (static libs
   `spec/` cost-model controller choosing between them per round. External
   drafts work too — see below.
 - **Verify (teacher-forced, the seam that matters)**: `decode_window(const
-  DecodeRequest&)` takes an arbitrary token window `{tokens, n_tokens, pos}` —
-  rows 1..n-1 can be *external* draft ids — and returns `row_tokens` (per-row
-  picks), optional `logits` at the last row, and `tree_accepted` (accepted
-  draft count + bonus token). That is exactly draft/verify: feed `[anchor,
-  d1..dk]`, read the accepted prefix + the verified pick. Per-position logit
-  access for exact comparisons: `copy_logits(row)`, `row_logprobs`,
-  `resample_row` (re-draw a rejected row under masks/bias).
+  DecodeRequest&)` takes an arbitrary token window `{tokens, n_tokens, pos}`
+  and returns `row_tokens` (the pick after each row) and optional `logits` at
+  the last row. External draft ids in rows 1..n-1 run as a linear window: feed
+  `[anchor, d1..dk]` and compare each row's pick with the next draft; the
+  accepted prefix is the caller's to compute. `tree_accepted` (accepted draft
+  count, with `row_tokens` holding the accepted tokens then the bonus token) is
+  filled only when the session verifies its **own** drafted tree: the dense
+  session gates it on `has_tree_ && tree_accepted != nullptr && 2 <= T <=
+  n_nodes && tokens[0] == the tree's first token`
+  (`src/dense/session_decode.cpp:13`), so it is not available for external
+  drafts. Per-position logit access for exact comparisons: `copy_logits(row)`,
+  `row_logprobs`, `resample_row` (re-draw a rejected row under masks/bias).
 - **KV/state**: `kv_back(positions)`/`kv_trim(positions)` (pooled-arena
   back/trim); `save_cells` / `restore_cells` / `cells_source` (zero-copy
   readers for export — maps directly onto our `kv_export_records` shape);
@@ -45,6 +55,23 @@ NOT expose draft control over HTTP; the seam is library linkage (static libs
   window decode with per-session kept-row counts; `draft_batch` drafts peers
   in one pass. Expert-side: `expert_map`, `kv_by_card`, `off_card_expert_share`
   for placement telemetry.
+
+## Seams differ by model
+
+`draft_begin`, `draft_end` and `copy_cells_from` are virtuals whose base-class
+defaults refuse with `NotImplemented` (`adapter.hpp`: `draft_begin` at 337,
+`draft_end` at 355, `copy_cells_from` at 408). Which sessions override them,
+read from the v0.8.0 tree:
+
+| Seam | Sessions that override it |
+|---|---|
+| `draft_begin` + `draft_end` | dense, deepseek41, ernie55, gemma4, glm5next, hy4flash, inkling2 |
+| `draft_end` only | qwen4exp (`serve/session.hpp`); its `draft_begin` is the refusing default |
+| `copy_cells_from` | qwen4exp only (`serve/session.cpp`) |
+| none of the three in its own directory | qwen35 |
+
+So "native draft/verify/KV" is a per-model fact: an adapter for a given model
+has to check that model's row, and cell forking exists for one family.
 
 ## Missing seams / honest gaps
 
@@ -83,4 +110,4 @@ a door-process adapter: link `model`+`dense`+`core`+`models` statics, expose
 
 Build prerequisite on the adapter host: CUDA 13 toolchain + a Blackwell GPU.
 That makes basalt our first **sm_120-native** managed engine candidate —
-wiring it on jw16 (RTX 5060 Ti, sm_120) is the natural first target.
+wiring it on an RTX 5060 Ti (sm_120) host is the natural first target.
