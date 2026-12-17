@@ -41,7 +41,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          python=true; zig=true; lean=true; lanes="composer layer-splice spec-fabric xkv-bridge"
+          python=true; zig=true; lean=true; lanes="composer layer-splice spec-fabric xkv-bridge oecp"
           packaging=true; squeal_skip=false
           if [ "$EVENT_NAME" != "push" ]; then
             zig=false; lean=false
@@ -71,7 +71,7 @@ jobs:
               # Lane suites run only for lanes the diff touches (#131): an
               # untouched lane's tests cannot fail on this change, and the
               # full sweep is what pushed python-gates past 7 minutes.
-              for lane in composer layer-splice spec-fabric xkv-bridge; do
+              for lane in composer layer-splice spec-fabric xkv-bridge oecp; do
                 case "$f" in
                   "$lane"/*)
                     case " $lanes " in
@@ -120,7 +120,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-${{ runner.os }}-${{ hashFiles('composer/pyproject.toml', 'layer-splice/pyproject.toml', 'spec-fabric/pyproject.toml', 'xkv-bridge/pyproject.toml') }}
+          key: pip-${{ runner.os }}-${{ hashFiles('composer/pyproject.toml', 'layer-splice/pyproject.toml', 'spec-fabric/pyproject.toml', 'xkv-bridge/pyproject.toml', 'oecp/pyproject.toml') }}
           restore-keys: pip-${{ runner.os }}-
 
       - name: smoke non-editable wheels outside the source import path
@@ -129,11 +129,11 @@ jobs:
           set -e
           wheels="${RUNNER_TEMP:?}/wheels"
           python3 -m venv --clear "$wheels"
-          "$wheels/bin/pip" install ./composer ./layer-splice ./spec-fabric ./xkv-bridge
+          "$wheels/bin/pip" install ./composer ./layer-splice ./spec-fabric ./xkv-bridge ./oecp
           "$wheels/bin/python" -I - <<'PY'
-          import hccomposer.cli, layersplice.engines.vllm_backend, specfabric.drivers, xkv.engines
+          import hccomposer.cli, layersplice.engines.vllm_backend, specfabric.drivers, xkv.engines, oecp.adapter, oecp.verify
           from importlib.metadata import metadata
-          for dist in ("neuralsplice", "layersplice", "spec-fabric", "xkv"):
+          for dist in ("neuralsplice", "layersplice", "spec-fabric", "xkv", "oecp"):
               assert metadata(dist)["License-Expression"] == "Apache-2.0", dist
           PY
 
@@ -141,13 +141,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: venv-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('composer/pyproject.toml', 'layer-splice/pyproject.toml', 'spec-fabric/pyproject.toml', 'xkv-bridge/pyproject.toml') }}
+          key: venv-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('composer/pyproject.toml', 'layer-splice/pyproject.toml', 'spec-fabric/pyproject.toml', 'xkv-bridge/pyproject.toml', 'oecp/pyproject.toml') }}
 
       - name: install lanes + test deps
         run: |
           if [ ! -x .venv/bin/python ]; then
             python3 -m venv .venv
-            .venv/bin/pip install -e ./composer -e ./layer-splice -e ./spec-fabric -e ./xkv-bridge pytest pytest-xdist numpy
+            .venv/bin/pip install -e ./composer -e ./layer-splice -e ./spec-fabric -e ./xkv-bridge -e ./oecp pytest pytest-xdist numpy
           fi
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
@@ -208,7 +208,7 @@ jobs:
       - name: repo gates + lane suites (concurrent)
         # *_live.py gates need real engines/models and fail closed by
         # design; they run explicitly with their inputs exported.
-        # PRs run only the lanes their diff touches; pushes run all four (#131).
+        # PRs run only the lanes their diff touches; pushes run all five (#131).
         # The two suites are independent, so they run side by side: the
         # fallback path pays max(repo gates, lane suites), not the sum.
         if: github.event_name == 'push' || steps.squeal_gate.outputs.fallback == 'true'

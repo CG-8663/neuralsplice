@@ -127,6 +127,7 @@ class NativeFloor(unittest.TestCase):
             return io.StringIO(json.dumps(data))
         for text, ok in (("different", False), ("real", True)):
             with mock.patch.object(splice_cli.urllib.request, "urlopen", side_effect=[
+                reply({"choices": [{"text": "warm"}]}),
                 reply({"choices": [{"text": "real"}], "usage": {"completion_tokens": 128}}),
                 reply({"tokens": list(range(128)), "content": text}),
             ]):
@@ -135,11 +136,12 @@ class NativeFloor(unittest.TestCase):
 
     def test_bad_holdout_never_qualifies_for_handoff_comparison(self):
         for ids in (None, [1] * 128, list(range(127)), list(range(127)) + [True]):
+            body = json.dumps({"choices": [{"text": "a", "token_ids": ids}]})
             with mock.patch.object(splice_cli.urllib.request, "urlopen",
-                                   return_value=io.StringIO(json.dumps({"choices": [{"text": "a", "token_ids": ids}]}))):
+                                   side_effect=lambda *a, **k: io.StringIO(body)):
                 self.assertIsNone(splice_cli.parity_ids(8123, 2, native=False))
         with mock.patch.object(splice_cli.urllib.request, "urlopen",
-                               return_value=io.StringIO('{"choices": []}')):
+                               side_effect=lambda *a, **k: io.StringIO('{"choices": []}')):
             self.assertIsNone(splice_cli.parity_ids(8123, 2, native=False))
 
     def test_tokenizer_avoids_bound_non_listener_and_port_overflow(self):
@@ -560,6 +562,20 @@ class SessionSafety(unittest.TestCase):
             with self.assertRaises(OSError):
                 kids.spawn("x", ["/bin/true"], log=str(link))
             self.assertEqual(victim.read_text(), "keep me")
+
+    def test_run_log_dir_is_private_and_unpredictable(self):
+        # child logs must not land on a guessable /tmp/splice-<session>-*.log
+        # name: another local user could pre-create it (a hardlink clobbers
+        # even with O_NOFOLLOW). mkdtemp gives a fresh 0700 dir per run.
+        dirs = [splice_cli._run_log_dir("s0") for _ in range(2)]
+        try:
+            for d in dirs:
+                self.assertTrue(os.path.basename(d).startswith("splice-s0-"))
+                self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+            self.assertNotEqual(dirs[0], dirs[1])
+        finally:
+            for d in dirs:
+                shutil.rmtree(d, ignore_errors=True)
 
 
 class Discovery(unittest.TestCase):

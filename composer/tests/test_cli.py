@@ -407,6 +407,16 @@ def _llama_server(props: dict | None) -> Iterator[str]:
     server.server_close()
 
 
+def _engines(*props: dict | None) -> Iterator[list[str]]:
+    """Several live loopback engines at once; `_llama_server` alone dies on exhaustion."""
+    gens = [_llama_server(p) for p in props]
+    try:
+        yield [next(g) for g in gens]
+    finally:
+        for g in gens:
+            g.close()
+
+
 def _up(tmp_path, monkeypatch, capsys, urls, *argv, door="exit 0", free=2**40, core="/fake/splice-core"):
     """Run bare `splice up` over already-measured engines; return (rc, what it exec'd, stderr, stdout).
     `door` is the body of the installed splice-door, which `up` asks for a plan with --dry-run."""
@@ -462,11 +472,10 @@ def test_up_starts_managed_decode_on_the_model_its_engine_serves(tmp_path, monke
     ("unmeasured", "free memory cannot be measured"),
     ("no-room", "0.0 GiB is free"),
     ("bind", "listens on 127.0.0.1 only"),
-    ("two-engines", "2 engines are served"),
 ])
 def test_up_keeps_the_routing_door_and_says_why_when_it_cannot_manage(tmp_path, monkeypatch, capsys, gguf, case, why):
     props = {"model_path": str(gguf)}
-    argv, kwargs, extra = [], {}, []
+    argv, kwargs = [], {}
     if case == "no-props":
         props = None
     elif case == "relative":
@@ -488,13 +497,33 @@ def test_up_keeps_the_routing_door_and_says_why_when_it_cannot_manage(tmp_path, 
     elif case == "bind":
         argv = ["--bind", "0.0.0.0"]
     for url in _llama_server(props):
-        for other in _llama_server(props) if case == "two-engines" else [None]:
-            extra = [other] if other else []
-            rc, execs, err, _ = _up(tmp_path, monkeypatch, capsys, [url, *extra], *argv, **kwargs)
+        rc, execs, err, _ = _up(tmp_path, monkeypatch, capsys, [url], *argv, **kwargs)
     assert rc == 0
     (cmd,) = execs
     assert cmd[0] == "/fake/splice-engine-door"
     assert "managed decode not started" in err and why in err
+
+
+def test_up_starts_managed_decode_beside_a_second_engine(tmp_path, monkeypatch, capsys, gguf):
+    """Two served engines must not disable managed decode: the first one it can
+    accelerate becomes the target; the other keeps running and is named."""
+    for urls in _engines({"model_path": str(gguf)}, {"model_path": str(gguf)}):
+        rc, execs, err, _ = _up(tmp_path, monkeypatch, capsys, urls, "--port", "18111")
+    assert rc == 0
+    assert execs == [[str(tmp_path / "splice-door"), "serve", "--model", str(gguf), "--port", "18111",
+                      "--metacontroller", "online"]]
+    assert f"managed decode on {gguf}" in err
+    assert "keep running at their own URLs" in err
+
+
+def test_up_picks_the_manageable_engine_when_the_first_cannot_be(tmp_path, monkeypatch, capsys, gguf):
+    """A partner engine that cannot report a GGUF does not block managed decode
+    on the llama.cpp engine beside it."""
+    for urls in _engines(None, {"model_path": str(gguf)}):
+        rc, execs, err, _ = _up(tmp_path, monkeypatch, capsys, urls, "--port", "18111")
+    assert rc == 0
+    assert execs[0][:3] == [str(tmp_path / "splice-door"), "serve", "--model"]
+    assert f"managed decode on {gguf}" in err
 
 
 def test_up_admits_a_model_that_exactly_fits(tmp_path, monkeypatch, capsys, gguf):
@@ -507,11 +536,11 @@ def test_up_dry_run_reports_the_mode_and_starts_nothing(tmp_path, monkeypatch, c
     for url in _llama_server({"model_path": str(gguf)}):
         rc, execs, _, out = _up(tmp_path, monkeypatch, capsys, [url], "--dry-run")
         assert (rc, execs) == (0, [])
-        assert json.loads(out)["managed_decode"] == {"model": str(gguf), "why_not": ""}
+        assert json.loads(out)["managed_decode"] == {"model": str(gguf), "why_not": "", "uncovered_engines": []}
         rc, execs, _, out = _up(tmp_path, monkeypatch, capsys, [url], "--dry-run", free=None)
         assert (rc, execs) == (0, [])
         assert json.loads(out)["managed_decode"] == {
-            "model": None, "why_not": "free memory cannot be measured on this host"}
+            "model": None, "why_not": "free memory cannot be measured on this host", "uncovered_engines": []}
 
 
 def test_managed_model_never_asks_an_engine_on_another_host():
@@ -519,7 +548,7 @@ def test_managed_model_never_asks_an_engine_on_another_host():
 
     route = {"engines": {"spark": {"url": "http://spark.example:8080", "model": "m"},
                          "down": {"url": "http://127.0.0.1:1", "model": ""}}}
-    assert _managed_model(route, "127.0.0.1") == (None, "the engine is on another host (spark.example)")
+    assert _managed_model(route, "127.0.0.1") == (None, "the engine is on another host (spark.example)", [])
 
 
 @pytest.mark.parametrize("family", ["strata", "omlx", "mlx-serve", "engine"])
@@ -529,8 +558,8 @@ def test_managed_model_names_the_engine_it_cannot_manage_and_the_command_that_ca
 
     for url in _llama_server(None):
         port = url.rsplit(":", 1)[1]
-        model, why = _managed_model({"engines": {f"{family}-127.0.0.1-{port}": {"url": url, "model": "m"}}},
-                                    "127.0.0.1")
+        model, why, _ = _managed_model({"engines": {f"{family}-127.0.0.1-{port}": {"url": url, "model": "m"}}},
+                                        "127.0.0.1")
     assert model is None
     assert why == (f"{family} on :{port} does not report its model file (only llama.cpp's /props does): "
                    "for managed decode, serve its weights with `splice up MODEL` instead")
@@ -540,7 +569,7 @@ def test_managed_model_leaves_router_only_routes_alone():
     from hccomposer.cli import _managed_model
 
     route = {"engines": {"a": {"url": "http://127.0.0.1:1", "model": "m", "slot_dir": "/s"}}}
-    assert _managed_model(route, "127.0.0.1") == (None, "the route needs the Router executor (stateful or xkv keys)")
+    assert _managed_model(route, "127.0.0.1") == (None, "the route needs the Router executor (stateful or xkv keys)", [])
 
 
 @pytest.mark.parametrize("argv", [

@@ -697,19 +697,13 @@ def _up_model(argv: Sequence[str]) -> int:
     return 0
 
 
-def _managed_model(route: Any, bind: str) -> tuple[Path | None, str]:
-    """The model file managed decode can load for this route, or why it cannot.
+def _managed_engine(name: str, engine: dict[str, Any]) -> tuple[Path | None, str]:
+    """The GGUF file one served engine lets managed decode load, or why it cannot.
 
     Managed decode owns the decode loop, so it loads the model itself beside
-    the engine already serving it. That is only safe to start unasked when one
-    local llama.cpp serves one GGUF on this host and a second copy fits.
+    the engine already serving it: that is only safe when the engine is a
+    local llama.cpp whose /props names an absolute GGUF on this host.
     """
-    if _splice_needs_router(route):
-        return None, "the route needs the Router executor (stateful or xkv keys)"
-    served = [(name, e) for name, e in route["engines"].items() if e.get("model") and e.get("url")]
-    if len(served) != 1:
-        return None, f"{len(served)} engines are served and the engine door routes between them"
-    (name, engine), = served
     url = urlparse(engine["url"])
     host = url.hostname
     if host not in ("127.0.0.1", "localhost", "::1"):
@@ -729,33 +723,62 @@ def _managed_model(route: Any, bind: str) -> tuple[Path | None, str]:
     model = Path(path)
     if not model.is_file():
         return None, f"{model} is not a file on this host"
+    return model, ""
+
+
+def _managed_model(route: Any, bind: str) -> tuple[Path | None, str, list[str]]:
+    """The model managed decode can serve for this route, why it cannot, and
+    the served engines it does not cover.
+
+    A second discovery engine must not disable managed decode: the first
+    served engine it can honestly accelerate — local llama.cpp, GGUF on disk,
+    a second copy fits beside the running engine — becomes the managed target.
+    The rest of the route's engines keep running at their own URLs; they are
+    named in the return so the caller can say so instead of implying the door
+    still fronts them.
+    """
+    if _splice_needs_router(route):
+        return None, "the route needs the Router executor (stateful or xkv keys)", []
+    served = [(name, e) for name, e in route["engines"].items() if e.get("model") and e.get("url")]
+    if not served:
+        return None, "no engine is serving a model", []
+    resolved = [(name, *_managed_engine(name, engine)) for name, engine in served]
+    candidates = [(name, model) for name, model, _ in resolved if model is not None]
+    if not candidates:
+        return None, "; ".join(dict.fromkeys(why for _, _, why in resolved)), []
     if bind != "127.0.0.1":
-        return None, "managed decode listens on 127.0.0.1 only"
+        return None, "managed decode listens on 127.0.0.1 only", []
     door = shutil.which("splice-door")
     if not door:
-        return None, "splice-door is not installed (python -m pip install -e ./layer-splice)"
+        return None, "splice-door is not installed (python -m pip install -e ./layer-splice)", []
     free = hardware.free_model_memory()
     if free is None:
-        return None, "free memory cannot be measured on this host"
-    # shortcut: 1.2x the file stands in for weights plus context; ask the supervisor's
-    # model profile instead once it reports a measured footprint.
-    need = model.stat().st_size * 6 // 5
-    if free < need:
-        return None, (
-            f"a second copy of {model.name} needs {need / 2**30:.1f} GiB and "
-            f"{free / 2**30:.1f} GiB is free beside the running engine"
-        )
-    # The supervisor knows whether its binaries are built and an engine can load this model.
-    try:
-        plan = subprocess.run(
-            [door, "serve", "--model", str(model), "--dry-run"], capture_output=True, text=True, timeout=120
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return None, f"splice-door has no plan for it: {error}"
-    if plan.returncode != 0:
-        said = plan.stderr.strip().splitlines()
-        return None, f"splice-door has no plan for it: {said[-1] if said else f'exit {plan.returncode}'}"
-    return model, ""
+        return None, "free memory cannot be measured on this host", []
+    whys = []
+    for name, model in candidates:
+        # shortcut: 1.2x the file stands in for weights plus context; ask the supervisor's
+        # model profile instead once it reports a measured footprint.
+        need = model.stat().st_size * 6 // 5
+        if free < need:
+            whys.append(
+                f"a second copy of {model.name} needs {need / 2**30:.1f} GiB and "
+                f"{free / 2**30:.1f} GiB is free beside the running engine"
+            )
+            continue
+        # The supervisor knows whether its binaries are built and an engine can load this model.
+        try:
+            plan = subprocess.run(
+                [door, "serve", "--model", str(model), "--dry-run"], capture_output=True, text=True, timeout=120
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            whys.append(f"splice-door has no plan for it: {error}")
+            continue
+        if plan.returncode != 0:
+            said = plan.stderr.strip().splitlines()
+            whys.append(f"splice-door has no plan for it: {said[-1] if said else f'exit {plan.returncode}'}")
+            continue
+        return model, "", [n for n, _ in served if n != name]
+    return None, "; ".join(dict.fromkeys(whys)), []
 
 
 def _up(args: argparse.Namespace) -> int:
@@ -767,9 +790,9 @@ def _up(args: argparse.Namespace) -> int:
     if rc != 0:
         return rc
     try:
-        model, why_not = _managed_model(json.loads(written["route"].read_text()), args.bind)
+        model, why_not, uncovered = _managed_model(json.loads(written["route"].read_text()), args.bind)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
-        model, why_not = None, f"unreadable route: {error}"
+        model, why_not, uncovered = None, f"unreadable route: {error}", []
     if model and _splice_core() is None:
         why_not = ("managed decode needs the splice-core binary: build it with `zig build` in "
                    "layer-splice/native/splice-core (zig 0.17.1) or set SPLICE_CORE_BIN")
@@ -778,7 +801,8 @@ def _up(args: argparse.Namespace) -> int:
         "route": str(args.out / service.ROUTE_NAME),
         "modes": written["modes"],
         "spec_candidates": written["spec_candidates"],
-        "managed_decode": {"model": str(model) if model else None, "why_not": why_not},
+        "managed_decode": {"model": str(model) if model else None, "why_not": why_not,
+                           "uncovered_engines": uncovered if model else []},
     }
     if args.dry_run:
         _emit(report)
@@ -786,6 +810,10 @@ def _up(args: argparse.Namespace) -> int:
     _engine_hint(args.state)
     if model:
         print(f"splice: managed decode on {model}", file=sys.stderr)
+        if uncovered:
+            print(f"splice: managed decode covers {model.name} only; "
+                  f"{', '.join(uncovered)} keep running at their own URLs "
+                  "(the route file still fronts them via `splice serve`)", file=sys.stderr)
         return _up_model([str(model), "--port", str(args.port)])
     print(f"splice: managed decode not started: {why_not}", file=sys.stderr)
     args.config = written["route"]

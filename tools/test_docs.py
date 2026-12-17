@@ -1,7 +1,8 @@
 """The guide set under docs/: the hub reaches every guide, and every relative link and heading anchor resolves."""
 import re
-import subprocess
 from pathlib import Path
+
+from repo_files import tracked_files
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
@@ -27,7 +28,7 @@ def test_hub_links_every_guide_and_every_guide_links_back():
 
 
 def test_every_relative_link_and_anchor_in_the_guide_set_resolves():
-    names = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).splitlines()
+    names = tracked_files(ROOT)
     tracked = {(ROOT / name).resolve() for name in names}
     folders = {parent for path in tracked for parent in path.parents}
     broken = []
