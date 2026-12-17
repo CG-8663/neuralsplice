@@ -89,7 +89,10 @@ def _rows_to_tensor(raw, ty: str, s: int, h: int, d: int, dim_order: str, rot: i
         data = {"d": np.ascontiguousarray(dd.transpose(1, 0, 2)), "qs": np.ascontiguousarray(qs.transpose(1, 0, 2, 3))}
     else:
         x = np.frombuffer(raw, dtype=_ELEM[ty], count=s * h * d).reshape(s, h, d)
-        data = {"x": np.ascontiguousarray(x.transpose(1, 0, 2))}
+        # A view of the state, not a copy: wire.Writer copies one chunk at a time, and emit() of an
+        # unchanged view is the original bytes. A 64K-token state is GBs; a full copy costs a page fault
+        # per 4 KiB of fresh memory (about 240 MB/s measured), several times the wire time.
+        data = {"x": x.transpose(1, 0, 2)}
     return EncodedTensor(ty, (h, s, d), dim_order, rot, data)
 
 
@@ -137,9 +140,7 @@ def parse(
             ty, el, n_embd = r.take("iII")
             ty = GGML_TYPES[ty]
             x = np.frombuffer(r.raw(el * n_embd * s), dtype=_ELEM[ty]).reshape(h, dv, s)
-            vs.append(
-                EncodedTensor(ty, (h, s, dv), rope.HF, n_rot_v, {"x": np.ascontiguousarray(x.transpose(0, 2, 1))})
-            )
+            vs.append(EncodedTensor(ty, (h, s, dv), rope.HF, n_rot_v, {"x": x.transpose(0, 2, 1)}))  # view, see above
     states = _delta_states(r, delta) if delta else []
     if r.o != len(r.b):
         raise ValueError(f"{len(r.b) - r.o} trailing bytes in llama.cpp state")
@@ -183,10 +184,19 @@ def _group_v(x: np.ndarray, axis: int, dn: DeltaNet) -> np.ndarray:
     return np.ascontiguousarray(np.swapaxes(x, axis, axis + 1)).reshape(s)
 
 
-def _tensor_rows(t: EncodedTensor) -> bytes:
+def _flat(a: np.ndarray, el: np.dtype) -> memoryview:
+    """a's bytes in dtype el with at most one copy: the layout transpose itself.
+
+    ascontiguousarray is free on a view that is already contiguous (a parsed state going back out), and
+    astype(copy=False) is free on a matching dtype. The old astype().tobytes() added two full copies.
+    """
+    return memoryview(np.ascontiguousarray(a).astype(el, copy=False)).cast("B")
+
+
+def _tensor_rows(t: EncodedTensor) -> bytes | memoryview:
     if t.encoding == Q8_0:
         return codecs.q8_0_pack(t.data["d"].transpose(1, 0, 2), t.data["qs"].transpose(1, 0, 2, 3))
-    return np.ascontiguousarray(t.data["x"].transpose(1, 0, 2)).astype(_ELEM[t.encoding]).tobytes()
+    return _flat(t.data["x"].transpose(1, 0, 2), _ELEM[t.encoding])
 
 
 def emit(st: GgmlSeqState) -> bytes:
@@ -216,4 +226,4 @@ def emit_parts(st: GgmlSeqState):
         else:
             el = _ELEM[t.encoding]
             yield struct.pack("<iII", GGML_TYPE_IDS[t.encoding], el.itemsize, h * d)
-            yield np.ascontiguousarray(t.data["x"].transpose(0, 2, 1)).astype(el).tobytes()
+            yield _flat(t.data["x"].transpose(0, 2, 1), el)
