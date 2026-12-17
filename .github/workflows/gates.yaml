@@ -63,7 +63,7 @@ jobs:
                 *) docs_only=false ;;
               esac
               case "$f" in
-                formal/lean/*|.github/workflows/*|layer-splice/native/*|layer-splice/layersplice/*) lean=true ;;
+                formal/lean/*|.github/workflows/*|layer-splice/native/*|layer-splice/layersplice/*|xkv-bridge/xkv/wire.py) lean=true ;;
               esac
               case "$f" in
                 layer-splice/native/*|layer-splice/tools/*|composer/*|spec-fabric/*|xkv-bridge/*|tools/*|formal/*|squeal.config.json|.github/workflows/*) zig=true ;;
