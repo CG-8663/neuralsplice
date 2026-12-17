@@ -276,10 +276,15 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
     "omlx": EngineInfo(
         "omlx", "oMLX", "MIT", "jundot/omlx",
         InstallSpec(
-            kind="pip",
-            commands=(("pipx", "install", "omlx"),),
+            kind="brew",
+            commands=(
+                ("brew", "tap", "jundot/omlx", "https://github.com/jundot/omlx"),
+                ("brew", "install", "jundot/omlx/omlx"),
+            ),
             launch="omlx serve --model MODEL --port 8234",
             verify_port=8234,
+            notes="upstream ships no PyPI package: Homebrew (no custom kernels, "
+                  "which need full Xcode), the macOS app, or `make install` from source",
         ),
         ("*",),
         note="continuous batching + paged SSD prefix cache, macOS Metal",

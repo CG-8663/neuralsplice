@@ -494,6 +494,18 @@ def _zig_from_common_locations() -> str | None:
     return None
 
 
+def _splice_core() -> str | None:
+    """The splice-core binary splice-door serve needs for managed decode, found
+    the same way layer-splice's find_splice_core() looks: env, PATH, checkout."""
+    env = os.environ.get("SPLICE_CORE_BIN")
+    if env and os.path.isfile(env):
+        return env
+    if found := shutil.which("splice-core"):
+        return found
+    core = Path(__file__).resolve().parents[3] / "layer-splice/native/splice-core/zig-out/bin/splice-core"
+    return str(core) if core.is_file() else None
+
+
 def _engine_door() -> str:
     name = "splice-engine-door"
     if binary := shutil.which(name):
@@ -758,6 +770,10 @@ def _up(args: argparse.Namespace) -> int:
         model, why_not = _managed_model(json.loads(written["route"].read_text()), args.bind)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
         model, why_not = None, f"unreadable route: {error}"
+    if model and _splice_core() is None:
+        why_not = ("managed decode needs the splice-core binary: build it with `zig build` in "
+                   "layer-splice/native/splice-core (zig 0.17.1) or set SPLICE_CORE_BIN")
+        model = None
     report = {
         "route": str(args.out / service.ROUTE_NAME),
         "modes": written["modes"],

@@ -407,7 +407,7 @@ def _llama_server(props: dict | None) -> Iterator[str]:
     server.server_close()
 
 
-def _up(tmp_path, monkeypatch, capsys, urls, *argv, door="exit 0", free=2**40):
+def _up(tmp_path, monkeypatch, capsys, urls, *argv, door="exit 0", free=2**40, core="/fake/splice-core"):
     """Run bare `splice up` over already-measured engines; return (rc, what it exec'd, stderr, stdout).
     `door` is the body of the installed splice-door, which `up` asks for a plan with --dry-run."""
     from datetime import UTC, datetime
@@ -435,6 +435,7 @@ def _up(tmp_path, monkeypatch, capsys, urls, *argv, door="exit 0", free=2**40):
     monkeypatch.setattr(cli.discovery, "discover", fake_discover)
     monkeypatch.setattr(cli.os, "execv", lambda binary, cmd: execs.append(list(cmd)))
     monkeypatch.setattr(cli, "_engine_door", lambda: "/fake/splice-engine-door")
+    monkeypatch.setattr(cli, "_splice_core", lambda: core)
     monkeypatch.setattr(cli.shutil, "which", lambda name: str(supervisor) if door and name == "splice-door" else None)
     monkeypatch.setattr(cli.hardware, "free_model_memory", lambda: free)
     rc = cli.main(["up", "--state", str(tmp_path / "t.json"), "--out", str(tmp_path / "svc"), *argv])
@@ -457,6 +458,7 @@ def test_up_starts_managed_decode_on_the_model_its_engine_serves(tmp_path, monke
     ("missing-file", "is not a file on this host"),
     ("no-supervisor", "splice-door is not installed"),
     ("no-plan", "splice-door has no plan for it: route failed: no spawnable engines"),
+    ("no-core", "needs the splice-core binary"),
     ("unmeasured", "free memory cannot be measured"),
     ("no-room", "0.0 GiB is free"),
     ("bind", "listens on 127.0.0.1 only"),
@@ -477,6 +479,8 @@ def test_up_keeps_the_routing_door_and_says_why_when_it_cannot_manage(tmp_path, 
     elif case == "no-plan":
         kwargs["door"] = f'test "$*" = "serve --model {gguf} --dry-run" || exit 0\n'
         kwargs["door"] += "echo '[splice] probing' >&2; echo 'route failed: no spawnable engines' >&2; exit 1"
+    elif case == "no-core":
+        kwargs["core"] = None
     elif case == "unmeasured":
         kwargs["free"] = None
     elif case == "no-room":
