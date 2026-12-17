@@ -1,4 +1,4 @@
-# CUPTI kernel-time breakdown of Qwen4-35B-A3B plain and managed decode on the RTX 3090
+# CUPTI kernel-time breakdown and idle-time decomposition of Qwen4-35B-A3B decode on the RTX 3090
 
 Date 2026-12-17. RTX 3090 24 GB (sm_86, driver 595.112.07, CUDA 12.0 toolkit / CUPTI 2022.4.1), llama.cpp `fb8774a7` +
 `llama-cuda-verify.patch` with the MUL_MAT_ID fix of `../2026-12-17-rtx3090-mmid-width8`, `GSQ-RCO-IQ3_XXS` GGUF,
@@ -9,52 +9,92 @@ calibration and drafter admission are excluded. Each arm is two worker runs (a w
 driven by the panel's own `run_one`. This receipt is the 3090's answer to where the time goes before any
 graph-capture or kernel work; it makes no speed claim.
 
-`kernel-share.md` is `tools/kprof_report.py` over `raw/` (pooled over the two legs of each arm).
+`kernel-share.md` is `tools/kprof_report.py` over `raw/` (pooled over the two legs of each arm). `idle-gaps.txt` is
+`tools/kprof_gaps.py` over a separate traced plain leg (the full event trace is 39 MB and not committed).
 
-## What it measures
+## Correction made inside this receipt
+
+The first pass of this receipt (and the PR text and a message that quoted it) gave plain decode as 58-59% GPU-busy and
+bounded a plain step at 1.7x. That figure used the first-to-last-kernel window of each leg, which includes the first
+request's one-time setup and prompt prefill (244 ms of a 1,513 ms trace). Over steady decode only, plain decode is
+**79.3% busy and 20.7% idle**, which bounds the gain from removing every idle microsecond at 1/0.793 = **1.26x**.
+The table below keeps both views.
+
+## Kernel time (`raw/`, `kernel-share.md`)
 
 | | plain decode (A) | managed K=7 (B) |
 |---|---:|---:|
-| GPU busy, share of the first-to-last-kernel window | 58.4% / 58.9% (warm / measured) | 79.9% / 77.8% |
+| GPU busy, first-to-last-kernel window (includes first-request setup) | 58.4% / 58.9% | 79.9% / 77.8% |
 | kernels per committed token | 1,674 / 2,112 | 1,404 / 1,448 |
 | GPU kernel time per committed token | 5.82 / 7.34 ms | 10.09 / 10.28 ms |
-| window per committed token | 9.97 / 12.47 ms | 12.64 / 13.21 ms |
 | GPU kernel time per verify round (68 rounds) | | 28.5 / 29.0 ms |
 
-The two plain legs differ by 26% in kernel count for the same 192 tokens and the cause is not isolated, so ranges
-are given. The tracer itself costs time: the traced plain legs decoded at 10.3-10.8 ms per token against 8.78 ms
-untraced in `../2026-12-17-rtx3090-abba-k7`.
+Legs are warm-up / measured. The two plain legs differ by 26% in kernel count for the same 192 tokens and the cause is
+not isolated, so ranges are given. The tracer costs time: traced plain legs decoded at 10.3-10.8 ms per token against
+8.78 ms untraced in `../2026-12-17-rtx3090-abba-k7`. The kernel-count and kernel-time rows still come from the
+pooled windows; the steady-state decode below (6.84 ms per token, 5.43 ms of kernels, 1,620 kernels) is a different
+leg with the first request removed, and its kernel time is slightly below the 5.8-7.3 ms range.
+
+## Where the idle time goes (`idle-gaps.txt`, plain decode, one traced leg)
+
+The trace is split at the end of the last one-time call. Before it is the first request (setup and prefill, 244 ms);
+after it is steady decode (300,341 kernels, about 185 tokens).
+
+| steady plain decode | per token |
+|---|---:|
+| window | 6.84 ms |
+| kernel time | 5.43 ms (79.3%) |
+| idle | 1.41 ms (20.7%) |
+| idle in **one gap per token** of 50 us or more (187 gaps, mean 1.27 ms, median 1.05 ms) | 1.28 ms |
+| idle in the other 276,218 gaps (between dependent kernels and graph nodes) | 0.13 ms |
+
+So graph-boundary and kernel-to-kernel latency is negligible (0.13 ms per token). The idle is one host hand-off per
+token. The host events around a median-length gap (listed in `idle-gaps.txt`) are:
+
+1. the previous token's last kernel ends and a 993,280-byte copy returns the logits (the 248,320-entry vocabulary) to the host;
+2. about **530 us with no CUDA call at all**: CPU-side work between the logits copy and the next token's inputs;
+3. about 110 us of about 25 small host-to-device copies (token, positions, masks) and syncs;
+4. a `cudaGraphLaunch` whose host call takes 396 us before the first kernel of the next step starts (a second launch
+   follows; 7.6 launches per token in all, median 413 us each, 3.77 ms of host time per token inside the call).
+
+What is not known: what the 530 us of CPU time consists of. The argmax over 248,320 logits, batch construction and
+llama.cpp's per-step graph bookkeeping are the candidates; this trace has no CPU samples. And whether the 396 us launch
+latency shrinks with a smaller or pre-armed graph is not tested.
+
+## Setup paid by the first request on a fresh worker (`idle-gaps.txt`, first lines)
+
+Before steady decode the trace holds about 122 ms of one-time CUDA calls (`cudaFuncSetAttribute` 62.5 ms, occupancy
+queries 25.0 ms, `cudaGraphInstantiate` 18.7 ms, `cudaFuncGetAttributes` 15.9 ms) inside a first request that took 244 ms
+including prefill of the prompt. The worker has no startup warm-up decode (`ls_worker_llamacpp.cpp` mentions
+"graph warmup" only in a comment about changing the row count), while stock `llama-server` runs one. In
+`../2026-12-17-rtx3090-abba-k7/rows.json` the ingest time of the plain legs (`prefill_s`, no startup calibration) averaged
+0.54 s against 0.15 s for the managed legs, whose calibration decodes warm the kernels first. That is consistent with a
+first-request cost the worker could pay before reporting ready. It is a lead, not a measured cause of the reported
+first-token latency; nothing here changes the worker.
 
 ## What follows from it
 
-1. **Plain decode leaves the card idle 41-42% of the time** on this stack (about 1.7-2.1 thousand launches per
-   token, 4.2-5.1 ms of idle per token while traced). Removing every idle gap would shorten a traced plain step
-   by at most 1/0.59 = 1.7x, and less once the tracer's own cost is excluded. Whole-step graph capture can only
-   remove idle time; it cannot reach 2.5x of a plain step on these numbers, and whether it recovers most of the gap
-   depends on what the idle time is. CUPTI shows kernels only: how much of it is the host-resident per-layer
-   embedding, the graph split it forces, launch overhead or the harness handshake is **not** decomposed here.
-2. **Plain decode's kernel time is 5.8-7.3 ms per token.** The planning estimate of a 2.7 ms DRAM floor (about 2 GB
-   read per token at the card's bandwidth) is an estimate, not measured here. Registers and per-launch times of
-   the biggest families are in `kernel-share.md`; none of that is attributed to a cause here.
-3. **Managed decode does more GPU work per committed token, not less: 10.1-10.3 ms against 5.8-7.3 ms, 1.4-1.75x.**
+1. **Whole-step graph capture is not where the plain step's time is.** llama.cpp already launches the step as CUDA
+   graphs; the idle that remains is one host hand-off per token (1.28 ms of a 6.84 ms traced step) plus 0.13 ms
+   elsewhere. Removing all idle bounds the step at 1.26x, and a larger graph would not remove the 530 us of CPU work or
+   the launch latency. The remaining time is 5.43 ms of kernels for 1,620 launches.
+2. **Managed decode does more GPU work per committed token, not less: 10.1-10.3 ms against 5.8-7.3 ms, 1.4-1.75x.**
    The single-column MMVQ launches that carry a verify batch average 168.6 us for IQ3_S against 23.5 us in plain
    decode (7.2x per launch; one launch covers every verify row), consistent with `../2026-12-17-rtx3090-abba-k7`
-   finding each exact verify row costs about 70% of a plain step. A graph cannot remove that work. Idle time is
-   already smaller in B (20-22%) because a round amortises the host work over about 2.8 committed tokens.
-
-So for the 3090 the work has two separable parts that this receipt supports measuring independently: idle time in
-the plain step (graph capture, bounded as above) and kernel time per verify row (batched kernels that stay
-bit-exact). Neither is claimed here.
+   finding each exact verify row costs about 70% of a plain step.
+3. So the plain step's levers on this card are kernel time (5.43 ms) and the per-token host hand-off (1.28 ms); the
+   verify path's lever is kernel time per row. None is claimed here.
 
 ## Limits
 
-One prompt, one model file, two runs per arm, one card. The drafter's own kernels are in B and are not separated
-(its Q8_0 `ncols=8` launches are in the table). `kernel-share.md` labels `mmvq t23` for a type the report does not
-name. Pooled shares mix the warm and measured legs.
+One prompt, one model file, two runs per arm, one card. The idle decomposition is one traced plain leg. The drafter's own
+kernels are in B and not separated. `kernel-share.md` labels `mmvq t23` for a type the report does not name. CUPTI
+timestamps cost time (about 20%), so absolute per-token times are inflated against the untraced 8.78 ms.
 
 ## Tool changes
 
-`tools/cupti_kprof.cpp` gains an optional `KPROF_COMM=<prefix>`: attach only to a process whose name starts with it.
-A harness that gives the worker and its GPU-less driver one environment otherwise lets the driver overwrite the
-worker's output with an empty one (the first attempt here wrote four empty files for that reason).
-`tools/kprof_report.py` takes an optional second argument naming the managed arm; its default is unchanged.
+`tools/cupti_kprof.cpp`: optional `KPROF_COMM=<prefix>` attaches only to a matching process (a harness that gives the worker
+and its GPU-less driver one environment otherwise lets the driver overwrite the worker's output with an empty one; the first
+attempt here wrote four empty files for that reason); optional `KPROF_TRACE=<tsv>` appends every kernel, runtime call,
+memcpy and synchronization event after the gate. `tools/kprof_report.py` takes an optional second argument naming the
+managed arm. New `tools/kprof_gaps.py` splits a trace into first-request setup and steady decode and decomposes the idle time.
