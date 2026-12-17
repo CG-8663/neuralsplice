@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neuralsplice"
-version = "0.1.0"
+version = "1.0.0"
 license = "Apache-2.0"
 description = "NeuralSplice: route local LLM inference across engines and hardware with token parity checks"
 requires-python = ">=3.11"
