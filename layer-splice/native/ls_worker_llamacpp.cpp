@@ -364,7 +364,9 @@ int main(int argc, char ** argv) {
     cparams.n_batch = (uint32_t) n_ctx;
     cparams.n_ubatch = 512;
 #ifdef HAVE_LLAMA_TOP2
-    cparams.n_outputs_max_per_seq = CUDA_VERIFY_ROWS; // sampler rows, not the raw prefill batch
+    // sampler rows, not the raw prefill batch - except draft-mtp, whose hidden tap needs every prompt row
+    // output, so the sampler's per-row buffers must cover a whole prefill submit (n_ubatch rows).
+    cparams.n_outputs_max_per_seq = mparams.load_mtp ? cparams.n_ubatch : CUDA_VERIFY_ROWS;
 #endif
     // Qwen4 split VERIFY (llama-cuda-verify.patch; measured sm_86, sm_120, sm_121, Vulkan on the M1 Max): batched rows are bit-exact, and a COMMIT inside
     // the last VERIFY rolls back through a 3-row ring instead of snapshot replay. Default with an in-worker
@@ -518,7 +520,9 @@ int main(int argc, char ** argv) {
     const auto cuda = cpu_only ? nullptr : ggml_backend_dev_by_name("CUDA0");
     // A GPU prefill asks for its last row's logits only, as llama-server does. All rows would also make llama
     // take a Vulkan prompt's 4-row checkpoint tail for a Qwen4 VERIFY and run it in the split mode.
-    const bool prompt_all_rows = !cuda && (cpu_only || !ggml_backend_dev_by_name("Vulkan0"));
+    // draft-mtp taps the final hidden row of EVERY prompt token, so llama refuses a prefill that
+    // outputs only its last row ("pooled embedding requires all tokens output").
+    const bool prompt_all_rows = mparams.load_mtp || (!cuda && (cpu_only || !ggml_backend_dev_by_name("Vulkan0")));
     int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
     // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
     if (snap_state) verify_limit = 1;
@@ -545,8 +549,23 @@ int main(int argc, char ** argv) {
         }
         const auto after = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, drafter.get());
         if (before.empty() || before.size() != after.size() ||
-            memcmp(before.data(), after.data(), before.size() * sizeof(float)))
+            memcmp(before.data(), after.data(), before.size() * sizeof(float))) {
+            fprintf(stderr, "ls-worker-llamacpp: drafter probe sizes before=%zu after=%zu\n", before.size(), after.size());
+            if (before.size() == after.size()) {
+                // Say where it differs: prefill (1 row), VERIFY width, or the single row.
+                const size_t V = (size_t) n_vocab;
+                const size_t seg[4] = { 0, V, V * (1 + (size_t) width), V * (2 + (size_t) width) };
+                const char * name[3] = { "prefill-last-row", "verify-width", "single-row" };
+                for (int g = 0; g < 3; ++g) {
+                    size_t bad = 0; float worst = 0;
+                    for (size_t i = seg[g]; i < seg[g + 1] && i < before.size(); ++i)
+                        if (before[i] != after[i]) { ++bad; worst = std::max(worst, std::fabs(before[i] - after[i])); }
+                    fprintf(stderr, "ls-worker-llamacpp: drafter probe %s: %zu of %zu logits differ, max |delta| %g\n",
+                            name[g], bad, seg[g + 1] - seg[g], worst);
+                }
+            }
             die("the drafter changes the target's logits: managed decode refused");
+        }
         fprintf(stderr, "ls-worker-llamacpp: in-worker drafter admitted, %zu target logit rows bitwise unchanged\n",
                 before.size() / n_vocab);
     }
@@ -1247,6 +1266,9 @@ int main(int argc, char ** argv) {
                 // drafter_probe() mirrors this rule: keep the two in step.
                 llama_batch_ext_set_output_logits(batch, idx, prompt_all_rows || !first || !last || component || verify || i == S - 1);
             }
+            // An all-rows-output prefill (draft-mtp) would be taken for a split-VERIFY ring submit by the
+            // patched llama, which reads this flag on every decode: only real VERIFY rows get the ring.
+            if (q4_ring && prompt_all_rows) setenv("LS_Q4_SPLIT_VERIFY", verify ? "1" : "0", 1);
             if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
                 die("llama_process failed");
             if (drafter && is_tok) drafter->observe((const int32_t *) ids + base, end - base, pos + base);
@@ -1277,7 +1299,8 @@ int main(int argc, char ** argv) {
                 have_pairs = sampler != nullptr;
 #endif
                 if (!verify) {
-                    if (!have_pairs) vtoks[0] = argmax_f32(llama_get_logits_ith(ctx, -1), n_vocab);
+                    // With every row output (draft-mtp) -1 is not this submit's last row: index it.
+                    if (!have_pairs) vtoks[0] = argmax_f32(llama_get_logits_ith(ctx, prompt_all_rows ? end - base - 1 : -1), n_vocab);
                     continue;
                 }
                 for (int i = base; i < end; ++i) {
@@ -1304,6 +1327,9 @@ int main(int argc, char ** argv) {
             if (!reported_stable) fprintf(stderr, "ls-worker-llamacpp: stable VERIFY %d -> %d\n", S, width);
             reported_stable = true;
         }
+        if (dbg && !verify && is_last)
+            fprintf(stderr, "ingest S=%d pos=%d first_tok=%d eog=%d all_rows=%d\n", S, (int) pos, (int) vtoks[0],
+                    (int) llama_vocab_is_eog(vocab, vtoks[0]), (int) prompt_all_rows);
         if (!component || cursor == n_owned - 1) pos += S;
         if (dbg)
             fprintf(stderr, "hop %d COMPUTE %.2fms\n", hop,
