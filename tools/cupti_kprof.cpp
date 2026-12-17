@@ -89,6 +89,13 @@ static void poller() {
 __attribute__((constructor)) static void init() {
     g_out = getenv("KPROF_OUT"); g_gate = getenv("KPROF_GATE");
     if (!g_out || !g_gate) return;
+    // KPROF_COMM=<prefix>: attach only to a process whose name starts with it. A harness that gives the worker and its
+    // driver one environment would otherwise let the GPU-less driver overwrite the worker's output with an empty one.
+    if (const char * only = getenv("KPROF_COMM")) {
+        char comm[64] = {0};
+        if (FILE * f = fopen("/proc/self/comm", "r")) { if (!fgets(comm, sizeof comm, f)) comm[0] = 0; fclose(f); }
+        if (strncmp(comm, only, strlen(only)) != 0) { g_out = nullptr; return; }
+    }
     cuptiActivityRegisterCallbacks(bufReq, bufDone);
     cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
     std::thread(poller).detach();
