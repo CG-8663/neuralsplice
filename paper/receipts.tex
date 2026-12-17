@@ -83,6 +83,14 @@
 \@namedef{rv@engines.llama3090.speedup}{1.06}
 \@namedef{rv@engines.mlx.engines}{2}
 \@namedef{rv@engines.mlx.parity}{144/144}
+\@namedef{rv@engines.ngram5060.managed}{107.37}
+\@namedef{rv@engines.ngram5060.parity}{48/48}
+\@namedef{rv@engines.ngram5060.plain}{101.53}
+\@namedef{rv@engines.ngram5060.speedup}{1.06}
+\@namedef{rv@engines.ngramm1.managed}{30.90}
+\@namedef{rv@engines.ngramm1.parity}{48/48}
+\@namedef{rv@engines.ngramm1.plain}{27.08}
+\@namedef{rv@engines.ngramm1.speedup}{1.14}
 \@namedef{rv@engines.prismml.accepted}{26}
 \@namedef{rv@engines.prismml.drafting}{one}
 \@namedef{rv@engines.prismml.offered}{29}
@@ -338,6 +346,8 @@ llama.cpp, DFlash2 & RTX 3090 & Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} & 1.06$\
 llama.cpp, adaptive-K & RTX 5060 Ti & Qwen3-4B \texttt{Q4\_K\_M} & 1.45$\times$ & 1{,}788 calls \\
 llama.cpp, Vulkan & M1 Max & Qwen4-35B IQ2X-mix & 0.84$\times$ & 72/72 legs \\
 llama.cpp, DFlash2 & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 0.71$\times$ & 132/132 legs \\
+llama.cpp, ngram-simple & M1 Max & Qwen4-35B IQ2X-mix & 1.14$\times$ & 48/48 legs \\
+llama.cpp, ngram-simple & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 1.06$\times$ & 48/48 legs \\
 Strata (greedy parity) & GB10 & Qwen4-35B, 40-layer split & -- & 16/16 steps \\
 PrismML & RTX 3090 & Ternary-Bonsai-2.5-27B \texttt{PTQ1\_0} & -- & 192/192 IDs \\
 MLX (mlx-lm, oMLX) & CPU & tiny Qwen3 & -- & 2 engines, 144/144 IDs each \\

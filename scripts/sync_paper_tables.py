@@ -52,6 +52,7 @@ FAMILIES = (
 ENGINE_KEYS = (
     "ENGLLAMA3090", "ENGADAPT5060", "ENGVULKANM1", "ENGVULKANM1ROWS",
     "ENGMLXCPU", "ENGSTRATA", "ENGPRISMML",
+    "ENGNGM1MAX", "ENGNGM1ROWS", "ENGNG5060", "ENGNG5060ROWS",
 )
 REQUIRED = {
     "C14", "X32", "X14", "FROZEN3", "GAP2C", "GAP2C_HQ1", "GAP2C_HQ2",
@@ -1211,6 +1212,57 @@ def engines_table(root, pins, out, df5060):
         r"llama.cpp, DFlash2", "RTX 5060 Ti", "Qwen4-35B IQ2X-mix",
         f"{out.values['df5060.pooled']}$\\times$", f"{par['legs']}/{par['legs']} legs",
     )))
+
+    # ngram-simple managed decode (#130): the drafter is the target's own
+    # token history, so it needs no draft-model memory. Each receipt runs the
+    # same 7-arm panel: S0/S1/S2 are stock passes (S0 is the parity reference,
+    # S1/S2 its determinism repeats) and A1/A2/B1/B2 are the managed drive
+    # legs. The Parity cell counts only the 48 managed legs.
+    def ngram_row(key, rowskey, engine, host):
+        leg_rows = verified(root, pins[rowskey])
+        reference = {
+            row["prompt"]: row["ids"]
+            for row in leg_rows
+            if row.get("label") == "S0"
+        }
+        managed = stock_repeat = 0
+        for row in leg_rows:
+            if row.get("label") == "S0":
+                continue
+            stock = reference.get(row["prompt"], [])
+            ids = row["ids"]
+            identical = (
+                row["prompt"] in reference
+                and stock[: len(ids)] == ids
+                and len(stock) - len(ids) <= 1
+            )
+            if not identical:
+                raise ValueError(f"{rowskey}: a leg differs from its stock reference")
+            if row.get("arm") in ("A", "B"):
+                managed += 1
+            else:
+                stock_repeat += 1
+        if managed != 48 or stock_repeat != 24:
+            raise ValueError(f"{rowskey}: arm mix changed; review the parity cell")
+        r = managed_row(
+            key, engine, host, r"Qwen4-35B IQ2X-mix",
+            parity=f"{managed}/{managed} legs",
+        )
+        if r.get("drafter") != "ngram-simple":
+            raise ValueError(f"{key}: drafter changed; review the row label")
+        return r
+
+    r = ngram_row("ENGNGM1MAX", "ENGNGM1ROWS", r"llama.cpp, ngram-simple", "M1 Max")
+    out.put("engines.ngramm1.speedup", r2(r["speedup"]))
+    out.put("engines.ngramm1.managed", r2(r["managed_tok_s"]))
+    out.put("engines.ngramm1.plain", r2(r["plain_tok_s"]))
+    out.put("engines.ngramm1.parity", "48/48")
+
+    r = ngram_row("ENGNG5060", "ENGNG5060ROWS", r"llama.cpp, ngram-simple", "RTX 5060 Ti")
+    out.put("engines.ngram5060.speedup", r2(r["speedup"]))
+    out.put("engines.ngram5060.managed", r2(r["managed_tok_s"]))
+    out.put("engines.ngram5060.plain", r2(r["plain_tok_s"]))
+    out.put("engines.ngram5060.parity", "48/48")
 
     # Strata: layer-split greedy parity anchor. The receipt carries no draft,
     # verify or managed fields, and the row must keep saying so: a receipt swap

@@ -981,7 +981,12 @@ plain at \rv{engines.vulkanm1.parity} independent-leg parity
 (\rv{engines.vulkanm1.reflegs} stock-reference legs excluded), and DFlash2
 managed decode on the 16 GB 5060 Ti
 measures \rv{df5060.pooled}$\times$; both are reported with the same
-weight as the wins. Strata contributes a \rv{engines.strata.parity}-step
+weight as the wins. The \texttt{ngram-simple} drafter, which drafts from
+the target's own token history and so needs no draft-model memory,
+measures \rv{engines.ngramm1.speedup}$\times$ plain on the M1 Max and
+\rv{engines.ngram5060.speedup}$\times$ on the RTX 5060 Ti, each at
+\rv{engines.ngramm1.parity} managed-leg parity against the stock
+reference. Strata contributes a \rv{engines.strata.parity}-step
 greedy token-parity anchor across its layer split, the MLX family proves
 \rv{engines.mlx.parity} identical IDs through each of
 \rv{engines.mlx.engines} workers with speed deliberately unmeasured. The
