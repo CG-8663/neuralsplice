@@ -1569,10 +1569,11 @@ def main(argv=None) -> int:
         managed = bool(managed_flags(args))
         if managed:
             # splice-core refuses --managed-decode beside these; say so before
-            # anything loads. The worker owns the drafter and the K: splice-core
-            # starts with the contract check at main.zig's managed gate, so no
-            # controller mode (adaptive included) may ride along until the door
-            # grows a host-steered K path.
+            # anything loads. Managed decode already adapts K itself every
+            # round (driver.zig runManagedPipeline: reflex.pick(ceiling) before
+            # each round, reflex.observe(stats) after; LS_MANAGED_REFLEX=0 pins
+            # the ceiling), so a second controller would only desync - the
+            # refusal is the one-controller contract, not a gap.
             replaced = [flag for flag, given in (
                 ("--metacontroller " + str(args.metacontroller),
                  args.metacontroller not in (None, "off")),
@@ -1581,7 +1582,8 @@ def main(argv=None) -> int:
                 ("--component-profile", args.component_profile),
                 ("--router-state", args.router_state)) if given]
             if replaced:
-                ap.error(f"--draft-spec/--draft-model start managed decode, which replaces {', '.join(replaced)}")
+                ap.error(f"--draft-spec/--draft-model start managed decode, which replaces "
+                         f"{', '.join(replaced)} (managed decode adapts K itself via ManagedReflex)")
         # serve() picks the adaptive policy for a draft-model route unless a controller was named.
         args.metacontroller_default = args.metacontroller is None
         args.metacontroller = args.metacontroller or ("off" if managed else "on")
