@@ -161,8 +161,7 @@ AUTO_ON: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {
 
 # Where a build of llama.cpp leaves llama-server, in the checkout our own build steps name. An install off PATH is
 # common (a service unit calls the binary by full path), and an engine found there is installed, not missing.
-BUILD_DIRS = ("~/llama.cpp/build/bin", "~/src/llama.cpp/build/bin", "/opt/llama.cpp/build/bin",
-              "/opt/*/llama.cpp/build/bin")
+BUILD_DIRS = ("~/llama.cpp/build/bin", "/opt/llama.cpp/build/bin", "/opt/*/llama.cpp/build/bin")
 
 # Tools an automated install needs first, and how to get them: no install path ends at "command not found".
 TOOL_HINTS = {
