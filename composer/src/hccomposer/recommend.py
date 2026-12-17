@@ -441,6 +441,24 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         note="llama.cpp fork that executes PTQ1_0 ternary (Bonsai) weights + built-in MTP; "
              "stock llama.cpp cannot decode the 1.58-bit weight format",
     ),
+    "betelgeuse": EngineInfo(
+        "betelgeuse", "Betelgeuse", "MIT", "Betelgeuse-AI/Betelgeuse",
+        InstallSpec(
+            kind="manual",
+            manual_steps=(
+                "Linux x86-64, NVIDIA SM86 (Ampere) only for the published binary: "
+                "download the release tarball from github.com/Betelgeuse-AI/Betelgeuse/releases "
+                "(SHA256SUMS.txt ships alongside) or run its install.sh after reading it",
+                "serve: betelgeuse serve MODEL --port 8080  (OpenAI-compatible + /betelgeuse dashboard; "
+                "raw engine: bel-server -m MODEL.gguf ...)",
+            ),
+            verify_port=8080,
+        ),
+        ("qwen4exp", "qwen4", "inkling"),
+        note="llama.cpp fork tuned for consumer GPUs: unified VMM expert bank, BasinKV "
+             "host-backed NVFP4 KV, DFlash2 MXFP4 draft (sagittarius-a) for Qwen4-35B-A3B; "
+             "release binary is SM86-only, other SKUs compile-only",
+    ),
 }
 
 # ---------------------------------------------------------------- matrix ----
@@ -520,6 +538,26 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
             ),
             RankedEngine(
                 "bare", "GB10-only pure-Rust sm_121a runtime (DGX Spark, Ascent GX10)",
+                "upstream",
+            ),
+            RankedEngine("llamacpp", "portable baseline", "tier1"),
+        ),
+        "ampere": (
+            # SM86 is Betelgeuse's published Tier-1 target; _supports() keeps
+            # it to the Qwen4/Inkling families it actually accelerates.
+            RankedEngine(
+                "betelgeuse",
+                "Qwen4-35B-A3B specialist: VMM expert bank + BasinKV NVFP4 host KV + "
+                "DFlash2 draft; upstream-validated on RTX 30-series SM86",
+                "upstream",
+            ),
+            RankedEngine(
+                "vllm", "paged continuous batching; ~2x serving throughput vs llama.cpp on CUDA (upstream benches)",
+                "upstream", gain=2.0, gain_scope="batched CUDA serving throughput vs llama.cpp",
+            ),
+            RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1"),
+            RankedEngine(
+                "tqllm", "TurboQuant C++ path for Qwen4/Inkling/Gemma/Nemotron-H",
                 "upstream",
             ),
             RankedEngine("llamacpp", "portable baseline", "tier1"),

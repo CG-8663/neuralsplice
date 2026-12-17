@@ -45,7 +45,7 @@ GetJson = Callable[[str, float], Mapping[str, Any]]
 HEALTH_TIMEOUT_S = 2.0
 MODELS_TIMEOUT_S = 3.0
 
-# The 18-engine bus: every watched family, its loopback port list and the
+# The engine bus: every watched family, its loopback port list and the
 # shape of a healthy answer. Families share ports; probing is per-URL, so
 # one entry per (family, port) pair covers the whole bus. "family" is a
 # hint — a URL's identity comes from what it answers, not from the table.
@@ -74,6 +74,11 @@ ENGINE_PORTS: dict[str, tuple[int, ...]] = {
     # SGLang patch (sglang_qwen38, default port 30000). Per-URL identity
     # via the served_by/model stamp, never the port alone.
     "solospec": (30000,),
+    # Betelgeuse (Betelgeuse-AI/Betelgeuse, MIT): llama.cpp fork for
+    # consumer GPUs; `betelgeuse serve` is OpenAI-compatible on :8080 like
+    # llama.cpp — per-URL identity via /betelgeuse/telemetry, never the
+    # port alone.
+    "betelgeuse": (8080,),
 }
 
 
@@ -123,6 +128,16 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
     try:
         props = get(f"{root}/props", timeout_s)
         if isinstance(props.get("default_generation_settings"), Mapping):
+            # Betelgeuse is a llama.cpp fork with the same /props shape; its
+            # /betelgeuse/telemetry endpoint is the distinguishing marker.
+            try:
+                telemetry = get(f"{root}/betelgeuse/telemetry", timeout_s)
+                if isinstance(telemetry, Mapping) and isinstance(
+                    telemetry.get("server"), Mapping
+                ):
+                    return "betelgeuse"
+            except (OSError, ValueError, urllib.error.URLError):
+                pass
             return "llamacpp"
         if props.get("role") == "omarchy-ane" or "ane" in str(props.get("device", "")).lower():
             return "omarchy-ane"
