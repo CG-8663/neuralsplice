@@ -96,6 +96,8 @@
 \@namedef{rv@engines.prismml.offered}{29}
 \@namedef{rv@engines.prismml.parity}{192/192}
 \@namedef{rv@engines.strata.parity}{16/16}
+\@namedef{rv@engines.stratamtp.parity}{12/12}
+\@namedef{rv@engines.stratamtp.speedup}{1.42}
 \@namedef{rv@engines.vulkanm1.managed}{22.94}
 \@namedef{rv@engines.vulkanm1.parity}{72/72}
 \@namedef{rv@engines.vulkanm1.plain}{27.36}
@@ -437,11 +439,12 @@ llama.cpp, DFlash2 & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 0.71$\times$ & 132/132 l
 llama.cpp, ngram-simple & M1 Max & Qwen4-35B IQ2X-mix & 1.14$\times$ & 48/48 legs \\
 llama.cpp, ngram-simple & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 1.06$\times$ & 48/48 legs \\
 Strata (greedy parity) & GB10 & Qwen4-35B, 40-layer split & -- & 16/16 steps \\
+Strata (own MTP, no worker) & RTX 5060 Ti & Qwen4-35B-A3B Compact & 1.42$\times$ & 12/12 prompts \\
 PrismML & RTX 3090 & Ternary-Bonsai-2.5-27B \texttt{PTQ1\_0} & -- & 192/192 IDs \\
 MLX (mlx-lm, oMLX) & CPU & tiny Qwen3 & -- & 2 engines, 144/144 IDs each \\
 \bottomrule
 \end{tabular}
-\caption{Token-exact decode coverage by worker engine, one newest verified receipt per engine. Managed/plain is managed tok/s over plain tok/s on the same host and target; ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps or IDs equal to the plain or stock reference. The Strata row is a greedy layer-split parity check with no draft round; the PrismML row's draft offers covered one of its three prompts, with single-row verify per round.}
+\caption{Token-exact decode coverage by worker engine, one newest verified receipt per engine. Managed/plain is managed over plain tok/s on the same host and target: decode tok/s with prefill excluded for the worker panels, and emitted tokens over HTTP wall seconds with prefill included for the adaptive-depth row. ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps, prompts or IDs equal to the plain or stock reference. The first Strata row is a greedy layer-split parity check with no draft round. The second is the engine's own MTP speculation at $K=1$, identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so it is not managed decode. The PrismML row's draft offers covered one of its three prompts, with single-row verify per round.}
 \label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%

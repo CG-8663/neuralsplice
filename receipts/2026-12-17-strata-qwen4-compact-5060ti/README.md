@@ -3,8 +3,9 @@
 Engine: Strata `strata-q4-lite` 0.1.75.2 (the standalone engine the `.strata` builds run on), RTX 5060 Ti
 16 GB, Compact build with the model's MTP sidecar and the PLE-Q4 table, all from the public
 `strata-engine/Qwen4-35B-A3B-Strata` repository. Every routed expert is on the card
-(`8189 of 8189 MiB of experts on the card (100.0 % of the experts)`, 0 drive reads). Pack files were
-checked against the published sizes, not hashes.
+(`8189 of 8189 MiB of experts on the card (100.0 % of the experts)`, 0 drive reads). The three files' SHA-256 match
+the repository's published `SHA256SUMS.txt` (Compact `57bd0ebb...a4829`, MTP `a88c15d2...bcbc2`,
+PLE-Q4 `2d98fe1c...cda2c60`; `sha256sum -c` OK on all three).
 
 ## Files
 

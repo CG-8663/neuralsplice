@@ -1445,6 +1445,19 @@ def engines_table(root, pins, out, df5060):
         raise ValueError("ENGSTRATA: the row must say greedy parity")
     out.put("engines.strata.parity", f"{s['decode_steps']}/{s['decode_steps']}")
 
+    # Strata's own MTP speculation, measured on its engine with no NeuralSplice worker: shown for
+    # completeness and labelled in the row; it must not be mistaken for a managed-decode cell.
+    k1 = verified(root, pins["STRATAK1"])
+    close(float(k1["sp.k1.spec"]) / float(k1["sp.k1.plain"]), float(k1["sp.k1.x"]), 1e-3, "STRATAK1")
+    rows.append(" & ".join((
+        "Strata (own MTP, no worker)", "RTX 5060 Ti", r"Qwen4-35B-A3B Compact",
+        rf"{k1['sp.k1.x']}$\times$", f"{k1['sp.k1.n']}/{k1['sp.k1.n']} prompts",
+    )))
+    if "no worker" not in rows[-1]:
+        raise ValueError("STRATAK1: the row must say no worker took part")
+    out.put("engines.stratamtp.speedup", k1["sp.k1.x"])
+    out.put("engines.stratamtp.parity", f"{k1['sp.k1.n']}/{k1['sp.k1.n']}")
+
     # PrismML: token-exact managed decode; draft offers fired on one of three
     # prompts (the pin anchors the offered=0 lines for the other two).
     if "ENGPRISMML" in pins:
@@ -1493,13 +1506,17 @@ def engines_table(root, pins, out, df5060):
         "Engine & Host & Target & Managed/plain & Parity",
         rows,
         r"Token-exact decode coverage by worker engine, one newest verified receipt "
-        r"per engine. Managed/plain is managed tok/s over plain tok/s on the same "
-        r"host and target; ``--'' marks cells with no measured speed claim, and "
+        r"per engine. Managed/plain is managed over plain tok/s on the same host "
+        r"and target: decode tok/s with prefill excluded for the worker panels, and "
+        r"emitted tokens over HTTP wall seconds with prefill included for the "
+        r"adaptive-depth row. ``--'' marks cells with no measured speed claim, and "
         r"losses carry the same weight as wins. Each Parity cell names its unit: "
-        r"legs, calls, steps or IDs equal to the plain or stock reference. The "
-        r"Strata row is a greedy layer-split parity check with no draft round; "
-        r"the PrismML row's draft offers covered one of its three prompts, with "
-        r"single-row verify per round.",
+        r"legs, calls, steps, prompts or IDs equal to the plain or stock reference. The "
+        r"first Strata row is a greedy layer-split parity check with no draft round. "
+        r"The second is the engine's own MTP speculation at $K=1$, identical to "
+        r"Strata's plain decode on every prompt: no NeuralSplice worker took part, so "
+        r"it is not managed decode. The PrismML row's draft offers covered one of "
+        r"its three prompts, with single-row verify per round.",
         "tab:engines",
         wide=True,
     )
