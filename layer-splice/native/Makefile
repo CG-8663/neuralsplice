@@ -245,15 +245,19 @@ test_econ_gate: test_econ_gate.cpp econ_gate.h
 test_merlin_head: test_merlin_head.cpp merlin_head.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
+test_spec_tree: test_spec_tree.cpp spec_tree.h
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
 test_strata_worker: test_strata_worker.cpp ls_strata_worker.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) -o $@ test_strata_worker.cpp lsp1.o -lpthread
 
-test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate test_merlin_head test_strata_worker test_tqllm_worker test_tqllm_driver
+test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate test_merlin_head test_strata_worker test_tqllm_worker test_tqllm_driver test_spec_tree
 	./test_draft_pick
 	./test_reflex_price
 	./test_managed
 	./test_econ_gate
 	./test_merlin_head
+	./test_spec_tree
 	./test_strata_worker
 	./test_tqllm_worker
 	./lsp1_echo selftest 1000 2560
