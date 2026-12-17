@@ -30,8 +30,8 @@ Timings are llama.cpp `timings.predicted_per_second` over the 256 generated toke
 
 ## Findings
 
-- **Sequential greedy verification is token-exact** against Betelgeuse plain decode on this prompt
-  (1053/1053 chars identical, greedy). This matches upstream's caveat that `--spec-verify batched`
+- **Sequential greedy verification produced byte-identical text** to Betelgeuse plain decode on this prompt
+  (1053/1053 chars identical). The responses do not include token IDs. This matches upstream's caveat that `--spec-verify batched`
   is experimental and *not* bitwise: the batched arm diverged at character 81
   (`Run with: python` vs `Run with:  python`) despite 73% draft acceptance.
 - **Batched verify is faster per round but loses parity** (65.4 vs 102.7 tok/s here — sequential won

@@ -1039,9 +1039,9 @@ whose batched forward is close to flat in $W$.
 \subsection{Token-exact decode across worker engines}
 \label{sec:engines}
 \rtab{engines}
-Table~\ref{tab:engines} collects the newest verified token-exact run
-artifact for each worker engine the door can host. Token-exact output is
-proven on every engine. Managed decode with a draft-and-verify round has
+Table~\ref{tab:engines} compares managed and engine-native decode.
+Each row reports the parity unit the run actually recorded.
+Managed decode with a draft-and-verify round has
 run through the llama.cpp, MLX-family and PrismML workers; it has not run
 through a Strata worker, whose own MTP speculation is measured on its
 engine instead (Section~\ref{sec:rowcost}). A speed claim exists only
@@ -1098,9 +1098,9 @@ on every $K$. Outside the door as well, Betelgeuse's own DFlash2
 speculation with the Sagittarius-A drafter measures
 \rv{engines.betelgeuse.speedup}$\times$ plain on the RTX 3090
 (\rv{engines.betelgeuse.managed} against \rv{engines.betelgeuse.plain}
-tok/s) with byte-identical greedy output on the measured prompt; its
-batched verify mode is not bitwise and is logged in the run artifact, not
-the table. Equation
+tok/s) with byte-identical greedy text on the sole measured prompt.
+No token IDs were returned. Batched verification diverged and is
+excluded from the speedup row. Equation
 \ref{eq:round} predicts the shape of this table: an engine pays for
 managed decode only when its batched VERIFY is cheap enough relative to
 a plain step, and the verified runs now show which side of that line each
@@ -1409,7 +1409,7 @@ Registry keys & Measures \\
 \texttt{GB10DENSEVERIFY} & dense Qwen3 VERIFY exactness on GB10 (Table~\ref{tab:exact}) \\
 \texttt{GB10VETO32}, \texttt{GB10VETO14} & static speculation and the margin veto on dense Qwen3, GB10 (Table~\ref{tab:gb10veto}) \\
 \texttt{DFLASH25060}, \texttt{DFLASH25060ROWS} & managed DFlash2 decode on a 16\,GB card (Tables~\ref{tab:verifyrows}, \ref{tab:engines}) \\
-\texttt{ENGLLAMA3090}, \texttt{ENGADAPT5060}, \texttt{ENGVULKANM1}, \texttt{ENGVULKANM1ROWS}, \texttt{ENGNGM1MAX}, \texttt{ENGNGM1ROWS}, \texttt{ENGNG5060}, \texttt{ENGNG5060ROWS}, \texttt{ENGSTRATA}, \texttt{ENGMLXCPU}, \texttt{ENGPRISMML}, \texttt{ENGLLAMAGB10}, \texttt{ENGPRISMGB10}, \texttt{STRATABGB10}, \texttt{MLXQ4MTP}, \texttt{BETELGEUSE3090} & multi-engine token-exact decode coverage (Table~\ref{tab:engines}) \\
+\texttt{ENGLLAMA3090}, \texttt{ENGADAPT5060}, \texttt{ENGVULKANM1}, \texttt{ENGVULKANM1ROWS}, \texttt{ENGNGM1MAX}, \texttt{ENGNGM1ROWS}, \texttt{ENGNG5060}, \texttt{ENGNG5060ROWS}, \texttt{ENGSTRATA}, \texttt{ENGMLXCPU}, \texttt{ENGPRISMML}, \texttt{ENGLLAMAGB10}, \texttt{ENGPRISMGB10}, \texttt{STRATABGB10}, \texttt{MLXQ4MTP}, \texttt{BETELGEUSE3090}, \texttt{BETELPLAIN}, \texttt{BETELSEQ}, \texttt{BETELBATCH} & multi-engine rates and parity by unit (Table~\ref{tab:engines}) \\
 \bottomrule
 \end{tabularx}
 \caption{Registry keys and the tables they generate.}

@@ -652,9 +652,21 @@
     "path": "receipts/2026-12-17-gb10-prismml-dflash2-managed/panel-3286775/receipt.json",
     "sha256": "79dd36f0a345c4030fc546c465bf249721d8f0d1eb416de665dafb3f1f0e0a6d"
   },
+  "BETELPLAIN": {
+    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/plain-run.json",
+    "sha256": "0034967c257b350c19990edfef718960526d971712c0d6f35cdcd9226167894c"
+  },
+  "BETELSEQ": {
+    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/seq-run.json",
+    "sha256": "a9a844d7c2c52bd5b459fe402207b042f6fe76866a493490af4165241cee4e9a"
+  },
+  "BETELBATCH": {
+    "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/spec-run.json",
+    "sha256": "e9fde02385de628413bd110515fbe2cffc46e6ec176692519c13bd9ea5775e43"
+  },
   "BETELGEUSE3090": {
     "note": "Betelgeuse 0.10.0 bel-server own DFlash2 (Sagittarius-A drafter) on RTX 3090, Qwen4-35B-A3B GSQ-RCO IQ3_XXS CPU-expert regime: sequential verify 102.71 vs plain 38.18 tok/s (2.69x), byte-identical greedy on 1/1 prompt; batched verify 65.44 tok/s not bitwise; no NeuralSplice worker (#158)",
     "path": "receipts/2026-12-17-betelgeuse-dflash2-3090/summary.json",
-    "sha256": "c6894495277d5cd8d945646513012dcf92979b19a0e308431c762b1e69b05380"
+    "sha256": "7e3a2c65f8bb1bde7c5743ab9838d1092983c6b13c0570912c39f6414deb49c2"
   }
 }

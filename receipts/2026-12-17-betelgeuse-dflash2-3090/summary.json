@@ -26,7 +26,7 @@
   }
  },
  "notes": [
-  "sequential greedy verify is token-exact vs Betelgeuse plain decode on the single measured prompt",
+  "sequential greedy verify produced byte-identical text vs Betelgeuse plain decode on one prompt; token IDs not recorded",
   "batched verify is experimental and NOT bitwise (upstream caveat confirmed): 65.44 tok/s, output diverged",
   "Betelgeuse is a llama.cpp fork; parity vs stock llama.cpp/Strata NOT measured",
   "one prompt, one run per arm, ~8min window, no ABBA/variance",
