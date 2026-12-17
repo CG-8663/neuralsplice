@@ -196,7 +196,8 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
     <span class="mast__mark">NeuralSplice</span>
     <nav class="mast__nav">
       <a href="#how">How it works</a>
-      <a href="#numbers">Numbers</a>
+      <a href="#numbers">Held-out</a>
+      <a href="#speedups">Speedups</a>
       <a href="#engines">Engines</a>
       <a href="#quickstart">Quickstart</a>
     </nav>
@@ -208,10 +209,12 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
     <p class="hero__lede">
       <strong>A two-tier AI inside your AI.</strong> Neural Reflex reacts in
       microseconds on host CPU to hardware drift and bad drafts. Neural Conductor
-      runs on an idle NPU to steer the run. NeuralSplice sits in front of the
-      engines you already run — llama.cpp, Strata, oMLX, mlx-serve — and speeds
-      up every call <strong>losslessly</strong>: the real model checks every
-      draft, so responses are identical, not approximated.
+      runs on an idle NPU to steer the run. On <code>:18092</code>,
+      <code>splice up MODEL.gguf</code> runs managed decode — drafts plus
+      verification — while bare <code>splice up</code> routes to the engines you
+      already run (llama.cpp, Strata, oMLX, mlx-serve). Managed decode speeds
+      up calls <strong>losslessly</strong>: the real model checks every draft,
+      so responses are identical, not approximated.
     </p>
     <div class="hero__actions">
       <a class="btn btn-ember" href="#quickstart">30-second quickstart</a>
@@ -243,7 +246,8 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
       <h2>Not another inference engine</h2>
       <span class="label">route · draft · verify</span>
     </div>
-    <pre class="route">your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──fastest route──▶ llama.cpp / Strata / oMLX / mlx-serve
+    <pre class="route">splice up MODEL.gguf   your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──drafts + checks──▶ llama.cpp worker
+splice up              your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──forwards as is──▶ llama.cpp / Strata / oMLX / mlx-serve
                         │
                         └── live counters: GET /v1/splice/stats</pre>
     <div class="tiers" style="margin-top:24px">
@@ -263,8 +267,10 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
         <div class="spec">NPU/ANE sidecar · under 1 ms async · 0% GPU/VRAM</div>
         <p>The conductor watching the orchestra: an idle NPU reads serving
         telemetry and entropy trajectories off the GPU to advise on reasoning
-        loops, active experts and phase handoffs — and can tell Reflex to stop
-        speculating without making the model wait for a prediction.</p>
+        loops, active experts and phase handoffs. On first <code>splice serve</code>
+        it also measures the host — chip, accelerators, RAM bandwidth, storage
+        speed, live power mode — to set where KV spills from RAM to SSD. It can
+        tell Reflex to stop speculating without making the model wait.</p>
       </div>
     </div>
     <div class="plate">
@@ -331,6 +337,51 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
     </div>
   </section>
 
+  <section id="speedups">
+    <div class="sec-head">
+      <h2>Measured speedups</h2>
+      <span class="label">decode tok/s unless noted · losses count the same</span>
+    </div>
+    <p class="callout" style="margin-top:0;margin-bottom:16px">Every row is a run
+    where a NeuralSplice worker executed the decode loop. Engine-native numbers
+    are quarantined in the reference table below — they are context for what
+    each engine does unaided, not NeuralSplice speedups.</p>
+    <table>
+      <thead>
+        <tr><th>Path</th><th>Hardware</th><th>Model</th><th class="num">Speedup</th><th>Parity</th></tr>
+      </thead>
+      <tbody>
+        <tr class="win"><td><strong>xkv-bridge 64K KV streaming</strong>, wall-clock (not speculation)</td><td>M1 Max iGPU (Vulkan) + RTX 5060 Ti</td><td>Qwen3-0.6B bf16</td><td class="num"><strong>7.16x</strong></td><td>exact, 4/4 ABBA pairs</td></tr>
+        <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-32B Q4_K_M</td><td class="num">1.84x</td><td>48/48 runs token-identical</td></tr>
+        <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-14B Q4_K_M fine-tune</td><td class="num">1.43x</td><td>48/48 runs token-identical</td></tr>
+        <tr><td>Managed decode, llama.cpp + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">1.37x</td><td>132/132 legs</td></tr>
+        <tr><td>Managed decode, ngram-simple drafter</td><td>Apple M1 Max (Vulkan)</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.14x</td><td>84/84 legs token-identical</td></tr>
+        <tr><td>Managed decode, DFlash2 at manual K=2 (K=3 break-even)</td><td>RTX 3090</td><td>Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS</td><td class="num">1.06x</td><td>88/88 legs</td></tr>
+        <tr><td>Managed decode, ngram-simple drafter</td><td>RTX 5060 Ti</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.06x</td><td>84/84 legs token-identical</td></tr>
+        <tr><td>Managed decode, PrismML + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">0.89x</td><td>84/84 legs</td></tr>
+      </tbody>
+    </table>
+    <p class="callout"><a href="../README.md#measured-speedups">Receipt for every row</a> ·
+    <a href="BENCHMARKS.md">methodology and limits</a></p>
+
+    <h3 style="margin-top:36px">Engine-native reference runs <span class="label" style="margin-left:8px">no NeuralSplice worker took part</span></h3>
+    <table>
+      <thead>
+        <tr><th>Engine run</th><th>Hardware</th><th>Model</th><th class="num">Speedup</th><th>Parity</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Betelgeuse + Sagittarius-A DFlash2</td><td>RTX 3090</td><td>Qwen4-35B-A3B IQ3_XXS</td><td class="num">2.69x</td><td>byte-identical text (N=1 prompt, char-level)</td></tr>
+        <tr><td>Strata own MTP K=2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B Compact</td><td class="num">1.48x</td><td>24/24 legs IDENTICAL</td></tr>
+        <tr><td>Strata own MTP K=1</td><td>RTX 5060 Ti</td><td>Qwen4-35B-A3B Compact</td><td class="num">1.42x</td><td>12/12 prompts IDENTICAL</td></tr>
+        <tr><td>MLX own MTP, K=2</td><td>M1 Max</td><td>Qwen4-35B-A3B oQ4e-mtp</td><td class="num">1.35x</td><td><strong>not token-exact (0/12 identical)</strong></td></tr>
+        <tr><td>Betelgeuse + DFlash2, sm_120 source build</td><td>RTX 5060 Ti</td><td>Qwen4-35B-A3B Q4_K_M</td><td class="num">0.94x</td><td>byte-identical</td></tr>
+      </tbody>
+    </table>
+    <p class="callout">These measure each engine running <strong>by
+    itself</strong>. None count as NeuralSplice speedups — the MLX row shows
+    why parity columns matter: a fast engine that answers differently.</p>
+  </section>
+
   <section id="engines">
     <div class="sec-head">
       <h2>Engines with committed parity receipts</h2>
@@ -363,25 +414,36 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
   <section id="quickstart">
     <div class="sec-head">
       <h2>30 seconds in</h2>
-      <span class="label label--ember">the one rule: never stop after step 2</span>
+      <span class="label label--ember">the one rule: managed decode or nothing</span>
     </div>
     <div class="steps">
       <div class="step">
         <div class="step__n">1</div>
         <div>
           <span class="label">Install</span>
-          <code>python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer</code>
+          <code>python3 -m venv .venv && . .venv/bin/activate && python -m pip install -e ./composer -e ./layer-splice</code>
         </div>
       </div>
       <div class="step">
         <div class="step__n">2</div>
         <div>
-          <span class="label">Start an engine with your model</span>
-          <code>splice engines recommend   # pick one · splice engines install · start it</code>
+          <span class="label">Pick your engine pair</span>
+          <code>splice init   # reads this machine, names the engine pair, prints install steps</code>
+          <p><code style="display:inline;padding:2px 6px;margin:0">--model MODEL</code>
+          picks the pair that can serve your model;
+          <code style="display:inline;padding:2px 6px;margin:0">--install</code>
+          runs the installs after asking, and states which speeds are measured.</p>
         </div>
       </div>
       <div class="step">
         <div class="step__n">3</div>
+        <div>
+          <span class="label">Build the managed path</span>
+          <code># worker · tokenizer · door — see docs/standing-service.md#serve-your-own-model</code>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step__n">4</div>
         <div>
           <span class="label">Start managed decode with your model</span>
           <code>splice up MODEL.gguf   # binds http://127.0.0.1:18092 — point your client at :18092/v1</code>
