@@ -54,6 +54,7 @@ ENGINE_KEYS = (
     "ENGLLAMA3090", "ENGADAPT5060", "ENGVULKANM1", "ENGVULKANM1ROWS",
     "ENGMLXCPU", "ENGSTRATA", "ENGPRISMML",
     "ENGNGM1MAX", "ENGNGM1ROWS", "ENGNG5060", "ENGNG5060ROWS",
+    "ENGLLAMAGB10", "ENGPRISMGB10", "STRATABGB10",
 )
 REQUIRED = {
     "C14", "X32", "X14", "FROZEN3", "GAP2C", "GAP2C_HQ1", "GAP2C_HQ2",
@@ -1481,6 +1482,48 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.stratamtp.speedup", k1["sp.k1.x"])
     out.put("engines.stratamtp.parity", f"{k1['sp.k1.n']}/{k1['sp.k1.n']}")
 
+    # GB10 matched panel (#13295): one host, one 12-prompt x 192-token decode
+    # panel, stock reference legs plus ABBA plain/managed legs per engine.
+    # llama.cpp and PrismML rows are managed decode with the same DFlash2
+    # drafter; the Strata row is the engine's own MTP K sweep, labelled
+    # no-worker like the 5060 Ti row.
+    gb = managed_row("ENGLLAMAGB10", r"llama.cpp, DFlash2", "GB10",
+                     r"Qwen4-35B-A3B UD-Q4\_K\_M")
+    out.put("engines.gb10llama.speedup", r2(gb["speedup"]))
+    out.put("engines.gb10llama.managed", r2(gb["managed_tok_s"]))
+    out.put("engines.gb10llama.plain", r2(gb["plain_tok_s"]))
+    out.put("engines.gb10llama.parity",
+            f"{gb['token_parity']['legs']}/{gb['token_parity']['legs']}")
+
+    gp = managed_row("ENGPRISMGB10", "PrismML", "GB10",
+                     r"Qwen4-35B-A3B UD-Q4\_K\_M")
+    out.put("engines.gb10prism.speedup", r2(gp["speedup"]))
+    out.put("engines.gb10prism.managed", r2(gp["managed_tok_s"]))
+    out.put("engines.gb10prism.plain", r2(gp["plain_tok_s"]))
+    out.put("engines.gb10prism.parity",
+            f"{gp['token_parity']['legs']}/{gp['token_parity']['legs']}")
+
+    st = verified(root, pins["STRATABGB10"])
+    if st.get("engine") != "strata-q4-lite" or str(st.get("best_k")) not in st.get("ks", {}):
+        raise ValueError("STRATABGB10: receipt shape changed")
+    for k, cell in st["ks"].items():
+        close(cell["spec_tok_s"] / cell["plain_tok_s"], cell["speedup"], 1e-3,
+              f"STRATABGB10 K={k}")
+        if cell["prompt_legs_identical"] != "24/24":
+            raise ValueError(f"STRATABGB10 K={k}: parity cell changed")
+    bk = st["ks"][str(st["best_k"])]
+    rows.append(" & ".join((
+        "Strata (own MTP, no worker)", "GB10", r"Qwen4-35B-A3B Compact",
+        rf"{r2(bk['speedup'])}$\times$", "24/24 prompts",
+    )))
+    if "no worker" not in rows[-1]:
+        raise ValueError("STRATABGB10: the row must say no worker took part")
+    for k, cell in st["ks"].items():
+        out.put(f"engines.stratamtp.gb10.k{k}", r2(cell["speedup"]))
+    out.put("engines.stratamtp.gb10.best", r2(bk["speedup"]))
+    out.put("engines.stratamtp.gb10.best-k", str(st["best_k"]))
+    out.put("engines.stratamtp.gb10.parity", "24/24")
+
     # PrismML: token-exact managed decode; draft offers fired on one of three
     # prompts (the pin anchors the offered=0 lines for the other two).
     if "ENGPRISMML" in pins:
@@ -1612,7 +1655,11 @@ def engines_table(root, pins, out, df5060):
         r"oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, "
         r"counted per prompt against mlx-lm's own plain decode; prompts that "
         r"diverge are counted in the Parity cell rather than hidden, and no "
-        r"NeuralSplice worker took part, so it is not managed decode.",
+        r"NeuralSplice worker took part, so it is not managed decode. The three "
+        r"GB10 rows come from one matched panel: the same 12-prompt x 192-token "
+        r"decode set on one host, stock reference legs plus ABBA plain/managed "
+        r"legs; the two managed rows share the DFlash2 drafter, and the Strata "
+        r"row is the engine's own MTP at its best verified $K$.",
         "tab:engines",
         wide=True,
     )

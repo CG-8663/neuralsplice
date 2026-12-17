@@ -1,0 +1,18 @@
+model Qwen4-35B-A3B-Compact tier compact format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table IQ4_NL: 160003086 rows
+q4lite: mixers state arena 516.9 MiB for 1 slot(s)
+experts: 10240 in VRAM (8.00 GiB), 0 in pinned host memory (0.00 GiB), ranked by STRP profile; card free before 73.79 GiB
+q4lite: trunk 2.59 GiB, experts 8.00 GiB, 40 layers, load 1.3 s, packed S8 copies 1.44 GiB
+PLE table: locked in RAM (10.7 GiB; RAM budget 119.6 GiB, experts pinned 0.0 GiB)
+prompt 0 (74 tokens): prefill 0.09 s; plain decode 192 tokens 2.95 s (64.85 tok/s)
+prompt 1 (116 tokens): prefill 0.11 s; plain decode 192 tokens 3.09 s (61.76 tok/s)
+prompt 2 (67 tokens): prefill 0.09 s; plain decode 192 tokens 2.98 s (64.18 tok/s)
+prompt 3 (79 tokens): prefill 0.09 s; plain decode 192 tokens 2.98 s (64.16 tok/s)
+prompt 4 (71 tokens): prefill 0.09 s; plain decode 192 tokens 2.99 s (63.88 tok/s)
+prompt 5 (77 tokens): prefill 0.09 s; plain decode 192 tokens 2.94 s (64.90 tok/s)
+prompt 6 (94 tokens): prefill 0.09 s; plain decode 192 tokens 2.95 s (64.74 tok/s)
+prompt 7 (96 tokens): prefill 0.10 s; plain decode 192 tokens 2.95 s (64.85 tok/s)
+prompt 8 (111 tokens): prefill 0.10 s; plain decode 192 tokens 2.96 s (64.46 tok/s)
+prompt 9 (43 tokens): prefill 0.13 s; plain decode 192 tokens 3.00 s (63.71 tok/s)
+prompt 10 (49 tokens): prefill 0.15 s; plain decode 192 tokens 2.97 s (64.26 tok/s)
+prompt 11 (44 tokens): prefill 0.13 s; plain decode 192 tokens 3.00 s (63.61 tok/s)

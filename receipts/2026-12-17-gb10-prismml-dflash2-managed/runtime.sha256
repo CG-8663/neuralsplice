@@ -1,0 +1,5 @@
+9cdf97034649a975d582157c3fd03839f0ee15728ad8d0eb0a9915c129023580  ns/layer-splice/native/ls-worker-llamacpp
+fe9b97b22f26182d0a5ad3df089004dea65eac709bc021da46ac4397ec5d5607  llama-s/build/bin/llama-server
+49545be61d67761bcf035391fa3480558ddf70eb81396834f4233a862f1b72c1  llama-s/build/bin/libllama.so
+820ded9af02c32bac64009e98add5e1218635d0ec0cc155b2b28df727acbdc3f  llama-s/build/bin/libggml-cuda.so
+b6e67db066eba761ea56be4ff8ef03a01b5c06b0ce7b5ad51853d6a349935501  ns/layer-splice/native/splice-core/zig-out/bin/splice-core

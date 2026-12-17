@@ -76,6 +76,14 @@
 \@namedef{rv@engines.adapt5060.pooled}{165.97}
 \@namedef{rv@engines.adapt5060.speedup}{1.45}
 \@namedef{rv@engines.adapt5060.vs-static}{1.26}
+\@namedef{rv@engines.gb10llama.managed}{72.46}
+\@namedef{rv@engines.gb10llama.parity}{132/132}
+\@namedef{rv@engines.gb10llama.plain}{52.93}
+\@namedef{rv@engines.gb10llama.speedup}{1.37}
+\@namedef{rv@engines.gb10prism.managed}{46.80}
+\@namedef{rv@engines.gb10prism.parity}{84/84}
+\@namedef{rv@engines.gb10prism.plain}{52.48}
+\@namedef{rv@engines.gb10prism.speedup}{0.89}
 \@namedef{rv@engines.llama3090.managed}{123.52}
 \@namedef{rv@engines.llama3090.parity}{88/88}
 \@namedef{rv@engines.llama3090.plain}{116.56}
@@ -104,6 +112,12 @@
 \@namedef{rv@engines.prismml.offered}{29}
 \@namedef{rv@engines.prismml.parity}{192/192}
 \@namedef{rv@engines.strata.parity}{16/16}
+\@namedef{rv@engines.stratamtp.gb10.best}{1.48}
+\@namedef{rv@engines.stratamtp.gb10.best-k}{2}
+\@namedef{rv@engines.stratamtp.gb10.k1}{1.42}
+\@namedef{rv@engines.stratamtp.gb10.k2}{1.48}
+\@namedef{rv@engines.stratamtp.gb10.k3}{1.39}
+\@namedef{rv@engines.stratamtp.gb10.parity}{24/24}
 \@namedef{rv@engines.stratamtp.parity}{12/12}
 \@namedef{rv@engines.stratamtp.speedup}{1.42}
 \@namedef{rv@engines.vulkanm1.managed}{22.94}
@@ -455,12 +469,15 @@ llama.cpp, ngram-simple & M1 Max & Qwen4-35B IQ2X-mix & 1.14$\times$ & 48/48 leg
 llama.cpp, ngram-simple & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 1.06$\times$ & 48/48 legs \\
 Strata (greedy parity) & GB10 & Qwen4-35B, 40-layer split & -- & 16/16 steps \\
 Strata (own MTP, no worker) & RTX 5060 Ti & Qwen4-35B-A3B Compact & 1.42$\times$ & 12/12 prompts \\
+llama.cpp, DFlash2 & GB10 & Qwen4-35B-A3B \texttt{UD-Q4\_K\_M} & 1.37$\times$ & 132/132 legs \\
+PrismML & GB10 & Qwen4-35B-A3B \texttt{UD-Q4\_K\_M} & 0.89$\times$ & 84/84 legs \\
+Strata (own MTP, no worker) & GB10 & Qwen4-35B-A3B Compact & 1.48$\times$ & 24/24 prompts \\
 PrismML & RTX 3090 & Ternary-Bonsai-2.5-27B \texttt{PTQ1\_0} & -- & 192/192 IDs \\
 MLX (mlx-lm, oMLX) & CPU & tiny Qwen3 & -- & 2 engines, 144/144 IDs each \\
 MLX (own MTP, no worker) & M1 Max & Qwen4-35B-A3B oQ4e-mtp, $K=2$ & 1.35$\times$ & 0/12 prompts \\
 \bottomrule
 \end{tabular}
-\caption{Token-exact decode coverage by worker engine, one newest verified receipt per engine. Managed/plain is managed over plain tok/s on the same host and target: decode tok/s with prefill excluded for the worker panels, and emitted tokens over HTTP wall seconds with prefill included for the adaptive-depth row. ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps, prompts or IDs equal to the plain or stock reference. The first Strata row is a greedy layer-split parity check with no draft round. The second is the engine's own MTP speculation at $K=1$, identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so it is not managed decode. The PrismML row's draft offers covered one of its three prompts, with single-row verify per round. The MLX row is the same kind of engine-native speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, counted per prompt against mlx-lm's own plain decode; prompts that diverge are counted in the Parity cell rather than hidden, and no NeuralSplice worker took part, so it is not managed decode.}
+\caption{Token-exact decode coverage by worker engine, one newest verified receipt per engine. Managed/plain is managed over plain tok/s on the same host and target: decode tok/s with prefill excluded for the worker panels, and emitted tokens over HTTP wall seconds with prefill included for the adaptive-depth row. ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps, prompts or IDs equal to the plain or stock reference. The first Strata row is a greedy layer-split parity check with no draft round. The second is the engine's own MTP speculation at $K=1$, identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so it is not managed decode. The PrismML row's draft offers covered one of its three prompts, with single-row verify per round. The MLX row is the same kind of engine-native speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, counted per prompt against mlx-lm's own plain decode; prompts that diverge are counted in the Parity cell rather than hidden, and no NeuralSplice worker took part, so it is not managed decode. The three GB10 rows come from one matched panel: the same 12-prompt x 192-token decode set on one host, stock reference legs plus ABBA plain/managed legs; the two managed rows share the DFlash2 drafter, and the Strata row is the engine's own MTP at its best verified $K$.}
 \label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%

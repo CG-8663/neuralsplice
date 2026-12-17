@@ -1,0 +1,37 @@
+{
+ "what": "PrismML llama-server vs NeuralSplice managed decode (in-worker DFlash2 drafter)",
+ "host": "gn100-7f30",
+ "device": "GB10",
+ "date_utc": "2026-12-17T12:12:43Z",
+ "commit": "751851bf-prismml-fork",
+ "tree_dirty": false,
+ "model": "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+ "model_sha256": "d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433",
+ "drafter": "dflash2-Q8_0.gguf",
+ "drafter_sha256": "1e439e77bc50babc765e0797434f5b30856005e05d64ad2ce21759bc5409704a",
+ "panel": "panel-prompts.json",
+ "panel_sha256": "6cc229efb6951555ef527f3a960fc8e9d511caf484a5c7bc89e8c02bb30a2558",
+ "prompts": 12,
+ "n_decode": 192,
+ "spec_k": 3,
+ "pairs": 2,
+ "order": [
+  "S0",
+  "S1",
+  "A1",
+  "B1",
+  "B2",
+  "A2",
+  "S2"
+ ],
+ "managed_env": {},
+ "runtime_sha256": [
+  "9cdf97034649a975d582157c3fd03839f0ee15728ad8d0eb0a9915c129023580  ns/layer-splice/native/ls-worker-llamacpp",
+  "fe9b97b22f26182d0a5ad3df089004dea65eac709bc021da46ac4397ec5d5607  llama-s/build/bin/llama-server",
+  "49545be61d67761bcf035391fa3480558ddf70eb81396834f4233a862f1b72c1  llama-s/build/bin/libllama.so",
+  "820ded9af02c32bac64009e98add5e1218635d0ec0cc155b2b28df727acbdc3f  llama-s/build/bin/libggml-cuda.so",
+  "b6e67db066eba761ea56be4ff8ef03a01b5c06b0ce7b5ad51853d6a349935501  ns/layer-splice/native/splice-core/zig-out/bin/splice-core",
+  ""
+ ],
+ "sampling": "greedy, chat template, stop at end of generation"
+}

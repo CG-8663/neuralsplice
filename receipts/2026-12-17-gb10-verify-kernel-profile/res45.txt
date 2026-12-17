@@ -1,0 +1,1052 @@
+
+Resource usage:
+ Common:
+  GLOBAL:26792 CONSTANT[4]:88
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:164 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:150 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:141 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:126 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:115 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:103 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:91 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:77 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:90 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[2]:44 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:108 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:127 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type21ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:71 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type21ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:85 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:115 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:115 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:148 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:103 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:103 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:143 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:91 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:91 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type21ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:120 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:140 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:128 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:123 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:108 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:86 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:54 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:61 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:107 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type23ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:56 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type23ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:126 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:68 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:68 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:111 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:59 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:59 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type23ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:91 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:55 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:46 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi1ELb0ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1920 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi1ELb1ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:46 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:62 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type20ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:40 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type20ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:48 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:4608 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:92 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:3712 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type20ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:148 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:135 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:127 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:119 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:100 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:93 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:78 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:101 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:116 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type29ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type29ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:78 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:79 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:79 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:145 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:70 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:70 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:133 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type29ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:113 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:135 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:127 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:110 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:102 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:87 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:55 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:88 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type19ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:48 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type19ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:122 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type19ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:160 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:149 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:138 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:127 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:112 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:102 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:89 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:55 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:117 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type18ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type18ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:76 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:90 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:90 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:145 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:128 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:70 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:70 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type18ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:111 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:161 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:147 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:138 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:124 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:113 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:102 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:87 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[2]:44 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:112 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type22ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type22ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:76 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:113 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:113 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:148 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:102 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:102 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:132 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:87 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:87 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type22ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:115 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:145 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:136 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:125 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:114 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:104 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:92 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:53 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:63 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:95 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:110 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type17ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type17ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:72 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:89 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:89 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:136 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:79 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:79 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:112 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:67 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:67 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type17ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:102 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:155 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:143 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:132 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:119 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:107 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:82 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:53 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:59 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:95 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:108 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type16ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:63 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type16ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:72 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:89 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:89 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:141 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:79 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:79 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:126 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:66 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:66 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type16ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:107 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:118 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:110 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:94 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1920 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb1ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:93 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:105 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type14ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:56 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type14ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:4608 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:112 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:3712 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:108 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type14ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:113 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:110 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:91 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi1ELb0ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1920 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi1ELb1ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:94 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type13ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:48 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type13ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:4608 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:112 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:3712 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type13ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:86 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:114 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:106 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:89 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:62 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1920 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb1ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type12ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:47 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type12ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:56 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:4608 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:106 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:3712 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:90 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type12ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:79 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:173 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:149 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:144 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:128 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:115 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:108 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:91 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:109 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:128 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type11ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type11ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:80 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:93 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:93 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:155 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:137 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type11ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:119 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:190 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:168 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:158 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:143 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:127 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:115 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:63 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:76 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:91 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type10ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:55 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type10ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:106 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:106 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:179 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:88 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:88 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:162 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type10ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:111 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:154 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:147 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:130 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:121 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:106 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:95 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:82 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:61 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:71 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:90 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type40ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:55 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type40ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:64 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:87 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:87 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:136 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:74 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:74 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:123 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:63 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:63 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type40ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:111 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:95 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:47 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:78 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:92 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type39ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:47 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type39ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:56 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:88 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type39ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:76 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:53 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi1ELb0ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1920 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi1ELb1ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:53 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:71 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type8ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:48 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type8ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:48 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:4608 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:3712 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type8ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:107 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:98 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:91 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:82 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:76 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:39 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi1ELb0ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:39 STACK:0 SHARED:1920 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi1ELb1ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:63 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type7ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:40 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type7ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:54 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:4608 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:55 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:55 STACK:0 SHARED:3712 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type7ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:75 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:91 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:88 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:78 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:69 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:62 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:47 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi1ELb0ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1920 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi1ELb1ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:47 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type6ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:48 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type6ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:56 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:4608 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:94 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:3712 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:88 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:45 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:45 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type6ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:103 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:95 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:85 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:79 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:70 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:63 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:55 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi1ELb0ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:1920 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi1ELb1ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type3ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:40 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type3ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:48 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:4608 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:95 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:3712 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:95 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type3ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:93 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:87 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:77 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:70 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi1ELb0ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1920 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi1ELb1ELb0ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type2ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:39 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type2ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:48 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:56 STACK:0 SHARED:4608 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:3712 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:72 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:40 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type2ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:140 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:127 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:118 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:105 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:92 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:79 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:66 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:52 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type42ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:44 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type42ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:54 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:78 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:78 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:124 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:113 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:52 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:52 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type42ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:94 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:141 STACK:0 SHARED:3072 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:128 STACK:0 SHARED:2816 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:117 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:105 STACK:0 SHARED:2304 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi4ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:94 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi3ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:80 STACK:0 SHARED:3328 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi2ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:71 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi1ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:51 STACK:0 SHARED:1408 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi1ELb1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:48 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi1ELb0ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi1ELb1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:77 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[2]:68 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type41ELi2ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:43 STACK:0 SHARED:0 LOCAL:0 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z17mul_mat_vec_q_moeIL9ggml_type41ELi2ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjjjjjjj:
+  REG:54 STACK:0 SHARED:0 LOCAL:0 CONSTANT[2]:32 CONSTANT[0]:1060 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi4ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:78 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi4ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:78 STACK:0 SHARED:2560 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi4ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:125 STACK:0 SHARED:7168 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi3ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi3ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:64 STACK:0 SHARED:2176 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi3ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:121 STACK:0 SHARED:5632 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi2ELb0ELb0ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:53 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi2ELb0ELb0ELb1ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:53 STACK:0 SHARED:1792 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _Z13mul_mat_vec_qIL9ggml_type41ELi2ELb0ELb1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj:
+  REG:96 STACK:0 SHARED:4096 LOCAL:0 CONSTANT[0]:1088 TEXTURE:0 SURFACE:0 SAMPLER:0

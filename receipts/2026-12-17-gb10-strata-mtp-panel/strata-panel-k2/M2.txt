@@ -1,0 +1,45 @@
+strata-q4-lite: note: VRAM reserve 1000 -> 1476 MiB for the MTP drafter (prefill chunk 1024, context 8192, 1 slot)
+model Qwen4-35B-A3B-Compact tier compact format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table IQ4_NL: 160003086 rows
+q4lite: mixers state arena 516.9 MiB for 1 slot(s)
+experts: 10240 in VRAM (8.00 GiB), 0 in pinned host memory (0.00 GiB), ranked by STRP profile; card free before 66.38 GiB
+q4lite: trunk 2.59 GiB, experts 8.00 GiB, 40 layers, load 1.6 s, packed S8 copies 1.44 GiB
+PLE table: locked in RAM (10.7 GiB; RAM budget 119.6 GiB, experts pinned 0.0 GiB)
+MTP: weights 203 MiB (fp32), experts 254 MiB, scratch + KV 480 MiB, load 0.2 s
+prompt 0 (74 tokens): prefill 0.10 s; plain decode 192 tokens 3.15 s (60.61 tok/s)
+  spec K=2: 192 tokens, 80 rounds (2.39 tok/round), decode 2.08 s (91.72 tok/s; verify 25.6 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.11 s -> IDENTICAL
+  acceptance per step: step1 0.800 (64/80) step2 0.703 (45/64)
+prompt 1 (116 tokens): prefill 0.12 s; plain decode 192 tokens 3.09 s (61.89 tok/s)
+  spec K=2: 192 tokens, 83 rounds (2.30 tok/round), decode 2.07 s (92.48 tok/s; verify 24.5 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.13 s -> IDENTICAL
+  acceptance per step: step1 0.831 (69/83) step2 0.536 (37/69)
+prompt 2 (67 tokens): prefill 0.09 s; plain decode 192 tokens 2.99 s (63.90 tok/s)
+  spec K=2: 192 tokens, 88 rounds (2.17 tok/round), decode 2.15 s (88.77 tok/s; verify 24.1 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.10 s -> IDENTICAL
+  acceptance per step: step1 0.716 (63/88) step2 0.603 (38/63)
+prompt 3 (79 tokens): prefill 0.09 s; plain decode 192 tokens 2.98 s (64.18 tok/s)
+  spec K=2: 192 tokens, 66 rounds (2.89 tok/round), decode 1.58 s (120.53 tok/s; verify 23.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.10 s -> IDENTICAL
+  acceptance per step: step1 0.985 (65/66) step2 0.908 (59/65)
+prompt 4 (71 tokens): prefill 0.09 s; plain decode 192 tokens 2.97 s (64.32 tok/s)
+  spec K=2: 192 tokens, 86 rounds (2.22 tok/round), decode 2.05 s (93.05 tok/s; verify 23.9 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.10 s -> IDENTICAL
+  acceptance per step: step1 0.721 (62/86) step2 0.694 (43/62)
+prompt 5 (77 tokens): prefill 0.09 s; plain decode 192 tokens 4.07 s (46.93 tok/s)
+  spec K=2: 192 tokens, 73 rounds (2.62 tok/round), decode 1.75 s (108.87 tok/s; verify 23.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.10 s -> IDENTICAL
+  acceptance per step: step1 0.932 (68/73) step2 0.721 (49/68)
+prompt 6 (94 tokens): prefill 0.10 s; plain decode 192 tokens 2.91 s (65.64 tok/s)
+  spec K=2: 192 tokens, 71 rounds (2.69 tok/round), decode 1.69 s (113.17 tok/s; verify 23.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.11 s -> IDENTICAL
+  acceptance per step: step1 0.915 (65/71) step2 0.846 (55/65)
+prompt 7 (96 tokens): prefill 0.10 s; plain decode 192 tokens 2.90 s (65.92 tok/s)
+  spec K=2: 192 tokens, 74 rounds (2.58 tok/round), decode 1.76 s (108.34 tok/s; verify 23.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.11 s -> IDENTICAL
+  acceptance per step: step1 0.878 (65/74) step2 0.800 (52/65)
+prompt 8 (111 tokens): prefill 0.10 s; plain decode 192 tokens 2.90 s (65.81 tok/s)
+  spec K=2: 192 tokens, 89 rounds (2.15 tok/round), decode 2.14 s (89.42 tok/s; verify 23.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.12 s -> IDENTICAL
+  acceptance per step: step1 0.719 (64/89) step2 0.578 (37/64)
+prompt 9 (43 tokens): prefill 0.13 s; plain decode 192 tokens 2.98 s (64.11 tok/s)
+  spec K=2: 192 tokens, 102 rounds (1.87 tok/round), decode 2.44 s (78.20 tok/s; verify 23.6 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.14 s -> IDENTICAL
+  acceptance per step: step1 0.539 (55/102) step2 0.582 (32/55)
+prompt 10 (49 tokens): prefill 0.15 s; plain decode 192 tokens 2.95 s (64.66 tok/s)
+  spec K=2: 192 tokens, 96 rounds (1.99 tok/round), decode 2.30 s (83.09 tok/s; verify 23.6 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.16 s -> IDENTICAL
+  acceptance per step: step1 0.688 (66/96) step2 0.409 (27/66)
+prompt 11 (44 tokens): prefill 0.13 s; plain decode 192 tokens 2.98 s (64.02 tok/s)
+  spec K=2: 192 tokens, 93 rounds (2.05 tok/round), decode 2.22 s (86.18 tok/s; verify 23.7 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.14 s -> IDENTICAL
+  acceptance per step: step1 0.677 (63/93) step2 0.540 (34/63)
+SUMMARY: 12 / 12 prompts identical; plain 62.17 tok/s, spec K=2 94.57 tok/s (x1.52); 2.29 tokens/round; acceptance per step: step1 0.768 step2 0.661
