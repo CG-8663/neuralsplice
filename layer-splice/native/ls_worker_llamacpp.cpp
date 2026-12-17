@@ -481,6 +481,23 @@ int main(int argc, char ** argv) {
     fprintf(stderr, "ls-worker-llamacpp: model=%s layers=%d:%d n_layers=%d n_embd=%d n_vocab=%d\n",
             model_path.c_str(), lo, hi, n_layers, n_embd, n_vocab);
 
+    // Ready means "fully initialized, about to wait for the peer channels":
+    // model load, calibration and drafter admission are done, so a supervisor
+    // that gates the drive process on this file measures ingest-only prefill.
+    // It must precede lsp1_channel_open: those files are created by the drive.
+    if (!ready_file.empty()) {
+        FILE * f = fopen(ready_file.c_str(), "w");
+        if (f) {
+#ifdef __linux__
+            // The supervisor tracks door-owned replacements by their ready PID.
+            fprintf(f, "%d\n", (int)getpid());
+#else
+            fputc('1', f);
+#endif
+            fclose(f);
+        }
+    }
+
     char p_in[LSP1_PATH_MAX], p_out[LSP1_PATH_MAX];
     lsp1_channel_path(p_in, session.c_str(), chan_in.c_str());
     lsp1_channel_path(p_out, session.c_str(), chan_out.c_str());
@@ -762,19 +779,6 @@ int main(int argc, char ** argv) {
                 before.size() / n_vocab);
     }
 #endif
-
-    if (!ready_file.empty()) {
-        FILE * f = fopen(ready_file.c_str(), "w");
-        if (f) {
-#ifdef __linux__
-            // The supervisor tracks door-owned replacements by their ready PID.
-            fprintf(f, "%d\n", (int)getpid());
-#else
-            fputc('1', f);
-#endif
-            fclose(f);
-        }
-    }
 
     // One COMMIT for the wire op and for a managed round: drop the last n_trim rows.
     auto commit_trim = [&](uint32_t n_trim) {
