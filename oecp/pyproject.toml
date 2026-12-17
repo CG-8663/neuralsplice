@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oecp"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "OECP-1 reference implementation: L0 discovery adapter and oecp-verify conformance CLI"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+oecp-adapter = "oecp.adapter:main"
+oecp-verify = "oecp.verify:main"
+
+[tool.setuptools]
+packages = ["oecp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
