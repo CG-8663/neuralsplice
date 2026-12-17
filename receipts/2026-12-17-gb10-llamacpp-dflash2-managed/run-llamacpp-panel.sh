@@ -1,2 +1,2 @@
 #!/usr/bin/env bash
-exec bash /home/joshuawarren/scratch/wB1-ns-gb10/window.sh 14000 bash /home/joshuawarren/scratch/wB1-ns-gb10/inner-llamacpp.sh
+exec bash $HOME/scratch/ns-gb10-panel/window.sh 14000 bash $HOME/scratch/ns-gb10-panel/inner-llamacpp.sh

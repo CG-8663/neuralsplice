@@ -7,10 +7,10 @@
 0.00.226.897 I cmn  common_param: system_info: n_threads = 20 (n_threads_batch = 20) / 20 | CUDA : ARCHS = 1210 | USE_GRAPHS = 1 | FA_QUANTS = q4_0-q4_0,q8_0-q8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3 | NATIVE_FP8 = 1 | BLACKWELL_NATIVE_FP4 = 1 | CPU : NEON = 1 | ARM_FMA = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | 
 0.00.228.450 I srv          init: using 19 threads for HTTP server
 0.00.228.485 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
-0.00.231.040 I srv    load_model: loading model '/home/joshuawarren/scratch/wB1-ns-gb10/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'
-0.00.231.042 I srv    load_model: local path '/home/joshuawarren/scratch/wB1-ns-gb10/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'
+0.00.231.040 I srv    load_model: loading model '$HOME/scratch/ns-gb10-panel/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'
+0.00.231.042 I srv    load_model: local path '$HOME/scratch/ns-gb10-panel/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'
 0.00.276.950 I llama_model_loader: additional 1 GGUFs metadata loaded.
-0.00.276.970 I llama_model_loader: loaded meta data with 70 key-value pairs and 912 tensors from /home/joshuawarren/scratch/wB1-ns-gb10/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf (version GGUF V3 (latest))
+0.00.276.970 I llama_model_loader: loaded meta data with 70 key-value pairs and 912 tensors from $HOME/scratch/ns-gb10-panel/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf (version GGUF V3 (latest))
 0.00.277.011 I llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
 0.00.277.020 I llama_model_loader: - kv   0:                       general.architecture str              = qwen4exp
 0.00.277.020 I llama_model_loader: - kv   1:                               general.type str              = model

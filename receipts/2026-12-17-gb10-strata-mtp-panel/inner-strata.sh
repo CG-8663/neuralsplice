@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -uo pipefail
-R=/home/joshuawarren/scratch/wB1-ns-gb10
-E=/home/joshuawarren/strata-q4lite-sm121/strata-q4-lite
-export LD_LIBRARY_PATH=/home/joshuawarren/strata-q4lite-sm121
-D=/home/joshuawarren/.local/share/strata/Strata-data/models/qwen4-35b-a3b
+R=$HOME/scratch/ns-gb10-panel
+E=$HOME/strata-q4lite-sm121/strata-q4-lite
+export LD_LIBRARY_PATH=$HOME/strata-q4lite-sm121
+D=$HOME/.local/share/strata/Strata-data/models/qwen4-35b-a3b
 BASE="--model $D/Qwen4-35B-A3B-Compact.strata --ple-gguf $D/Qwen4-35B-A3B-PLE-Q4.gguf --prompts $R/strata-prompts.txt --gen 192"
 for K in 1 2 3; do
   OUT=$R/strata-panel-k$K

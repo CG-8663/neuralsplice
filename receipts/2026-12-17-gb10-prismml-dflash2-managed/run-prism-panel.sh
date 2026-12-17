@@ -1,2 +1,2 @@
 #!/usr/bin/env bash
-exec bash /home/joshuawarren/scratch/wB1-ns-gb10-prism/window.sh 7200 bash /home/joshuawarren/scratch/wB1-ns-gb10-prism/inner-prism.sh
+exec bash $HOME/scratch/ns-gb10-prism-panel/window.sh 7200 bash $HOME/scratch/ns-gb10-prism-panel/inner-prism.sh

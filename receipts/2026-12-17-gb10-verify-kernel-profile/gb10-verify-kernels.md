@@ -1,4 +1,4 @@
-# GB10 (sm_121a) NeuralSplice verify-kernel static profile — wB1-ns-gb10, 2026-12-17
+# GB10 (sm_121a) NeuralSplice verify-kernel static profile — ns-gb10-panel, 2026-12-17
 
 Target: `llama-v/build-ls/bin/libggml-cuda.so.1` (llama.cpp fb8774a7 + layer-splice
 llama-cuda-verify.patch), 153 embedded cubins, all `sm_121a`. Tools: cuobjdump/nvdisasm

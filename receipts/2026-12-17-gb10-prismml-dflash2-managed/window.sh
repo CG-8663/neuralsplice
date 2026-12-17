@@ -6,7 +6,7 @@
 # again however the command ends: an EXIT trap (ERR, INT, TERM and HUP exit through it), and a detached
 # watcher that outlives a SIGKILL of this script.
 set -uo pipefail
-LANE=wB1-ns-gb10-prism
+LANE=ns-gb10-prism-panel
 # The three below are overridden only by window-selftest.sh, which exercises the traps on a throwaway container.
 LOCK=${LOCK:-/tmp/spark-gpu.lock}
 SGLANG=${SGLANG:-sglang-decision}
