@@ -538,6 +538,12 @@ def main():
                 if getattr(c, "is_trimmable", lambda: False)():
                     c.trim(n_trim)
             untrim.rollback(n_trim)
+            # A LoopRes sidecar (sabi-noema) keeps per-pass caches outside the
+            # per-layer cache list; after a trim its pass-2 state must
+            # recompute from the trimmed position, never be read stale.
+            loopres = getattr(model.model, "loopres", None)
+            if loopres is not None:
+                loopres.reset()
             if not args.last and not args.terminal_hidden:
                 _produce(out_ch, arr, flags=flags, end=end)
             if end:
