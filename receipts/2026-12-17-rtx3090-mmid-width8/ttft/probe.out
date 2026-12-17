@@ -1,0 +1,4 @@
+rep=0 prefill_4096_2chunks_ms=1105.1 prefill_worker_chunks_ms=1108.7 one_token_after_cached_ms=65.3
+rep=1 prefill_4096_2chunks_ms=1091.0 prefill_worker_chunks_ms=1124.9 one_token_after_cached_ms=78.0
+rep=2 prefill_4096_2chunks_ms=1097.7 prefill_worker_chunks_ms=1104.0 one_token_after_cached_ms=47.9
+rep=3 prefill_4096_2chunks_ms=1105.3 prefill_worker_chunks_ms=1117.6 one_token_after_cached_ms=47.5

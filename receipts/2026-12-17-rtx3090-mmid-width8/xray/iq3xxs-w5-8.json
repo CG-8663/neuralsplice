@@ -1,0 +1,1068 @@
+{
+ "schema": "cuda-xray-analyze/1",
+ "ok": true,
+ "input_kind": "cubin",
+ "arch": "sm_86",
+ "base_arch": "sm_86",
+ "elf_arch": "sm_86",
+ "block_threads": 64,
+ "dynamic_smem_bytes": 0,
+ "sass_available": true,
+ "ptx_available": false,
+ "tools_used": {
+  "nvcc": "/usr/bin/nvcc",
+  "ptxas": "/usr/bin/ptxas",
+  "cuobjdump": "/usr/bin/cuobjdump"
+ },
+ "missing_tools": [],
+ "commands": [
+  [
+   "/usr/bin/cuobjdump",
+   "--dump-elf",
+   "cubins/tmpxft_0019b4c2_00000000-44.sm_86.cubin"
+  ],
+  [
+   "/usr/bin/cuobjdump",
+   "--dump-resource-usage",
+   "cubins/tmpxft_0019b4c2_00000000-44.sm_86.cubin"
+  ],
+  [
+   "/usr/bin/cuobjdump",
+   "--dump-sass",
+   "cubins/tmpxft_0019b4c2_00000000-44.sm_86.cubin"
+  ],
+  [
+   "/usr/bin/cuobjdump",
+   "--dump-ptx",
+   "cubins/tmpxft_0019b4c2_00000000-44.sm_86.cubin"
+  ]
+ ],
+ "limitations": [],
+ "kernel_count": 4,
+ "kernels": [
+  {
+   "kernel": "_Z13mul_mat_vec_qIL9ggml_type18ELi8ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj",
+   "short_name": "mul_mat_vec_q",
+   "arch": "sm_86",
+   "registers": 154,
+   "smem_bytes": 2048,
+   "dynamic_smem_bytes": 0,
+   "cubin_shared_bytes": 2048,
+   "cmem_bytes": 552,
+   "barriers_ptxas": null,
+   "barriers_elf": null,
+   "bar_sync_count": 1,
+   "effective_barriers_for_occupancy": 1,
+   "stack_bytes": 0,
+   "spill_stores": null,
+   "spill_loads": null,
+   "local_mem_bytes": 0,
+   "compile_time_ms": null,
+   "unavailable_fields": [
+    "spill_stores",
+    "spill_loads",
+    "barriers_ptxas"
+   ],
+   "unavailable_reasons": {
+    "spill_stores": "unmeasured: ptxas -v output unavailable",
+    "spill_loads": "unmeasured: ptxas -v output unavailable",
+    "barriers_ptxas": "unmeasured: ptxas -v output unavailable"
+   },
+   "occupancy": {
+    "arch": "sm_86",
+    "base_arch": "sm_86",
+    "valid_launch": true,
+    "invalid_reasons": [],
+    "block_threads": 64,
+    "warps_per_block": 2,
+    "registers_per_thread": 154,
+    "effective_registers_per_thread": 160,
+    "regs_per_warp_allocated": 5120,
+    "reg_alloc_unit_per_warp": 256,
+    "sm_subpartitions": 4,
+    "static_smem_bytes": 2048,
+    "dynamic_smem_bytes": 0,
+    "total_smem_bytes": 2048,
+    "reserved_smem_per_block_bytes": 1024,
+    "allocated_smem_per_block_bytes": 3072,
+    "aligned_smem_bytes": 3072,
+    "smem_alloc_unit_bytes": 128,
+    "smem_requires_opt_in": false,
+    "static_smem_exceeds_default": false,
+    "smem_exceeds_limit": false,
+    "barriers": 1,
+    "barriers_limit_occupancy": false,
+    "blocks_by_warps": 24,
+    "blocks_by_regs": 6,
+    "blocks_by_smem": 33,
+    "blocks_by_barriers": 16,
+    "max_blocks_per_sm": 16,
+    "active_blocks_per_sm": 6,
+    "active_warps_per_sm": 12,
+    "max_warps_per_sm": 48,
+    "theoretical_occupancy_pct": 25.0,
+    "limiting_factors": [
+     "registers"
+    ],
+    "next_register_cliff": {
+     "target_registers": 128,
+     "registers_to_save": 26,
+     "blocks_by_regs_after": 8,
+     "net_active_blocks_after": 8,
+     "net_occupancy_after_pct": 33.33,
+     "occupancy_gain_pct": 8.33,
+     "other_constraints_blocking": [],
+     "note": "Cutting regs 154->128 (-26) raises reg-limited blocks 6->8, raising occupancy 25.0%->33.33%."
+    },
+    "register_drop_cliff": {
+     "drop_at_registers": 169,
+     "headroom_registers": 14
+    },
+    "next_smem_cliff": {
+     "target_smem_bytes": null,
+     "bytes_to_save": 0,
+     "blocks_by_smem_after": 33,
+     "net_active_blocks_after": 6,
+     "net_occupancy_after_pct": 25.0,
+     "occupancy_gain_pct": 0.0,
+     "other_constraints_blocking": [
+      "registers"
+     ],
+     "note": "0 B user SMEM or already at max_blocks_per_sm."
+    },
+    "smem_drop_cliff": {
+     "drop_at_bytes": 5377,
+     "headroom_bytes": 3328
+    }
+   },
+   "instructions": {
+    "source": "sass",
+    "total_instructions": 1104,
+    "bar_sync_count": 1,
+    "distinct_barriers_used": 1,
+    "allocated_barriers_est": 1,
+    "bsync_count": 2,
+    "depbar_count": 0,
+    "warpsync_count": 0,
+    "membar_count": 0,
+    "local_loads": 0,
+    "local_stores": 0,
+    "global_loads": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 80,
+     "16b": 22,
+     "8b": 0,
+     "other": 0,
+     "total": 102
+    },
+    "global_stores": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 16,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 16
+    },
+    "shared_loads": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 16,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 16
+    },
+    "shared_stores": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 16,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 16
+    },
+    "async_copy_count": 0,
+    "tma_count": 0,
+    "tma_control_count": 0,
+    "pdl_count": 0,
+    "shfl_count": 80,
+    "atomic_count": 0,
+    "tensor_ops": {
+     "hmma": 0,
+     "imma": 0,
+     "qmma": 0,
+     "omma": 0,
+     "dmma": 0,
+     "mma_sync": 0,
+     "wgmma": 0,
+     "tcgen05": 0
+    },
+    "fp8_ops": 0,
+    "nvfp4_ops": 0
+   },
+   "heuristics": [
+    {
+     "name": "local_memory_spill_heuristic",
+     "kind": "heuristic",
+     "severity": "ok",
+     "confidence": "high",
+     "evidence": {
+      "spill_stores_bytes": null,
+      "spill_loads_bytes": null,
+      "stack_bytes": 0,
+      "local_load_insts": 0,
+      "local_store_insts": 0
+     },
+     "message": "Heuristic (local/spill): No register spills, stack frame, or LDL/STL local-memory ops detected."
+    },
+    {
+     "name": "global_coalescing_heuristic",
+     "kind": "heuristic",
+     "severity": "medium",
+     "confidence": "medium",
+     "evidence": {
+      "global_loads": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 80,
+       "16b": 22,
+       "8b": 0,
+       "other": 0,
+       "total": 102
+      },
+      "global_stores": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 16,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 16
+      },
+      "narrow_ratio": 1.0,
+      "async_copy_count": 0,
+      "tma_count": 0
+     },
+     "message": "Heuristic (coalescing): 100% of global memory ops are <=32-bit with zero 128-bit/async/TMA transfers. Consider vectorized 128-bit loads (float4/int4/ld.global.v4) or cp.async (LDGSTS) for contiguous tiles."
+    },
+    {
+     "name": "smem_bank_conflict_heuristic",
+     "kind": "heuristic",
+     "severity": "low",
+     "confidence": "low",
+     "evidence": {
+      "shared_loads": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 16,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 16
+      },
+      "shared_stores": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 16,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 16
+      },
+      "smem_op_density": 0.029,
+      "static_smem_bytes": 2048,
+      "power_of_two_2d_shared_decl": false
+     },
+     "message": "Heuristic (smem bank conflict): Shared ops=32 (2% of 1104 insts, static SMEM=2048B). Static analysis cannot prove conflict-free indexing; confirm wavefronts/bank-conflicts in Nsight Compute."
+    }
+   ],
+   "fp8_nvfp4_isa_notes": [
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Ampere GA10x (sm_86): 48 warps/SM, 16 blocks/SM, 64K regs/SM (256-reg/warp gran, 4 SMSPs), 100 KiB SMEM/SM (1024 B runtime reservation/CTA; 99 KiB opt-in user SMEM/block)."
+    },
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Tensor Core: warp-level mma.sync (FP16/BF16/TF32/INT8/INT4). No native FP8 or NVFP4 Tensor Core MMA; dequantize to FP16/BF16 in registers."
+    },
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Async copy: cp.async (LDGSTS) supported; no TMA (cp.async.bulk), no PDL (griddepcontrol), no wgmma, no tcgen05/TMEM."
+    }
+   ]
+  },
+  {
+   "kernel": "_Z13mul_mat_vec_qIL9ggml_type18ELi7ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj",
+   "short_name": "mul_mat_vec_q",
+   "arch": "sm_86",
+   "registers": 148,
+   "smem_bytes": 1792,
+   "dynamic_smem_bytes": 0,
+   "cubin_shared_bytes": 1792,
+   "cmem_bytes": 552,
+   "barriers_ptxas": null,
+   "barriers_elf": null,
+   "bar_sync_count": 1,
+   "effective_barriers_for_occupancy": 1,
+   "stack_bytes": 0,
+   "spill_stores": null,
+   "spill_loads": null,
+   "local_mem_bytes": 0,
+   "compile_time_ms": null,
+   "unavailable_fields": [
+    "spill_stores",
+    "spill_loads",
+    "barriers_ptxas"
+   ],
+   "unavailable_reasons": {
+    "spill_stores": "unmeasured: ptxas -v output unavailable",
+    "spill_loads": "unmeasured: ptxas -v output unavailable",
+    "barriers_ptxas": "unmeasured: ptxas -v output unavailable"
+   },
+   "occupancy": {
+    "arch": "sm_86",
+    "base_arch": "sm_86",
+    "valid_launch": true,
+    "invalid_reasons": [],
+    "block_threads": 64,
+    "warps_per_block": 2,
+    "registers_per_thread": 148,
+    "effective_registers_per_thread": 152,
+    "regs_per_warp_allocated": 4864,
+    "reg_alloc_unit_per_warp": 256,
+    "sm_subpartitions": 4,
+    "static_smem_bytes": 1792,
+    "dynamic_smem_bytes": 0,
+    "total_smem_bytes": 1792,
+    "reserved_smem_per_block_bytes": 1024,
+    "allocated_smem_per_block_bytes": 2816,
+    "aligned_smem_bytes": 2816,
+    "smem_alloc_unit_bytes": 128,
+    "smem_requires_opt_in": false,
+    "static_smem_exceeds_default": false,
+    "smem_exceeds_limit": false,
+    "barriers": 1,
+    "barriers_limit_occupancy": false,
+    "blocks_by_warps": 24,
+    "blocks_by_regs": 6,
+    "blocks_by_smem": 36,
+    "blocks_by_barriers": 16,
+    "max_blocks_per_sm": 16,
+    "active_blocks_per_sm": 6,
+    "active_warps_per_sm": 12,
+    "max_warps_per_sm": 48,
+    "theoretical_occupancy_pct": 25.0,
+    "limiting_factors": [
+     "registers"
+    ],
+    "next_register_cliff": {
+     "target_registers": 128,
+     "registers_to_save": 20,
+     "blocks_by_regs_after": 8,
+     "net_active_blocks_after": 8,
+     "net_occupancy_after_pct": 33.33,
+     "occupancy_gain_pct": 8.33,
+     "other_constraints_blocking": [],
+     "note": "Cutting regs 148->128 (-20) raises reg-limited blocks 6->8, raising occupancy 25.0%->33.33%."
+    },
+    "register_drop_cliff": {
+     "drop_at_registers": 169,
+     "headroom_registers": 20
+    },
+    "next_smem_cliff": {
+     "target_smem_bytes": null,
+     "bytes_to_save": 0,
+     "blocks_by_smem_after": 36,
+     "net_active_blocks_after": 6,
+     "net_occupancy_after_pct": 25.0,
+     "occupancy_gain_pct": 0.0,
+     "other_constraints_blocking": [
+      "registers"
+     ],
+     "note": "0 B user SMEM or already at max_blocks_per_sm."
+    },
+    "smem_drop_cliff": {
+     "drop_at_bytes": 5377,
+     "headroom_bytes": 3584
+    }
+   },
+   "instructions": {
+    "source": "sass",
+    "total_instructions": 1000,
+    "bar_sync_count": 1,
+    "distinct_barriers_used": 1,
+    "allocated_barriers_est": 1,
+    "bsync_count": 2,
+    "depbar_count": 0,
+    "warpsync_count": 0,
+    "membar_count": 0,
+    "local_loads": 0,
+    "local_stores": 0,
+    "global_loads": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 72,
+     "16b": 21,
+     "8b": 0,
+     "other": 0,
+     "total": 93
+    },
+    "global_stores": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 14,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 14
+    },
+    "shared_loads": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 14,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 14
+    },
+    "shared_stores": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 14,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 14
+    },
+    "async_copy_count": 0,
+    "tma_count": 0,
+    "tma_control_count": 0,
+    "pdl_count": 0,
+    "shfl_count": 70,
+    "atomic_count": 0,
+    "tensor_ops": {
+     "hmma": 0,
+     "imma": 0,
+     "qmma": 0,
+     "omma": 0,
+     "dmma": 0,
+     "mma_sync": 0,
+     "wgmma": 0,
+     "tcgen05": 0
+    },
+    "fp8_ops": 0,
+    "nvfp4_ops": 0
+   },
+   "heuristics": [
+    {
+     "name": "local_memory_spill_heuristic",
+     "kind": "heuristic",
+     "severity": "ok",
+     "confidence": "high",
+     "evidence": {
+      "spill_stores_bytes": null,
+      "spill_loads_bytes": null,
+      "stack_bytes": 0,
+      "local_load_insts": 0,
+      "local_store_insts": 0
+     },
+     "message": "Heuristic (local/spill): No register spills, stack frame, or LDL/STL local-memory ops detected."
+    },
+    {
+     "name": "global_coalescing_heuristic",
+     "kind": "heuristic",
+     "severity": "medium",
+     "confidence": "medium",
+     "evidence": {
+      "global_loads": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 72,
+       "16b": 21,
+       "8b": 0,
+       "other": 0,
+       "total": 93
+      },
+      "global_stores": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 14,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 14
+      },
+      "narrow_ratio": 1.0,
+      "async_copy_count": 0,
+      "tma_count": 0
+     },
+     "message": "Heuristic (coalescing): 100% of global memory ops are <=32-bit with zero 128-bit/async/TMA transfers. Consider vectorized 128-bit loads (float4/int4/ld.global.v4) or cp.async (LDGSTS) for contiguous tiles."
+    },
+    {
+     "name": "smem_bank_conflict_heuristic",
+     "kind": "heuristic",
+     "severity": "low",
+     "confidence": "low",
+     "evidence": {
+      "shared_loads": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 14,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 14
+      },
+      "shared_stores": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 14,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 14
+      },
+      "smem_op_density": 0.028,
+      "static_smem_bytes": 1792,
+      "power_of_two_2d_shared_decl": false
+     },
+     "message": "Heuristic (smem bank conflict): Shared ops=28 (2% of 1000 insts, static SMEM=1792B). Static analysis cannot prove conflict-free indexing; confirm wavefronts/bank-conflicts in Nsight Compute."
+    }
+   ],
+   "fp8_nvfp4_isa_notes": [
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Ampere GA10x (sm_86): 48 warps/SM, 16 blocks/SM, 64K regs/SM (256-reg/warp gran, 4 SMSPs), 100 KiB SMEM/SM (1024 B runtime reservation/CTA; 99 KiB opt-in user SMEM/block)."
+    },
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Tensor Core: warp-level mma.sync (FP16/BF16/TF32/INT8/INT4). No native FP8 or NVFP4 Tensor Core MMA; dequantize to FP16/BF16 in registers."
+    },
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Async copy: cp.async (LDGSTS) supported; no TMA (cp.async.bulk), no PDL (griddepcontrol), no wgmma, no tcgen05/TMEM."
+    }
+   ]
+  },
+  {
+   "kernel": "_Z13mul_mat_vec_qIL9ggml_type18ELi6ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj",
+   "short_name": "mul_mat_vec_q",
+   "arch": "sm_86",
+   "registers": 139,
+   "smem_bytes": 1536,
+   "dynamic_smem_bytes": 0,
+   "cubin_shared_bytes": 1536,
+   "cmem_bytes": 552,
+   "barriers_ptxas": null,
+   "barriers_elf": null,
+   "bar_sync_count": 1,
+   "effective_barriers_for_occupancy": 1,
+   "stack_bytes": 0,
+   "spill_stores": null,
+   "spill_loads": null,
+   "local_mem_bytes": 0,
+   "compile_time_ms": null,
+   "unavailable_fields": [
+    "spill_stores",
+    "spill_loads",
+    "barriers_ptxas"
+   ],
+   "unavailable_reasons": {
+    "spill_stores": "unmeasured: ptxas -v output unavailable",
+    "spill_loads": "unmeasured: ptxas -v output unavailable",
+    "barriers_ptxas": "unmeasured: ptxas -v output unavailable"
+   },
+   "occupancy": {
+    "arch": "sm_86",
+    "base_arch": "sm_86",
+    "valid_launch": true,
+    "invalid_reasons": [],
+    "block_threads": 64,
+    "warps_per_block": 2,
+    "registers_per_thread": 139,
+    "effective_registers_per_thread": 144,
+    "regs_per_warp_allocated": 4608,
+    "reg_alloc_unit_per_warp": 256,
+    "sm_subpartitions": 4,
+    "static_smem_bytes": 1536,
+    "dynamic_smem_bytes": 0,
+    "total_smem_bytes": 1536,
+    "reserved_smem_per_block_bytes": 1024,
+    "allocated_smem_per_block_bytes": 2560,
+    "aligned_smem_bytes": 2560,
+    "smem_alloc_unit_bytes": 128,
+    "smem_requires_opt_in": false,
+    "static_smem_exceeds_default": false,
+    "smem_exceeds_limit": false,
+    "barriers": 1,
+    "barriers_limit_occupancy": false,
+    "blocks_by_warps": 24,
+    "blocks_by_regs": 6,
+    "blocks_by_smem": 40,
+    "blocks_by_barriers": 16,
+    "max_blocks_per_sm": 16,
+    "active_blocks_per_sm": 6,
+    "active_warps_per_sm": 12,
+    "max_warps_per_sm": 48,
+    "theoretical_occupancy_pct": 25.0,
+    "limiting_factors": [
+     "registers"
+    ],
+    "next_register_cliff": {
+     "target_registers": 128,
+     "registers_to_save": 11,
+     "blocks_by_regs_after": 8,
+     "net_active_blocks_after": 8,
+     "net_occupancy_after_pct": 33.33,
+     "occupancy_gain_pct": 8.33,
+     "other_constraints_blocking": [],
+     "note": "Cutting regs 139->128 (-11) raises reg-limited blocks 6->8, raising occupancy 25.0%->33.33%."
+    },
+    "register_drop_cliff": {
+     "drop_at_registers": 169,
+     "headroom_registers": 29
+    },
+    "next_smem_cliff": {
+     "target_smem_bytes": null,
+     "bytes_to_save": 0,
+     "blocks_by_smem_after": 40,
+     "net_active_blocks_after": 6,
+     "net_occupancy_after_pct": 25.0,
+     "occupancy_gain_pct": 0.0,
+     "other_constraints_blocking": [
+      "registers"
+     ],
+     "note": "0 B user SMEM or already at max_blocks_per_sm."
+    },
+    "smem_drop_cliff": {
+     "drop_at_bytes": 5377,
+     "headroom_bytes": 3840
+    }
+   },
+   "instructions": {
+    "source": "sass",
+    "total_instructions": 912,
+    "bar_sync_count": 1,
+    "distinct_barriers_used": 1,
+    "allocated_barriers_est": 1,
+    "bsync_count": 2,
+    "depbar_count": 0,
+    "warpsync_count": 0,
+    "membar_count": 0,
+    "local_loads": 0,
+    "local_stores": 0,
+    "global_loads": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 64,
+     "16b": 20,
+     "8b": 0,
+     "other": 0,
+     "total": 84
+    },
+    "global_stores": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 12,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 12
+    },
+    "shared_loads": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 12,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 12
+    },
+    "shared_stores": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 12,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 12
+    },
+    "async_copy_count": 0,
+    "tma_count": 0,
+    "tma_control_count": 0,
+    "pdl_count": 0,
+    "shfl_count": 60,
+    "atomic_count": 0,
+    "tensor_ops": {
+     "hmma": 0,
+     "imma": 0,
+     "qmma": 0,
+     "omma": 0,
+     "dmma": 0,
+     "mma_sync": 0,
+     "wgmma": 0,
+     "tcgen05": 0
+    },
+    "fp8_ops": 0,
+    "nvfp4_ops": 0
+   },
+   "heuristics": [
+    {
+     "name": "local_memory_spill_heuristic",
+     "kind": "heuristic",
+     "severity": "ok",
+     "confidence": "high",
+     "evidence": {
+      "spill_stores_bytes": null,
+      "spill_loads_bytes": null,
+      "stack_bytes": 0,
+      "local_load_insts": 0,
+      "local_store_insts": 0
+     },
+     "message": "Heuristic (local/spill): No register spills, stack frame, or LDL/STL local-memory ops detected."
+    },
+    {
+     "name": "global_coalescing_heuristic",
+     "kind": "heuristic",
+     "severity": "medium",
+     "confidence": "medium",
+     "evidence": {
+      "global_loads": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 64,
+       "16b": 20,
+       "8b": 0,
+       "other": 0,
+       "total": 84
+      },
+      "global_stores": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 12,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 12
+      },
+      "narrow_ratio": 1.0,
+      "async_copy_count": 0,
+      "tma_count": 0
+     },
+     "message": "Heuristic (coalescing): 100% of global memory ops are <=32-bit with zero 128-bit/async/TMA transfers. Consider vectorized 128-bit loads (float4/int4/ld.global.v4) or cp.async (LDGSTS) for contiguous tiles."
+    },
+    {
+     "name": "smem_bank_conflict_heuristic",
+     "kind": "heuristic",
+     "severity": "low",
+     "confidence": "low",
+     "evidence": {
+      "shared_loads": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 12,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 12
+      },
+      "shared_stores": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 12,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 12
+      },
+      "smem_op_density": 0.026,
+      "static_smem_bytes": 1536,
+      "power_of_two_2d_shared_decl": false
+     },
+     "message": "Heuristic (smem bank conflict): Shared ops=24 (2% of 912 insts, static SMEM=1536B). Static analysis cannot prove conflict-free indexing; confirm wavefronts/bank-conflicts in Nsight Compute."
+    }
+   ],
+   "fp8_nvfp4_isa_notes": [
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Ampere GA10x (sm_86): 48 warps/SM, 16 blocks/SM, 64K regs/SM (256-reg/warp gran, 4 SMSPs), 100 KiB SMEM/SM (1024 B runtime reservation/CTA; 99 KiB opt-in user SMEM/block)."
+    },
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Tensor Core: warp-level mma.sync (FP16/BF16/TF32/INT8/INT4). No native FP8 or NVFP4 Tensor Core MMA; dequantize to FP16/BF16 in registers."
+    },
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Async copy: cp.async (LDGSTS) supported; no TMA (cp.async.bulk), no PDL (griddepcontrol), no wgmma, no tcgen05/TMEM."
+    }
+   ]
+  },
+  {
+   "kernel": "_Z13mul_mat_vec_qIL9ggml_type18ELi5ELb0ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj",
+   "short_name": "mul_mat_vec_q",
+   "arch": "sm_86",
+   "registers": 127,
+   "smem_bytes": 1280,
+   "dynamic_smem_bytes": 0,
+   "cubin_shared_bytes": 1280,
+   "cmem_bytes": 552,
+   "barriers_ptxas": null,
+   "barriers_elf": null,
+   "bar_sync_count": 1,
+   "effective_barriers_for_occupancy": 1,
+   "stack_bytes": 0,
+   "spill_stores": null,
+   "spill_loads": null,
+   "local_mem_bytes": 0,
+   "compile_time_ms": null,
+   "unavailable_fields": [
+    "spill_stores",
+    "spill_loads",
+    "barriers_ptxas"
+   ],
+   "unavailable_reasons": {
+    "spill_stores": "unmeasured: ptxas -v output unavailable",
+    "spill_loads": "unmeasured: ptxas -v output unavailable",
+    "barriers_ptxas": "unmeasured: ptxas -v output unavailable"
+   },
+   "occupancy": {
+    "arch": "sm_86",
+    "base_arch": "sm_86",
+    "valid_launch": true,
+    "invalid_reasons": [],
+    "block_threads": 64,
+    "warps_per_block": 2,
+    "registers_per_thread": 127,
+    "effective_registers_per_thread": 128,
+    "regs_per_warp_allocated": 4096,
+    "reg_alloc_unit_per_warp": 256,
+    "sm_subpartitions": 4,
+    "static_smem_bytes": 1280,
+    "dynamic_smem_bytes": 0,
+    "total_smem_bytes": 1280,
+    "reserved_smem_per_block_bytes": 1024,
+    "allocated_smem_per_block_bytes": 2304,
+    "aligned_smem_bytes": 2304,
+    "smem_alloc_unit_bytes": 128,
+    "smem_requires_opt_in": false,
+    "static_smem_exceeds_default": false,
+    "smem_exceeds_limit": false,
+    "barriers": 1,
+    "barriers_limit_occupancy": false,
+    "blocks_by_warps": 24,
+    "blocks_by_regs": 8,
+    "blocks_by_smem": 44,
+    "blocks_by_barriers": 16,
+    "max_blocks_per_sm": 16,
+    "active_blocks_per_sm": 8,
+    "active_warps_per_sm": 16,
+    "max_warps_per_sm": 48,
+    "theoretical_occupancy_pct": 33.33,
+    "limiting_factors": [
+     "registers"
+    ],
+    "next_register_cliff": {
+     "target_registers": 96,
+     "registers_to_save": 31,
+     "blocks_by_regs_after": 10,
+     "net_active_blocks_after": 10,
+     "net_occupancy_after_pct": 41.67,
+     "occupancy_gain_pct": 8.33,
+     "other_constraints_blocking": [],
+     "note": "Cutting regs 127->96 (-31) raises reg-limited blocks 8->10, raising occupancy 33.33%->41.67%."
+    },
+    "register_drop_cliff": {
+     "drop_at_registers": 129,
+     "headroom_registers": 1
+    },
+    "next_smem_cliff": {
+     "target_smem_bytes": null,
+     "bytes_to_save": 0,
+     "blocks_by_smem_after": 44,
+     "net_active_blocks_after": 8,
+     "net_occupancy_after_pct": 33.33,
+     "occupancy_gain_pct": 0.0,
+     "other_constraints_blocking": [
+      "registers"
+     ],
+     "note": "0 B user SMEM or already at max_blocks_per_sm."
+    },
+    "smem_drop_cliff": {
+     "drop_at_bytes": 5377,
+     "headroom_bytes": 4096
+    }
+   },
+   "instructions": {
+    "source": "sass",
+    "total_instructions": 824,
+    "bar_sync_count": 1,
+    "distinct_barriers_used": 1,
+    "allocated_barriers_est": 1,
+    "bsync_count": 2,
+    "depbar_count": 0,
+    "warpsync_count": 0,
+    "membar_count": 0,
+    "local_loads": 0,
+    "local_stores": 0,
+    "global_loads": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 56,
+     "16b": 19,
+     "8b": 0,
+     "other": 0,
+     "total": 75
+    },
+    "global_stores": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 10,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 10
+    },
+    "shared_loads": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 10,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 10
+    },
+    "shared_stores": {
+     "128b": 0,
+     "64b": 0,
+     "32b": 10,
+     "16b": 0,
+     "8b": 0,
+     "other": 0,
+     "total": 10
+    },
+    "async_copy_count": 0,
+    "tma_count": 0,
+    "tma_control_count": 0,
+    "pdl_count": 0,
+    "shfl_count": 50,
+    "atomic_count": 0,
+    "tensor_ops": {
+     "hmma": 0,
+     "imma": 0,
+     "qmma": 0,
+     "omma": 0,
+     "dmma": 0,
+     "mma_sync": 0,
+     "wgmma": 0,
+     "tcgen05": 0
+    },
+    "fp8_ops": 0,
+    "nvfp4_ops": 0
+   },
+   "heuristics": [
+    {
+     "name": "local_memory_spill_heuristic",
+     "kind": "heuristic",
+     "severity": "ok",
+     "confidence": "high",
+     "evidence": {
+      "spill_stores_bytes": null,
+      "spill_loads_bytes": null,
+      "stack_bytes": 0,
+      "local_load_insts": 0,
+      "local_store_insts": 0
+     },
+     "message": "Heuristic (local/spill): No register spills, stack frame, or LDL/STL local-memory ops detected."
+    },
+    {
+     "name": "global_coalescing_heuristic",
+     "kind": "heuristic",
+     "severity": "medium",
+     "confidence": "medium",
+     "evidence": {
+      "global_loads": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 56,
+       "16b": 19,
+       "8b": 0,
+       "other": 0,
+       "total": 75
+      },
+      "global_stores": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 10,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 10
+      },
+      "narrow_ratio": 1.0,
+      "async_copy_count": 0,
+      "tma_count": 0
+     },
+     "message": "Heuristic (coalescing): 100% of global memory ops are <=32-bit with zero 128-bit/async/TMA transfers. Consider vectorized 128-bit loads (float4/int4/ld.global.v4) or cp.async (LDGSTS) for contiguous tiles."
+    },
+    {
+     "name": "smem_bank_conflict_heuristic",
+     "kind": "heuristic",
+     "severity": "low",
+     "confidence": "low",
+     "evidence": {
+      "shared_loads": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 10,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 10
+      },
+      "shared_stores": {
+       "128b": 0,
+       "64b": 0,
+       "32b": 10,
+       "16b": 0,
+       "8b": 0,
+       "other": 0,
+       "total": 10
+      },
+      "smem_op_density": 0.024,
+      "static_smem_bytes": 1280,
+      "power_of_two_2d_shared_decl": false
+     },
+     "message": "Heuristic (smem bank conflict): Shared ops=20 (2% of 824 insts, static SMEM=1280B). Static analysis cannot prove conflict-free indexing; confirm wavefronts/bank-conflicts in Nsight Compute."
+    }
+   ],
+   "fp8_nvfp4_isa_notes": [
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Ampere GA10x (sm_86): 48 warps/SM, 16 blocks/SM, 64K regs/SM (256-reg/warp gran, 4 SMSPs), 100 KiB SMEM/SM (1024 B runtime reservation/CTA; 99 KiB opt-in user SMEM/block)."
+    },
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Tensor Core: warp-level mma.sync (FP16/BF16/TF32/INT8/INT4). No native FP8 or NVFP4 Tensor Core MMA; dequantize to FP16/BF16 in registers."
+    },
+    {
+     "level": "info",
+     "topic": "arch_isa",
+     "note": "Async copy: cp.async (LDGSTS) supported; no TMA (cp.async.bulk), no PDL (griddepcontrol), no wgmma, no tcgen05/TMEM."
+    }
+   ]
+  }
+ ]
+}

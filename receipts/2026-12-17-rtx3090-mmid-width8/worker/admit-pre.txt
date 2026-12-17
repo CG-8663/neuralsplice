@@ -1,0 +1,8 @@
+5.01s  load_tensors: offloaded 42/42 layers to GPU
+8.33s  llama_context: constructing llama_context
+8.33s  llama_context: n_rs_seq              = 7
+11.26s  ~llama_context:      CUDA0 compute buffer size is 512.8103 MiB, matches expectation of 512.8103 MiB
+11.31s  ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=30 rollbacks=-1 (0 = exact) -> off, snapshot path
+11.31s  llama_context: constructing llama_context
+11.31s  llama_context: n_rs_seq              = 0
+11.37s  ls-worker-llamacpp: verify_limit=1
