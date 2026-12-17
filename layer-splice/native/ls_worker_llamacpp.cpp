@@ -399,10 +399,15 @@ int main(int argc, char ** argv) {
     cparams.n_rs_seq = (llama_model_is_recurrent(model) || llama_model_is_hybrid(model)) ? 0 : (uint32_t) n_rs_seq;
 #endif
     if (!last || hop_mode) cparams.embeddings = true;   // hidden-emitting stages
-    if (n_threads > 0) {
-        cparams.n_threads = n_threads;
-        cparams.n_threads_batch = n_threads;
+    if (n_threads <= 0) {
+        // Implicit GGML default is 4 threads, which throttles CPU-mapped
+        // table lookups (PLE/expert) during prefill. Default to the host's
+        // usable cores, capped at 32; --threads still overrides exactly.
+        long hc = sysconf(_SC_NPROCESSORS_ONLN);
+        n_threads = hc > 0 ? (int) std::min<long>(hc, 32) : 4;
     }
+    cparams.n_threads = n_threads;
+    cparams.n_threads_batch = n_threads;
     if (expert_heat) {
         if (n_gpu_layers != 0 || !first || !last || hop_mode || parts)
             die("expert heat requires a full CPU target");
@@ -513,6 +518,28 @@ int main(int argc, char ** argv) {
 #ifdef HAVE_LLAMA_RS_SEQ
     // hybrid/recurrent models already forced n_rs_seq=0 above; dense KV
     // models never reach snap_state anyway.
+#endif
+
+    // LCP prefix-cache reuse (default on, LS_LCP=0 opts out): an eligible
+    // whole-model worker treats RESET as a soft request boundary — the wipe
+    // defers to the next prompt ingest, which restores the deepest
+    // checkpoint at or below the common prefix and evaluates only the tail.
+    // Recurrent/hybrid models restore host state_seq snapshots; dense KV
+    // models position-trim with seq_rm. Workers that cannot prove prefix
+    // identity (splits, hops, kv-import, hidden-input stages) keep the
+    // immediate wipe, so the request-boundary invariant is unchanged.
+    bool lcp_ok = false;
+    bool lcp_dense = false;
+#ifdef HAVE_LLAMA_STATE_SEQ
+    {
+        const bool model_recurrent =
+            llama_model_is_recurrent(model) || llama_model_is_hybrid(model);
+        const bool lcp_base = first && last && !hop_mode && !component &&
+                              parts == 0 && chan_kv_in.empty();
+        lcp_ok = lcp_base && !(getenv("LS_LCP") && atoi(getenv("LS_LCP")) == 0) &&
+                 (snap_state || !model_recurrent);
+        lcp_dense = lcp_ok && !snap_state;
+    }
 #endif
 
     const bool cpu_only = n_gpu_layers == 0 || !llama_supports_gpu_offload();
@@ -627,6 +654,10 @@ int main(int argc, char ** argv) {
     /* pos == root_pos alone is not image identity: the no-op restore shortcut
        is allowed only while no frame has touched the seq since SNAP/RESTORE. */
     bool root_live = false;
+    /* A RESET on an LCP-eligible worker defers its wipe to the next ingest:
+       the seq, history and checkpoint ring stay alive so the incoming
+       prompt can reuse the deepest matching prefix. */
+    bool lcp_pending = false;
     const bool dbg = getenv("LS_DEBUG") != nullptr;
 #ifndef HAVE_LLAMA_LS
     (void) hop_mode;
@@ -704,6 +735,56 @@ int main(int argc, char ** argv) {
     size_t              root_prompt_rows = 0;
     std::vector<uint32_t> root_history;
     uint32_t            root_gen = 0;
+
+    /* LCP checkpoint ring: OWNED HOST images of the whole seq taken at
+       prefill chunk boundaries and each prompt ingest's end — the same
+       boundary set llama-server's --cache-prompt uses, so a repeated or
+       prefix-sharing prompt restores the deepest entry at/below the common
+       prefix and re-evaluates only the tail. Host bytes (flags NONE), so
+       ON_DEVICE COMMIT snapshots can never invalidate them. An entry stays
+       valid while the seq prefix it covers is unchanged; a restore drops
+       every entry past the common prefix. LS_LCP_MAX_BYTES caps the ring
+       (default 3 GiB, ~40 Qwen4-sized checkpoints). */
+    struct LcpSnap { llama_pos pos; std::vector<uint8_t> buf; size_t len; };
+    std::vector<LcpSnap> lcp_ring;
+    size_t              lcp_bytes = 0;
+    const size_t        lcp_max_bytes = [] {
+        const char * e = getenv("LS_LCP_MAX_BYTES");
+        return e ? (size_t) atoll(e) : (size_t) 3 << 30;
+    }();
+    auto lcp_capture = [&](llama_pos at) {
+        /* Only recurrent/hybrid state needs host checkpoints: dense KV
+           position-trims with seq_rm and never touches the ring. */
+        if (!lcp_ok || !snap_state || at <= 0) return;
+        size_t need = llama_state_seq_get_size(ctx, 0);
+        if (!need) return;
+        lcp_ring.erase(std::remove_if(lcp_ring.begin(), lcp_ring.end(),
+            [&](const LcpSnap & s) {
+                if (s.pos != at) return false;
+                lcp_bytes -= s.len;
+                return true;
+            }), lcp_ring.end());
+        std::vector<uint8_t> buf(need);
+        // some memories report a smaller size than they serialize: grow
+        // until the copy fits, exactly like the root SNAP path.
+        size_t wr = llama_state_seq_get_data(ctx, buf.data(), buf.size(), 0);
+        while (wr == 0 && buf.size() < (size_t) 1 << 30) {
+            buf.resize(buf.size() * 2 + 4096);
+            wr = llama_state_seq_get_data(ctx, buf.data(), buf.size(), 0);
+        }
+        if (!wr) return; // soft-fail: LCP reuse is an optimization, never fatal
+        lcp_ring.push_back({ at, std::move(buf), wr });
+        lcp_bytes += wr;
+        // Evict the shallowest entries first: deep prefixes cost the most
+        // to recompute, and short prefixes are cheap to re-prefill anyway.
+        while (lcp_bytes > lcp_max_bytes && !lcp_ring.empty()) {
+            size_t mi = 0;
+            for (size_t i = 1; i < lcp_ring.size(); i++)
+                if (lcp_ring[i].pos < lcp_ring[mi].pos) mi = i;
+            lcp_bytes -= lcp_ring[mi].len;
+            lcp_ring.erase(lcp_ring.begin() + mi);
+        }
+    };
 #else
     const bool snap_state = false;
     (void) snap_state;
@@ -871,10 +952,21 @@ int main(int argc, char ** argv) {
                 die("commit seq_rm failed");
             pos -= (llama_pos) n_trim;
 #ifdef HAVE_LLAMA_STATE_SEQ
-            history.clear();
+            history.resize(std::min(history.size(), (size_t) pos));
             snap_pos = -1;
 #endif
         }
+#ifdef HAVE_LLAMA_STATE_SEQ
+        /* A trim rewrote the seq tail: checkpoints past the new pos describe
+           states that no longer exist. Deeper entries stay valid — replay
+           reproduces the same token prefix. */
+        if (!lcp_ring.empty()) {
+            lcp_ring.erase(std::remove_if(lcp_ring.begin(), lcp_ring.end(),
+                [&](const LcpSnap & s) { return s.pos > pos; }), lcp_ring.end());
+            lcp_bytes = 0;
+            for (const auto & s : lcp_ring) lcp_bytes += s.len;
+        }
+#endif
         if (drafter && n_trim) drafter->rewind(pos);
     };
 
@@ -899,6 +991,26 @@ int main(int argc, char ** argv) {
         compact = false;
     };
 #endif
+#ifdef HAVE_LLAMA_STATE_SEQ
+    /* The deferred RESET's cold path: identical to the old immediate wipe.
+       Used when the next record cannot prove a reusable prefix (non-prompt
+       ingest, VERIFY/MANAGED/DRAFT/COMMIT/ROOT arriving while pending). */
+    auto lcp_wipe = [&]() {
+        auto mem = llama_get_memory(ctx);
+        if (!llama_memory_seq_rm(mem, 0, 0, -1))
+            llama_memory_clear(mem, true);
+        pos = 0;
+        hop = 0;
+        if (drafter) drafter->rewind(0);
+        history.clear();
+        prompt_rows = 0;
+        snap_pos = -1;
+        lcp_ring.clear();
+        lcp_bytes = 0;
+    };
+#else
+    auto lcp_wipe = [&]() {};
+#endif
     for (;;) {
         uint32_t shape[3], flags;
         if (buf.size() < lsp1_channel_capacity(in))
@@ -921,6 +1033,10 @@ int main(int argc, char ** argv) {
         }
         if (flags & (LSP1_ROOT_SNAP | LSP1_ROOT_RESTORE | LSP1_ROOT_DROP)) {
 #ifdef HAVE_LLAMA_STATE_SEQ
+            /* A ROOT op never continues a pending prompt's prefix reuse:
+               the seq is about to be re-based (or snapshotted over), so the
+               deferred wipe resolves cold now. */
+            if (lcp_pending) { lcp_pending = false; lcp_wipe(); }
             auto _r0 = std::chrono::steady_clock::now();
             uint32_t status = 0;
             if (flags & LSP1_ROOT_DROP) {
@@ -966,6 +1082,10 @@ int main(int argc, char ** argv) {
                         root_live = true;
                         if (drafter) drafter->rewind(pos);
                         snap_pos = -1; /* a restore re-bases the COMMIT window */
+                        /* Ring entries captured the pre-restore seq; the
+                           restored image may differ under the same pos. */
+                        lcp_ring.clear();
+                        lcp_bytes = 0;
                     }
                 }
             }
@@ -1002,6 +1122,27 @@ int main(int argc, char ** argv) {
             const uint32_t n_trim = *(const uint32_t *) buf.data();
             root_live = false; /* RESET and COMMIT both move the live seq off the image */
             if ((flags & LSP1_RESET) || n_trim == UINT32_MAX) {
+                /* LCP-eligible worker: RESET becomes a soft request boundary.
+                   The seq, token history and checkpoint ring stay alive so the
+                   next prompt ingest can restore the deepest matching prefix
+                   and re-evaluate only its tail. Any non-prompt record, ROOT
+                   op or failed LCP match resolves through lcp_wipe() — the
+                   cold path is byte-identical to the old immediate wipe. */
+                if (lcp_ok) {
+                    lcp_pending = true;
+#ifdef HAVE_LLAMA_STATE_SEQ
+                    /* A full reset erases the causal prefix the image covered,
+                       and any open COMMIT snapshot window: its bytes describe
+                       the old request's state, not the next prompt's. */
+                    root_len = 0; root_pos = -1; root_history.clear();
+                    snap_pos = -1;
+#endif
+                    if (!last && !hop_mode && !lsp1_produce(out, buf.data(), 4, shape, flags, pending_end))
+                        die("forward reset failed");
+                    if (dbg) fprintf(stderr, "RESET deferred (lcp) pos=%d\n", (int) pos);
+                    if (pending_end) { if (resident) pending_end = false; else break; }
+                    continue;
+                }
                 auto mem = llama_get_memory(ctx);
                 if (!llama_memory_seq_rm(mem, 0, 0, -1))
                     llama_memory_clear(mem, true);
@@ -1015,6 +1156,10 @@ int main(int argc, char ** argv) {
                 /* A full reset erases the causal prefix the image covered. */
                 root_len = 0; root_pos = -1; root_history.clear();
 #endif
+#ifdef HAVE_LLAMA_STATE_SEQ
+                lcp_ring.clear();
+                lcp_bytes = 0;
+#endif
                 // Every linear stage owns KV. Hop channels can form cycles.
                 if (!last && !hop_mode && !lsp1_produce(out, buf.data(), 4, shape, flags, pending_end))
                     die("forward reset failed");
@@ -1022,6 +1167,7 @@ int main(int argc, char ** argv) {
                 if (pending_end) { if (resident) pending_end = false; else break; }
                 continue;
             }
+            if (lcp_pending) { lcp_pending = false; lcp_wipe(); }
             if (n_trim > (uint32_t) pos) die("commit trim underflow");
             commit_trim(n_trim);
             if (!last && !hop_mode && !lsp1_produce(out, buf.data(), 4, shape, flags, pending_end))
@@ -1036,6 +1182,13 @@ int main(int argc, char ** argv) {
         /* Every frame past the control ops ingests or drafts tokens: the live
            seq leaves the parked image, so a later pos==root_pos is not proof. */
         root_live = false;
+        /* A pending RESET followed by a seq-mutating op that cannot prove a
+           prompt prefix (managed round, spec draft, verify submit) resolves
+           the deferred wipe cold. Plain token ingests get the LCP path below. */
+        if (lcp_pending && (flags & (LSP1_MANAGED | LSP1_DRAFT | LSP1_VERIFY))) {
+            lcp_pending = false;
+            lcp_wipe();
+        }
         // A managed round is the VERIFY of [anchor, proposals] and its COMMIT, both run here
         // by the code the wire ops use: the reply holds target argmaxes and nothing else.
         const bool managed = flags & LSP1_MANAGED;
@@ -1122,11 +1275,14 @@ int main(int argc, char ** argv) {
                     llama_pos p = pos++;
                     llama_batch_ext_set_pos(batch, prev, &p);
                     llama_batch_ext_set_output_logits(batch, prev, false);
+#ifdef HAVE_LLAMA_STATE_SEQ
+                    if (lcp_ok) history.push_back(prior);
+#endif
                 }
                 int idx = llama_batch_ext_add_token(batch, 0, cur);
                 if (idx < 0) die("batch add failed");
 #ifdef HAVE_LLAMA_STATE_SEQ
-                if (snap_state && snap_pos >= 0)
+                if ((snap_state && snap_pos >= 0) || lcp_ok)
                     history.push_back((uint32_t) cur);
 #endif
                 llama_pos p0 = pos;
@@ -1221,6 +1377,96 @@ int main(int argc, char ** argv) {
         const int width = verify && verify_limit ? verify_limit : S;
         const bool prefix = verify && (flags & LSP1_VERIFY_PREFIX) && width == 1 &&
                             is_tok && is_last && !component && !hop_mode;
+        /* LCP reuse: a plain token ingest after a deferred RESET keeps the
+           deepest seq prefix the new prompt shares with `history` and
+           evaluates only the tail. Dense KV trims with seq_rm; recurrent /
+           hybrid state restores the deepest ring checkpoint at/below the
+           common prefix and replays the gap through the same chunked
+           prefill path a fresh ingest would use. Any mismatch falls back to
+           lcp_wipe() — identical to the old immediate RESET. */
+        bool lcp_tail = false;   /* ingest continues a restored prefix: chunk it */
+        std::vector<uint32_t> lcp_merged; /* replay+tail ids for rs restore */
+#ifdef HAVE_LLAMA_STATE_SEQ
+        bool lcp_snap = false;   /* this ingest is a request prompt: ring it */
+        if (lcp_pending && is_tok && !verify && !component) {
+            lcp_pending = false;
+            const int s_orig = S;
+            size_t lcp_len = 0;
+            /* history must mirror the seq exactly or prefix proof is void. */
+            if (history.size() == (size_t) pos) {
+                const size_t hmax = std::min(history.size(), (size_t) S);
+                while (lcp_len < hmax && history[lcp_len] == ids[lcp_len]) lcp_len++;
+            }
+            if (lcp_dense) {
+                if (lcp_len) {
+                    auto mem = llama_get_memory(ctx);
+                    if (!llama_memory_seq_rm(mem, 0, (llama_pos) lcp_len, -1))
+                        lcp_wipe();
+                    else {
+                        pos = (llama_pos) lcp_len;
+                        history.resize(lcp_len);
+                        if (drafter) drafter->rewind(pos);
+                        snap_pos = -1;
+                        prompt_rows = (size_t) s_orig;
+                        ids += lcp_len;
+                        S -= (int) lcp_len;
+                        lcp_snap = true;
+                        if (dbg) fprintf(stderr, "LCP dense keep=%zu tail=%d\n", lcp_len, S);
+                    }
+                } else {
+                    lcp_wipe();
+                }
+            } else {
+                /* Recurrent/hybrid: deepest ring checkpoint at/below lcp. */
+                const LcpSnap * best = nullptr;
+                for (const auto & s : lcp_ring)
+                    if (s.pos <= (llama_pos) lcp_len && (!best || s.pos > best->pos))
+                        best = &s;
+                if (!best) {
+                    lcp_wipe();
+                } else {
+                    const llama_pos c = best->pos;
+                    if (llama_state_seq_set_data(ctx, best->buf.data(), best->len, 0) == 0) {
+                        lcp_wipe(); /* restore failed: cold path */
+                    } else {
+                        /* Replay tokens c..lcp_len (retained prefix the
+                           checkpoint does not cover), then ingest the new
+                           tail — one merged record keeps batching identical
+                           to a fresh ingest of the whole prompt. */
+                        lcp_merged.reserve((size_t) S - c);
+                        lcp_merged.insert(lcp_merged.end(), history.begin() + c, history.begin() + lcp_len);
+                        lcp_merged.insert(lcp_merged.end(), ids + lcp_len, ids + S);
+                        history.resize(c);
+                        pos = c;
+                        if (drafter) drafter->rewind(pos);
+                        snap_pos = -1;
+                        /* Checkpoints past the common prefix described a seq
+                           this prompt just overwrote. */
+                        lcp_ring.erase(std::remove_if(lcp_ring.begin(), lcp_ring.end(),
+                            [&](const LcpSnap & s) { return s.pos > (llama_pos) lcp_len; }),
+                            lcp_ring.end());
+                        lcp_bytes = 0;
+                        for (const auto & s : lcp_ring) lcp_bytes += s.len;
+                        ids = lcp_merged.data();
+                        S = (int) lcp_merged.size();
+                        prompt_rows = (size_t) s_orig;
+                        lcp_tail = true;
+                        lcp_snap = true;
+                        if (dbg) fprintf(stderr, "LCP rs ckpt=%d keep=%zu merged=%d\n",
+                                         (int) c, lcp_len, S);
+                    }
+                }
+            }
+        } else if (lcp_pending) {
+            lcp_pending = false;
+            lcp_wipe();
+        }
+        /* Fresh prompt ingest (cold start or post-wipe): its chunk boundaries
+           seed the ring for the next request. */
+        if (!lcp_snap && lcp_ok && snap_state && is_tok && !verify && !component &&
+            !hop_mode && pos == 0)
+            lcp_snap = true;
+#endif
 #ifdef HAVE_LLAMA_STATE_SEQ
         if (is_tok && snap_state) {
             // A scalar prefix leaves no rejected suffix. Only a rewind needs replay.
@@ -1246,7 +1492,7 @@ int main(int argc, char ** argv) {
         if (verify) flags &= ~(stable | LSP1_VERIFY_PREFIX);
         uint32_t eog = 0;
         auto _t0 = std::chrono::steady_clock::now();
-        const bool prefill = !pos && !verify && snap_state && first && last;
+        const bool prefill = (!pos || lcp_tail) && !verify && snap_state && first && last;
         for (int base = 0, end; base < S; base = end) {
             end = prefill ? base + prefill_rows(S - base)
                 : base + (verify && kv_blocks ? kv_block_rows(pos + base, std::min(S - base, width))
@@ -1272,6 +1518,9 @@ int main(int argc, char ** argv) {
             if (q4_ring && prompt_all_rows) setenv("LS_Q4_SPLIT_VERIFY", verify ? "1" : "0", 1);
             if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
                 die("llama_process failed");
+#ifdef HAVE_LLAMA_STATE_SEQ
+            if (lcp_snap) lcp_capture(pos + (llama_pos) end);
+#endif
             if (drafter && is_tok) drafter->observe((const int32_t *) ids + base, end - base, pos + base);
             if (prefill && end < S) continue;
             // Each submit replaces llama's output views. Gather before the next one.
@@ -1320,7 +1569,11 @@ int main(int argc, char ** argv) {
             }
         }
 #ifdef HAVE_LLAMA_STATE_SEQ
-        if (is_tok && snap_state) history.insert(history.end(), ids, ids + S);
+        /* lcp_ok workers mirror every ingested token id so a deferred RESET
+           can prove prefix identity; snap_state workers need it for COMMIT
+           replay regardless of eligibility. */
+        if (is_tok && (snap_state || lcp_ok))
+            history.insert(history.end(), ids, ids + S);
 #endif
         if (pad) {
             if (!llama_memory_seq_rm(llama_get_memory(ctx), 0, pos + S, -1))
