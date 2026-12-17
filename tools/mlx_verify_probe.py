@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MLX speculative-verify exactness probe (issue #13773).
+"""MLX speculative-verify exactness probe.
 
 The MLX analog of layer-splice/native/test_cuda_verify: for each
 (prefix length, draft width, draft kind) row it scores the same
@@ -33,7 +33,7 @@ engine), the emitted streams compared token-for-token.
 Usage:
   python tools/mlx_verify_probe.py --model /path/to/mlx-checkpoint \
       [--prefixes 48,90,128,255] [--widths 2,3,4] [--kinds match,flip0,fliplast,random] \
-      [--bench-tokens 64] [--out receipts/DATE-m1max-mlx-verify/summary.json]
+      [--bench-tokens 64] [--out receipts/DATE-mlx-verify-greedy/summary.json]
 
 Weights are not hashed (GB scale); the receipt pins the model dir,
 mlx/mlx_lm versions and the probe's own source sha. Requires mlx and

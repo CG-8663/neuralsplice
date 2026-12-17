@@ -150,7 +150,7 @@ class TestMainEndToEnd(unittest.TestCase):
                         "--kinds", "match,flip0,random",
                         "--bench-tokens", "12",
                         "--prompt-prefix", "6",
-                        "--out", "/tmp/w7z-probe-test-summary.json"]
+                        "--out", "/tmp/mlx-verify-probe-test-summary.json"]
             rc = probe.main()
             sys.argv = argv
         finally:
@@ -160,7 +160,7 @@ class TestMainEndToEnd(unittest.TestCase):
             if sys.modules["specfabric.adapters"] is None:
                 del sys.modules["specfabric.adapters"]
         self.assertEqual(rc, 0)
-        d = json.loads(Path("/tmp/w7z-probe-test-summary.json").read_text())
+        d = json.loads(Path("/tmp/mlx-verify-probe-test-summary.json").read_text())
         self.assertEqual(d["rows"], 3)
         self.assertEqual(d["identical"], 3)
         self.assertIn("bench", d)

@@ -1,11 +1,11 @@
-# MlxVerifyGreedy: verified token-exact speculative verify on MLX (NeuralSplice #13773 leg A)
+# MlxVerifyGreedy: verified token-exact speculative verify on MLX
 
 `specfabric.adapters.MlxVerifyGreedy` is the in-process MLX verify engine behind the
 `omarchy-mlx` worker (`ls_bench specsplit`). Three real bugs were found and fixed; the
 verification contract is now met deterministically within an engine instance on the Asahi
 Vulkan backend and unconditionally on the CPU backend.
 
-Host: `m1-host` (M1, Asahi Linux, Vulkan via `asahi_icd.aarch64`); a dev venv
+Host: an M1 laptop on Asahi Linux (Vulkan via `asahi_icd.aarch64`); a dev venv
 (mlx `0.32.4.dev`, mlx_lm `0.31.4.dev132+g94cdcae13`, torch-free). Model:
 `mlx-community/Qwen3-0.6B-4bit` HF snapshot `73e3e38d`. Tool: `tools/mlx_verify_probe.py`
 (new; row-level argmax probe + matched serial-vs-spec bench, `test_cuda_verify` analog
@@ -27,13 +27,20 @@ for MLX).
    and re-fed one token per forward (prompt-sized gaps still feed in 512 chunks).
 3. **Near-tie argmax instability.** Multi-row forwards are not bit-identical to
    single-row forwards, so near-tie argmaxes flip between batched verify and serial
-   decode. Fix: `_recheck_near_ties` — any row whose top-2 margin is under
-   `_tie_recheck_margin = 1.0` gets a serial replay (one row at a time from the
-   committed boundary) and a canonical **lowest-token-id** resolution, applied on both
-   the batched `verify` and single-row `step` paths so both arms use one policy.
+   decode. Fix: `_recheck_near_ties` — a row is "tied" only when its top-2 margin
+   is under `_tie_recheck_margin = 0.15` (~2x the measured ~0.07 logit noise, so a
+   decisive argmax is never overridden). A tied row is replayed serially from the
+   committed boundary and emits the **replayed argmax** — the identical forward
+   `step()` runs — so `step()` remains the model's true greedy token and verify
+   emits exactly what serial decode emits at that conditioning. `tie_rechecks` /
+   `tie_flips` counters record how often the replay disagreed with the batched
+   argmax (the noise-floor flip rate).
 
 `spec-fabric/tests/test_kv_checkpoint.py` feed-shape expectations were updated for the
-serial refeeds; `tools/test_mlx_verify_probe.py` adds 9 probe unit tests (fake-engine).
+serial refeeds and a `TestNearTiePolicy` class pins the margin (a ~0.5-margin row keeps
+its true argmax; `step()` returns the greedy token on a real tie; a tied row emits the
+replayed argmax and the flip counter moves); `tools/test_mlx_verify_probe.py` adds 9
+probe unit tests (fake-engine).
 Local suite: **150 passed**.
 
 ## What "token-exact" means here — and the evidence
@@ -43,7 +50,7 @@ engine's own serial greedy decode emits**.
 
 | check | backend | result |
 |---|---|---|
-| Same-instance serial vs draft+verify, 128 tokens ×2 runs | Vulkan, prefixes 64/128/256 | **6/6 token-identical** (`self-parity.json`) |
+| Same-instance serial vs draft+verify, 128 tokens ×2 runs | Vulkan, prefixes 64/128/256 | **6/6 token-identical** under the margin-0.15 policy (`self-parity-v2.json`; `self-parity.json` is the same result on the superseded canonical policy) |
 | Row probe (batched verify argmax vs serial argmax per position) | **CPU** default device | **24/24 identical** + bench parity True (`probe-cpu.json`) |
 | Row probe, cross-instance (two engine objects) | Vulkan | 22/48 — see residual (`probe-06b-4bit-v5.json`) |
 
@@ -61,19 +68,24 @@ not a measurement.
 
 ## Matched before/after tok/s (Vulkan, 0.6B-4bit, 128-token decode)
 
-Serial `step()` vs ngram-draft+verify on the same context (`bench-margin1*.json`):
+Serial `step()` vs ngram-draft+verify on the same context, same engine instance
+(`self-parity-v2.json`, margin-0.15 policy; the earlier `bench-margin1*.json` numbers
+measured the superseded margin-1.0 canonical policy and a different emitted stream):
 
-| prompt prefix | serial tok/s | spec tok/s | ratio | draft acc |
+| prompt prefix | spec/serial ratio | draft acc | near-tie replays | batched-argmax flips |
 |---:|---:|---:|---:|---:|
-| 64 | 48.7–50.2 | 40.5–41.7 | **0.81–0.86x** | 88/136 = 65% |
-| 128 | 46.9–47.1 | 65.6–67.1 | **1.40–1.43x** | 104/112 = 93% |
-| 256 | 43.2–45.0 | 32.0–33.9 | **0.72–0.79x** | 65/156 = 42% |
+| 64 | **0.75–0.79x** | 85/111 = 77% | 8/run | 1/run |
+| 128 | **0.52–0.56x** | 58/171 = 34% | 20/run | 3/run |
+| 256 | **0.48–0.55x** | 45/202 = 22% | 16/run | 1/run |
 
-The win is draft-yield-gated, exactly as `docs/moe-verify-cost-model.md` predicts: at
-93% acceptance verify pays 1.4x; at 42–65% the serial-replay + refeed overhead loses.
-The near-tie replays and committed-tail refeeds are the price of the parity guarantee —
-the raw batched path measured ~1.29x (65.7 vs 51.2 tok/s) *before* these fixes, while
-emitting streams that diverged from serial decode.
+Across the 6-run matrix **88 rows were near-tie replayed (~11% of emitted positions)
+and 10 of them flipped vs the batched argmax (~1.3% noise-floor flip rate)** — that is
+the measured divergence frequency a canonical policy would have hidden by overriding
+true argmaxes. Parity held at 6/6 anyway: the replay emits the same forward `step()`
+runs. The loss regime is honest: every verify window containing one tied row pays a
+serial refeed of the whole window, and at 22–77% draft acceptance the savings do not
+cover it — the raw batched path measured ~1.29x (65.7 vs 51.2 tok/s) *before* these
+fixes, while emitting streams that diverged from serial decode.
 
 ## Reproduce
 

@@ -665,6 +665,9 @@ class MlxVerifyGreedy:
         # (MLX_OMARCHY_FULL_LOGITS=0 default in patched mlx_lm); verify
         # needs an argmax per fed row, so force full logits for this
         # call only — the gap-fill forwards above keep the fast path.
+        # The toggle is process-global: two verify() calls racing in one
+        # process can leak it, so this adapter is single-threaded per
+        # process (all current call sites are).
         prev_full_logits = os.environ.get("MLX_OMARCHY_FULL_LOGITS")
         os.environ["MLX_OMARCHY_FULL_LOGITS"] = "1"
         try:
@@ -690,13 +693,18 @@ class MlxVerifyGreedy:
 
     # A multi-row forward is not bit-identical to a single-row forward on
     # quantized backends, so a near-tie argmax can flip between batched
-    # verify and plain step() decode. Replay near-tie rows one at a time
-    # to keep the emitted stream token-exact. The margin is deliberately
-    # wider than one quant step: cross-run logit noise on Vulkan has been
-    # measured near ~0.07, so 1.0 keeps genuine wins decisive while
-    # routing every unstable argmax through the canonical lowest-id
-    # policy on both the serial step() and batched verify() paths.
-    _tie_recheck_margin = 1.0
+    # verify and plain step() decode. Cross-run logit noise on Vulkan was
+    # measured near ~0.07, so only a top-2 margin under ~2x that noise is
+    # treated as unstable; rows with a decisive margin keep their batched
+    # argmax. Tied rows are replayed one at a time from the committed
+    # boundary and emit the replayed argmax — the same forward step()
+    # decode runs — so the serial baseline stays the model's true greedy
+    # path and no canonical tie-break ever overrides a real argmax.
+    _tie_recheck_margin = 0.15
+    # Divergence telemetry: rows replayed, and how many came back with an
+    # argmax different from the batched one (the noise-floor flip rate).
+    tie_rechecks = 0
+    tie_flips = 0
 
     def _recheck_near_ties(
         self,
@@ -707,6 +715,11 @@ class MlxVerifyGreedy:
     ) -> tuple[list[int], list[dict[int, float]]]:
         import mlx.core as mx  # noqa: PLC0415 - optional engine dep
 
+        if len(rows) <= 1:
+            # A one-row call (step()'s feed) already ran the exact forward
+            # plain decode runs; its argmax is the true greedy token.
+            self._serial_len = len(self._fed)
+            return argmax, top2
         tied = []
         for j in range(len(rows)):
             vals = sorted(top2[j].values(), reverse=True)
@@ -714,22 +727,13 @@ class MlxVerifyGreedy:
                     and vals[0] - vals[1] < self._tie_recheck_margin):
                 tied.append(j)
         if not tied:
-            if len(rows) <= 1:
-                self._serial_len = len(self._fed)
-            return argmax, top2
-        if len(rows) <= 1 or not all(
-            getattr(cache, "is_trimmable", lambda: True)() for cache in self._cache
-        ):
-            # Canonical deterministic resolution when a serial replay is not
-            # applicable (single-row step) or possible (non-trimmable cache).
-            for j in tied:
-                argmax[j] = min(top2[j])
-            if len(rows) <= 1:
-                self._serial_len = len(self._fed)
             return argmax, top2
         # Rebuild the draft positions' KV the way serial decode produced
-        # it — one row at a time from the committed boundary — then apply
-        # the same lowest-token-id tie policy used by single-row step().
+        # it — one row at a time from the committed boundary — and emit
+        # the solo-forward argmax at each tied position: identical
+        # conditioning to what step() would emit reaching that position.
+        # _rewind restores the committed-boundary checkpoint when a cache
+        # cannot trim, so this applies to non-trimmable caches too.
         self._rewind(want, want)
         tied_set = set(tied)
         for j, token in enumerate(rows):
@@ -737,12 +741,16 @@ class MlxVerifyGreedy:
             self._fed.append(token)
             if j not in tied_set:
                 continue
-            solo_logits = solo[0, -1, :]
-            ids = mx.argpartition(-solo_logits, kth=1)[:2].tolist()
-            shift = float(mx.logsumexp(solo_logits))
-            pair = sorted(ids, key=lambda t: -float(solo_logits[t]))
-            top2[j] = {int(t): float(solo_logits[t]) - shift for t in pair}
-            argmax[j] = min(top2[j])
+            solo_row = solo[0]  # (1, V) — same shape verify() extracts
+            ids = mx.argpartition(-solo_row, kth=1, axis=-1)[0].tolist()[:2]
+            shift = float(mx.logsumexp(solo_row, axis=-1)[0])
+            pair = sorted(ids, key=lambda t: -float(solo[0, -1, t]))
+            top2[j] = {int(t): float(solo[0, -1, t]) - shift for t in pair}
+            solo_arg = int(mx.argmax(solo_row, axis=-1).tolist()[0])
+            self.tie_rechecks += 1
+            if solo_arg != argmax[j]:
+                self.tie_flips += 1
+            argmax[j] = solo_arg
         self._serial_len = len(self._fed)
         return argmax, top2
 

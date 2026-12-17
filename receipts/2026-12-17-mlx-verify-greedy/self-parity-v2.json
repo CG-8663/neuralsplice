@@ -1,0 +1,64 @@
+{
+ "runs": [
+  {
+   "prefix": 64,
+   "rep": 0,
+   "parity": true,
+   "speedup": 0.785,
+   "accepted": 85,
+   "offered": 111,
+   "tie_rechecks": 8,
+   "tie_flips": 1
+  },
+  {
+   "prefix": 64,
+   "rep": 1,
+   "parity": true,
+   "speedup": 0.746,
+   "accepted": 85,
+   "offered": 111,
+   "tie_rechecks": 16,
+   "tie_flips": 2
+  },
+  {
+   "prefix": 128,
+   "rep": 0,
+   "parity": true,
+   "speedup": 0.557,
+   "accepted": 58,
+   "offered": 171,
+   "tie_rechecks": 36,
+   "tie_flips": 5
+  },
+  {
+   "prefix": 128,
+   "rep": 1,
+   "parity": true,
+   "speedup": 0.518,
+   "accepted": 58,
+   "offered": 171,
+   "tie_rechecks": 56,
+   "tie_flips": 8
+  },
+  {
+   "prefix": 256,
+   "rep": 0,
+   "parity": true,
+   "speedup": 0.553,
+   "accepted": 45,
+   "offered": 202,
+   "tie_rechecks": 72,
+   "tie_flips": 9
+  },
+  {
+   "prefix": 256,
+   "rep": 1,
+   "parity": true,
+   "speedup": 0.479,
+   "accepted": 45,
+   "offered": 202,
+   "tie_rechecks": 88,
+   "tie_flips": 10
+  }
+ ]
+}

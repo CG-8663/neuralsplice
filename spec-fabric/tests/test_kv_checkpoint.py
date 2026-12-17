@@ -68,7 +68,7 @@ class _Top2:
     def __getitem__(self, idx):
         if isinstance(idx, tuple):  # [:, :2]
             return self
-        pair = sorted(range(len(self._s[idx])), key=lambda t: -self._s[idx][t])[:2]
+        pair = sorted(range(len(self._s[idx])), key=lambda t: self._s[idx][t])[:2]
 
         class Row:
             def tolist(self):
@@ -134,10 +134,11 @@ def _fake_mx(state):
     return {"mlx": mlx, "mlx.core": core}
 
 
-def _make_verify(caches, state, argmax_token=42):
+def _make_verify(caches, state, argmax_token=42, scores_fn=None):
     """A MlxVerifyGreedy without the mlx imports: real verify(), fake
     model + caches. The model feeds each forwarded token into every
-    cache and returns scores whose argmax is argmax_token."""
+    cache; scores_fn(n_rows) -> [[vocab scores], ...] overrides the
+    default argmax_token scores."""
     v = MlxVerifyGreedy.__new__(MlxVerifyGreedy)
     v._cache = caches
     v._fed = []
@@ -150,6 +151,8 @@ def _make_verify(caches, state, argmax_token=42):
     def model(rows, cache=None):
         for c in cache:
             c.feed(rows)
+        if scores_fn is not None:
+            return _Logits(scores_fn(len(rows)))
         return _Logits([[0.0] * argmax_token + [1.0] for _ in rows])
 
     v._model = model
@@ -242,6 +245,62 @@ class TestVerifyCheckpoint(unittest.TestCase):
         self.assertTrue(v._checkpoint_needed(5))  # 3+5 == max_size wraps
         rot.feed([4] * 5)  # now wrapped
         self.assertTrue(v._checkpoint_needed(1))
+
+
+def _scores(winner, runner_up, top, second, vocab=1000):
+    """One vocab row: `winner` at `top`, `runner_up` at `second`, rest 0."""
+    row = [0.0] * vocab
+    row[winner] = top
+    row[runner_up] = second
+    return row
+
+
+class TestNearTiePolicy(unittest.TestCase):
+    """Pin the near-tie contract: the recheck margin sits at ~2x the
+    measured ~0.07 logit noise, so a decisive top-2 margin keeps its
+    argmax (no canonical lowest-id override), step() is always the
+    model's true greedy token, and a genuinely tied row emits the
+    serially replayed argmax — what step() emits at that conditioning.
+    """
+
+    def test_decisive_margin_keeps_true_argmax(self):
+        state = {"fed_rows": []}
+        with mock.patch.dict(sys.modules, _fake_mx(state)):
+            # argmax is the high-id 999 at ~0.5 margin — under the old
+            # margin-1.0 canonical policy this row emitted runner-up 7.
+            v = _make_verify([_PlainCache()], state,
+                             scores_fn=lambda n: [_scores(999, 7, 5.0, 4.5)] * n)
+            argmax, _ = v.verify([1, 2, 3], [9, 8])
+            self.assertEqual(argmax, [999, 999, 999])
+            self.assertEqual(v.tie_rechecks, 0)
+
+    def test_step_returns_greedy_argmax_on_a_near_tie(self):
+        state = {"fed_rows": []}
+        with mock.patch.dict(sys.modules, _fake_mx(state)):
+            # ~0.05 top-2 margin — a real tie — yet step() must emit the
+            # argmax (999), never the lowest id (7).
+            v = _make_verify([_PlainCache()], state,
+                             scores_fn=lambda n: [_scores(999, 7, 5.0, 4.95)] * n)
+            self.assertEqual(v.step([1, 2, 3]), 999)
+            self.assertEqual(v.tie_rechecks, 0)
+
+    def test_tied_row_emits_the_replayed_argmax_and_counts_flips(self):
+        state = {"fed_rows": []}
+
+        def scores(n):
+            if n == 1:  # serial replay / step(): 7 wins decisively
+                return [_scores(7, 999, 5.0, 4.9)]
+            return [_scores(999, 7, 5.0, 4.95)] * n  # batched: a tie
+
+        with mock.patch.dict(sys.modules, _fake_mx(state)):
+            v = _make_verify([_PlainCache()], state, scores_fn=scores)
+            argmax, _ = v.verify([1, 2, 3], [9, 8])
+            # every row tied -> replayed serially -> solo argmax (7)
+            self.assertEqual(argmax, [7, 7, 7])
+            self.assertEqual(v.tie_rechecks, 3)
+            self.assertEqual(v.tie_flips, 3)
+            # and that is exactly what step() emits at the same point
+            self.assertEqual(v.step([1, 2, 3]), 7)
 
 
 class TestDraftCheckpoint(unittest.TestCase):
