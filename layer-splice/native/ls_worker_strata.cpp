@@ -138,7 +138,7 @@ static void print_capabilities() {
     printf("cap=norm_tail %s\n",          cap_state(patched));
     printf("cap=kv_export %s\n",          cap_state(patched));
     printf("cap=kv_import %s\n",          cap_state(patched));
-    /* Joshua #12960: draft claims need a managed receipt (offered/accepted
+    /* Draft claims need a managed receipt (offered/accepted
      * + lossless parity). The NextN managed round is wired (--mtp) and
      * receipted: layer-splice/receipts/strata-managed-mtp-gb10.json. */
     printf("cap=draft %s\n",              eng ? "supported (NextN managed rounds with --mtp; receipt layer-splice/receipts/strata-managed-mtp-gb10.json)" : "stub");
