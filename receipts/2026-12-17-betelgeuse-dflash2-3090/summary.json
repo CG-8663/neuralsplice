@@ -1,0 +1,36 @@
+{
+ "engine": "bel-server (Betelgeuse-AI/Betelgeuse 0.10.0, commit c4a4d2fb, sm_86 CUDA13)",
+ "host": "RTX 3090 24GB",
+ "target": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS (2 shards, 37.4GB, CPU-expert regime via --fit)",
+ "drafter": "Qwen4-35B-A3B-DFlash2-MXFP4.gguf (Sagittarius-A, 221MB, sha256 98f618f2a6a0483f091bf52c821af20cecca4f6077b85152c9fc5141f96dff68)",
+ "prompt": "fixed ~25-token request, max_tokens=256, temperature=0, /v1/completions",
+ "arms": {
+  "plain": {
+   "flags": "none",
+   "decode_tok_s": 38.18177489552793,
+   "predicted_n": 256
+  },
+  "spec_batched": {
+   "flags": "--spec-type draft-dflash2 -ngld all -ctkd bf16 -ctvd bf16 --spec-draft-adaptive --spec-verify batched",
+   "decode_tok_s": 65.44198619251081,
+   "draft_n": 239,
+   "draft_n_accepted": 175,
+   "parity": "diverges at char 81"
+  },
+  "spec_sequential": {
+   "flags": "same but --spec-verify sequential",
+   "decode_tok_s": 102.70542191991474,
+   "draft_n": 258,
+   "draft_n_accepted": 169,
+   "parity": "byte-identical to plain, 1053/1053 chars, 1/1 prompt"
+  }
+ },
+ "notes": [
+  "sequential greedy verify is token-exact vs Betelgeuse plain decode on the single measured prompt",
+  "batched verify is experimental and NOT bitwise (upstream caveat confirmed): 65.44 tok/s, output diverged",
+  "Betelgeuse is a llama.cpp fork; parity vs stock llama.cpp/Strata NOT measured",
+  "one prompt, one run per arm, ~8min window, no ABBA/variance",
+  "no NeuralSplice worker took part; this is engine-native speculation, not managed decode",
+  "BasinKV NVFP4 KV and VMM expert bank not exercised; RTX 5060 Ti needs sm_120 source build"
+ ]
+}
