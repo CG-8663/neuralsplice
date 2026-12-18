@@ -1,0 +1,3 @@
+last watchdog sample (peak MiB is the whole card incl. a resident neighbour; kill threshold 20000):
+02:48:17 used=5485 peak=18773
+max locked memory (ulimit -l, KB): 8221196
