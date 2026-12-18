@@ -352,12 +352,25 @@ int main(int argc, char ** argv) {
         mparams.n_gpu_layers = n_gpu_layers;
     mparams.main_gpu = main_gpu;
     mparams.split_mode = LLAMA_SPLIT_MODE_NONE; // single device only
+    // LS_LOAD_MODE=mmap_mlock: mlock the model's host mmap (PLE tables etc.)
+    // at load instead of MADV_WILLNEED prefetch-on-first-touch. Default
+    // (unset) keeps LLAMA_LOAD_MODE_AUTO. Requires RLIMIT_MEMLOCK headroom.
+    if (const char * lm = getenv("LS_LOAD_MODE"); lm && strcmp(lm, "mmap_mlock") == 0)
+        mparams.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK;
 #ifdef HAVE_LLAMA_COMMON
     // The target's own NextN head stays unloaded unless a drafter is going to run on it.
     mparams.load_mtp = draft_spec.find("draft-mtp") != std::string::npos;
 #endif
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!model) die("model load failed");
+    {
+        // Report the resulting locked state (VmLck from /proc/self/status).
+        FILE * f = fopen("/proc/self/status", "r");
+        char line[256];
+        while (f && fgets(line, sizeof line, f))
+            if (!strncmp(line, "VmLck:", 6)) { fprintf(stderr, "LS_LOAD_STATE %s", line); break; }
+        if (f) fclose(f);
+    }
 
     auto cparams = llama_context_default_params();
     cparams.n_ctx = (uint32_t) n_ctx;
