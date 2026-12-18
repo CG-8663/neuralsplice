@@ -1,0 +1,12 @@
+# Protect the verifier's trust root as well as the frozen specifications.
+# Enable required code-owner review on the protected base branch.
+/.github/CODEOWNERS @joshuaswarren
+/.github/workflows/gates.yaml @joshuaswarren
+/formal/lean/NeuralSplice/Specs/ @joshuaswarren
+/formal/lean/NeuralSplice/Examples/ @joshuaswarren
+/formal/lean/TwinAudit.lean @joshuaswarren
+/formal/lean/verify*.py @joshuaswarren
+/formal/lean/tests/ @joshuaswarren
+/formal/lean/lakefile.* @joshuaswarren
+/formal/lean/lake-manifest.json @joshuaswarren
+/formal/lean/lean-toolchain @joshuaswarren

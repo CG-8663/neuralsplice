@@ -1,5 +1,9 @@
 name = "neuralsplice"
 defaultTargets = ["NeuralSplice"]
+moreLeanArgs = ["-E", "hasSorry"]
 
 [[lean_lib]]
 name = "NeuralSplice"
+
+[[lean_lib]]
+name = "TwinAudit"

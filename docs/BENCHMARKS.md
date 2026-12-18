@@ -563,11 +563,26 @@ python3 -m pytest tools formal
   client that applies a verdict without checking its step id.
   `formal/tlc.sh` fetches the pinned, checksummed TLA+ tools jar; it needs
   Java 11 or newer.
-- `cd formal/lean && lake build` checks greedy rollback, sequence-counter
+- `cd formal/lean && python3 verify.py` checks the frozen contracts for greedy rollback, sequence-counter
   reads under arbitrary single-writer interleavings, per-pull bandit update invariants
   and the Walsh–Hadamard involution. The model assumes ordered memory and
   no counter wrap during a read. It does not prove hardware memory ordering
   or regret bounds for Neural Reflex's floating-point policy.
+
+  For one proof, run `python3 verify.py --only exact_plane` in `formal/lean`.
+  Use a full theorem name if the suffix is ambiguous. The exit code is nonzero
+  on failure; the JSON `diagnostics` include Lean's open goals and source
+  positions when the selected proof fails to elaborate. This is a local
+  fast loop, not a substitute for the unfiltered CI run.
+
+  `NeuralSplice/Specs/` holds the model and named propositions, never proof or
+  backend imports. `NeuralSplice/Proofs/` implements those contracts. CI checks
+  theorem types and axiom dependencies independently of the proof scripts and
+  keeps `verify_pin.py`'s runtime source checks. `--base <commit>` also rejects
+  changes to existing spec files; add a new version alongside the original for
+  a new contract. Require the `lean` check and code-owner review of verifier
+  policy on the protected branch. These checks are about proof integrity, not
+  a sandbox for executing arbitrary native code.
 
 See `docs/SPLICE-REQUIREMENTS.md` for the unified NeuralSplice requirements and
 Neural Reflex and Neural Conductor architecture, `docs/prior-art-survey-2026-12-07.md`
