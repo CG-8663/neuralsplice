@@ -1,0 +1,5 @@
+old build, memlock 7.8 GiB, from #185 (K=2): plain 24.71 tok/s (min/median/max 21.8/24.4/28.6); MTP 47.93 tok/s; MTP over plain 1.940x; 2.37 tok/round; identical 10/12
+old build, memlock unlimited (K=2): plain 86.26 tok/s (min/median/max 69.2/83.4/111.3); MTP 86.49 tok/s; MTP over plain 1.003x; 2.37 tok/round; identical 10/12
+BW build, fast mode, memlock unlimited (K=2): plain 81.13 tok/s (min/median/max 64.1/77.8/108.0); MTP 101.54 tok/s; MTP over plain 1.252x; 2.39 tok/round; identical 12/12
+BW build, EXACT (bitwise), memlock unlimited (K=2): plain 85.56 tok/s (min/median/max 68.7/83.0/110.6); MTP 91.68 tok/s; MTP over plain 1.072x; 2.36 tok/round; identical 12/12
+BW build, fast mode, memlock unlimited (K=1): plain 81.59 tok/s (min/median/max 64.1/77.9/109.3); MTP 99.31 tok/s; MTP over plain 1.217x; 1.83 tok/round; identical 12/12
