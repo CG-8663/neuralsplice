@@ -438,6 +438,7 @@ struct FakeStrataMtp {
     float * & hand_in = inner.hand_in;
     float * & hand_out = inner.hand_out;
     std::vector<int32_t> & dummy_ids = inner.dummy_ids;
+    std::string & err = inner.err;
 
     bool run(int T, const int32_t * toks, int64_t pos0, int32_t * out) { return inner.run(T, toks, pos0, out); }
     bool commit(int n_keep) { return inner.commit(n_keep); }
@@ -459,6 +460,34 @@ struct FakeStrataMtp {
             out[i] = (uint32_t) ((wrong && i == 1) ? (cur + 1) % 16 : cur);
         }
         return (int) K;
+    }
+
+    // Tree-verify seam (ls_has_tree). tree_cap_v = 0 keeps every existing
+    // case on the linear path; >0 lets managed rounds build spec_tree.h
+    // proposals. The fake's "model" is memoryless (next(token)), so the
+    // tree argmax of a node is a function of its token alone — emitted ids
+    // still must equal the plain greedy chain exactly.
+    int tree_cap_v = 0;
+    std::vector<std::pair<int, int64_t>> tree_runs;
+    std::vector<int> tree_syncs;
+    std::vector<std::pair<int, int32_t>> tree_commits;  // (n_keep, path[0])
+
+    int tree_cap(int64_t, int want) const { return std::min(want, tree_cap_v); }
+    bool tree_run(const SpecTreeProposal & prop, int32_t anchor, int64_t pos0, int32_t * argmax) {
+        tree_runs.emplace_back((int) prop.n, pos0);
+        argmax[0] = FakeStrata::next(anchor);
+        for (uint32_t i = 0; i < prop.n; ++i)
+            argmax[i + 1] = FakeStrata::next((int32_t) prop.nodes[i].token);
+        return true;
+    }
+    bool tree_sync(const int32_t * path, int n_keep) {
+        (void) path;
+        tree_syncs.push_back(n_keep);
+        return true;
+    }
+    bool tree_commit(const int32_t * path, int n_keep) {
+        tree_commits.emplace_back(n_keep, path[0]);
+        return true;
     }
 };
 
@@ -550,9 +579,71 @@ static void t_managed() {
     CHECK(eng.prefilled.empty(), "nothing to catch up when every round drafts");
     // every verify window is committed to its emitted rows before the next one runs
     CHECK(eng.inner.commits == std::vector<int>({ 3, 4, 2, 4 }), "commits");
+    CHECK(eng.tree_runs.empty(), "tree seam present but capped at 0: no tree rounds");
     end_session(p);
     s.join();
     CHECK(s.died.empty(), "managed died: %s", s.died.c_str());
+}
+
+static void t_managed_tree() {
+    // spec_tree.h tree rounds over the NextN spine + suffix table: the
+    // emitted ids must equal the plain greedy chain exactly (lossless),
+    // with tree_run/tree_sync/tree_commit bookkeeping per round.
+    const std::vector<int32_t> prompt = { 5, 6, 7 };
+    std::vector<uint32_t> plain;
+    for (int32_t cur = FakeStrata::next(7); plain.size() < 12; cur = FakeStrata::next(cur)) plain.push_back((uint32_t) cur);
+
+    Pipe p("mt", LSP1_DTYPE_U32, LSP1_DTYPE_U32);
+    FakeStrataMtp eng;
+    eng.miss = { 1 };
+    eng.tree_cap_v = 8;
+    LsStrataServeOpts o; o.first = true; o.last = true; o.lo = 0; o.hi = 4;
+    ServeAny s(&eng, &p, o);
+    uint32_t sh[3] = { 1, 3, 0 };
+    send(p.w_in, prompt.data(), 12, sh, 0, false);
+    std::vector<uint8_t> got; uint32_t rs[3], rf;
+    CHECK(recv(p.r_out, got, rs, &rf), "no prefill reply");
+    std::vector<uint32_t> out = { *(const uint32_t *) got.data() };
+    uint32_t cur_anchor = out.back();
+    int rounds = 0;
+    int trimmed_emit = -1;
+    while (out.size() < plain.size()) {
+        const Round r = managed(p, cur_anchor, 3);
+        CHECK(r.flags & LSP1_MANAGED_DONE, "tree round %d: no MANAGED_DONE", rounds);
+        CHECK(r.stats[2] == r.stats[0] + 1 && r.toks.size() == r.stats[1] + 1 &&
+              r.stats[1] <= r.stats[0], "tree round %d stats %u/%u rows %u emit %zu",
+              rounds, r.stats[1], r.stats[0], r.stats[2], r.toks.size());
+        out.insert(out.end(), r.toks.begin(), r.toks.end());
+        // after the first round, roll back its last emitted token: the tree
+        // commit must keep one fewer path entry and the next anchor is the
+        // last kept emission.
+        if (rounds == 0) {
+            trimmed_emit = (int) r.toks.size();
+            uint32_t trim = 1; uint32_t csh[3] = { 1, 1, 0 };
+            send(p.w_in, &trim, 4, csh, LSP1_COMMIT, false);
+            cur_anchor = r.toks[trimmed_emit - 2];
+            out.resize(out.size() - 1);
+        } else {
+            cur_anchor = out.back();
+        }
+        rounds++;
+    }
+    out.resize(plain.size());
+    CHECK(out == plain, "tree-managed ids differ from the plain chain");
+    CHECK(rounds >= 2, "rounds %d", rounds);
+    CHECK(!eng.tree_runs.empty(), "no tree rounds ran");
+    for (const auto & tr : eng.tree_runs)
+        CHECK(tr.first >= 1 && tr.first + 1 <= eng.tree_cap_v, "tree_run nodes %d", tr.first);
+    CHECK(eng.tree_syncs.size() == eng.tree_runs.size(), "one residual sync per tree round");
+    end_session(p);
+    s.join();
+    CHECK(s.died.empty(), "managed tree died: %s", s.died.c_str());
+    // every tree round committed exactly its emitted path length, except the
+    // trimmed one which kept emit - 1 (the last commit lands at session end)
+    CHECK(eng.tree_commits.size() == eng.tree_runs.size(), "one tree commit per tree round");
+    CHECK(trimmed_emit > 1 && eng.tree_commits[0].first == trimmed_emit - 1 &&
+          eng.tree_commits[0].second == -1, "trimmed tree commit %d",
+          eng.tree_commits.empty() ? -99 : eng.tree_commits[0].first);
 }
 
 static void t_managed_without_head_and_resets() {
@@ -775,6 +866,7 @@ int main(int argc, char ** argv) {
     t_commit_paths();
     t_draft();
     t_managed();
+    t_managed_tree();
     t_managed_without_head_and_resets();
     t_managed_eog_and_trim();
     t_verify_and_logits();

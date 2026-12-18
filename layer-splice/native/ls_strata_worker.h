@@ -31,6 +31,7 @@
 
 #include "lsp1.h"
 #include "ls_managed.h"
+#include "spec_tree.h"
 
 #include <algorithm>
 #include <chrono>
@@ -39,6 +40,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -61,6 +64,110 @@ template <typename T>
 struct ls_has_mtp<T, std::void_t<decltype(std::declval<T &>().mtp_propose(
                          0, std::declval<const int32_t *>(), (int64_t) 0, 0,
                          (uint32_t) 0, std::declval<uint32_t *>()))>> : std::true_type {};
+
+// Does Eng carry the tree-verify seam (spec_tree.h proposals -> one
+// run_tree/commit_tree round)? path[] entries are proposal node indices
+// with -1 = the anchor; n_keep counts path entries including the anchor.
+// tree_sync gathers the accepted path's final residuals for the NextN
+// head between tree_run and the next window run.
+template <typename T, typename = void>
+struct ls_has_tree : std::false_type {};
+template <typename T>
+struct ls_has_tree<T, std::void_t<
+    decltype(std::declval<T &>().tree_cap((int64_t) 0, 0)),
+    decltype(std::declval<T &>().tree_run(
+        std::declval<const SpecTreeProposal &>(), (int32_t) 0, (int64_t) 0,
+        std::declval<int32_t *>())),
+    decltype(std::declval<T &>().tree_sync(std::declval<const int32_t *>(), 0)),
+    decltype(std::declval<T &>().tree_commit(std::declval<const int32_t *>(), 0))>>
+    : std::true_type {};
+
+// Greedy accept walk over a spec_tree.h proposal, the proposal-index twin
+// of strata::spec::walk_tree_greedy. argmax[0] is the target token after
+// the anchor, argmax[i+1] the token after proposal node i. Fills
+// path[0..a] (-1 = anchor, then accepted node indices) and
+// emitted[0..a] (the target token following each committed row). Returns
+// a: accepted proposal nodes; the round emits a + 1 tokens.
+static int ls_tree_walk(const SpecTreeProposal & t, const int32_t * argmax,
+                        int32_t * path, int32_t * emitted) {
+    path[0] = -1;
+    emitted[0] = argmax[0];
+    int u = -1, a = 0;
+    for (;;) {
+        const int32_t target = argmax[u + 1];
+        int m = -1;
+        for (uint32_t v = 0; v < t.n; ++v)
+            if ((int32_t) t.nodes[v].parent == u &&
+                (int32_t) t.nodes[v].token == target) { m = (int) v; break; }
+        if (m < 0) break;
+        ++a;
+        path[a] = m;
+        emitted[a] = argmax[m + 1];
+        u = m;
+    }
+    return a;
+}
+
+// Tree proposer for managed rounds: the NextN head's draft chain as the
+// spine (its j-th draft is the depth-(j+1) candidate, valid only along the
+// chain) plus SuffixDraft continuations off the committed tail. spec_tree_
+// build calls propose() with path = ctx + the node's speculative ancestry
+// (including the node's own token), so path_len - ctx_len - 1 is the
+// node's depth below the anchor; the root call sees path = ctx.
+struct LsTreeProposer : TreeProposer {
+    const uint32_t * spine = nullptr;
+    int spine_len = 0;
+    SuffixDraft * suffix = nullptr;
+    int ctx_len = 0;
+    float floor = 0.02f;
+    float spine_fallback = 0.72f;   // no per-draft probs: the measured top-1 rate
+
+    int propose(const uint32_t * path, int path_len, SpecCand * out,
+                int k) override {
+        const int depth = path_len - ctx_len;
+        float sp = 0.0f;
+        uint32_t stok = 0;
+        if (depth >= 0 && depth < spine_len) {
+            bool on_spine = true;
+            for (int i = 0; i < depth; ++i)
+                if (path[ctx_len + i] != (uint32_t) spine[i]) {
+                    on_spine = false;
+                    break;
+                }
+            if (on_spine) {
+                stok = spine[depth];
+                sp = spine_fallback;
+            }
+        }
+        SpecCand sb[8];
+        const int ns = suffix != nullptr
+                           ? suffix->propose(path, path_len, sb, 8) : 0;
+        int m = 0;
+        if (sp >= floor && m < k) { out[m].token = stok; out[m].prior = sp; ++m; }
+        for (int i = 0; i < ns && m < k; ++i) {
+            if (sb[i].prior < floor) continue;
+            bool dup = false;
+            for (int j = 0; j < m; ++j)
+                if (out[j].token == sb[i].token) {
+                    out[j].prior = std::max(out[j].prior, sb[i].prior);
+                    dup = true;
+                }
+            if (!dup) out[m++] = sb[i];
+        }
+        std::sort(out, out + m,
+                  [](const SpecCand & x, const SpecCand & y) {
+                      return x.prior > y.prior;
+                  });
+        return m;
+    }
+};
+
+// Tree proposals on unless LS_STRATA_TREE=0. Engine capability is still
+// required (ls_has_tree) — this only gates the experiment.
+static bool ls_strata_tree_enabled() {
+    const char * v = getenv("LS_STRATA_TREE");
+    return v == nullptr || v[0] != '0';
+}
 
 // argmax over a fp32 logits row: strictly-greater compare, so ties keep
 // the lowest index — identical to the scalar loop this replaces. The
@@ -162,7 +269,23 @@ static int ls_strata_serve(Eng & eng,
     int64_t pos = 0;
     int pending_t = 0;              // rows of the last, still tentative window
     int pending_keep = 0;           // the rows of it that the commit keeps
+    bool pending_tree = false;      // the tentative window is a tree round
+    std::vector<int32_t> pending_path;  // tree: accepted path, -1 = anchor
     const bool dbg = getenv("LS_DEBUG") != nullptr;
+    // Tree proposals (LS_STRATA_TREE=0 disables): the committed token tail
+    // feeds SuffixDraft, and each managed round offers the NextN spine plus
+    // suffix continuations as one verified tree window.
+    const bool tree_on = ls_strata_tree_enabled();
+    SuffixDraft tree_suffix;
+    LsTreeProposer tree_prop;
+    tree_prop.suffix = &tree_suffix;
+    std::vector<uint32_t> tok_hist;   // committed token ids (first stage)
+    auto observe_tok = [&](uint32_t t) {
+        tree_suffix.observe(t);
+        tok_hist.push_back(t);
+        if (tok_hist.size() > 16384)
+            tok_hist.erase(tok_hist.begin(), tok_hist.begin() + 8192);
+    };
 
     // The last whole-model window, for the NextN head: where it started, the
     // token after each row, and the last committed row. Live until the head
@@ -239,8 +362,19 @@ static int ls_strata_serve(Eng & eng,
 
     auto flush_pending = [&]() {
         if (pending_t > 0) {
-            if (!eng.commit(pending_keep)) LS_STRATA_DIE("commit failed");
+            bool ok;
+            if (pending_tree) {
+                if constexpr (ls_has_tree<Eng>::value)
+                    ok = eng.tree_commit(pending_path.data(), pending_keep);
+                else
+                    ok = false;  // unreachable: only a tree round sets it
+            } else {
+                ok = eng.commit(pending_keep);
+            }
+            if (!ok) LS_STRATA_DIE("commit failed");
             pending_t = pending_keep = 0;
+            pending_tree = false;
+            pending_path.clear();
         }
     };
     auto eog_at = [&](const int32_t * toks, int n) -> uint32_t {
@@ -285,8 +419,19 @@ static int ls_strata_serve(Eng & eng,
                     LS_STRATA_DIE("commit trim crosses a committed window (needs strata_ls_seq_rm)");
                 const int n_keep = pending_keep - (int) n_trim;
                 if (n_keep < 1) LS_STRATA_DIE("commit trims the whole last window");
-                if (!eng.commit(n_keep)) LS_STRATA_DIE("commit failed");
+                bool ok;
+                if (pending_tree) {
+                    if constexpr (ls_has_tree<Eng>::value)
+                        ok = eng.tree_commit(pending_path.data(), n_keep);
+                    else
+                        ok = false;  // unreachable: only a tree round sets it
+                } else {
+                    ok = eng.commit(n_keep);
+                }
+                if (!ok) LS_STRATA_DIE("commit failed");
                 pending_t = pending_keep = 0;
+                pending_tree = false;
+                pending_path.clear();
                 pos -= (int64_t) n_trim;
                 tail.live = false;  // its rows past the trim never happened
             }
@@ -338,6 +483,92 @@ static int ls_strata_serve(Eng & eng,
             }
             head_catch_up();
             const auto t1 = std::chrono::steady_clock::now();
+            const auto us = [](auto d) {
+                return (uint32_t) std::chrono::duration_cast<std::chrono::microseconds>(d).count();
+            };
+
+            // One spec_tree.h tree round first: the NextN spine plus suffix
+            // continuations verified as a single branched window (W = the
+            // engine's tree cap). Emits exactly the target argmax chain, so
+            // the round is lossless like the linear path below; falls
+            // through to it when the engine lacks the seam, the cap is < 2,
+            // or the proposal comes back empty.
+            bool tree_done = false;
+            if (tree_on) {
+                if constexpr (ls_has_tree<Eng>::value) {
+                    const int cap = eng.tree_cap(pos, (int) SpecTreeProposal::MAX_W + 1);
+                    if (cap >= 2) {
+                        uint32_t ctx_buf[SuffixDraft::ORDER];
+                        int ctx_len = 0;
+                        const int hn = (int) std::min<size_t>(
+                            tok_hist.size(), (size_t) SuffixDraft::ORDER - 1);
+                        for (int i = 0; i < hn; ++i)
+                            ctx_buf[ctx_len++] = tok_hist[tok_hist.size() - hn + i];
+                        ctx_buf[ctx_len++] = (uint32_t) anchor;
+                        tree_prop.spine = drafts.data();
+                        tree_prop.spine_len = (int) n;
+                        tree_prop.ctx_len = ctx_len;
+                        SpecTreeParams tp;
+                        tp.budget = (uint32_t) (cap - 1);
+                        tp.depth = 5;
+                        tp.branch = 2;
+                        SpecTreeProposal prop;
+                        spec_tree_build(tree_prop, ctx_buf, ctx_len, tp, prop);
+                        if (prop.n >= 1) {
+                            int32_t argmax[SpecTreeProposal::MAX_W + 1];
+                            int32_t tpath[SpecTreeProposal::MAX_W + 1];
+                            int32_t temit[SpecTreeProposal::MAX_W + 1];
+                            bool ok = eng.tree_run(prop, anchor, pos, argmax);
+                            // Same retry as generate.cpp: a too-large first
+                            // capture can fail on VRAM; halve the tree once.
+                            while (!ok && prop.n > 1 &&
+                                   eng.err.find("out of memory") != std::string::npos) {
+                                prop.n = std::max<uint32_t>(1, prop.n / 2);
+                                ok = eng.tree_run(prop, anchor, pos, argmax);
+                            }
+                            if (!ok) LS_STRATA_DIE("tree window run failed");
+                            if (eng.disp_failed()) LS_STRATA_DIE("expert dispatch failed");
+                            const int a = ls_tree_walk(prop, argmax, tpath, temit);
+                            const int emit = a + 1;
+                            const auto t2 = std::chrono::steady_clock::now();
+                            const int64_t pos0 = pos;
+                            pending_t = (int) prop.n + 1;
+                            pending_keep = emit;
+                            pending_tree = true;
+                            pending_path.assign(tpath, tpath + emit);
+                            pos += emit;
+                            // Gather the accepted path's residuals before the
+                            // next window overwrites final_R_all().
+                            if (!eng.tree_sync(tpath, emit))
+                                LS_STRATA_DIE("tree residual sync failed");
+                            if constexpr (ls_has_mtp<Eng>::value) {
+                                tail.live = true;
+                                tail.pos0 = pos0;
+                                tail.a = a;
+                                tail.next.assign(temit, temit + emit);
+                            }
+                            for (int i = 0; i < emit; ++i)
+                                observe_tok((uint32_t) temit[i]);
+                            const uint32_t eog = eog_at(temit, emit);
+                            const uint32_t oshape[3] = { 1, (uint32_t) emit, 1 };
+                            lsp1_produce(out, temit, (uint64_t) emit * 4, oshape,
+                                         eog | LSP1_MANAGED_DONE, false);
+                            const uint32_t stats[LSP1_MANAGED_STATS] = {
+                                prop.n, (uint32_t) a, (uint32_t) prop.n + 1,
+                                us(t1 - t0), us(t2 - t1), 0 };
+                            const uint32_t sshape[3] = { 1, LSP1_MANAGED_STATS, 1 };
+                            lsp1_produce(out, stats, sizeof stats, sshape, 0, pending_end);
+                            if (dbg)
+                                fprintf(stderr, "MANAGED-TREE anchor=%d nodes=%u accepted=%d pos=%lld\n",
+                                        anchor, prop.n, a, (long long) pos);
+                            if (pending_end) break;
+                            tree_done = true;
+                        }
+                    }
+                }
+            }
+            if (tree_done) continue;
+
             const int T = (int) n + 1;
             std::vector<int32_t> window((size_t) T), rows((size_t) T);
             window[0] = anchor;
@@ -349,6 +580,8 @@ static int ls_strata_serve(Eng & eng,
             const int64_t pos0 = pos;
             pending_t = T;
             pending_keep = (int) r.emit;
+            pending_tree = false;
+            pending_path.clear();
             pos += r.emit;
             const auto t2 = std::chrono::steady_clock::now();
             if constexpr (ls_has_mtp<Eng>::value) {
@@ -357,13 +590,12 @@ static int ls_strata_serve(Eng & eng,
                 tail.a = (int) r.accepted;
                 tail.next.assign(rows.begin(), rows.end());
             }
+            for (int i = 0; i < (int) r.emit; ++i)
+                observe_tok((uint32_t) rows[i]);
             const uint32_t eog = eog_at(rows.data(), (int) r.emit);
             const uint32_t oshape[3] = { 1, r.emit, 1 };
             lsp1_produce(out, rows.data(), (uint64_t) r.emit * 4, oshape,
                          eog | LSP1_MANAGED_DONE, false);
-            const auto us = [](auto d) {
-                return (uint32_t) std::chrono::duration_cast<std::chrono::microseconds>(d).count();
-            };
             // draft_us, verify_us, commit_us: the commit runs before the next window
             const uint32_t stats[LSP1_MANAGED_STATS] = { n, r.accepted, (uint32_t) T, us(t1 - t0), us(t2 - t1), 0 };
             const uint32_t sshape[3] = { 1, LSP1_MANAGED_STATS, 1 };
@@ -458,6 +690,10 @@ static int ls_strata_serve(Eng & eng,
             }
             pos += T;
             pending_t = pending_keep = T;
+            pending_tree = false;
+            pending_path.clear();
+            if (first)
+                for (int t = 0; t < T; ++t) observe_tok((uint32_t) ids[t]);
             if (dbg)
                 fprintf(stderr, "COMPUTE T=%d %.2fms pos=%lld\n", T,
                         std::chrono::duration<double, std::milli>(

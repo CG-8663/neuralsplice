@@ -75,6 +75,7 @@
 #    include "strata/core/expert_source.hpp"
 #    include "strata/core/expert_cache.hpp"
 #    include "strata/core/mtp.hpp"
+#    include "strata/spec/ubtree.hpp"
 #    include "strata/core/native_dense.hpp"
 #    include "strata/core/native_head.hpp"
 #    include "strata/kernels/cpu/expert_layout.hpp"
@@ -167,6 +168,10 @@ struct LsStrata {
     strata::core::ExpertCache xcache;   // the VRAM expert tier (--expert-vram-mib)
     strata::core::MtpDrafter mtp;       // the NextN head (--mtp)
     bool mtp_on = false;
+    bool tree_on_ = false;              // run_tree/commit_tree usable (PLE precondition)
+    float * tree_R_ = nullptr;          // gathered accepted-path residuals (kMaxT rows)
+    bool mtp_tree_rows_ = false;        // tree_R_ holds the live tail's residuals
+    FILE * act_file = nullptr;          // LS_STRATA_ACT_DUMP: raw fp32 h rows
     std::vector<int32_t> host_res;
     void * arena = nullptr;       // canonical dense-weight arena (device)
     void * sbuf = nullptr;        // session carve (device)
@@ -527,6 +532,28 @@ struct LsStrata {
             fprintf(stderr, "ls-worker-strata: mtp bind: %s\n", err.c_str());
             return false;
         }
+        // run_tree/commit_tree need the same PLE-key precondition generate
+        // checks (BF16 or native key + BF16 value); anything else falls back
+        // to linear managed rounds.
+        tree_on_ = !(ss.ple.ready() &&
+            ((ss.ple.w.key_bf16 == nullptr && ss.ple.w.key_native_data == nullptr) ||
+             ss.ple.w.value_bf16 == nullptr));
+        if (mtp_on && tree_on_ && tree_R_ == nullptr) {
+            const int64_t hcn = g.hc * g.n_embd;
+            if (cudaMalloc(&tree_R_,
+                           (size_t) strata::spec::TreePlan::kMaxT * (size_t) hcn * sizeof(float)) != cudaSuccess) {
+                fprintf(stderr, "ls-worker-strata: tree residual buffer alloc failed\n");
+                return false;
+            }
+        }
+        // LS_STRATA_ACT_DUMP=path: append every window's lm_head inputs
+        // (head_mixed_, n_embd fp32 per row) as raw fp32 rows — the
+        // --activations capture format merlin_build consumes.
+        if (const char * ad = getenv("LS_STRATA_ACT_DUMP"); ad != nullptr && ad[0] != '\0' && head.loaded()) {
+            act_file = fopen(ad, "wb");
+            if (act_file == nullptr)
+                fprintf(stderr, "ls-worker-strata: act dump open failed: %s\n", ad);
+        }
 #ifdef HAVE_STRATA_LS
         // BINDING: strata-ls-porting.txt — the window graph is captured per
         // sub-block (parts 1..5) instead of whole layers; lo == hi with
@@ -547,16 +574,135 @@ struct LsStrata {
 #endif
     }
 
+    // Dump the window's lm_head inputs (head_mixed_, T rows of n_embd
+    // fp32) for the --activations basis capture. Device is idle here:
+    // run()/run_tree() only return after their host argmax copy.
+    void act_dump_rows(int T) {
+#if LS_STRATA_ENGINE
+        if (act_file == nullptr || T <= 0) return;
+        const float * h = ver.head_mixed_all();
+        if (h == nullptr) return;
+        const size_t n = (size_t) T * (size_t) g.n_embd;
+        std::vector<float> buf(n);
+        if (cudaMemcpy(buf.data(), h, n * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess)
+            return;
+        fwrite(buf.data(), sizeof(float), n, act_file);
+        fflush(act_file);
+#endif
+    }
+
     // One window of T tokens (T <= max_t) starting at absolute position pos0.
     // `toks` are the token ids; a non-first stage passes dummy ids (Strata
     // stages a row per token even when the window never embeds them).
     bool run(int T, const int32_t * toks, int64_t pos0, int32_t * out) {
 #if LS_STRATA_ENGINE
-        return ver.run(T, toks, pos0, &LsStrata::ls_pool, &disp, out, err);
+        mtp_tree_rows_ = false;   // a new window invalidates gathered path rows
+        const bool ok = ver.run(T, toks, pos0, &LsStrata::ls_pool, &disp, out, err);
+        if (ok) act_dump_rows(T);
+        return ok;
 #else
         (void) T; (void) toks; (void) pos0; (void) out;
         die("no engine");
         return false;
+#endif
+    }
+
+    // Tree-verify seam for spec_tree.h proposals (ls_has_tree):
+    // tree_cap is the largest window the engine will run at pos0 —
+    // min(kMaxT, max_t, QSA exact cap). tree_run converts the proposal to
+    // a strata::spec::TreePlan (nodes[] order IS a valid parent-before-
+    // child order) and runs it; tree_sync gathers the accepted path's
+    // residual rows for the NextN head; tree_commit keeps the path prefix.
+    int tree_cap(int64_t pos0, int want) const {
+#if LS_STRATA_ENGINE
+        if (!tree_on_) return 0;
+        const int64_t qsa_cap = g.idx_top_k > 0
+            ? (int64_t) g.idx_top_k + (int64_t) g.idx_block - 1 : 0;
+        return strata::spec::ubtree_exact_qsa_cap(
+            pos0, qsa_cap,
+            std::min<int>({ want, strata::spec::TreePlan::kMaxT, max_t }));
+#else
+        (void) pos0; (void) want; return 0;
+#endif
+    }
+
+    bool tree_run(const SpecTreeProposal & prop, int32_t anchor,
+                  int64_t pos0, int32_t * argmax) {
+#if LS_STRATA_ENGINE
+        mtp_tree_rows_ = false;
+        if (prop.n + 1 > (uint32_t) strata::spec::TreePlan::kMaxT) {
+            err = "tree proposal exceeds kMaxT";
+            return false;
+        }
+        strata::spec::TreePlan plan{};
+        plan.T = (int) prop.n + 1;
+        plan.tok[0] = anchor;
+        plan.parent[0] = -1;
+        plan.depth[0] = 0;
+        plan.anc_mask[0] = 0;
+        plan.reach[0] = 1.0f;
+        for (uint32_t i = 0; i < prop.n; ++i) {
+            const int u = (int) i + 1;
+            plan.tok[u] = (int32_t) prop.nodes[i].token;
+            plan.parent[u] = prop.nodes[i].parent < 0 ? 0 : prop.nodes[i].parent + 1;
+            plan.depth[u] = plan.depth[plan.parent[u]] + 1;
+            plan.anc_mask[u] = plan.anc_mask[plan.parent[u]] |
+                               (1u << plan.parent[u]);
+            plan.reach[u] = plan.reach[plan.parent[u]] *
+                            std::max(prop.nodes[i].prior, 1e-6f);
+        }
+        std::vector<int32_t> out((size_t) plan.T);
+        const bool ok = ver.run_tree(plan.T, plan, pos0, &LsStrata::ls_pool,
+                                     &disp, out.data(), err);
+        if (ok) {
+            memcpy(argmax, out.data(), (size_t) plan.T * sizeof(int32_t));
+            act_dump_rows(plan.T);
+        }
+        return ok;
+#else
+        (void) prop; (void) anchor; (void) pos0; (void) argmax;
+        die("no engine");
+        return false;
+#endif
+    }
+
+    // Gather the accepted path's final residuals into tree_R_ (plan row
+    // order -> contiguous committed order) for the NextN head's catch-up.
+    // path[] is proposal-index space (-1 = anchor), n_keep entries.
+    bool tree_sync(const int32_t * path, int n_keep) {
+#if LS_STRATA_ENGINE
+        if (!mtp_on || tree_R_ == nullptr) return true;
+        const float * R = ver.final_R_all();
+        if (R == nullptr) { err = "tree sync: no residuals"; return false; }
+        const int64_t hcn = g.hc * g.n_embd;
+        for (int k = 0; k < n_keep; ++k) {
+            const int pi = path[k] < 0 ? 0 : path[k] + 1;
+            if (cudaMemcpy(tree_R_ + (size_t) k * (size_t) hcn,
+                           R + (size_t) pi * (size_t) hcn,
+                           (size_t) hcn * sizeof(float),
+                           cudaMemcpyDeviceToDevice) != cudaSuccess) {
+                err = "tree sync copy failed";
+                return false;
+            }
+        }
+        mtp_tree_rows_ = true;
+        return true;
+#else
+        (void) path; (void) n_keep; return true;
+#endif
+    }
+
+    // Keep the first n_keep entries of the accepted path (proposal-index
+    // space, -1 = anchor) — the tree twin of commit(n_keep). Does NOT clear
+    // mtp_tree_rows_: the gathered path residuals still serve the NextN
+    // head's catch-up until the next window run overwrites them.
+    bool tree_commit(const int32_t * path, int n_keep) {
+#if LS_STRATA_ENGINE
+        std::vector<int32_t> p((size_t) n_keep);
+        for (int k = 0; k < n_keep; ++k) p[k] = path[k] < 0 ? 0 : path[k] + 1;
+        return ver.commit_tree(p.data(), n_keep, err);
+#else
+        (void) path; (void) n_keep; die("no engine"); return false;
 #endif
     }
 
@@ -602,7 +748,11 @@ struct LsStrata {
     bool mtp_prefill(int T, const int32_t * next, int64_t pos0) {
 #if LS_STRATA_ENGINE
         if (!mtp_on) return true;
-        if (!mtp.prefill(ver.final_R_all(), next, T, pos0, err)) {
+        // A tree-sourced tail pairs its rows with the gathered path
+        // residuals, not the tree-node-indexed final_R_all().
+        const float * R = (mtp_tree_rows_ && tree_R_ != nullptr)
+                              ? tree_R_ : ver.final_R_all();
+        if (!mtp.prefill(R, next, T, pos0, err)) {
             fprintf(stderr, "ls-worker-strata: mtp prefill: %s\n", err.c_str());
             return false;
         }
@@ -619,6 +769,7 @@ struct LsStrata {
         std::vector<int32_t> drafts((size_t) max_t, 0);
         int n = 0;
         mtp.set_max_drafts((int) K);
+        mtp.set_source_R((mtp_tree_rows_ && tree_R_ != nullptr) ? tree_R_ : nullptr);
         if (!mtp.draft_long(T, next, pos0, a, drafts.data(), err, nullptr, 0.0f, &n)) {
             fprintf(stderr, "ls-worker-strata: mtp draft: %s\n", err.c_str());
             return -1;
