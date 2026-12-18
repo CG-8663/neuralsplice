@@ -1,13 +1,13 @@
 # RTX 3090 managed-verify attribution: the ~13 ms/round gap and the econ-gate cold stall
 
-**Date:** 2026-12-18 · **Lane:** wB1 · **Host:** jarvis-ml (RTX 3090 24 GB)
-**Model:** Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS (llama.cpp fb8774a + w86 patches)
+**Date:** 2026-12-18 · **Host:** RTX 3090 24 GB
+**Model:** Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS (llama.cpp fb8774a + the managed-decode patch set)
 **Arm:** managed decode, in-worker DFlash2 drafter, `--draft-n-max 7 --draft-chain`, `--spec-k 7`, `verify_limit=8`, 12 panel prompts, `N_DECODE=192`
-**Question (from w86, msg ~20:16):** live K=7 managed verify measured 36.8 ms/round at ~5.9 rows/round vs 23.5 ms/round in the W=6 verify-cost microbench — ~13 ms/round unexplained. Attribute per phase (draft, batch build, set_inputs/graph-reuse at changing row counts, decode submit, logits sync, ring snapshot/commit, argmax/accept) on K=7 chained and K=2, and quantify CUDA-graph re-warm when row counts change. Second question (w86 msg ~20:37): how much of the #178 B1 econ-gate stall (13–32 s legs, verify 100–200 ms/round) was slow first-touch vs warmup storms?
+**Question (from the verify-cost lane):** live K=7 managed verify measured 36.8 ms/round at ~5.9 rows/round vs 23.5 ms/round in the W=6 verify-cost microbench — ~13 ms/round unexplained. Attribute per phase (draft, batch build, set_inputs/graph-reuse at changing row counts, decode submit, logits sync, ring snapshot/commit, argmax/accept) on K=7 chained and K=2, and quantify CUDA-graph re-warm when row counts change. Second question (same lane, follow-up): how much of the #178 econ-gate stall (13–32 s legs, verify 100–200 ms/round) was slow first-touch vs warmup storms?
 
 ## Method
 
-Env-gated wall timers (`LS_MPROF=1`, `std::chrono`) inside `ls_worker_llamacpp.cpp` only — w86's tree otherwise untouched; instrumentation lives in the wB1 worker copy at `~/scratch/wB1-cpuattr/native/ls-worker-llamacpp`. One `LS_MPROF` line per managed round:
+Env-gated wall timers (`LS_MPROF=1`, `std::chrono`) inside `ls_worker_llamacpp.cpp` only — the reference tree otherwise untouched; instrumentation lives in the instrumented worker copy (`ls-worker-llamacpp` build with `LS_MPROF`/`LS_LOAD_MODE` env gates). One `LS_MPROF` line per managed round:
 
 `r S off acc emit trim sub rows draft batch proc obs logit(log1) pick vres v4 res com send c5`
 
@@ -68,11 +68,11 @@ The k7 econ-on leg is the controlled cold case: same prompt, same binary, minute
 - Econ signature matches #178: verify_us 100–200 ms/round+ → gate cuts `cap` → S collapses 6.6→~1.0–1.7 (`drafted=22` vs 67 warm) → fewer drafts accepted per round → slower still. The gate is reading real verify cost; the cost is host-page-fault-bound, not GPU-bound.
 - This also explains the k7 leg's **prefill 10.09 s vs 0.086 s** warm — prompt ingest touches the same table.
 
-**First-touch vs warmup-storm split (w86's caution 1):** ~99.8% first-touch (page-cache), ~0.2% graph capture. There is no warmup *storm* — captures are rare and small; the storm is mmap faults.
+**First-touch vs warmup-storm split (reviewer caution):** ~99.8% first-touch (page-cache), ~0.2% graph capture. There is no warmup *storm* — captures are rare and small; the storm is mmap faults.
 
-## Finding 4 — K=2 panel + the mmap_mlock experiment (w86 request, msg ~21:05/21:15)
+## Finding 4 — K=2 panel + the mmap_mlock experiment (reviewer request)
 
-`LS_LOAD_MODE=mmap_mlock` (branch `wB1/ls-load-mode` @ `2ca377b`) sets `mparams.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK`; the worker logs `LS_LOAD_STATE VmLck:` after load. K=2 legs, w86's order unlocked → locked → locked → unlocked, 12 prompts each, fresh worker per prompt:
+`LS_LOAD_MODE=mmap_mlock` (branch `ls-load-mode` @ `2ca377b`) sets `mparams.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK`; the worker logs `LS_LOAD_STATE VmLck:` after load. K=2 legs, the requested order unlocked → locked → locked → unlocked, 12 prompts each, fresh worker per prompt:
 
 | leg | VmLck | verify ms/round | proc | obs | pick | vres |
 |---|---:|---:|---:|---:|---:|---:|
@@ -81,10 +81,10 @@ The k7 econ-on leg is the controlled cold case: same prompt, same binary, minute
 | k2 lock2 | 993 284 kB | 14.8 | 1.46 | 13.05 | 0.21 | 14.73 |
 | k2 unlock2 | 0 kB | 14.9 | 1.47 | 13.03 | 0.22 | 14.74 |
 
-- **VmLck = ~970 MiB, not 20.75 GiB**: the llama fork's mmap+mlock covers only the non-lazy host tensors. `per_layer_token_embd.weight` — the 20 752 MiB PLE table that causes the stalls — is lazily-read and **excluded from the lock** (llama-model.cpp `can_prefetch` path). This confirms w86's probe hypothesis exactly: the flag cannot help because the stall source bypasses it.
+- **VmLck = ~970 MiB, not 20.75 GiB**: the llama fork's mmap+mlock covers only the non-lazy host tensors. `per_layer_token_embd.weight` — the 20 752 MiB PLE table that causes the stalls — is lazily-read and **excluded from the lock** (llama-model.cpp `can_prefetch` path). This confirms the probe hypothesis exactly: the flag cannot help because the stall source bypasses it.
 - **No locked-vs-unlocked delta**: lock1/lock2/unlock2 are identical within noise (14.73–14.74 ms/round vres). Consistent with the lock not covering the PLE table.
 - **First-leg effect**: unlock1 ran 15.82 ms/round vres vs 14.73 for all later legs — proc 2.58 vs ~1.47 ms — residual cold-page cost on the first pass over the panel; by leg 2 the page cache is warm and every leg is flat. Acceptance identical across legs (1186/2018 offered, ~58.8%; same rounds=1027 — deterministic).
-- **Conclusion for the stall**: killing first-touch needs a prefetch/pre-touch of the PLE table at load (populate page cache or mlock the lazy tensor explicitly), not `load_mode` — the lazy path needs the fix, per w86's prediction.
+- **Conclusion for the stall**: killing first-touch needs a prefetch/pre-touch of the PLE table at load (populate page cache or mlock the lazy tensor explicitly), not `load_mode` — the lazy path needs the fix, per the prediction.
 
 K=2 steady verify ≈ **14.7 ms/round at S≈3 rows** (~4.9 ms/row) vs K=7 chained ≈ **40–43 ms/round at S≈8 rows** (~5.2 ms/row) — per-row verify cost is consistent across K; the round cost scales with rows.
 
@@ -113,11 +113,11 @@ Steady-state (r>15) per-leg means; `proc` carries the per-prompt PLE first-touch
 
 ## Caveats / open items
 
-- `proc` is `llama_process` wall — it bundles decode prep, `set_inputs` (incl. PLE hash+MADV_WILLNEED), graph-reuse check, split execution (CPU gather section), and launch host time. The PLE-fault attribution is by elimination + model-layout evidence + the mlock null result (the only host-side phase that scales with PLE coldness); a definitive sub-split needs timers inside `llama_context::decode`/`compute_splits` (w86's tree — flagged, not patched, to avoid colliding with his verify work). `/tmp/mprof-faults.log` has per-worker min/maj fault deltas for the panel window.
+- `proc` is `llama_process` wall — it bundles decode prep, `set_inputs` (incl. PLE hash+MADV_WILLNEED), graph-reuse check, split execution (CPU gather section), and launch host time. The PLE-fault attribution is by elimination + model-layout evidence + the mlock null result (the only host-side phase that scales with PLE coldness); a definitive sub-split needs timers inside `llama_context::decode`/`compute_splits` (the reference tree — flagged, not patched, to avoid colliding with his verify work). `/tmp/mprof-faults.log` has per-worker min/maj fault deltas for the panel window.
 - Locked/unlocked interleave cannot fully separate lock effect from page-cache warmth (only the first leg is cold); the VmLck=970 MiB result independently proves the PLE table was never locked, so the null delta is expected rather than merely underpowered.
-- K=7 locked legs not run (w86: K=7 only if time; K=2 set completed with time to spare but K=7 chained legs are ~2× the wall time and the K=2 result already falsified the mechanism).
+- K=7 locked legs not run (K=7 only if time; K=2 set completed with time to spare but K=7 chained legs are ~2× the wall time and the K=2 result already falsified the mechanism).
 - `obs` absorbing GPU verify means `verify_us` ≈ wall of (submit + GPU verify + draft ingest + argmax) — the GPU-vs-CPU split inside it is inferred from `logit≈25 µs` (GPU done before logits fetch) and the microbench cross-check, not directly timestamped.
 
 ## Reproduce
 
-Worker: `~/scratch/wB1-cpuattr/native/ls-worker-llamacpp` (instrumented copy incl. `LS_LOAD_MODE`; `LS_MPROF=1 LS_GPROF=1 LS_ECON_OFF=1`, `B_ENV=LS_LOAD_MODE=mmap_mlock` for locked legs). Driver: `/tmp/mprof_run.py` on jarvis-ml (arm-B-only `abba.py`, `panel-prompts.json`, `VERIFY_ROWS=8`, `N_DECODE=192`). Queue: `/tmp/mprof_queue.sh` under `flock /tmp/opus-ns-3090.lock`. Analyzer: `/tmp/mprof_analyze.py`. Logs: `/tmp/mprof-k7full/`, `/tmp/mprof-k2{,-lock1,-lock2,-unlock2}/`, earlier `/tmp/mprof-k7/`, `/tmp/mprof-k7e/`. Branch for the env switch: `wB1/ls-load-mode` @ `2ca377b`.
+Worker: the instrumented `ls-worker-llamacpp` copy (incl. `LS_LOAD_MODE`; `LS_MPROF=1 LS_GPROF=1 LS_ECON_OFF=1`, `B_ENV=LS_LOAD_MODE=mmap_mlock` for locked legs). Driver: `/tmp/mprof_run.py` (arm-B-only `abba.py`, `panel-prompts.json`, `VERIFY_ROWS=8`, `N_DECODE=192`). Queue: `/tmp/mprof_queue.sh` under `flock /tmp/opus-ns-3090.lock`. Analyzer: `/tmp/mprof_analyze.py`. Logs: `/tmp/mprof-k7full/`, `/tmp/mprof-k2{,-lock1,-lock2,-unlock2}/`, earlier `/tmp/mprof-k7/`, `/tmp/mprof-k7e/`. Branch for the env switch: `ls-load-mode` @ `2ca377b`.
