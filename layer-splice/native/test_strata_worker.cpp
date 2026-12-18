@@ -646,6 +646,29 @@ static void t_managed_tree() {
           eng.tree_commits.empty() ? -99 : eng.tree_commits[0].first);
 }
 
+static void t_tree_ctx() {
+    // w71 review on ns#182: the proposer context must end with the anchor
+    // exactly once — every round after the first anchors on the last
+    // emitted token, which observe_tok already recorded.
+    uint32_t ctx[SuffixDraft::ORDER];
+    std::vector<uint32_t> h;
+    CHECK(ls_tree_ctx(h, 7, ctx, SuffixDraft::ORDER) == 1 && ctx[0] == 7,
+          "empty history");
+    h = { 1, 8, 11, 10 };
+    CHECK(ls_tree_ctx(h, 12, ctx, SuffixDraft::ORDER) == 5 &&
+          ctx[3] == 10 && ctx[4] == 12, "anchor appended once");
+    h = { 1, 8, 11, 10, 12 };
+    CHECK(ls_tree_ctx(h, 12, ctx, SuffixDraft::ORDER) == 5 &&
+          ctx[3] == 10 && ctx[4] == 12, "anchor already observed, not doubled");
+    // long history: only the last ORDER-1 tokens are kept
+    h.clear();
+    for (uint32_t i = 0; i < 40; ++i) h.push_back(i);
+    h.push_back(99);
+    const int n = ls_tree_ctx(h, 99, ctx, SuffixDraft::ORDER);
+    CHECK(n == SuffixDraft::ORDER - 1 && ctx[n - 1] == 99 && ctx[n - 2] == 39,
+          "tail window n=%d", n);
+}
+
 static void t_managed_without_head_and_resets() {
     // No NextN head: every round offers nothing and emits the target's next token.
     Pipe p("mn", LSP1_DTYPE_U32, LSP1_DTYPE_U32);
@@ -867,6 +890,7 @@ int main(int argc, char ** argv) {
     t_draft();
     t_managed();
     t_managed_tree();
+    t_tree_ctx();
     t_managed_without_head_and_resets();
     t_managed_eog_and_trim();
     t_verify_and_logits();

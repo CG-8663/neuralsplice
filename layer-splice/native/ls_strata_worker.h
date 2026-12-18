@@ -108,6 +108,23 @@ static int ls_tree_walk(const SpecTreeProposal & t, const int32_t * argmax,
     return a;
 }
 
+// spec_tree.h context for a managed tree round: the last cap-1 committed
+// tokens, then the anchor — appended only when the history does not already
+// end with it. Every round after the first anchors on the last emitted
+// token, which observe_tok already recorded; appending unconditionally
+// doubled the tail and made SuffixDraft's order >= 2 lookups miss (w71
+// review on ns#182).
+static int ls_tree_ctx(const std::vector<uint32_t> & hist, uint32_t anchor,
+                       uint32_t * out, int cap) {
+    const int hn = (int) std::min<size_t>(hist.size(), (size_t) cap - 1);
+    int n = 0;
+    for (int i = 0; i < hn; ++i)
+        out[n++] = hist[hist.size() - hn + i];
+    if (n == 0 || out[n - 1] != anchor)
+        out[n++] = anchor;
+    return n;
+}
+
 // Tree proposer for managed rounds: the NextN head's draft chain as the
 // spine (its j-th draft is the depth-(j+1) candidate, valid only along the
 // chain) plus SuffixDraft continuations off the committed tail. spec_tree_
@@ -434,6 +451,13 @@ static int ls_strata_serve(Eng & eng,
                 pending_path.clear();
                 pos -= (int64_t) n_trim;
                 tail.live = false;  // its rows past the trim never happened
+                // The trimmed tokens never happened either: drop them from
+                // the observed history so the next tree round's suffix
+                // context does not see the rolled-back tail. (SuffixDraft's
+                // n-gram counts are not rolled back — a trim is rare and
+                // the counts only bias proposal order, never correctness.)
+                const size_t hist_drop = std::min<size_t>(tok_hist.size(), n_trim);
+                tok_hist.resize(tok_hist.size() - hist_drop);
             }
             if (dbg) fprintf(stderr, "COMMIT trim=%u pos=%lld\n",
                              n_trim, (long long) pos);
@@ -499,12 +523,8 @@ static int ls_strata_serve(Eng & eng,
                     const int cap = eng.tree_cap(pos, (int) SpecTreeProposal::MAX_W + 1);
                     if (cap >= 2) {
                         uint32_t ctx_buf[SuffixDraft::ORDER];
-                        int ctx_len = 0;
-                        const int hn = (int) std::min<size_t>(
-                            tok_hist.size(), (size_t) SuffixDraft::ORDER - 1);
-                        for (int i = 0; i < hn; ++i)
-                            ctx_buf[ctx_len++] = tok_hist[tok_hist.size() - hn + i];
-                        ctx_buf[ctx_len++] = (uint32_t) anchor;
+                        const int ctx_len = ls_tree_ctx(tok_hist, (uint32_t) anchor,
+                                                        ctx_buf, SuffixDraft::ORDER);
                         tree_prop.spine = drafts.data();
                         tree_prop.spine_len = (int) n;
                         tree_prop.ctx_len = ctx_len;
