@@ -92,6 +92,19 @@ class ThermalState(StrEnum):
     throttled = "throttled"
 
 
+class NaxState(StrEnum):
+    """What the running OS exposes of the M6 neural accelerator (NAX).
+
+    `present` and `absent` are both answers from a machine this probe could read;
+    `undetectable` means the OS gives it nothing to look at, which is what every
+    profile written before the probe existed says.
+    """
+
+    present = "present"
+    absent = "absent"
+    undetectable = "undetectable"
+
+
 @dataclass(frozen=True)
 class HostProfile:
     chip_family: str | None
@@ -104,11 +117,10 @@ class HostProfile:
     ssd_random_read_Bps: float = 0
     inventory: HostInventory | None = None
     notes: tuple[str, ...] = ()
-    # NAX (the M6 neural accelerator) is named in the launch requirement, but
-    # nothing in this repo has ever detected, probed or routed to one. "present"
-    # from a name match with nothing behind it would be a fabricated capability,
-    # so the field says what is true of this build.
-    nax: Literal["undetectable"] = "undetectable"
+    # NAX (the M6 neural accelerator) is named in the launch requirement. The field
+    # carries what `nax_state` measured on this host, never a name match: a machine
+    # whose OS exposes no neural device to look at stays `undetectable`.
+    nax: NaxState = NaxState.undetectable
 
     @property
     def accelerator_kinds(self) -> frozenset[str]:
@@ -124,6 +136,10 @@ class HostProfile:
 
 
 _CHIP = re.compile(r"\bApple\s+(M[1-6])(?:\s+(Ultra|Max|Pro|base))?\b", re.IGNORECASE)
+# Linux's devicetree `model` names the machine and puts the chip in parentheses
+# ("Apple Mac mini (M6)", "Apple MacBook Pro (16-inch, M1 Max, 2021)"), so the
+# "Apple <M-number>" form above never appears in the only chip label an M6 has.
+_CHIP_IN_PARENS = re.compile(r"\((?:[^()]*?,\s*)?(M[1-6])(?:\s+(Ultra|Max|Pro|base))?\b", re.IGNORECASE)
 
 
 def chip_tier(label: str | None) -> tuple[str | None, Tier | None]:
@@ -131,13 +147,60 @@ def chip_tier(label: str | None) -> tuple[str | None, Tier | None]:
 
     Accepts every form the three probes print: macOS's brand string ("Apple M3 Max"),
     system_profiler's GPU line ("Apple M3 Max GPU (30-core)") and Linux's devicetree
-    model. An M number this code does not know is not a tier; it is unknown.
+    model, whose chip sits in parentheses ("Apple Mac mini (M6)"). An M number this
+    code does not know is not a tier; it is unknown.
     """
-    match = _CHIP.search(label or "")
+    match = _CHIP.search(label or "") or _CHIP_IN_PARENS.search(label or "")
     if not match:
         return None, None
     family, tier = match[1], (match[2].lower() if match[2] else "base")
     return family, tier  # type: ignore[return-value]
+
+
+def nax_state(system: str | None = None, *, root: Path = Path("/")) -> NaxState:
+    """What the running OS exposes of the M6 neural accelerator (NAX).
+
+    Looks where a neural device would appear: a devicetree node, or a driver bound
+    in the accel class. A host that exposes either and shows no NAX is `absent`, a
+    fact this probe can state; a host that exposes neither is `undetectable`. This
+    reports what the OS shows, so an M6 whose NAX Linux does not publish reads
+    `absent` -- the probe never infers hardware from the chip's name.
+    """
+    if (system or platform.system().lower()) != "linux":
+        return NaxState.undetectable
+    saw_a_source = False
+    base = root / "sys/firmware/devicetree/base"
+    try:
+        if base.is_dir():
+            saw_a_source = True
+            for dirpath, dirnames, filenames in os.walk(base):
+                if any("nax" in name.lower() for name in dirnames):
+                    return NaxState.present
+                for leaf in ("compatible", "name"):
+                    if leaf not in filenames:
+                        continue
+                    try:
+                        text = (Path(dirpath) / leaf).read_bytes().decode("utf-8", "replace")
+                    except OSError:
+                        continue
+                    if "nax" in text.lower():
+                        return NaxState.present
+    except OSError:
+        pass
+    accel = root / "sys/class/accel"
+    try:
+        if accel.is_dir():
+            saw_a_source = True
+            for node in sorted(accel.glob("accel*")):
+                try:
+                    driver = Path(os.path.realpath(node / "device" / "driver")).name
+                except OSError:
+                    continue
+                if "nax" in driver.lower():
+                    return NaxState.present
+    except OSError:
+        pass
+    return NaxState.absent if saw_a_source else NaxState.undetectable
 
 
 def _power_files(root: Path) -> list[Path]:
@@ -387,6 +450,13 @@ def profile_host(
         else:
             rnd = value
 
+    nax = nax_state(system, root=root)
+    nax_notes = (
+        ("nax: this OS exposes neither a devicetree nor an accel class to probe",)
+        if nax is NaxState.undetectable
+        else ()
+    )
+
     return HostProfile(
         chip_family=family,
         chip_tier=tier,
@@ -396,7 +466,8 @@ def profile_host(
         ssd_seq_read_Bps=seq,
         ssd_random_read_Bps=rnd,
         inventory=inv,
-        notes=(*notes, "nax: undetectable in this build; no probe or consumer for it exists"),
+        nax=nax,
+        notes=(*notes, *nax_notes),
     )
 
 
@@ -436,7 +507,7 @@ def to_json(profile: HostProfile) -> dict:
         "ram_read_Bps": profile.ram_read_Bps,
         "ssd_seq_read_Bps": profile.ssd_seq_read_Bps,
         "ssd_random_read_Bps": profile.ssd_random_read_Bps,
-        "nax": profile.nax,
+        "nax": profile.nax.value,
         "accelerators": sorted({f"{a.kind}:{a.vendor}" for a in inventory.accelerators}) if inventory else [],
         "accelerator_detail": [accelerator_facts(a) for a in inventory.accelerators] if inventory else [],
         "hardware_signature": hardware_signature(inventory) if inventory else "",
@@ -490,13 +561,17 @@ def load(path: Path) -> HostProfile:
         notes=(),
         probed_at="",
     )
+    try:
+        nax = NaxState(data.get("nax", "undetectable"))
+    except ValueError as exc:
+        raise UnsupportedProfile(f"host profile nax {data.get('nax')!r} is not a state this build knows") from exc
     return HostProfile(
         chip_family=data["chip"]["family"],
         chip_tier=data["chip"]["tier"],
         power=power,
         power_source=data.get("power_source", "file"),
         thermal=ThermalState(data.get("thermal", "unknown")),
-        nax=data.get("nax", "undetectable"),
+        nax=nax,
         ram_read_Bps=data["ram_read_Bps"],
         ssd_seq_read_Bps=data["ssd_seq_read_Bps"],
         ssd_random_read_Bps=data["ssd_random_read_Bps"],
