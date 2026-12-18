@@ -1,0 +1,26 @@
+===== /tmp/gb10-vfy-q4-off.log
+2578:140/140 rows bit-identical (248320 logits/row)
+===== /tmp/gb10-vfy-q4-single.log
+2578:140/140 rows bit-identical (248320 logits/row)
+===== /tmp/gb10-vfy-nsys-off.log
+2584:140/140 rows bit-identical (248320 logits/row)
+===== /tmp/gb10-vfy-nsys-on.log
+2584:140/140 rows bit-identical (248320 logits/row)
+===== /tmp/gb10-vfy-off.log
+2718:FAIL prefix=255 width=8 row=1 logit=0 0x1.8186e8p+2 vs 0x1.7b010cp+2
+2719:FAIL prefix=255 width=8 row=2 logit=0 0x1.443afp+2 vs 0x1.3903a8p+2
+2720:FAIL prefix=255 width=8 row=3 logit=0 0x1.a35eacp+2 vs 0x1.9e286cp+2
+2721:FAIL prefix=255 width=8 row=4 logit=0 0x1.8c6994p+2 vs 0x1.90b44p+2
+2722:FAIL prefix=255 width=8 row=5 logit=0 0x1.95a1bcp+2 vs 0x1.a0a822p+2
+2723:FAIL prefix=255 width=8 row=6 logit=0 0x1.ae7b5cp+2 vs 0x1.d1b544p+2
+2724:FAIL prefix=255 width=8 row=7 logit=0 0x1.f81316p+2 vs 0x1.05386cp+3
+2727:0/140 rows bit-identical (248320 logits/row)
+===== /tmp/gb10-vfy-cos.log
+2709:FAIL prefix=255 width=8 row=1 logit=0 0x1.8e73f4p+2 vs 0x1.987a3ep+2
+2710:FAIL prefix=255 width=8 row=2 logit=0 0x1.a0bb16p+2 vs 0x1.91ffe4p+2
+2711:FAIL prefix=255 width=8 row=3 logit=0 0x1.97098p+2 vs 0x1.952aap+2
+2712:FAIL prefix=255 width=8 row=4 logit=0 0x1.9873b8p+2 vs 0x1.998414p+2
+2713:FAIL prefix=255 width=8 row=5 logit=0 0x1.c473d8p+2 vs 0x1.bd4938p+2
+2714:FAIL prefix=255 width=8 row=6 logit=0 0x1.861816p+2 vs 0x1.86d424p+2
+2715:FAIL prefix=255 width=8 row=7 logit=0 0x1.bed4bap+2 vs 0x1.c938c6p+2
+2718:0/140 rows bit-identical (248320 logits/row)
