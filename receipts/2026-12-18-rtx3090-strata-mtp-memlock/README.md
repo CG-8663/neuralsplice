@@ -27,7 +27,8 @@ neighbour. `summary.txt` is parsed from the engine logs in this directory.
    The other build is identical on all 12 in both modes. The two builds are different source trees (the second is another lane's build with
    the `Q4LITE_BW_Q4` kernels and later changes), so this does not say which change removed the mismatch.
 4. **On that build MTP is 1.25x plain in fast mode and 1.07x in bitwise-exact mode** (101.5 and 91.7 tok/s against plain at 81-86; the plain legs
-   differ by up to 6% between runs, so the ratio carries that spread). The fast mode is not bitwise by its own header comment; both gave 12/12
+   differ by up to 6% between runs; that spread is placement, 59.9% of experts on the card for the fast runs and 61.9% for the exact run, so the exact
+   run had the *better* placement and still the slower MTP: the fast-against-exact gap is, if anything, understated). The fast mode is not bitwise by its own header comment; both gave 12/12
    identical token IDs here.
 5. **Absolute speed:** Strata plain is 81-86 tok/s and its best MTP pooled figure is 101.5 tok/s on this card, against llama.cpp plain at 111.9
    (`../2026-12-17-rtx3090-abba-k2`, a different prompt set). The 236.68 tok/s figure is not reproduced.
@@ -48,11 +49,12 @@ engine's panel (plain, then MTP, per prompt). All four logged `PLE table: locked
 
 - **MTP is reproducible to 0.1%** across the two M processes (104.25 and 104.16 tok/s; 2.39 tokens per round both times).
 - **The plain-only processes are slower than the plain legs inside the M processes** (76.3 against 81.9 tok/s mean, 7%), the same on both sides of the M
-  pair, so it is not drift across the session. Why was not isolated; the processes differ in having the MTP pack loaded and in the experts pinned in
-  RAM (6.2 GiB in the M1 log against 6.7 GiB in P1's; the later two were not compared).
-- **MTP over plain is therefore 1.27x** against the plain legs run in the same process and **1.37x** against the plain-only processes. The first is the
-  conservative figure and agrees with the 1.25x of the earlier run. With the table locked in RAM, plain no longer warms rows that MTP then reuses, which
-  is why the plain-first order does not inflate the ratio here (an inference from the 1.25x / 1.27x agreement, not tested by a spec-first order).
+  pair, so it is not drift across the session. **The cause is placement**, found afterwards (`../2026-12-18-rtx3090-strata-placement-vs-speed`): P1 and P2 started with
+  17.33 and 17.07 GiB of card memory free and put 56.9% and 55.4% of the experts on the card, M1 and M2 started with 17.83 GiB and put 59.9%, and plain speed follows that share at
+  about 1.6 tok/s per point (r = 0.993 over eight processes). The earlier wording that the MTP pack or the experts pinned in RAM might explain it is withdrawn.
+- **MTP over plain is therefore 1.27x**, against the plain legs run in the same process, where placement matches on both sides. The 1.37x against the plain-only processes
+  compares different placements and **should not be quoted.** The 1.27x agrees with the 1.25x of the earlier run. With the table locked in RAM, plain no longer
+  warms rows that MTP then reuses, which is why the plain-first order does not inflate the ratio here (an inference from the 1.25x / 1.27x agreement, not tested by a spec-first order).
 - The run was delayed by two long-running filesystem scans from another lane on the same box (kswapd at 50%, GPU idle while an expert load stalled): one
   process took 33 minutes instead of 9. The delayed process's decode figures (M2) match the undelayed M1 (81.79 against 81.99 plain, 104.16 against
   104.25 MTP), so the delay shows no effect on them.

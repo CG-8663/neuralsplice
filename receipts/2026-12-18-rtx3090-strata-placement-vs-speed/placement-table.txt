@@ -1,0 +1,15 @@
+process                       experts on card  card free at start  plain tok/s
+interleave P2 (plain only)             55.4 %            17.07 GiB        75.17
+interleave P1 (plain only)             56.9 %            17.33 GiB        77.37
+kprof M2 (traced)                      56.9 %            17.83 GiB        54.80   (traced, not fitted)
+kprof M1 (traced)                      57.0 %            17.83 GiB        55.92   (traced, not fitted)
+BW fast K2                             59.9 %            17.83 GiB        81.13
+BW fast K1                             59.9 %            17.83 GiB        81.59
+interleave M1                          59.9 %            17.83 GiB        81.99
+interleave M2                          59.9 %            17.83 GiB        81.79
+kprof P (traced)                       60.0 %            18.34 GiB        58.84   (traced, not fitted)
+BW exact K2                            61.9 %            18.18 GiB        85.56
+old build K2                           62.3 %            18.23 GiB        86.26
+
+plain tok/s = -13.0 + 1.59 x (% of experts on card)   r = 0.993   over 8 untraced processes, 55.4-62.3 %
+% of experts on card = -45.7 + 5.92 x (GiB free when the engine started)   r = 1.000
