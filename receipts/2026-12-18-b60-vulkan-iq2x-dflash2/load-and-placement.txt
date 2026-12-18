@@ -1,0 +1,25 @@
+0.00.005.686 I cmn  common_param:   - Vulkan0 : Intel(R) Arc(tm) Pro B60 Graphics (BMG G21) (24480 MiB, 21575 MiB free)
+0.00.005.687 I cmn  common_param:   - CPU     : Apple M1 Max (63769 MiB, 63769 MiB free)
+0.00.210.252 I common_memory_breakdown_print: | memory breakdown [MiB]                                    | total    free     self   model   context   compute    unaccounted |
+0.00.210.256 I common_memory_breakdown_print: |   - Vulkan0 (Intel(R) Arc(tm) Pro B60 Graphics (BMG G21)) | 24480 = 21572 + ( 7194 =  6875 +     163 +     156) +       -4287 |
+0.00.210.256 I common_memory_breakdown_print: |   - Host                                                  |                  11167 = 11145 +       0 +      21                |
+0.00.265.201 I llama_model_loader: - type  f32:  335 tensors
+0.00.265.202 I llama_model_loader: - type  f16:    1 tensors
+0.00.265.204 I print_info: file type   = IQ2_XXS - 2.0625 bpw
+0.00.265.205 I print_info: file size   = 18.26 GiB (2.78 BPW) 
+0.00.265.364 I llama_prepare_model_devices: using device Vulkan0 (Intel(R) Arc(tm) Pro B60 Graphics (BMG G21)) (0001:05:00.0) - 21572 MiB free
+0.00.361.630 I print_info: model params          = 56.38 B
+0.00.361.885 I add: tensor per_layer_token_embd.weight (size = 10986 MiB) lazy read enabled
+0.00.371.127 I load_tensors: enabling prefetch for 'per_layer_token_embd.weight'
+0.00.452.218 I load_tensors: offloaded 42/42 layers to GPU
+0.00.452.220 I load_tensors:   CPU_Mapped model buffer size =   159.14 MiB
+0.00.452.220 I load_tensors:      Vulkan0 model buffer size =  6875.08 MiB
+0.00.452.221 I load_tensors:   CPU_Mapped model buffer size = 10986.57 MiB
+0.16.735.146 I llama_kv_cache:    Vulkan0 KV buffer size =    80.00 MiB
+0.16.738.105 I llama_kv_cache:    Vulkan0 KV buffer size =    20.00 MiB
+0.16.781.253 I sched_reserve:    Vulkan0 compute buffer size =   156.09 MiB
+0.16.781.257 I sched_reserve: Vulkan_Host compute buffer size =    21.34 MiB
+0.16.781.259 I sched_reserve: graph: nodes = 5390, splits = 2, input objects = 6, input tensors = 18
+0.28.586.433 I common_memory_breakdown_print: | memory breakdown [MiB]                                    | total    free     self   model   context   compute    unaccounted |
+0.28.586.444 I common_memory_breakdown_print: |   - Vulkan0 (Intel(R) Arc(tm) Pro B60 Graphics (BMG G21)) | 24480 = 15165 + ( 7194 =  6875 +     163 +     156) +        2120 |
+0.28.586.444 I common_memory_breakdown_print: |   - Host                                                  |                  11167 = 11145 +       0 +      21                |

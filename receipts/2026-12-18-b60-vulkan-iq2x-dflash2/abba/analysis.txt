@@ -1,0 +1,11 @@
+legs: {1: 'plain', 2: 'spec', 3: 'spec', 4: 'plain'}
+plain: median 4.618 tok/s, pooled 4.618 tok/s, requests 22
+spec: median 3.770 tok/s, pooled 3.765 tok/s, requests 22
+draft: offered 4290 accepted 984 (22.9%)
+spec over plain (pooled): 0.8154x
+plain leg1 vs plain leg4: 12/12 identical
+spec leg2 vs spec leg3: 12/12 identical
+plain leg1 vs spec leg2: 9/12 identical; differ: config_migrate@18 (len 96 vs 96), priority_matrix@65 (len 96 vs 96), test_gen@71 (len 72 vs 96)
+plain leg1 vs spec leg3: 9/12 identical; differ: config_migrate@18 (len 96 vs 96), priority_matrix@65 (len 96 vs 96), test_gen@71 (len 72 vs 96)
+plain leg4 vs spec leg2: 9/12 identical; differ: config_migrate@18 (len 96 vs 96), priority_matrix@65 (len 96 vs 96), test_gen@71 (len 72 vs 96)
+plain leg4 vs spec leg3: 9/12 identical; differ: config_migrate@18 (len 96 vs 96), priority_matrix@65 (len 96 vs 96), test_gen@71 (len 72 vs 96)

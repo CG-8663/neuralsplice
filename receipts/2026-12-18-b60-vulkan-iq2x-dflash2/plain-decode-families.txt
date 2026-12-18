@@ -1,0 +1,13 @@
+groups=117 calls=27150 total_ms=2362.4 mean_us=87.0
+RMS_NORM*                        calls=  2568    384.8ms  16.3% mean= 149.8us
+f32 router m=256                 calls=   480    110.8ms   4.7% mean= 230.8us
+MoE vec (ID_VEC + ID_MUL_VEC)    calls=  1089    299.9ms  12.7% mean= 275.4us
+MUL_MAT_ID nonvec                calls=   351    109.6ms   4.6% mean= 312.2us
+SCALE                            calls=  2796    136.5ms   5.8% mean=  48.8us
+small elementwise                calls=  7839    362.8ms  15.4% mean=  46.3us
+MUL_MAT_VEC quantized+f16        calls=  5232    572.8ms  24.2% mean= 109.5us
+MUL_MAT_VEC f32 (all)            calls=   960    136.4ms   5.8% mean= 142.1us
+FLASH_ATTN_EXT                   calls=   120     73.2ms   3.1% mean= 610.1us
+DSV4_HC                          calls=  1920     63.7ms   2.7% mean=  33.2us
+GATED_DELTA_NET                  calls=   360     30.3ms   1.3% mean=  84.1us
+LIGHTNING_INDEXER                calls=   120     19.5ms   0.8% mean= 162.8us
