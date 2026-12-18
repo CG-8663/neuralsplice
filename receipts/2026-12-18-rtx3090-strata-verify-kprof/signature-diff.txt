@@ -1,0 +1,45 @@
+P: 728630 kernels, 8872 ms kernel time, 76 launch signatures
+
+M1 (K=1): 1186747 kernels, 17024 ms kernel time; speculative phase = M minus P: 458117 kernels, 8153 ms over 319 rounds -> 25.56 ms GPU kernel time and 1436 kernels per round (2 rows)
+
+M2 (K=2): 1107703 kernels, 16813 ms kernel time; speculative phase = M minus P: 379073 kernels, 7941 ms over 250 rounds -> 31.77 ms GPU kernel time and 1516 kernels per round (3 rows)
+
+dominant signature (32, (256, 1, 1), 0): plain decode (1 row) 6.19 ms and 79.8 launches per token (77.5 us/launch; the plain process also holds 3 prefills and the model load, so this is an upper bound)
+
+K=1: spec-phase kernel time per round by launch signature (reg, block, smem): ms/round, launches/round
+  (32, (256, 1, 1), 0)               12.50 ms     85.9 launches
+  (74, (128, 1, 1), 32)               2.93 ms    103.0 launches
+  (56, (128, 1, 1), 2048)             1.95 ms     80.5 launches
+  (40, (256, 1, 1), 1280)             1.11 ms     40.3 launches
+  (28, (256, 1, 1), 2112)             0.84 ms     81.0 launches
+  (75, (128, 1, 1), 32)               0.76 ms     40.0 launches
+  (52, (128, 1, 1), 32)               0.65 ms     81.0 launches
+  (47, (128, 1, 1), 0)                0.56 ms     40.0 launches
+  (54, (256, 1, 1), 4)                0.53 ms     40.3 launches
+  (27, (256, 1, 1), 8320)             0.46 ms     81.5 launches
+
+K=2: spec-phase kernel time per round by launch signature (reg, block, smem): ms/round, launches/round
+  (32, (256, 1, 1), 0)               16.15 ms     91.9 launches
+  (68, (128, 1, 1), 48)               3.75 ms    143.0 launches
+  (56, (128, 1, 1), 2048)             2.77 ms     81.3 launches
+  (40, (256, 1, 1), 1280)             1.24 ms     40.6 launches
+  (29, (256, 1, 1), 3168)             1.10 ms     81.0 launches
+  (56, (128, 1, 1), 48)               0.69 ms     81.0 launches
+  (47, (128, 1, 1), 0)                0.68 ms     40.0 launches
+  (54, (256, 1, 1), 4)                0.57 ms     40.6 launches
+  (38, (128, 1, 1), 0)                0.52 ms     19.5 launches
+  (27, (256, 1, 1), 8320)             0.45 ms     82.3 launches
+
+per-signature K=2 minus K=1 (one extra verify row, ms per round and launches per round):
+  (68, (128, 1, 1), 48)            +  3.75 ms    +143.0 launches   (K=1 0.00 -> K=2 3.75 ms/round)
+  (32, (256, 1, 1), 0)             +  3.65 ms      +6.0 launches   (K=1 12.50 -> K=2 16.15 ms/round)
+  (29, (256, 1, 1), 3168)          +  1.10 ms     +81.0 launches   (K=1 0.00 -> K=2 1.10 ms/round)
+  (56, (128, 1, 1), 2048)          +  0.83 ms      +0.8 launches   (K=1 1.95 -> K=2 2.77 ms/round)
+  (56, (128, 1, 1), 48)            +  0.69 ms     +81.0 launches   (K=1 0.00 -> K=2 0.69 ms/round)
+  (50, (128, 1, 1), 0)             +  0.28 ms     +19.2 launches   (K=1 0.02 -> K=2 0.30 ms/round)
+  (54, (128, 1, 1), 0)             +  0.18 ms     +40.0 launches   (K=1 0.00 -> K=2 0.18 ms/round)
+  (31, (128, 1, 1), 2176)          +  0.17 ms      +1.0 launches   (K=1 0.17 -> K=2 0.35 ms/round)
+  (40, (256, 1, 1), 1280)          +  0.13 ms      +0.4 launches   (K=1 1.11 -> K=2 1.24 ms/round)
+  (47, (128, 1, 1), 0)             +  0.13 ms      +0.0 launches   (K=1 0.56 -> K=2 0.68 ms/round)
+
+total spec-phase GPU kernel time per round: K=1 25.56 ms, K=2 31.77 ms; one extra row = 6.21 ms

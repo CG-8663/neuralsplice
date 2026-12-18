@@ -1,0 +1,27 @@
+q4lite nv: STRATA_NV_Q4/STRATA_BW_Q4=1 active (FAST mode) on device 0: GeForce RTX 3090 / A5000 (NVIDIA GeForce RTX 3090, sm_86, 82 SMs, 23.6 GiB, L2 6 MiB, pin 0 MiB, tc80=1, wave=164 CTAs)
+strata-q4-lite: note: prefill chunk 1024 -> 256 (the model does not fit the card's 21953 MiB free memory: a bigger chunk would cost experts on the card)
+q4lite nv: async prefill host-expert DMA stager ready (2 x 256 MiB VRAM)
+q4lite nv: in-graph GPU Temporal-STRP LRU active (64 slots x 2.58 MiB = 165.0 MiB VRAM, 4409 host experts)
+model Qwen4-35B-A3B-Balanced tier balanced format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table IQ4_NL: 160003086 rows
+q4lite: mixers state arena 177.6 MiB for 1 slot(s)
+q4lite tier: slab size classes (bytes: on the card / all): 1392640: 119 / 2400; 1785856: 2811 / 4320; 2179072: 504 / 1120; 2441216: 1680 / 1680; 2703360: 717 / 720;
+q4lite tier: every expert is in VRAM or pinned RAM, nothing is read from the drive (RAM budget 62180 MiB)
+q4lite tier: 11754 of 18640 MiB of experts on the card (56.9 % of the experts), the rest in pinned RAM; floor 6500 MiB, 338.7 s
+experts: 5831 in VRAM (11.48 GiB), 4409 in pinned host memory (6.73 GiB), ranked by STRP profile; card free before 17.83 GiB (elastic)
+kv: 0.18 of 0.18 GiB mapped under 30 pools (virtual, grows with the context)
+tier: 5877 of 9320 chunks of experts on the card (56.9 % of the experts), 0 chunks given to the KV, 0 taken back
+q4lite: trunk 2.77 GiB, experts 18.20 GiB, 40 layers, load 61.5 s, packed S8 copies 0.00 GiB
+PLE table: locked in RAM (10.7 GiB; RAM budget 60.7 GiB, experts pinned 6.7 GiB)
+MTP: weights 203.4 MiB (fp32), experts 254 MiB, scratch + KV 148 MiB, load 6.9 s
+prompt 0 (74 tokens): prefill 0.29 s; plain decode 192 tokens 3.55 s (53.83 tok/s)
+  spec K=2: 192 tokens, 76 rounds (2.51 tok/round), decode 2.63 s (72.74 tok/s; verify 34.0 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.30 s -> IDENTICAL
+  acceptance per step: step1 0.855 (65/76) step2 0.738 (48/65)
+prompt 1 (116 tokens): prefill 0.29 s; plain decode 192 tokens 3.75 s (50.95 tok/s)
+  spec K=2: 192 tokens, 83 rounds (2.30 tok/round), decode 2.55 s (74.87 tok/s; verify 30.5 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.30 s -> IDENTICAL
+  acceptance per step: step1 0.807 (67/83) step2 0.597 (40/67)
+prompt 2 (67 tokens): prefill 0.28 s; plain decode 192 tokens 3.21 s (59.59 tok/s)
+  spec K=2: 192 tokens, 91 rounds (2.10 tok/round), decode 2.71 s (70.37 tok/s; verify 29.6 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.29 s -> IDENTICAL
+  acceptance per step: step1 0.681 (62/91) step2 0.597 (37/62)
+SUMMARY: 3 / 3 prompts identical; plain 54.56 tok/s, spec K=2 72.61 tok/s (x1.33); 2.29 tokens/round; acceptance per step: step1 0.776 step2 0.644
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
