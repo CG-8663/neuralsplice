@@ -1,0 +1,6 @@
+process     reserve  experts on card  card free before  plain tok/s  MTP K=2 tok/s  MTP/plain  tok/round  identical  peak MiB
+M6000         6000           59.9 %          17.84 GiB        81.85         104.07     1.271x       2.39      12/12     19521
+M5000         5000           65.8 %          17.84 GiB        90.60         115.37     1.273x       2.39      12/12     20519
+M4000         4000           71.8 %          17.84 GiB       101.99         128.57     1.261x       2.39      12/12     21517
+M6000b        6000           59.9 %          17.84 GiB        81.53         103.92     1.275x       2.39      12/12     19521
+P4000         4000           68.7 %          17.33 GiB        66.13           0.00          -       0.00        0/0     20817

@@ -1,0 +1,18 @@
+q4lite nv: STRATA_NV_Q4/STRATA_BW_Q4=1 active (FAST mode) on device 0: GeForce RTX 3090 / A5000 (NVIDIA GeForce RTX 3090, sm_86, 82 SMs, 23.6 GiB, L2 6 MiB, pin 0 MiB, tc80=1, wave=164 CTAs)
+q4lite nv: async prefill host-expert DMA stager ready (2 x 256 MiB VRAM)
+q4lite nv: in-graph GPU Temporal-STRP LRU active (64 slots x 2.58 MiB = 165.0 MiB VRAM, 3205 host experts)
+model Qwen4-35B-A3B-Balanced tier balanced format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table IQ4_NL: 160003086 rows
+q4lite: mixers state arena 348.2 MiB for 1 slot(s)
+q4lite tier: slab size classes (bytes: on the card / all): 1392640: 501 / 2400; 1785856: 3404 / 4320; 2179072: 730 / 1120; 2441216: 1680 / 1680; 2703360: 720 / 720;
+q4lite tier: every expert is in VRAM or pinned RAM, nothing is read from the drive (RAM budget 62180 MiB)
+q4lite tier: 13748 of 18640 MiB of experts on the card (68.7 % of the experts), the rest in pinned RAM; floor 4000 MiB, 223.3 s
+experts: 7035 in VRAM (13.43 GiB), 3205 in pinned host memory (4.78 GiB), ranked by STRP profile; card free before 17.33 GiB (elastic)
+kv: 0.18 of 0.18 GiB mapped under 30 pools (virtual, grows with the context)
+tier: 6874 of 9320 chunks of experts on the card (68.7 % of the experts), 0 chunks given to the KV, 0 taken back
+q4lite: trunk 2.77 GiB, experts 18.20 GiB, 40 layers, load 54.8 s, packed S8 copies 0.00 GiB
+PLE table: locked in RAM (10.7 GiB; RAM budget 60.7 GiB, experts pinned 4.8 GiB)
+prompt 0 (74 tokens): prefill 0.22 s; plain decode 192 tokens 3.17 s (60.18 tok/s)
+prompt 1 (116 tokens): prefill 0.21 s; plain decode 192 tokens 2.81 s (67.95 tok/s)
+prompt 2 (67 tokens): prefill 0.20 s; plain decode 192 tokens 2.73 s (69.91 tok/s)
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
