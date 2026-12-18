@@ -1,6 +1,6 @@
 # Falsified: 2-stage Cauchy-Schwarz exact lm_head pruning (Merlin) on Qwen4-35B-A3B
 
-**Date:** 2026-12-18 · **Lane:** wB1 · **Status:** FALSIFIED — do not retry on this model
+**Date:** 2026-12-18 · **Status:** FALSIFIED — do not retry on this model
 **Artifacts:** `layer-splice/native/merlin_head.h` (#174), `merlin_build.{h,cpp}` (#180)
 
 ## Verdict
@@ -55,7 +55,7 @@ The pruner itself is verified correct — 32/32 exact argmax on the real GGUF
 ```
 
 Dump contract: raw little-endian fp32/f16, row-major, one row per decode
-position, stride = n_embd (2048), offset 0. wAX's `STRATA_Q4_ACT_DUMP`
+position, stride = n_embd (2048), offset 0. the strata worker's `STRATA_Q4_ACT_DUMP`
 (strata commit `919e802e8`) emits exactly this.
 
 ## Scope of the falsification
