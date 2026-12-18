@@ -1,6 +1,6 @@
 # Thesis lock: neuralsplice.tex non-negotiables
 
-Joshua, 2026-12-17 (#13851-3, #13857). These four invariants are permanent.
+Joshua, 2026-12-17. These four invariants are permanent.
 `scripts/sync_paper_tables.py` enforces them in both sync and `--check`
 mode; `scripts/check_thesis_lock.py` runs them standalone.
 
