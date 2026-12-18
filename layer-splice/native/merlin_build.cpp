@@ -129,6 +129,52 @@ struct RowSource {
     }
 };
 
+// Activation dump: raw little-endian rows of `stride` elements, of which
+// `offset..offset+d` feed the sketch basis. Handles f32 and f16 (converted
+// to an fp32 buffer at load). Rows may be wider than d — e.g. a gated
+// residual stream of hc*n_embd where lm_head consumes a slice.
+struct ActSource {
+    std::vector<float> buf;   // all elements, fp32
+    int64_t stride = 0;       // elements per dumped row
+    int64_t offset = 0;       // first element lm_head consumes
+    uint32_t n = 0;           // usable rows
+    int64_t d = 0;
+
+    const float * operator()(uint32_t v) {
+        return buf.data() + (size_t) v * stride + offset;
+    }
+};
+
+ActSource open_activations(const char * path, bool f16, int64_t d,
+                           int64_t stride, int64_t offset) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) throw std::runtime_error(std::string("open ") + path);
+    struct stat st;
+    if (fstat(fd, &st) != 0) { close(fd); throw std::runtime_error("stat failed"); }
+    void * map = mmap(nullptr, (size_t) st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map == MAP_FAILED) { close(fd); throw std::runtime_error("mmap failed"); }
+    close(fd);
+    const size_t esz = f16 ? 2 : 4;
+    if (st.st_size % esz != 0) { munmap(map, st.st_size); throw std::runtime_error("activations size not element-aligned"); }
+    const int64_t total = (int64_t) st.st_size / (int64_t) esz;
+    if (stride <= 0) stride = d;
+    if (offset < 0 || offset + d > stride)
+        { munmap(map, st.st_size); throw std::runtime_error("bad --act-offset/--act-stride for d"); }
+    ActSource a;
+    a.stride = stride; a.offset = offset; a.d = d;
+    a.n = (uint32_t) (total / stride);
+    if (a.n == 0) { munmap(map, (size_t) st.st_size); throw std::runtime_error("activations hold zero rows"); }
+    a.buf.resize(total);
+    if (f16) {
+        const ggml_fp16_t * h = (const ggml_fp16_t *) map;
+        ggml_fp16_to_fp32_row(h, a.buf.data(), total);
+    } else {
+        std::memcpy(a.buf.data(), map, (size_t) total * 4);
+    }
+    munmap(map, (size_t) st.st_size);
+    return a;
+}
+
 double fp32_dot(const float * a, const float * b, int64_t n) {
     // Reference arithmetic for the offline tool: fp64 accumulate of fp32
     // products (close enough to validate the bound logic; the 0-ULP claim
@@ -142,6 +188,9 @@ double fp32_dot(const float * a, const float * b, int64_t n) {
 
 int main(int argc, char ** argv) {
     const char * gguf_path = nullptr, * tensor = nullptr, * out = nullptr;
+    const char * acts_path = nullptr;
+    bool act_f16 = false;
+    int64_t act_stride = 0, act_offset = 0;
     int rank = 32, oversample = 16, verify = 0, threads = 8;
     uint64_t seed = 1;
     for (int i = 1; i < argc; i++) {
@@ -152,6 +201,10 @@ int main(int argc, char ** argv) {
         };
         if (a == "--gguf") gguf_path = next();
         else if (a == "--tensor") tensor = next();
+        else if (a == "--activations") acts_path = next();
+        else if (a == "--act-format") act_f16 = std::string(next()) == "f16";
+        else if (a == "--act-stride") act_stride = std::atoll(next());
+        else if (a == "--act-offset") act_offset = std::atoll(next());
         else if (a == "--rank") rank = std::atoi(next());
         else if (a == "--oversample") oversample = std::atoi(next());
         else if (a == "--seed") seed = std::strtoull(next(), nullptr, 10);
@@ -162,6 +215,7 @@ int main(int argc, char ** argv) {
     }
     if (!gguf_path || !out) {
         std::fprintf(stderr, "usage: merlin_build --gguf PATH [--tensor NAME] --out FILE "
+                     "[--activations FILE [--act-format f32|f16] [--act-stride N] [--act-offset K]] "
                      "[--rank 32] [--oversample 16] [--seed 1] [--verify N] [--threads T]\n");
         return 2;
     }
@@ -191,9 +245,34 @@ int main(int argc, char ** argv) {
         for (auto & th : pool) th.join();
     };
 
+    // Sketch basis source: activation dump (preferred — the CS bound only
+    // needs h concentrated in col(Q)) or the weight matrix's own row space.
+    ActSource acts;
+    uint32_t basis_rows = tv.V;
+    std::vector<double> Qd;
+    if (acts_path) {
+        acts = open_activations(acts_path, act_f16, tv.d, act_stride, act_offset);
+        basis_rows = acts.n;
+        std::fprintf(stderr, "merlin_build: activations %s n=%u stride=%lld offset=%lld fmt=%s\n",
+                     acts_path, acts.n, (long long) acts.stride, (long long) acts.offset,
+                     act_f16 ? "f16" : "f32");
+        if ((int64_t) acts.n <= rank)
+            throw std::runtime_error("need more activation rows than --rank");
+        // p = rank + oversample must not exceed the row count (Z rank <= n).
+        int64_t max_os = (int64_t) acts.n - rank;
+        if (oversample > max_os) {
+            std::fprintf(stderr, "merlin_build: clamping oversample %d -> %lld (n=%u)\n",
+                         oversample, (long long) max_os, acts.n);
+            oversample = (int) max_os;
+        }
+        auto act_at = [&](uint32_t v) { return acts(v); };
+        Qd = merlin_build::sketched_basis(act_at, acts.n, tv.d, rank, oversample, seed, pfor);
+    } else {
+        Qd = merlin_build::sketched_basis(row_at, tv.V, tv.d, rank, oversample, seed, pfor);
+    }
+    (void) basis_rows;
+
     // 1. Sketch basis Q (r x d, fp64).
-    std::vector<double> Qd = merlin_build::sketched_basis(
-        row_at, tv.V, tv.d, rank, oversample, seed, pfor);
     std::vector<float> Qf(Qd.begin(), Qd.end());
     Qd.clear(); Qd.shrink_to_fit();
 
@@ -204,15 +283,23 @@ int main(int argc, char ** argv) {
     std::fprintf(stderr, "merlin_build: basis+index %.1fs\n",
                  std::chrono::duration<double>(t1 - t0).count());
 
-    // 3. Optional parity spot-check vs fp32 brute force.
+    // 3. Optional parity spot-check vs fp32 brute force. With an activation
+    //    basis, h is drawn from the dump itself (the regime the bound is
+    //    built for); otherwise isotropic gaussian.
     if (verify > 0) {
         std::mt19937_64 rng(seed ^ 0x9e3779b97f4a7c15ULL);
         std::normal_distribution<float> gauss(0.0f, 1.0f);
+        std::uniform_int_distribution<uint32_t> pick(0, acts.n ? acts.n - 1 : 0);
         int bad = 0;
         double eval_sum = 0.0;
         for (int t = 0; t < verify; t++) {
             std::vector<float> h(tv.d);
-            for (auto & x : h) x = gauss(rng);
+            if (acts.n) {
+                const float * src = acts(pick(rng));
+                for (int64_t i = 0; i < tv.d; i++) h[i] = src[i];
+            } else {
+                for (auto & x : h) x = gauss(rng);
+            }
             // Brute force argmax.
             double best = -HUGE_VAL;
             uint32_t best_v = 0;
