@@ -11,7 +11,14 @@ import pytest
 
 from hccomposer import host_profile
 from hccomposer.hardware import Accelerator, HostInventory, hardware_signature
-from hccomposer.host_profile import PowerMode, ThermalState, chip_tier, profile_host
+from hccomposer.host_profile import (
+    PowerMode,
+    SmeState,
+    ThermalState,
+    chip_tier,
+    profile_host,
+    sme_level,
+)
 
 
 def fake_run(outputs: dict[tuple[str, ...], str]):
@@ -156,6 +163,46 @@ def test_nax_is_reported_as_undetectable_rather_than_omitted():
     assert any("nax" in note.lower() for note in profile.notes)
     # And it is not mistaken for the ANE, which is a different accelerator.
     assert "nax" not in profile.accelerator_kinds
+
+def test_sme_level_reads_sme2_from_linux_cpuinfo(tmp_path):
+    (tmp_path / "proc").mkdir()
+    (tmp_path / "proc" / "cpuinfo").write_text(
+        "Processor\t: 0\nFeatures\t: fp asimd aes sme sme2 smef16f32\n"
+    )
+    assert sme_level(system="linux", root=tmp_path) == SmeState.sme2
+
+
+def test_sme_level_distinguishes_plain_sme_from_none(tmp_path):
+    (tmp_path / "proc").mkdir()
+    (tmp_path / "proc" / "cpuinfo").write_text("Features\t: fp asimd aes pmull sha2\n")
+    assert sme_level(system="linux", root=tmp_path) == SmeState.none
+    (tmp_path / "proc" / "cpuinfo").write_text("Features\t: fp asimd aes sme smef32f32\n")
+    assert sme_level(system="linux", root=tmp_path) == SmeState.sme
+
+
+def test_sme_level_is_undetectable_without_a_features_line(tmp_path):
+    (tmp_path / "proc").mkdir()
+    assert sme_level(system="linux", root=tmp_path) == SmeState.undetectable
+
+
+def test_sme_level_reads_a_darwin_sysctl_when_the_os_answers():
+    run = fake_run({("sysctl", "-n", "hw.optional.arm.FEAT_SME2"): "1\n"})
+    assert sme_level(system="darwin", run=run) == SmeState.sme2
+
+
+def test_darwin_without_an_sme_answer_is_undetectable_not_a_guess():
+    run = fake_run({})
+    assert sme_level(system="darwin", run=run) == SmeState.undetectable
+
+
+def test_profile_round_trip_carries_the_sme_state(tmp_path):
+    (tmp_path / "proc").mkdir()
+    (tmp_path / "proc" / "cpuinfo").write_text("Features\t: fp asimd aes sme sme2\n")
+    profile = profile_host(system="linux", root=tmp_path, ram_read_Bps=lambda: 1.0e9)
+    assert profile.sme == SmeState.sme2
+    path = tmp_path / "profile.json"
+    host_profile.save(profile, path)
+    assert host_profile.load(path).sme == SmeState.sme2
 
 
 def test_unmeasured_bandwidth_is_zero_and_flagged_not_estimated(tmp_path):
