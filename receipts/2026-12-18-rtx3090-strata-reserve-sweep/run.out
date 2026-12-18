@@ -1,0 +1,12 @@
+ulimit -l: unlimited  start 08:52:14
+== M6000 reserve=6000 card-used-at-start=1808MiB 08:52:14
+   M6000 rc=0 peak=19521MiB
+== M5000 reserve=5000 card-used-at-start=1808MiB 08:56:29
+   M5000 rc=0 peak=20519MiB
+== M4000 reserve=4000 card-used-at-start=1808MiB 09:03:02
+   M4000 rc=0 peak=21517MiB
+== M6000b reserve=6000 card-used-at-start=1808MiB 09:09:15
+   M6000b rc=0 peak=19521MiB
+== P4000 reserve=4000 card-used-at-start=1810MiB 09:17:17
+   P4000 rc=0 peak=20817MiB
+== P5000 reserve=5000 card-used-at-start=1810MiB 09:23:16

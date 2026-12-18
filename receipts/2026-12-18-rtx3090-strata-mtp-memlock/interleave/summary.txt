@@ -1,0 +1,6 @@
+P1: 12 prompts, plain 77.37 tok/s
+M1: 12 prompts, plain 81.99 tok/s, MTP 104.25 tok/s, MTP over this process's plain 1.271x, 2.39 tok/round, identical 12/12
+M2: 12 prompts, plain 81.79 tok/s, MTP 104.16 tok/s, MTP over this process's plain 1.274x, 2.39 tok/round, identical 12/12
+P2: 12 prompts, plain 75.17 tok/s
+plain by process order P1 M1 M2 P2: 77.37 81.99 81.79 75.17
+MTP (M processes) 104.21 tok/s over plain-only processes (P) 76.27 tok/s = 1.366x

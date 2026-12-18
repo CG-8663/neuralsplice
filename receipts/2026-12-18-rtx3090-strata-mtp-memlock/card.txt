@@ -1,0 +1,3 @@
+last watchdog sample (whole card incl. a resident neighbour; kill threshold 20000 MiB):
+03:33:27 used=5333 peak=19523
+ulimit -l inside the run (fresh session): unlimited

@@ -1,0 +1,6 @@
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap+mlock)
+add: tensor per_layer_token_embd.weight (size = 20752 MiB) lazy read enabled
+load_tensors: enabling prefetch for 'per_layer_token_embd.weight'
+load_tensors:   CPU_Mapped model buffer size =   970.00 MiB
+load_tensors:        CUDA0 model buffer size = 13373.40 MiB
+load_tensors:   CPU_Mapped model buffer size = 20752.42 MiB
