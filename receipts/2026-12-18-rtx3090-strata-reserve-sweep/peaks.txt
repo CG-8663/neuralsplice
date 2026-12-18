@@ -1,0 +1,7 @@
+peak total card memory (1 s samples, includes a 1.8 GiB resident neighbour), MiB; kill threshold 22400, ceiling 22500:
+M6000 19521
+M5000 20519
+M4000 21517
+M6000b 19521
+P4000 20817
+P5000 19127
