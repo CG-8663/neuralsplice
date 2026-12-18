@@ -166,8 +166,9 @@ def test_external_patch_budget():
     # bit-identity calibration on an RTX 3090). Measured total at this commit is 11285.
     # Count raised 15 -> 16 and budget 11285 -> 11351: llama-ple-prewarm.patch
     # (+66) adds llama_model_params.ple_prewarm (MADV_WILLNEED /
-    # MADV_POPULATE_READ over the lazy host PLE table at load) for the
-    # RTX 3090 PLE first-touch fix. Measured total at this commit is 11351.
+    # MADV_POPULATE_READ over the lazy host PLE table at load), a candidate
+    # for the RTX 3090 PLE first-touch stall pending the matched ABBA.
+    # Measured total at this commit is 11351.
     assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11351
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
