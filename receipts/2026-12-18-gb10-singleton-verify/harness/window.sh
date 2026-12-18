@@ -6,14 +6,14 @@
 # again however the command ends: an EXIT trap (ERR, INT, TERM and HUP exit through it), and a detached
 # watcher that outlives a SIGKILL of this script.
 set -uo pipefail
-LANE=wB1-ns-gb10
+LANE=gb10-ns-panel
 # The three below are overridden only by window-selftest.sh, which exercises the traps on a throwaway container.
 LOCK=${LOCK:-/tmp/spark-gpu.lock}
 SGLANG=${SGLANG:-sglang-decision}
 HEALTH=${HEALTH:-http://127.0.0.1:30000/health}
 MIN_GB=${MIN_GB:-45}
 max=${1:?seconds}; shift
-[ "$(hostname)" = gn100-7f30 ] || { echo "wrong host"; exit 1; }
+[ "$(hostname)" = gb10-host ] || { echo "wrong host"; exit 1; }
 now() { date -u +%FT%TZ; }
 avail_gb() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
 # Residents that stay loaded: SGLang and the ~/llama.cpp servers. Anything else on the card, a panel driver
@@ -21,7 +21,7 @@ avail_gb() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
 busy() {
     nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | grep -v -E "sglang|$HOME/llama.cpp/build/bin/llama-server" && return 0
     pgrep -af '[a]bba.py' && return 0
-    head -1 /tmp/yukon-gpu.owner 2> /dev/null | grep -x fable-ns-proof3
+    head -1 /tmp/yukon-gpu.owner 2> /dev/null | grep -x modelset-v3
 }
 
 exec 9>> "$LOCK"

@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# wAY variant of wB1 window.sh: same flock + busy + MemAvailable gate, but NO
+# GB10-lane variant of the shared gpu-window script: same flock + busy + MemAvailable gate, but NO
 # sglang-decision lifecycle (container already Exited; restarting it would change
 # host state). karpo-venv resident added to busy() exclusions (fleet service).
 set -uo pipefail
-LANE=wAY-gb10-aldrise
+LANE=gb10-aldrise
 LOCK=${LOCK:-/tmp/spark-gpu.lock}
 MIN_GB=${MIN_GB:-45}
 max=${1:?seconds}; shift
-[ "$(hostname)" = gn100-7f30 ] || { echo "wrong host"; exit 1; }
+[ "$(hostname)" = gb10-host ] || { echo "wrong host"; exit 1; }
 now() { date -u +%FT%TZ; }
 avail_gb() { awk "/MemAvailable/ {printf \"%d\", \$2/1048576}" /proc/meminfo; }
 busy() {
     nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | grep -v -E "sglang|karpo-venv|$HOME/llama.cpp/build/bin/llama-server" && return 0
     pgrep -af "[a]bba.py" && return 0
-    head -1 /tmp/yukon-gpu.owner 2> /dev/null | grep -x fable-ns-proof3
+    head -1 /tmp/yukon-gpu.owner 2> /dev/null | grep -x modelset-v3
 }
 exec 9>> "$LOCK"
 flock -w "$max" 9 || { echo "LOCK_HELD after ${max}s by: $(head -1 "$LOCK")"; exit 4; }

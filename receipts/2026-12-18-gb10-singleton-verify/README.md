@@ -53,7 +53,7 @@ difference is `managed_env` on the managed worker.
 - New `mul_mat_vec_q<type 12, batch 8, …, ids>` instances appear on-arm
   (14.1 ms) — the diverted expert rows landing on the vec-dot path.
 
-Raw reports: `/tmp/wAY-vfy-{off,on}.nsys-rep` on the host (reproducible;
+Raw reports: `/tmp/gb10-vfy-{off,on}.nsys-rep` on the host (reproducible;
 ~8.7 MB each, not committed).
 
 ## Matched ABBA panel (managed decode tok/s)
@@ -86,7 +86,7 @@ Per-prompt, per-leg and domain breakdowns: `panel-{off,on}/rows.json` and
 
 ## Reproduce
 
-On the GB10 host (`gn100-7f30`): fresh llama.cpp `fb8774a` build with
+On the GB10 host (`gb10-host`): fresh llama.cpp `fb8774a` build with
 `llama-cuda-verify.patch` + `llama-aldrise.patch` applied (see
 `docs/BENCHMARKS.md` verify section and `AGENTS.md` Blackwell
 verification), then `bash harness/window-wai.sh <secs> bash

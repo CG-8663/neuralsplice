@@ -1,9 +1,9 @@
 
-NOTICE: Existing SQLite export found: /tmp/wAY-vfy-on.sqlite
-        It is assumed file was previously exported from: /tmp/wAY-vfy-on.nsys-rep
+NOTICE: Existing SQLite export found: /tmp/gb10-vfy-on.sqlite
+        It is assumed file was previously exported from: /tmp/gb10-vfy-on.nsys-rep
         Consider using --force-export=true if needed.
 
-Processing [/tmp/wAY-vfy-on.sqlite] with [/opt/nvidia/nsight-systems/2025.3.2/host-linux-armv8/reports/cuda_gpu_kern_sum.py]... 
+Processing [/tmp/gb10-vfy-on.sqlite] with [/opt/nvidia/nsight-systems/2025.3.2/host-linux-armv8/reports/cuda_gpu_kern_sum.py]... 
 
  ** CUDA GPU Kernel Summary (cuda_gpu_kern_sum):
 

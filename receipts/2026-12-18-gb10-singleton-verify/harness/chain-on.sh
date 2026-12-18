@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Wait for control panel WINDOW_END; launch singleton-ON arm only on rc=0.
-cd /home/joshuawarren/scratch/wAY-gb10-aldrise
+cd gb10-aldrise
 while ! grep -q "WINDOW_END rc=" panel-off.log 2>/dev/null; do sleep 30; done
 rc=$(grep -o "WINDOW_END rc=[0-9]*" panel-off.log | tail -1 | cut -d= -f2)
 echo "chain: control rc=$rc $(date -u +%FT%TZ)"

@@ -22,9 +22,9 @@ import urllib.request
 
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
-R = Path(os.environ.get("R", HOME / "scratch/fable-ns-proof2"))
+R = Path(os.environ.get("R", HOME / "scratch/modelset-v2"))
 MODEL = Path(os.environ.get("MODEL", HOME / "models/gguf/Swift-Qwen4-35B-A3B-g31-Q4_K_M.gguf"))
-DRAFT = Path(os.environ.get("DRAFT", HOME / "scratch/wAY-q4/dflash2-Q8_0.gguf"))
+DRAFT = Path(os.environ.get("DRAFT", HOME / "scratch/gb10-q4/dflash2-Q8_0.gguf"))
 PANEL = Path(os.environ.get("PANEL", HERE / "panel-prompts.json"))
 N_DECODE = int(os.environ.get("N_DECODE", 192))
 SPEC_K = int(os.environ.get("SPEC_K", 3))

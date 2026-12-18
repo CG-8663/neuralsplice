@@ -1,5 +1,5 @@
 WINDOW_START 2026-12-18T05:45:33Z MemAvailable=31GB
-CARD /home/joshuawarren/llama.cpp/build/bin/llama-server, 5348 MiB;/home/joshuawarren/llama.cpp/build/bin/llama-server, 27038 MiB;/home/joshuawarren/llama.cpp/build/bin/llama-server, 24836 MiB;/home/joshuawarren/llama.cpp/build/bin/llama-server, 1629 MiB;/mnt/offload/karpo-venv/bin/python, 20595 MiB;
+CARD llama.cpp/build/bin/llama-server, 5348 MiB;llama.cpp/build/bin/llama-server, 27038 MiB;llama.cpp/build/bin/llama-server, 24836 MiB;llama.cpp/build/bin/llama-server, 1629 MiB;/mnt/offload/karpo-venv/bin/python, 20595 MiB;
 META {"commit": "5ec5b538ec1551c622b05b5ef72863db87fc3585", "tree_dirty": false, "model": "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", "drafter": "dflash2-Q8_0.gguf", "order": ["S0", "S1", "A1", "B1", "B2", "A2", "A3", "B3", "B4", "A4", "S2"], "managed_env": {}}
 REFERENCE pcode-1:192 pcode-2:192 pcode-3:192 preason-1:192 preason-2:192 preason-3:192 pedit-1:192 pedit-2:192 pedit-3:187 pprose-1:192 pprose-2:192 pprose-3:192
 {"label": "S0", "arm": "S", "prompt": "pcode-1", "domain": "coding", "n_decode": 192, "decode_s": 3.736578}
