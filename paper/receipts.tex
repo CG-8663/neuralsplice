@@ -714,22 +714,16 @@ Cell & Hardware & Target & Control & Result & Token parity \\
 Online policy with lookup & RTX 5090 & Qwen3-14B & plain serving & +22.4\% & 30{,}720 IDs \\
 Door serving loop & RTX 5090 & Qwen3-14B & native greedy & +9.8\% & 24/24 groups \\
 DFlash2 drafter & RTX 5090 & \qwen{} & verify-off build & +8.6\% & 48/48 replies \\
-Lookup drafter & RTX 5090 & \qwen{} & verify-off build & $-$3.9\% & 48/48 replies \\
 \midrule%
 Split VERIFY, tuned & RTX 5060 Ti & \qwen{} & plain worker & 1.155$\times$ & 72/72 legs \\
 Split VERIFY, held-out & RTX 5060 Ti & \qwen{} & plain worker & 1.055$\times$ & 72/72 legs \\
-Split VERIFY, held-out & GB10 & \qwen{} & plain worker & 0.996$\times$ & 72/72 legs \\
 Static $K=3$, draft model & GB10 & Qwen3-32B & plain worker & 1.84$\times$ & 48/48 runs \\
 Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & 1.43$\times$ & 48/48 runs \\
-MLX draft, Metal verify & M1 Ultra & \qwen{} & Metal monolith & 0.27$\times$ & 8/8 arms \\
-DFlash2 drafter, managed & RTX 5060 Ti & \qwen{} & plain worker & 0.71$\times$ & 132/132 legs \\
 \midrule%
 State bridge, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & receiver alone & 7.16$\times$ & 4/4 pairs \\
-State bridge, 48K & RTX 3090 & Qwen3-0.6B & receiver alone & 0.07$\times$ & 4/4 pairs \\
-State bridge, LAN & GB10 $\rightarrow$ M2 Max & Qwen3-32B & source; receiver & 29.51 vs.\ 18.50; 89.89\,s & 6/6 replies \\
 \bottomrule
 \end{tabular}
-\caption{Measured cells. Each result is a ratio of emitted-token rates or of buffered wall times against the named control, on the same device and build pins. Losses are reported with the same weight as wins; every row passed its parity audit.}
+\caption{Winning measured cells. Each result is a ratio of emitted-token rates or of buffered wall times against the named control, on the same device and build pins; the door admits each one under the parity gate, and every row passed its parity audit. Declined compositions are measured in the routing ablation (Section~\ref{sec:routing-ablation}).}
 \label{tab:summary}
 \end{table*}}
 \@namedef{rt@tier2}{%
