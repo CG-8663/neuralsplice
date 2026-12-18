@@ -278,18 +278,30 @@ test_econ_gate: test_econ_gate.cpp econ_gate.h
 test_merlin_head: test_merlin_head.cpp merlin_head.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
+test_merlin_build: test_merlin_build.cpp merlin_build.h merlin_head.h
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+# Offline sketch-index builder: reads the lm_head tensor out of a GGUF via
+# gguf/ggml (any quant type), emits the ~32 MB Merlin index. Needs a ggml
+# build with gguf symbols (LLAMA_SRC pointing at the fork build).
+merlin_build: merlin_build.cpp merlin_build.h merlin_head.h $(LLAMA_SRC)/ggml/include/gguf.h
+	$(CXX) $(CXXFLAGS) -I$(LLAMA_SRC)/ggml/include -o $@ $< \
+	    -L$(LLAMA_BUILD)/bin -lggml -lggml-base \
+	    -Wl,-rpath,$(abspath $(LLAMA_BUILD)/bin)
+
 test_spec_tree: test_spec_tree.cpp spec_tree.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 test_strata_worker: test_strata_worker.cpp ls_strata_worker.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) -o $@ test_strata_worker.cpp lsp1.o -lpthread
 
-test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate test_merlin_head test_strata_worker test_tqllm_worker test_tqllm_driver test_spec_tree
+test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate test_merlin_head test_merlin_build test_strata_worker test_tqllm_worker test_tqllm_driver test_spec_tree
 	./test_draft_pick
 	./test_reflex_price
 	./test_managed
 	./test_econ_gate
 	./test_merlin_head
+	./test_merlin_build
 	./test_spec_tree
 	./test_strata_worker
 	./test_tqllm_worker
@@ -303,7 +315,8 @@ ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
 
 clean:
 	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_aldrise_hooks \
-	    test_draft_pick test_reflex_price test_managed test_merlin_head test_strata_worker test_tqllm_worker test_tqllm_fake_worker \
+	    test_draft_pick test_reflex_price test_managed test_merlin_head test_merlin_build test_strata_worker test_tqllm_worker test_tqllm_fake_worker \
+	    merlin_build \
 	    ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
 
 .PHONY: all test test-nano clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold ls-worker-tqllm test_tqllm_driver
