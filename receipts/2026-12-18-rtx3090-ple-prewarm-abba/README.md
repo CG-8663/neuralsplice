@@ -25,7 +25,7 @@ Pooled decode_s over 12 prompts:
 | pop | `populate` | 28.76 | 936 s |
 | off2 | — | 29.13 | 193 s |
 
-`wn`, `pop`, `off2` are within ~1% of each other on decode. The `pop` leg's wall time shows the price: its first worker paid **151.06 s** of `MADV_POPULATE_READ` at load (most of the 20.75 GiB table had never been demand-faulted, so "warm" legs still had it mostly cold on disk); later workers paid ~2.6 s each.
+`wn`, `pop`, `off2` are within ~1% of each other on decode. The `pop` leg's wall time shows the price, and it was worse than first reported: per-worker `ple_prewarm=2` timings were **499.69 s** (pcode-1 worker), **151.06 s** (pcode-2 worker), then ~2.5–2.8 s for the remaining ten. Even on this "warm" series the 20.75 GiB table was mostly disk-resident only — the earlier `off`/`willneed` workers never populate it, they demand-fault a few rows — so the first two populate workers paid real disk reads at whatever rate the contended box gave them (43 MB/s then ~145 MB/s effective).
 
 ## Cold ABBA — populate removes the first-touch stalls
 
@@ -52,7 +52,7 @@ Honest reading (single pass per arm):
 
 - **The pooled 3.08× (79.94 → 25.93 s) is outlier-driven.** Two off-arm stalls — pedit-3 (39.48 s) and pcode-3 (12.42 s) — carry 51.9 s of the 79.94 s total. On the 9 non-stall prompts the comparison is **28.04 s (off) vs 21.85 s (populate) = 1.28×**. The real product claim is *cold stall removal*: worst prompt 39.5 → 1.2 s, and no prompt exceeds ~3.2 s under populate.
 - **willneed is worse than off on cold cache** (94.84 vs 79.94 s): `MADV_WILLNEED` returns in 0.0–0.5 ms and the readahead loses the race to demand faults — pprose-2 alone stormed 66.4 s. Confirms the reviewer's prediction; willneed should not be the default.
-- **populate leg wall 1502 s vs ~400 s** includes the first-worker populate (97.95 s) plus the pcode-1 readiness-timeout gap (below). Per-worker populate once the table is page-cache resident: **2.1–2.5 s**.
+- **populate leg wall 1502 s vs ~400 s** decomposes as: pcode-1's worker never finished `load_tensors` — populate+load exceeded the panel harness's **1200 s** readiness deadline and the worker was killed mid-populate; pcode-2's fresh worker then paid **97.95 s** of populate (partial cache left by the killed first attempt) and became ready; the remaining ten workers paid ~2.1–2.5 s each. So a *fully* cold populate+load on this box exceeded 1200 s under disk contention — the 97.95 s figure is a partially-warm retry, not the cold worst case.
 
 ## Spawn-to-done latency per arm (fresh worker per prompt, 12 prompts)
 
@@ -60,13 +60,13 @@ Honest reading (single pass per arm):
 |---|---|---:|---:|---|
 | warm | off1 | 212 s | 42.38 | — |
 | warm | willneed | 193 s | 28.98 | ~0 ms/worker |
-| warm | populate | 936 s | 28.76 | 151.06 s first worker, ~2.6 s × 11 |
+| warm | populate | 936 s | 28.76 | 499.69 s + 151.06 s first two workers, ~2.6 s × 10 |
 | warm | off2 | 193 s | 29.13 | — |
 | cold | off | 409 s | 83.04 | — |
 | cold | willneed | 401 s | 97.95 | ~0 ms/worker |
-| cold | populate | 1502 s | 25.93 (11 prompts) | 97.95 s first worker, ~2.3 s × 10, + readiness gap |
+| cold | populate | 1502 s | 25.93 (11 prompts) | >1200 s killed (pcode-1), 97.95 s (pcode-2), ~2.3 s × 10 |
 
-Production note: a long-lived serving worker pays populate **once per process lifetime** (~98–151 s cold, ~2.5 s warm-cache) and then never pays a first-touch stall — the fresh-worker-per-prompt panel is the worst case for the prewarm tax and still comes out ahead on decode for every prompt.
+Production note: a long-lived serving worker pays populate **once per process lifetime** — measured at ~98 s, ~151 s, ~500 s, and >1200 s (killed) depending on page-cache state and disk contention — and then never pays a first-touch stall. The fresh-worker-per-prompt panel is the worst case for the prewarm tax. The variance is the problem for supervision: no fixed `--ready-wait` floor covers the observed range, which is why the floor added in this PR (300 s) is a *minimum*, not a guarantee — deployments on cold cache should prewarm at boot/deploy time or pass an explicit larger window.
 
 ## Parity — 0-ULP
 
@@ -78,14 +78,14 @@ Emitted token `ids` are byte-identical across arms:
 
 ## Caveats
 
-- **pcode-1 readiness error (coldpop only):** the first worker's populate+load exceeded the 120 s-class readiness window on a fully cold cache; the request returned `worker readiness` and the worker process was observed still running afterward (orphaned, ~21 GB RSS, later completed populate). Fix shipped in this PR: `splice up` now scales `--ready-wait`/`--respawn-wait` to ≥300 s when the effective prewarm mode is populate (willneed/off unaffected; explicit `--ready-wait` still wins via `max()`). Deployments can also populate at boot or pass a longer window.
+- **pcode-1 readiness error (coldpop only):** the first worker's populate+load exceeded the panel harness's **1200 s** readiness deadline on a fully cold cache (`posix_fadvise(DONTNEED)` + `drop_caches`; `Cached` ≈ 6.7 GB at leg start) and was killed mid-`load_tensors`; pcode-2's worker then completed a 97.95 s populate and served normally. This is the same failure class the supervisor fix in this PR addresses, but it also shows the true cold bound is disk-contention dependent and can exceed 1200 s — the shipped 300 s `--ready-wait` floor covers the ~98–151 s populate cases, not the >1200 s tail. Deployments should treat populate as a deploy-time step (or pass an explicit larger `--ready-wait`) on cold cache.
 - willneed measured *worse* than off on cold cache — do not ship it as default.
 - Page-cache residency is the mechanism; under memory pressure the table can be evicted again and the next cold worker pays the ~98–151 s populate (still cheaper than per-prompt fault storms for any worker that serves more than a couple of prompts).
 - Single pass per arm; the non-stall 1.28× and the stall-removal claim should be replicated before being quoted as a distribution.
 
 ## Verdict and what shipped
 
-`populate` is verified faster on cold decode (stall removal; 1.28× on non-stall prompts, 3.08× pooled) with 0-ULP token parity → **default-on**, per the coordinator's gate. `LS_PLE_PREWARM=willneed|1` remains for experiments, `=off|0|none` opts out, and the `#else` path warns on llama builds without `ple_prewarm` support. Changes in this PR:
+`populate` is verified faster on cold decode (stall removal; 1.28× on non-stall prompts, 3.08× pooled) with 0-ULP token parity → **default-on**, per the coordinator's gate — with the explicit caveat that its spawn-time cost is disk-bound and unbounded-ish (98 s to >1200 s observed), so cold deployments should prewarm at boot or pass a larger `--ready-wait`; the 300 s floor in this PR is a floor, not a bound. `LS_PLE_PREWARM=willneed|1` remains for experiments (measured worse than off on cold cache — do not default to it), `=off|0|none` opts out, and the `#else` path warns on llama builds without `ple_prewarm` support. Changes in this PR:
 
 - `ls_worker_llamacpp.cpp`: `mparams.ple_prewarm = 2` when `LS_PLE_PREWARM` is unset; logs `LS_PLE_PREWARM effective=N` at startup so the resolved mode is verifiable (`ple_prewarm=0` produces no fork log line).
 - `splice_cli.py`: `--ready-wait`/`--respawn-wait` floor of 300 s when populate is the effective mode.
