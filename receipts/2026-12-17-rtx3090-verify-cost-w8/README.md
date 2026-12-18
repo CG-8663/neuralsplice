@@ -42,6 +42,52 @@ has rows. Even with the stock kernels' cost, which is not exact, W = 8 would nee
 accepted drafts measured. Larger trees raise the row count the round can commit but the exact cost per row (3.0 ms) rises with them.
 This does not say what a bit-exact batched kernel could cost; it says the target: cost per extra row from 3.0 ms toward 1.0 ms.
 
+## Where the exact premium goes (`breakdown/`)
+
+`breakdown/` re-runs the probe at one width per process (a 255-token prefill, 4 warm and 24 timed batches) with the CUPTI tracer
+(`tools/cupti_kprof.cpp`) and groups kernels by family (`families.py`, output in `families.txt`). Kernel time per batch, CUPTI-traced,
+including a share of the prefill (about 2.2 ms per batch of `mmq` in every column):
+
+| | exact W=1 | exact W=8 | stock W=8 |
+|---|---:|---:|---:|
+| kernel time per batch | 11.55 ms | 31.29 ms | 17.00 ms |
+| kernels per batch | 2,512 | 4,001 | 2,945 |
+
+The 14.3 ms exact-minus-stock difference at W=8 is the sum of these (ms per batch, exact W=8 against stock W=8):
+
+| family | exact W=1 | exact W=8 | stock W=8 | exact - stock |
+|---|---:|---:|---:|---:|
+| `mmvq IQ3_S ncols=1` (expert matmuls, one launch per row) | 1.17 | 8.25 | 0.00 | +8.25 |
+| `mmvf` GEMV (f32/f16), 1,234 launches per batch | 0.59 | 4.08 | 0.02 | +4.07 |
+| `mmvq Q8_0 ncols=8` | 0.00 | 2.78 | 1.13 | +1.65 |
+| `mmvq Q6_K` / `Q5_K` / `t23` / `Q4_K` ncols=8 (dense, batched) | 0.00 | 4.19 | 0.00 | +4.19 |
+| `mmvq IQ2_S` / `IQ3_XXS` / `IQ2_XXS` / `IQ2_XS` ncols=1 (expert matmuls) | 0.63 | 3.76 | 0.00 | +3.76 |
+| `fattn_f16`, `quantize_q8_1`, `fattn_stream_k_fixup` | 0.69 | 1.35 | 0.22 | +1.13 |
+| `mmq (batched)` | 2.26 | 2.27 | 8.38 | -6.11 |
+| other | 1.22 | 1.34 | 3.90 | -2.56 |
+
+The expert matmuls run per row on the exact path: IQ3_S takes 8.25 ms at W=8 against 1.17 ms at W=1 (7.1x for 8 rows), so
+that is consistent with those launches sharing no weight reads across rows (tokens route to different experts, so even a batched
+kernel can share only the experts two rows have in common); the split `mmvf` launches scale the same way (6.9x). The stock path
+does the same work through batched `mmq`. The premium is spread across the expert kernels (+12.0 ms), the GEMV launches
+(+4.1 ms), the dense batched kernels (+5.8 ms) and attention, quantization and fix-up kernels (+1.1 ms), minus what the stock path
+spends in `mmq` and elsewhere (-8.7 ms); no single kernel accounts for it.
+
+## An upper bound that does not depend on any verify kernel
+
+Speedup is tokens per round times the plain step over the round's cost. If verifying the extra rows were free, so that a round cost
+one plain step (8.13 ms) plus drafting (3.0 ms at K = 7, 2.5 ms at K = 2, measured in `../2026-12-17-rtx3090-abba-k7` and `-k2`):
+
+| | tokens per round (measured) | speedup with free extra rows | tokens per round needed for 2.5x |
+|---|---:|---:|---:|
+| K = 7 | 2.295 | at most 1.68x | 3.4 |
+| K = 2 | 2.092 | at most 1.60x | 3.3 |
+
+So at the acceptance these panels measured (1.3 accepted drafts per round at K = 7), no verify kernel, however fast or exact, reaches
+2.5x on this card: acceptance, and the drafter's own cost, bind before the verify path does. Making the exact verify as cheap as the
+stock kernels (about 15 ms at W = 8) would lift a K = 7 round from 0.51x to about 1.0x at the measured acceptance, not to 2.5x. A tree
+raises the tokens a round can commit only if it raises acceptance; that is not measured here.
+
 ## A gap this probe does not explain
 
 The live K=7 panel measured 36.8 ms of verify per round at 5.9 rows on average, where this probe gives 23.5 ms at W = 6 on the
