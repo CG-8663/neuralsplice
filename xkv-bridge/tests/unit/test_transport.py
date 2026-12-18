@@ -243,7 +243,8 @@ def test_an_iterable_that_cannot_open_leaves_no_writer_thread():
         transport.send(a, _desc(fmt), [], _Unopenable(), tokens_per_chunk=8)
     a.close()
     b.close()
-    assert not [t for t in threading.enumerate() if t.name.startswith(("xkv-send", "xkv-frame", "xkv-crc"))]
+    names = ("xkv-send", "xkv-frame", "xkv-crc", "xkv-stage")
+    assert not [t for t in threading.enumerate() if t.name.startswith(names)]
 
 
 def test_descriptor_callback_fires_once_before_any_layer():
@@ -258,3 +259,93 @@ def test_descriptor_callback_fires_once_before_any_layer():
     b.close()
     assert "seq" in box
     assert events == [desc, *range(L)]
+
+
+def _frame_parts(fmt, layers, tokens_per_chunk=16):
+    """The stream's frames as the writer emits them: one parts tuple per frame."""
+    out: list[tuple] = []
+    w = wire.Writer(lambda parts: out.append(parts), _desc(fmt))
+    w.tokens(np.arange(S))
+    for i, (k, v) in enumerate(layers):
+        w.layer(i, k, v, tokens_per_chunk)
+    w.end()
+    return out
+
+
+def test_stage_batches_packs_order_preserving_batches_of_sixteen():
+    fmt, make = CASES["bf16"]
+    frames = _frame_parts(fmt, make(), tokens_per_chunk=8)  # 10 chunk frames per layer
+    batches = transport.stage_batches(frames)
+    assert len(batches) == 3  # 43 frames pack 16 / 16 / 11
+    assert b"".join(batches) == b"".join(b"".join(f) for f in frames)  # bytes and order identical
+
+
+def test_stage_batches_splits_on_the_byte_capacity_and_stages_an_oversized_frame_alone():
+    fmt, make = CASES["bf16"]
+    frames = _frame_parts(fmt, make(), tokens_per_chunk=8)
+    big = (b"x" * 7000,)  # one frame whose parts exceed the byte capacity
+    batches = transport.stage_batches([*frames, big], cap_frames=16, cap_bytes=6000)
+    sizes = [len(b) for b in batches]
+    assert sizes.count(7000) == 1  # the oversized frame stages alone
+    assert all(n <= 6000 or n == 7000 for n in sizes)
+    assert b"".join(batches) == b"".join(b"".join(f) for f in [*frames, big])
+
+
+class _CountingSocket:
+    """Accepts every byte, recording each send call's requested length."""
+
+    def __init__(self):
+        self.calls, self.requests, self.wire = 0, [], bytearray()
+
+    def sendmsg(self, buffers):
+        data = b"".join(bytes(v) for v in buffers)
+        self.calls += 1
+        self.requests.append(len(data))
+        self.wire += data
+        return len(data)
+
+
+def test_staged_sending_costs_one_call_per_batch_with_identical_bytes(monkeypatch):
+    fmt, make = CASES["bf16"]
+    layers = make()
+    frames = _frame_parts(fmt, layers, tokens_per_chunk=8)
+    reference = b"".join(b"".join(f) for f in frames)
+
+    per_frame, staged = _CountingSocket(), _CountingSocket()
+    monkeypatch.setattr(transport, "STAGE_FRAMES", 1)  # a batch of one frame = the per-frame path
+    transport.send(per_frame, _desc(fmt), np.arange(S), iter(layers), tokens_per_chunk=8)
+    monkeypatch.setattr(transport, "STAGE_FRAMES", 16)
+    transport.send(staged, _desc(fmt), np.arange(S), iter(layers), tokens_per_chunk=8)
+
+    assert per_frame.calls == len(frames)  # one call per frame
+    assert staged.calls <= per_frame.calls // 2  # coalesced at least two frames per call
+    assert bytes(per_frame.wire) == bytes(staged.wire) == reference  # byte-identical on the wire
+
+
+class _HalfSocket:
+    """Accepts at most half of each request, so every multi-frame batch splits."""
+
+    def __init__(self):
+        self.requests = []
+
+    def sendmsg(self, buffers):
+        data = b"".join(bytes(v) for v in buffers)
+        self.requests.append(len(data))
+        return max(1, len(data) // 2)
+
+
+def test_a_congested_wire_shrinks_the_staged_batch_bytes(monkeypatch):
+    fmt, make = CASES["bf16"]
+    monkeypatch.setattr(transport, "STAGE_BYTES", 64 << 10)
+    monkeypatch.setattr(transport, "STAGE_FLOOR_BYTES", 8 << 10)
+    sock = _HalfSocket()
+    # 32 layers of 4 KiB chunks: three full batches drive the capacity to the floor
+    transport.send(sock, _desc(fmt), np.arange(S), iter(make() * 8), tokens_per_chunk=16)
+    assert min(sock.requests) <= 8 << 10  # later batches stage no more than the floor's bytes
+
+
+def test_adaptive_capacity_halves_on_split_sends_and_grows_back_on_clean_ones():
+    assert transport._adapt(transport.STAGE_BYTES, 2) == transport.STAGE_BYTES // 2
+    assert transport._adapt(transport.STAGE_BYTES, 1) == transport.STAGE_BYTES
+    assert transport._adapt(transport.STAGE_FLOOR_BYTES, 9) == transport.STAGE_FLOOR_BYTES
+    assert transport._adapt(transport.STAGE_FLOOR_BYTES, 1) == transport.STAGE_FLOOR_BYTES * 2

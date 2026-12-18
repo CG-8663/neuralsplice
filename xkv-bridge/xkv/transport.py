@@ -2,7 +2,10 @@
 
 Both sides run CRC-32 on a small thread pool beside the socket: zlib and socket
 calls release the GIL, so the sender CRCs later frames while earlier ones are on
-the wire, and the receiver checks arrived chunks while the next ones arrive.
+the wire, and the receiver checks arrived chunks while the next ones arrive. The
+sender stages finished frames into one contiguous buffer per batch before the
+write, so a steady stream costs one send call per batch instead of one per
+frame, and the batch's byte capacity follows the wire's drain rate.
 """
 
 from __future__ import annotations
@@ -19,9 +22,12 @@ from . import wire
 from .tensor import EncodedTensor
 
 _END, _ABORT = object(), object()
-_IOV_MAX = 1024
 CRC_THREADS = 4
-FRAMES_IN_FLIGHT = 2 * CRC_THREADS  # framed (CRC queued or done) but not yet sent
+FRAMED_RING = 2 * CRC_THREADS  # ring 1: framed (CRC queued or done), not yet staged
+STAGE_FRAMES = 16  # CP-KV B: frames gathered into one contiguous send buffer
+STAGE_BYTES = 1 << 20  # staged-batch byte capacity; a larger frame stages alone
+STAGE_FLOOR_BYTES = 64 << 10  # the floor a congested wire's staged bytes fall to
+STAGE_BATCHES = 4  # ring 2: staged contiguous buffers waiting for the wire
 
 
 class _PooledWriter(wire.Writer):
@@ -34,6 +40,60 @@ class _PooledWriter(wire.Writer):
     def _frame(self, ftype: int, *parts) -> None:
         self.sink(self.pool.submit(wire.frame, ftype, self.seq, parts))
         self.seq += 1
+
+
+def _adapt(cap: int, calls: int) -> int:
+    """Adaptive backpressure: a send the socket had to split (its buffer filled)
+    halves the staged batch's bytes toward the floor; a clean one-call send grows
+    them back toward the full capacity."""
+    return min(STAGE_BYTES, cap * 2) if calls == 1 else max(STAGE_FLOOR_BYTES, cap // 2)
+
+
+class _StagedPacker:
+    """Packs frames' parts into contiguous staged buffers: at most `frames` frames
+    and `cap[0]` bytes per batch, in order; a frame larger than the byte capacity
+    stages alone. The capacity cell is shared with the wire thread, which adapts
+    it to the socket's drain rate."""
+
+    def __init__(self, cap: list[int], frames: int | None = None):
+        # frames resolves at call time so a retuned STAGE_FRAMES reaches running senders
+        self.cap = cap
+        self.frames = STAGE_FRAMES if frames is None else frames
+        self.batch, self.bytes, self.n = [], 0, 0
+
+    def add(self, parts) -> bytes | None:
+        """Add one frame; return the batch it flushed, if any."""
+        n = sum(memoryview(p).nbytes for p in parts)
+        out = None
+        if self.n and (self.n >= self.frames or self.bytes + n > self.cap[0]):
+            out = b"".join(self.batch)
+            self.batch, self.bytes, self.n = [], 0, 0
+        self.batch += parts
+        self.bytes += n
+        self.n += 1
+        return out
+
+    def flush(self) -> bytes | None:
+        """Return the partial batch, if any."""
+        out = b"".join(self.batch) if self.n else None
+        self.batch, self.bytes, self.n = [], 0, 0
+        return out
+
+
+def stage_batches(parts_list, cap_frames: int | None = None, cap_bytes: int | None = None) -> list[bytes]:
+    """The packing the stager runs: one stream's frames, in order, grouped into
+    contiguous batches of at most `cap_frames` frames and `cap_bytes` bytes (the
+    module constants when omitted) — a batch flushed before the next frame would
+    exceed the bytes, a larger frame alone. Concatenating the batches reproduces
+    the stream's bytes exactly."""
+    packer = _StagedPacker([STAGE_BYTES if cap_bytes is None else cap_bytes], cap_frames)
+    batches = []
+    for parts in parts_list:
+        if (batch := packer.add(parts)) is not None:
+            batches.append(batch)
+    if (batch := packer.flush()) is not None:
+        batches.append(batch)
+    return batches
 
 
 def send(
@@ -50,27 +110,65 @@ def send(
     `states` are a hybrid model's recurrent states, (layer, kind, array), sent
     after the tokens. `layers` yields (K, V) in layer order, as prefill or a cache
     export produces them. A framer thread cuts layer l into frames while the
-    iterator produces layer l + 1; CRC_THREADS compute frame CRCs and a sender
-    thread puts finished frames on the wire in order. At most `depth` produced
-    layers wait for the framer, and a layer is pulled only once it has a place.
-    If the iterator raises, no END frame is sent, so the receiver sees a
-    truncated stream.
+    iterator produces layer l + 1; CRC_THREADS compute frame CRCs; a stager
+    gathers finished frames into one contiguous staged buffer per batch
+    (`stage_batches`' packing) and a sender thread puts staged buffers on the
+    wire in order, one send call each. At most `depth` produced layers wait for
+    the framer, and a layer is pulled only once it has a place. The staged
+    batch's byte capacity follows the wire's drain rate, and a partial batch is
+    flushed whenever no further frame is framed, so a stalled producer never
+    holds staged bytes hostage. If the iterator raises, no END frame is sent,
+    so the receiver sees a truncated stream.
     """
     layers_q: queue.Queue = queue.Queue()
     room = threading.Semaphore(depth)
-    frames_q: queue.Queue = queue.Queue(maxsize=FRAMES_IN_FLIGHT)
+    framed_q: queue.Queue = queue.Queue(maxsize=FRAMED_RING)
+    staged_q: queue.Queue = queue.Queue(maxsize=STAGE_BATCHES)
     sent, failure = [0], []
+    cap = [STAGE_BYTES]
 
     def sink(fut) -> None:
         if failure:
             raise failure[0]
-        frames_q.put(fut)
+        framed_q.put(fut)
+
+    def stager() -> None:
+        packer = _StagedPacker(cap)
+        try:
+            while (fut := framed_q.get()) is not _END:
+                if failure:
+                    continue  # the wire already failed; drain the ring
+                if (batch := packer.add(fut.result())) is not None:
+                    staged_q.put(batch)
+                while not failure:  # drain everything already framed
+                    try:
+                        fut = framed_q.get_nowait()
+                    except queue.Empty:
+                        fut = None
+                        break
+                    if fut is _END:
+                        break
+                    if (batch := packer.add(fut.result())) is not None:
+                        staged_q.put(batch)
+                if fut is _END:
+                    break
+                if batch := packer.flush():  # nothing else framed; don't hold the wire idle
+                    staged_q.put(batch)
+            if batch := packer.flush():
+                staged_q.put(batch)
+        except Exception as e:
+            if not failure:
+                failure.append(e)
+        finally:
+            staged_q.put(_END)
 
     def sender() -> None:
-        while (fut := frames_q.get()) is not _END:
+        while (buf := staged_q.get()) is not _END:
             if not failure:
                 try:
-                    sent[0] += _sendmsg_all(sock, fut.result())
+                    calls = _sendmsg_all(sock, buf)
+                    sent[0] += len(buf)
+                    cap[0] = _adapt(cap[0], calls)
                 except Exception as e:
                     failure.append(e)
 
@@ -98,11 +196,12 @@ def send(
             while item is not _END and item is not _ABORT:  # keep the producer unblocked
                 item = take()
         finally:
-            frames_q.put(_END)
+            framed_q.put(_END)
 
     it = iter(layers)
     with ThreadPoolExecutor(CRC_THREADS, thread_name_prefix="xkv-crc") as pool:
         threads = [threading.Thread(target=framer, args=(pool,), name="xkv-frame"),
+                   threading.Thread(target=stager, name="xkv-stage"),
                    threading.Thread(target=sender, name="xkv-send")]  # fmt: skip
         for t in threads:
             t.start()
@@ -215,17 +314,14 @@ def _recv_exact(sock, buf) -> None:
         o += n
 
 
-def _sendmsg_all(sock, parts) -> int:
-    """sendall for a frame's buffers, without joining them."""
-    views = [v for v in (memoryview(p).cast("B") for p in parts) if v.nbytes]
-    total, i = sum(v.nbytes for v in views), 0
-    while i < len(views):
-        n = sock.sendmsg(views[i : i + _IOV_MAX])
+def _sendmsg_all(sock, buf) -> int:
+    """sendall for one staged buffer; returns the send calls used (1 is a clean send)."""
+    view, total, calls = memoryview(buf).cast("B"), len(buf), 0
+    o = 0
+    while o < total:
+        n = sock.sendmsg([view[o:]])
         if n == 0:
             raise ConnectionError("XKV sendmsg wrote 0 bytes with data pending")
-        while n:
-            step = min(n, views[i].nbytes)
-            views[i], n = views[i][step:], n - step
-            if not views[i].nbytes:
-                i += 1
-    return total
+        o += n
+        calls += 1
+    return calls
