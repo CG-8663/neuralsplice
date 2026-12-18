@@ -1,0 +1,13 @@
+2026-12-17T23:59:29Z
+f5b8591e-cd2e-47e7-9ec4-17f01002cba5
+ 23:59:29 up 3 days,  7:13,  3 users,  load average: 5.91, 6.72, 7.14
+pid, used_gpu_memory [MiB], process_name
+1697616, 1792 MiB, node (resident neighbour)
+name, compute_cap, driver_version, memory.used [MiB]
+NVIDIA GeForce RTX 3090, 8.6, 595.112.07, 1812 MiB
+
+peak memory (one sample a second):
+2026/12/18 00:29:45.294, 17401 MiB, 69 %
+load before/after:
+ 23:59:29 up 3 days,  7:13,  3 users,  load average: 5.91, 6.72, 7.14
+ 00:31:07 up 3 days,  7:45,  3 users,  load average: 8.91, 7.82, 7.73
