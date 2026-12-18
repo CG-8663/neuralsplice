@@ -1,0 +1,41 @@
+q4lite nv: STRATA_NV_Q4/STRATA_BW_Q4=1 active (EXACT mode) on device 0: GeForce RTX 3090 / A5000 (NVIDIA GeForce RTX 3090, sm_86, 82 SMs, 23.6 GiB, L2 6 MiB, pin 0 MiB, tc80=1, wave=164 CTAs)
+strata-q4-lite: note: prefill chunk 1024 -> 256 (the model does not fit the card's 21961 MiB free memory: a bigger chunk would cost experts on the card)
+q4lite nv: async prefill host-expert DMA stager ready (2 x 256 MiB VRAM)
+model Qwen4-35B-A3B-Balanced tier balanced format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table IQ4_NL: 160003086 rows
+q4lite: mixers state arena 177.6 MiB for 1 slot(s)
+q4lite tier: slab size classes (bytes: on the card / all): 1392640: 906 / 2400; 1785856: 3641 / 4320; 2179072: 933 / 1120; 2441216: 1680 / 1680; 2703360: 720 / 720;
+q4lite tier: every expert is in VRAM or pinned RAM, nothing is read from the drive (RAM budget 62180 MiB)
+q4lite tier: 15112 of 18640 MiB of experts on the card (77.0 % of the experts), the rest in pinned RAM; floor 3500 MiB, 8.5 s
+experts: 7880 in VRAM (14.76 GiB), 2360 in pinned host memory (3.45 GiB), ranked by STRP profile; card free before 18.18 GiB (elastic)
+kv: 0.18 of 0.18 GiB mapped under 30 pools (virtual, grows with the context)
+tier: 7556 of 9320 chunks of experts on the card (77.0 % of the experts), 0 chunks given to the KV, 0 taken back
+q4lite: trunk 2.77 GiB, experts 18.20 GiB, 40 layers, load 0.7 s, packed S8 copies 0.00 GiB
+PLE table: locked in RAM (10.7 GiB; RAM budget 60.7 GiB, experts pinned 3.4 GiB)
+DFlash2 drafter on (q4lite): L=5 H=16/2/128 D=2048 fmt=Q4_0 (selector codebooks: Q4_0 rows) attn=causal head=full_s8k chain=off vram=242MiB taps=[20,24,28,32,36] block_in=[21,25,29,33,37] (tree_n=16, draft_conf=0.35)
+prompt 0 (74 tokens): prefill 0.15 s; plain decode 96 tokens 0.94 s (100.90 tok/s)
+  dflash2 N=16: 96 tokens, 25 rounds (3.80 tok/round, max_acc=16), decode 1.15 s (82.76 tok/s; 45.92 ms/round, cond=0), prefill+taps 0.15 s -> IDENTICAL
+prompt 1 (116 tokens): prefill 0.15 s; plain decode 96 tokens 0.98 s (97.22 tok/s)
+  dflash2 N=16: 96 tokens, 33 rounds (2.88 tok/round, max_acc=16), decode 1.49 s (63.71 tok/s; 45.19 ms/round, cond=0), prefill+taps 0.15 s -> IDENTICAL
+prompt 2 (67 tokens): prefill 0.15 s; plain decode 96 tokens 0.93 s (101.64 tok/s)
+  dflash2 N=16: 96 tokens, 44 rounds (2.16 tok/round, max_acc=6), decode 2.86 s (33.20 tok/s; 65.02 ms/round, cond=0), prefill+taps 0.15 s -> IDENTICAL
+prompt 3 (79 tokens): prefill 0.16 s; plain decode 96 tokens 1.47 s (64.56 tok/s)
+  dflash2 N=16: 96 tokens, 31 rounds (3.06 tok/round, max_acc=9), decode 2.22 s (42.76 tok/s; 71.66 ms/round, cond=0), prefill+taps 0.16 s -> IDENTICAL
+prompt 4 (71 tokens): prefill 0.16 s; plain decode 96 tokens 1.49 s (63.83 tok/s)
+  dflash2 N=16: 96 tokens, 47 rounds (2.02 tok/round, max_acc=6), decode 3.08 s (30.88 tok/s; 65.46 ms/round, cond=0), prefill+taps 0.16 s -> IDENTICAL
+prompt 5 (77 tokens): prefill 0.16 s; plain decode 96 tokens 1.62 s (58.47 tok/s)
+  dflash2 N=16: 96 tokens, 34 rounds (2.79 tok/round, max_acc=6), decode 3.02 s (31.46 tok/s; 88.82 ms/round, cond=0), prefill+taps 0.17 s -> IDENTICAL
+prompt 6 (94 tokens): prefill 0.16 s; plain decode 96 tokens 1.48 s (64.13 tok/s)
+  dflash2 N=16: 96 tokens, 49 rounds (1.94 tok/round, max_acc=5), decode 3.08 s (30.89 tok/s; 62.76 ms/round, cond=0), prefill+taps 0.17 s -> IDENTICAL
+prompt 7 (96 tokens): prefill 0.16 s; plain decode 96 tokens 1.59 s (59.88 tok/s)
+  dflash2 N=16: 96 tokens, 23 rounds (4.13 tok/round, max_acc=16), decode 1.54 s (61.84 tok/s; 66.79 ms/round, cond=0), prefill+taps 0.17 s -> IDENTICAL
+prompt 8 (111 tokens): prefill 0.17 s; plain decode 96 tokens 1.46 s (64.92 tok/s)
+  dflash2 N=16: 96 tokens, 45 rounds (2.11 tok/round, max_acc=8), decode 2.91 s (32.62 tok/s; 64.72 ms/round, cond=0), prefill+taps 0.17 s -> IDENTICAL
+prompt 9 (43 tokens): prefill 0.20 s; plain decode 96 tokens 1.35 s (70.22 tok/s)
+  dflash2 N=16: 96 tokens, 35 rounds (2.71 tok/round, max_acc=16), decode 1.87 s (50.84 tok/s; 53.39 ms/round, cond=0), prefill+taps 0.12 s -> IDENTICAL
+prompt 10 (49 tokens): prefill 0.23 s; plain decode 96 tokens 1.42 s (66.89 tok/s)
+  dflash2 N=16: 96 tokens, 44 rounds (2.16 tok/round, max_acc=5), decode 2.34 s (40.59 tok/s; 53.20 ms/round, cond=0), prefill+taps 0.25 s -> IDENTICAL
+prompt 11 (44 tokens): prefill 0.20 s; plain decode 96 tokens 1.40 s (68.06 tok/s)
+  dflash2 N=16: 96 tokens, 45 rounds (2.11 tok/round, max_acc=6), decode 2.30 s (41.27 tok/s; 51.15 ms/round, cond=0), prefill+taps 0.21 s -> IDENTICAL
+SUMMARY: 12 / 12 prompts identical; plain 70.64 tok/s, dflash2 N=16 40.93 tok/s (x0.58); 2.51 tokens/round
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)

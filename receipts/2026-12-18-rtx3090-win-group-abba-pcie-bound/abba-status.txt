@@ -1,0 +1,20 @@
+lock held 11:55:00 ulimit-l=unlimited
+L01-S0-r4000-A start 11:55:00 card=1814
+L01-S0-r4000-A rc=0 peak=21708MiB SUMMARY: 12 / 12 prompts identical; plain 104.02 tok/s, dflash2 N=16 60.46 tok/s (x0.58); 2.51 tokens/round | 73.9 % of the experts
+L02-B-r4000-B start 11:58:21 card=1814
+L02-B-r4000-B rc=0 peak=20953MiB SUMMARY: 12 / 12 prompts identical; plain 104.33 tok/s, dflash2 N=16 51.50 tok/s (x0.49); 2.51 tokens/round | 73.9 % of the experts
+L03-A-r4000-A start 11:59:27 card=1814
+L03-A-r4000-A rc=0 peak=20953MiB SUMMARY: 12 / 12 prompts identical; plain 103.99 tok/s, dflash2 N=16 60.55 tok/s (x0.58); 2.51 tokens/round | 73.9 % of the experts
+L04-A-r4000-A start 12:00:17 card=1814
+L04-A-r4000-A rc=0 peak=20953MiB SUMMARY: 12 / 12 prompts identical; plain 104.59 tok/s, dflash2 N=16 60.69 tok/s (x0.58); 2.51 tokens/round | 73.9 % of the experts
+L05-B-r4000-B start 12:01:07 card=1814
+L05-B-r4000-B rc=0 peak=20953MiB SUMMARY: 12 / 12 prompts identical; plain 104.13 tok/s, dflash2 N=16 51.36 tok/s (x0.49); 2.51 tokens/round | 73.9 % of the experts
+L06-B-r3500-B start 12:02:00 card=1814
+L06-B-r3500-B rc=0 peak=21453MiB SUMMARY: 12 / 12 prompts identical; plain 108.54 tok/s, dflash2 N=16 52.59 tok/s (x0.48); 2.51 tokens/round | 77.0 % of the experts
+L07-A-r3500-A start 12:02:52 card=1814
+L07-A-r3500-A rc=0 peak=22186MiB SUMMARY: 12 / 12 prompts identical; plain 70.64 tok/s, dflash2 N=16 40.93 tok/s (x0.58); 2.51 tokens/round | 77.0 % of the experts
+L08-A-r3500-A start 12:03:56 card=2547
+L08-A-r3500-A rc=0 peak=21454MiB SUMMARY: 12 / 12 prompts identical; plain 95.80 tok/s, dflash2 N=16 52.92 tok/s (x0.55); 2.51 tokens/round | 72.5 % of the experts
+L09-B-r3500-B start 12:04:50 card=2547
+L09-B-r3500-B rc=0 peak=20721MiB SUMMARY: 12 / 12 prompts identical; plain 101.77 tok/s, dflash2 N=16 50.90 tok/s (x0.50); 2.51 tokens/round | 72.5 % of the experts
+end 12:05:44
