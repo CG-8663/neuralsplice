@@ -32,9 +32,34 @@ neighbour. `summary.txt` is parsed from the engine logs in this directory.
 5. **Absolute speed:** Strata plain is 81-86 tok/s and its best MTP pooled figure is 101.5 tok/s on this card, against llama.cpp plain at 111.9
    (`../2026-12-17-rtx3090-abba-k2`, a different prompt set). The 236.68 tok/s figure is not reproduced.
 
+## Process-level interleave (`interleave/`)
+
+The runs above run plain before MTP on each prompt. To test whether that order matters now that the PLE table is locked, the other build
+(fast mode, K = 2, same flags) was run as four processes in the order P M M P, where P has no `--mtp` (plain decode only) and M runs the
+engine's panel (plain, then MTP, per prompt). All four logged `PLE table: locked in RAM`; the watchdog peak was 19.5-19.8 GiB total (kill at
+20 GiB). `interleave/summary.txt` is parsed from the four logs.
+
+| process (in order) | plain tok/s | MTP tok/s | identical |
+|---|---:|---:|---:|
+| P1 (plain only) | 77.37 | | |
+| M1 | 81.99 | 104.25 | 12/12 |
+| M2 | 81.79 | 104.16 | 12/12 |
+| P2 (plain only) | 75.17 | | |
+
+- **MTP is reproducible to 0.1%** across the two M processes (104.25 and 104.16 tok/s; 2.39 tokens per round both times).
+- **The plain-only processes are slower than the plain legs inside the M processes** (76.3 against 81.9 tok/s mean, 7%), the same on both sides of the M
+  pair, so it is not drift across the session. Why was not isolated; the processes differ in having the MTP pack loaded and in the experts pinned in
+  RAM (6.2 GiB in the M1 log against 6.7 GiB in P1's; the later two were not compared).
+- **MTP over plain is therefore 1.27x** against the plain legs run in the same process and **1.37x** against the plain-only processes. The first is the
+  conservative figure and agrees with the 1.25x of the earlier run. With the table locked in RAM, plain no longer warms rows that MTP then reuses, which
+  is why the plain-first order does not inflate the ratio here (an inference from the 1.25x / 1.27x agreement, not tested by a spec-first order).
+- The run was delayed by two long-running filesystem scans from another lane on the same box (kswapd at 50%, GPU idle while an expert load stalled): one
+  process took 33 minutes instead of 9. The delayed process's decode figures (M2) match the undelayed M1 (81.79 against 81.99 plain, 104.16 against
+  104.25 MTP), so the delay shows no effect on them.
+
 ## Limits
 
-Plain runs before MTP on each prompt, which favours MTP; none of these is an interleaved ABBA. One card, one pack, one run per row, 12 prompts that
+The per-prompt order inside each process is plain then MTP; the process-level interleave above is P M M P, not a full ABBA with repeats. One card, one pack, one run per row, 12 prompts that
 are not the llama.cpp panel's. 59.9-62.3% of experts on the card, so a pack that fits the card entirely would behave differently. The old and
 other builds differ in more than one respect. The exact-mode run used the same flags and lock; it was queued behind other work and ran alone on the
 card.
