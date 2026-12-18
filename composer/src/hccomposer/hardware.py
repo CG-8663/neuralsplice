@@ -245,7 +245,12 @@ def _sysfs_npus(root: Path) -> list[Accelerator]:
     npus = []
     for node in sorted((root / "sys/class/accel").glob("accel*")):
         device, driver = _sysfs_device(node)
-        vendor, name, unified = NPU_DRIVERS.get(driver, ("unknown", driver, None))
+        known = NPU_DRIVERS.get(driver)
+        if known is None and driver.startswith("ane"):
+            # Apple names the ANE driver per generation (`ane_h18` on the M6); this
+            # table lags by design, and an unlisted ane* driver is still Apple's.
+            known = _ANE
+        vendor, name, unified = known or ("unknown", driver, None)
         npus.append(
             Accelerator(
                 kind="npu",

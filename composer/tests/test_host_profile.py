@@ -275,3 +275,77 @@ def test_load_refuses_a_future_version_rather_than_misreading_it(tmp_path):
     path.write_text(json.dumps({"version": host_profile.VERSION + 1, "power": "performance"}))
     with pytest.raises(host_profile.UnsupportedProfile):
         host_profile.load(path)
+
+
+@pytest.mark.parametrize(
+    ("label", "family", "tier"),
+    [
+        # Linux devicetree `model`, read verbatim from the two lab hosts:
+        # /sys/firmware/devicetree/base/model. The M6's /proc/cpuinfo carries no
+        # `model name` line, so this string is the only chip label it has, and
+        # the "Apple <M-number>" form the other probes print never appears in it.
+        ("Apple Mac mini (M6)", "M6", "base"),
+        ("Apple MacBook Pro (13-inch, M1, 2020)", "M1", "base"),
+        ("Apple MacBook Pro (16-inch, M1 Max, 2021)", "M1", "max"),
+    ],
+)
+def test_chip_tier_reads_the_devicetree_model_form(label, family, tier):
+    assert chip_tier(label) == (family, tier)
+
+
+def _m6_shaped_root(root: Path) -> None:
+    """The M6 mini's neural hardware as this host actually reports it: two accel
+    devices bound to `ane_h18`, both `apple,t8152-ane` in the devicetree. No NAX
+    node exists anywhere in the tree (checked across /sys/firmware/devicetree/base)."""
+    (root / "proc").mkdir(parents=True)
+    (root / "proc/meminfo").write_text("MemTotal:       32614400 kB\n")
+    (root / "proc/cpuinfo").write_text("processor\t: 0\nCPU implementer\t: 0x61\n")
+    for index in (0, 1):
+        dev = root / f"sys/devices/platform/accel{index}-dev"
+        (root / "sys/bus/platform/drivers/ane_h18").mkdir(parents=True, exist_ok=True)
+        dev.mkdir(parents=True)
+        (dev / "driver").symlink_to(root / "sys/bus/platform/drivers/ane_h18")
+        (dev / "of_node").mkdir()
+        (dev / "of_node/compatible").write_bytes(b"apple,t8152-ane\x00")
+        accel = root / f"sys/class/accel/accel{index}"
+        accel.mkdir(parents=True)
+        (accel / "device").symlink_to(dev)
+    base = root / "sys/firmware/devicetree/base"
+    base.mkdir(parents=True)
+    (base / "model").write_bytes(b"Apple Mac mini (M6)\x00")
+
+
+def test_nax_probe_reports_absent_on_a_host_that_has_none(tmp_path):
+    # The probe can run here, so "no NAX node" is a fact it can state, not a
+    # guess: the M6's only neural device is the ANE.
+    _m6_shaped_root(tmp_path)
+    assert host_profile.nax_state(system="linux", root=tmp_path) == "absent"
+
+
+def test_nax_probe_reports_undetectable_where_it_cannot_look():
+    assert host_profile.nax_state(system="darwin", root=Path("/nonexistent")) == "undetectable"
+    assert host_profile.nax_state(system="linux", root=Path("/nonexistent")) == "undetectable"
+
+
+def test_nax_probe_would_report_present_if_a_node_existed(tmp_path):
+    # The probe is not hardcoded to a verdict: a host that does expose a NAX node
+    # is reported as having one. The node sits where the ANE's does, in the
+    # devicetree, carrying its own compatible string.
+    _m6_shaped_root(tmp_path)
+    node = tmp_path / "sys/firmware/devicetree/base/nax"
+    node.mkdir(parents=True)
+    (node / "compatible").write_bytes(b"apple,t8152-nax\x00")
+    assert host_profile.nax_state(system="linux", root=tmp_path) == "present"
+
+
+def test_a_saved_profile_with_an_unknown_nax_state_is_refused(tmp_path):
+    # The field carries one of three states now, so a file naming a fourth is
+    # not silently loaded as fact.
+    profile = profile_host(system="darwin", run=fake_run({}), root=Path("/nonexistent"))
+    path = tmp_path / "host.json"
+    host_profile.save(profile, path)
+    data = json.loads(path.read_text())
+    data["nax"] = "maybe"
+    path.write_text(json.dumps(data))
+    with pytest.raises(host_profile.UnsupportedProfile):
+        host_profile.load(path)

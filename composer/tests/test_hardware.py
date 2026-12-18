@@ -343,3 +343,18 @@ def test_free_memory_on_darwin_is_reclaimable_pages(tmp_path: Path):
     assert free_model_memory(system="darwin", root=mac, run=fake_run(out)) == (100 + 200 + 50 + 25) * 16384
     # No vm_stat answer: unknown, never a guess.
     assert free_model_memory(system="darwin", root=mac, run=fake_run({})) is None
+
+
+def test_m6_ane_driver_is_an_apple_npu(tmp_path: Path):
+    # The M6 binds its Neural Engine to `ane_h18` (read from
+    # /sys/class/accel/accel{0,1}/device/driver on the M6 mini, kernel
+    # 7.3.0-m6-union+). A driver this table does not know is reported as an
+    # unknown vendor, which makes has_ane False on the one machine the
+    # conductor's ANE path exists for.
+    make_linux_base(tmp_path)
+    make_accel(tmp_path, "ane_h18")
+    inv = probe(tmp_path, {})
+    (ane,) = inv.accelerators
+    assert ane.kind == "npu"
+    assert ane.vendor == "apple"
+
