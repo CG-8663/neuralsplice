@@ -88,6 +88,23 @@ So at the acceptance these panels measured (1.3 accepted drafts per round at K =
 stock kernels (about 15 ms at W = 8) would lift a K = 7 round from 0.51x to about 1.0x at the measured acceptance, not to 2.5x. A tree
 raises the tokens a round can commit only if it raises acceptance; that is not measured here.
 
+## What a tree would need (derived arithmetic, not a measurement)
+
+The planning estimate of tokens per round for linear chains and trees (a Sequoia-style dynamic program over per-position top-1/2/3
+acceptance; not measured here) gives 2.20 tokens for a linear W = 8 chain at top-1 acceptance 0.55, close to the 2.295 measured at
+K = 7, so its tree rows are used as the optimistic case. Round cost allowed for 2.5x is tokens per round times 8.13 ms over 2.5:
+
+| drafter regime (top-1 / 2 / 3 acceptance) | tree | tokens per round | round cost allowed, drafting included |
+|---|---|---:|---:|
+| modest, as DFlash2 here (0.55 / 0.18 / 0.07) | W = 32 | 3.23 | 10.5 ms |
+| good, MTP or EAGLE-class (0.68 / 0.16 / 0.06) | W = 16 | 3.69 | 12.0 ms |
+| good | W = 24 | 4.04 | 13.1 ms |
+
+Measured costs to compare: a one-row plain step is 8.1 ms, drafting is 2.5-3.0 ms per round, the exact W = 8 verify batch is 29.3 ms and
+the stock-kernel one 15.2 ms. A W = 16 round that must fit 12 ms has about 9 ms for sixteen verify rows after drafting, barely more than
+one row costs by itself. Under these estimates 2.5x is not reachable on this card by tree verification either, unless a drafter reaches
+about 0.68 top-1 acceptance and a verify row costs far less than the 1.0 ms stock kernels charge. Neither is measured here.
+
 ## A gap this probe does not explain
 
 The live K=7 panel measured 36.8 ms of verify per round at 5.9 rows on average, where this probe gives 23.5 ms at W = 6 on the
