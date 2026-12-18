@@ -1,0 +1,8 @@
+{
+  "bench": "bench_stage.py calls",
+  "stream": "Llama-3.1-8B shape, 32 layers, 8 KV heads, D 128, 4096 tokens, bf16, 512 MiB",
+  "chunk_32k": {"frames": 16387, "send_calls_per_frame": 16387, "send_calls_staged_b16": 6375, "bytes": 537543173},
+  "chunk_2m": {"frames": 259, "send_calls_staged_b16": 258, "bytes": 536898053, "note": "every chunk frame exceeds the 1 MiB stage capacity and stages alone"},
+  "loopback_2m_chunks_s": {"runs_median": 17.108, "runs_min": 13.1, "note": "receiver-CRC-bound socketpair loopback on a shared container; host-noise-bound"},
+  "unit_suite": "359 passed, 3 skipped"
+}
