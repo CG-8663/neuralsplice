@@ -1,0 +1,12 @@
+## B1-pcode-1
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: verify_limit=8
+ls-worker-llamacpp: in-worker drafter admitted, 10 target logit rows bitwise unchanged
+
+## B6-pprose-3
+ls-worker-llamacpp: Qwen4 split VERIFY calibration rows=0 rollbacks=0 (0 = exact) -> on
+ls-worker-llamacpp: verify_limit=8
+ls-worker-llamacpp: in-worker drafter admitted, 10 target logit rows bitwise unchanged
+
+## A1-pcode-1
+ls-worker-llamacpp: verify_limit=1

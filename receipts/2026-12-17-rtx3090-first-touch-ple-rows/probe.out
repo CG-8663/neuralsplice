@@ -1,0 +1,12 @@
+warm-up (not counted)  width=1 steps=48 mean=714.84 ms median=992.56 p90=1977.18 max=3986.40
+warm-up (not counted)  width=1 steps=48 mean=9.69 ms median=7.96 p90=9.10 max=44.64
+novel ids, first time  width=1 steps=48 mean=15.27 ms median=13.99 p90=17.85 max=42.88
+same ids, second time  width=1 steps=48 mean=10.95 ms median=7.95 p90=10.36 max=83.79
+novel ids, first time  width=1 steps=48 mean=13.10 ms median=11.99 p90=14.47 max=32.87
+same ids, second time  width=1 steps=48 mean=8.79 ms median=7.93 p90=9.46 max=25.04
+warm-up (not counted)  width=8 steps=48 mean=48.04 ms median=38.68 p90=54.60 max=348.43
+warm-up (not counted)  width=8 steps=48 mean=15.15 ms median=13.73 p90=22.26 max=28.54
+novel ids, first time  width=8 steps=48 mean=34.55 ms median=32.20 p90=40.42 max=78.62
+same ids, second time  width=8 steps=48 mean=14.77 ms median=13.67 p90=19.86 max=25.51
+novel ids, first time  width=8 steps=48 mean=33.73 ms median=31.98 p90=40.82 max=58.55
+same ids, second time  width=8 steps=48 mean=14.72 ms median=13.79 p90=18.76 max=24.45
