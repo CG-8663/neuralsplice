@@ -353,13 +353,18 @@ int main(int argc, char ** argv) {
     mparams.main_gpu = main_gpu;
     mparams.split_mode = LLAMA_SPLIT_MODE_NONE; // single device only
 #ifdef HAVE_LLAMA_PLE_PREWARM
-    // LS_PLE_PREWARM=willneed|populate|1|2: prefetch the lazy host PLE table
-    // at model load (llama_model_params.ple_prewarm; needs the
-    // llama-ple-prewarm.patch fork). Default off.
+    // LS_PLE_PREWARM=willneed|populate|1|2|off: prefetch the lazy host PLE
+    // table at model load (llama_model_params.ple_prewarm; needs the
+    // llama-ple-prewarm.patch fork). Default populate: 3.08x faster cold
+    // decode than off on the RTX 3090 panel with identical token ids
+    // (receipts/2026-12-18-rtx3090-ple-prewarm-abba); ~2.5 s per fresh
+    // worker once the table is page-cache resident.
+    mparams.ple_prewarm = 2;
     if (const char * pw = getenv("LS_PLE_PREWARM")) {
         if (!strcmp(pw, "populate") || !strcmp(pw, "2")) mparams.ple_prewarm = 2;
         else if (!strcmp(pw, "willneed") || !strcmp(pw, "1")) mparams.ple_prewarm = 1;
-        else fprintf(stderr, "LS_PLE_PREWARM: unknown value '%s' (want willneed|populate)\n", pw);
+        else if (!strcmp(pw, "off") || !strcmp(pw, "0") || !strcmp(pw, "none")) mparams.ple_prewarm = 0;
+        else fprintf(stderr, "LS_PLE_PREWARM: unknown value '%s' (want willneed|populate|off)\n", pw);
     }
 #else
     if (getenv("LS_PLE_PREWARM"))
