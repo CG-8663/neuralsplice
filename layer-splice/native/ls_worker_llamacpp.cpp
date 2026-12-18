@@ -352,6 +352,19 @@ int main(int argc, char ** argv) {
         mparams.n_gpu_layers = n_gpu_layers;
     mparams.main_gpu = main_gpu;
     mparams.split_mode = LLAMA_SPLIT_MODE_NONE; // single device only
+#ifdef HAVE_LLAMA_PLE_PREWARM
+    // LS_PLE_PREWARM=willneed|populate|1|2: prefetch the lazy host PLE table
+    // at model load (llama_model_params.ple_prewarm; needs the
+    // llama-ple-prewarm.patch fork). Default off.
+    if (const char * pw = getenv("LS_PLE_PREWARM")) {
+        if (!strcmp(pw, "populate") || !strcmp(pw, "2")) mparams.ple_prewarm = 2;
+        else if (!strcmp(pw, "willneed") || !strcmp(pw, "1")) mparams.ple_prewarm = 1;
+        else fprintf(stderr, "LS_PLE_PREWARM: unknown value '%s' (want willneed|populate)\n", pw);
+    }
+#else
+    if (getenv("LS_PLE_PREWARM"))
+        fprintf(stderr, "LS_PLE_PREWARM: llama build lacks ple_prewarm support\n");
+#endif
 #ifdef HAVE_LLAMA_COMMON
     // The target's own NextN head stays unloaded unless a drafter is going to run on it.
     mparams.load_mtp = draft_spec.find("draft-mtp") != std::string::npos;

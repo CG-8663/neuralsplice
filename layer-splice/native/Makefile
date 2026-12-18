@@ -16,7 +16,8 @@ llama_flags = $(shell grep -q llama_ls_set_layer_range $(1)/include/llama.h && e
                       grep -q llama_state_seq_get_data $(1)/include/llama.h && echo -DHAVE_LLAMA_STATE_SEQ; \
                       grep -q n_rs_seq $(1)/include/llama.h && echo -DHAVE_LLAMA_RS_SEQ; \
                       grep -q n_outputs_max_per_seq $(1)/include/llama.h && \
-                      grep -q llama_get_sampled_candidates_count_ith $(1)/include/llama.h && echo -DHAVE_LLAMA_TOP2)
+                      grep -q llama_get_sampled_candidates_count_ith $(1)/include/llama.h && echo -DHAVE_LLAMA_TOP2; \
+                      grep -q ple_prewarm $(1)/include/llama.h && echo -DHAVE_LLAMA_PLE_PREWARM)
 
 all: liblsp1.a liblsp1.so lsp1_echo
 
