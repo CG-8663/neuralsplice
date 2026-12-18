@@ -1,0 +1,16 @@
+WINDOW_START 2026-12-18T05:26:38Z MemAvailable=32GB
+CARD /home/joshuawarren/llama.cpp/build/bin/llama-server, 5348 MiB;/home/joshuawarren/llama.cpp/build/bin/llama-server, 27038 MiB;/home/joshuawarren/llama.cpp/build/bin/llama-server, 24836 MiB;/home/joshuawarren/llama.cpp/build/bin/llama-server, 1629 MiB;/mnt/offload/karpo-venv/bin/python, 20595 MiB;
+Traceback (most recent call last):
+  File "/home/joshuawarren/scratch/wAY-gb10-aldrise/abba.py", line 354, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/home/joshuawarren/scratch/wAY-gb10-aldrise/abba.py", line 307, in main
+    "runtime_sha256": (R / "logs/runtime.sha256").read_text().split("\n"),
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/pathlib.py", line 1029, in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/pathlib.py", line 1015, in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/home/joshuawarren/scratch/wAY-gb10-aldrise/logs/runtime.sha256'
