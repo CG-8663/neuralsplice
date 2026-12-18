@@ -248,9 +248,14 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: check proofs with the pinned lean-toolchain
+        env:
+          SPEC_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          set -e
+          set -eu
           export PATH="$HOME/.elan/bin:$PATH"
           if ! command -v lake >/dev/null; then
             sudo apt-get -o 'APT::Update::Post-Invoke-Success=' update
@@ -259,7 +264,8 @@ jobs:
           fi
           cd formal/lean
           python3 verify_pin.py
-          lake build
+          python3 verify.py --base "${SPEC_BASE:?missing trusted spec baseline}"
+          python3 tests/verify_regressions.py
 
   splice-core-zig:
     needs: scope
