@@ -102,7 +102,7 @@ def test_personal_paths_and_patch_headers():
 def test_external_patch_budget():
     # Upstream the next adapter or retire equivalent patch surface first.
     patches = [ROOT / p for p in tracked_files(ROOT, "*.patch")]
-    assert len(patches) <= 15
+    assert len(patches) <= 16
     # Budget raised 9700 -> 9932: #31's llama-cuda-verify.patch adds +72 plain
     # delta-net op for ubatches with nothing to replay, +54 a graph arena for
     # single-token decode, and +106 one replay-pending flag that every
@@ -164,6 +164,11 @@ def test_external_patch_budget():
     # every verify width up to 8 on Turing/Ampere (get_mmvq_mmid_max_batch returned its
     # per-type column caps, 5-7, so width 7-8 expert rows fell to MMQ and failed the
     # bit-identity calibration on an RTX 3090). Measured total at this commit is 11285.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11285
+    # Count raised 15 -> 16 and budget 11285 -> 11362: llama-ple-prewarm.patch
+    # (+77) adds llama_model_params.ple_prewarm (MADV_WILLNEED /
+    # MADV_POPULATE_READ over the lazy host PLE table at load), a candidate
+    # for the RTX 3090 PLE first-touch stall pending the matched ABBA.
+    # Measured total at this commit is 11362.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11362
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

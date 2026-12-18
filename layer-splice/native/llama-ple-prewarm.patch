@@ -1,0 +1,77 @@
+diff --git a/include/llama.h b/include/llama.h
+index 9cc17a8..3ee5cd8 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -358,6 +358,11 @@ extern "C" {
+         // override key-value pairs of the model meta data
+         const struct llama_model_kv_override * kv_overrides;
+ 
++        // prefetch the lazily-read host tensors (e.g. PLE n-gram table) at load:
++        //   0 = off (default), 1 = MADV_WILLNEED (async readahead),
++        //   2 = MADV_POPULATE_READ (synchronous prefault, Linux >= 5.14)
++        int32_t ple_prewarm;
++
+         // Keep the booleans together to avoid misalignment during copy-by-value.
+         bool vocab_only;      // only load the vocabulary, no weights
+         bool check_tensors;   // validate model tensor data
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 4de6e71..f12c6b6 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -27,6 +27,13 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#if defined(__linux__)
++    #include <sys/mman.h>
++    #include <unistd.h>
++    #ifndef MADV_POPULATE_READ
++        #define MADV_POPULATE_READ 22
++    #endif
++#endif
+ #include <cfloat>
+ #include <cstdint>
+ #include <cstdlib>
+@@ -2166,6 +2173,34 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+ 
+     load_tensors_hadamard();
+ 
++    if (params.ple_prewarm > 0 && per_layer_tok_embd && per_layer_tok_embd->data &&
++        ggml_backend_buffer_is_host(per_layer_tok_embd->buffer)) {
++        const size_t nbytes = ggml_nbytes(per_layer_tok_embd);
++        const int64_t t0 = ggml_time_us();
++        bool prewarmed = false;
++        if (params.ple_prewarm == 2) {
++#if defined(__linux__)
++            const long ps = sysconf(_SC_PAGESIZE);
++            const uintptr_t lo = ((uintptr_t) per_layer_tok_embd->data) & ~(uintptr_t) (ps - 1);
++            const size_t adj = ((uintptr_t) per_layer_tok_embd->data + nbytes - lo + ps - 1) / ps * ps;
++            if (madvise((void *) lo, adj, MADV_POPULATE_READ) != 0) {
++                LLAMA_LOG_WARN("%s: ple_prewarm populate failed: %s\n", __func__, strerror(errno));
++            } else {
++                prewarmed = true;
++            }
++#else
++            LLAMA_LOG_WARN("%s: ple_prewarm=2 (MADV_POPULATE_READ) unsupported on this platform\n", __func__);
++#endif
++        } else {
++            llama_prefetch({{ per_layer_tok_embd->data, nbytes }});
++            prewarmed = true;
++        }
++        if (prewarmed) {
++            LLAMA_LOG_INFO("%s: ple_prewarm=%d '%s' %zu bytes in %.1f ms\n", __func__,
++                    params.ple_prewarm, per_layer_tok_embd->name, nbytes, (ggml_time_us() - t0) / 1000.0);
++        }
++    }
++
+     return true;
+ }
+ 
+@@ -3678,6 +3713,7 @@ llama_model_params llama_model_default_params() {
+         /*.progress_callback           =*/ nullptr,
+         /*.progress_callback_user_data =*/ nullptr,
+         /*.kv_overrides                =*/ nullptr,
++        /*.ple_prewarm                 =*/ 0,
+         /*.vocab_only                  =*/ false,
+         /*.check_tensors               =*/ false,
+         /*.use_extra_bufts             =*/ true,
