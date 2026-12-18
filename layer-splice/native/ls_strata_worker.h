@@ -112,8 +112,8 @@ static int ls_tree_walk(const SpecTreeProposal & t, const int32_t * argmax,
 // tokens, then the anchor — appended only when the history does not already
 // end with it. Every round after the first anchors on the last emitted
 // token, which observe_tok already recorded; appending unconditionally
-// doubled the tail and made SuffixDraft's order >= 2 lookups miss (w71
-// review on ns#182).
+// doubled the tail and made SuffixDraft's order >= 2 lookups miss (review
+// on ns#182).
 static int ls_tree_ctx(const std::vector<uint32_t> & hist, uint32_t anchor,
                        uint32_t * out, int cap) {
     const int hn = (int) std::min<size_t>(hist.size(), (size_t) cap - 1);

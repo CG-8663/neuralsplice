@@ -647,7 +647,7 @@ static void t_managed_tree() {
 }
 
 static void t_tree_ctx() {
-    // w71 review on ns#182: the proposer context must end with the anchor
+    // Review on ns#182: the proposer context must end with the anchor
     // exactly once — every round after the first anchors on the last
     // emitted token, which observe_tok already recorded.
     uint32_t ctx[SuffixDraft::ORDER];
