@@ -1,0 +1,8 @@
+L1-F plain :   10.9 s pooled, mean rx   10006 MB/s,     95 MB per token (1152 tokens)
+L1-F tree16:   18.8 s pooled, mean rx   12574 MB/s,    520 MB per round (455 rounds)
+L2-U plain :   10.9 s pooled, mean rx    6480 MB/s,     61 MB per token (1152 tokens)
+L2-U tree16:   15.6 s pooled, mean rx    6242 MB/s,    214 MB per round (455 rounds)
+L3-U plain :   11.0 s pooled, mean rx    7011 MB/s,     67 MB per token (1152 tokens)
+L3-U tree16:   15.5 s pooled, mean rx    9225 MB/s,    314 MB per round (455 rounds)
+L4-F plain :   10.8 s pooled, mean rx   10139 MB/s,    103 MB per token (1056 tokens)
+L4-F tree16:   19.4 s pooled, mean rx   13203 MB/s,    564 MB per round (455 rounds)
