@@ -105,18 +105,42 @@ def test_a_missing_draft_model_is_refused_before_anything_starts(target, capsys)
 
 
 @pytest.mark.parametrize("flags, seconds", [
-    ([], 120),  # --ready-wait's default
+    ([], 120),  # --ready-wait's default (LS_PLE_PREWARM=off pinned below)
     (["--ready-wait", "300"], 300),
     (["--ready-wait", "300", "--respawn-wait", "45"], 45),
 ])
 @pytest.mark.parametrize("managed", [["--draft-spec", "ngram-simple"], []])
-def test_a_replacement_worker_gets_the_first_workers_ready_budget(target, capsys, managed, flags, seconds):
+def test_a_replacement_worker_gets_the_first_workers_ready_budget(target, capsys, monkeypatch, managed, flags, seconds):
     # A request that outruns --timeout makes the door kill and restart the worker. The restart
     # reloads the model and, with a drafter, reruns its admission probe: on a loaded host the
     # first worker took 34 s of its 120 s, and both replacements were killed at the old 30 s cap.
+    monkeypatch.setenv("LS_PLE_PREWARM", "off")
     rc, out, _ = _dry_run(capsys, "--model", str(target), *managed, *flags)
     assert rc == 0
     assert float(_flag(out["door"], "--respawn-wait")) == seconds
+
+
+@pytest.mark.parametrize("pw, seconds", [
+    (None, 300.0), ("populate", 300.0), ("2", 300.0),
+    ("willneed", 120.0), ("1", 120.0), ("off", 120.0), ("0", 120.0), ("none", 120.0),
+])
+def test_prewarm_populate_extends_the_default_ready_budget(target, capsys, monkeypatch, pw, seconds):
+    # ple_prewarm=2 faults the lazy PLE table during model load (98-151 s cold):
+    # the default ready budget must cover it; willneed/off keep the 120 s default.
+    if pw is None:
+        monkeypatch.delenv("LS_PLE_PREWARM", raising=False)
+    else:
+        monkeypatch.setenv("LS_PLE_PREWARM", pw)
+    rc, out, _ = _dry_run(capsys, "--model", str(target))
+    assert rc == 0
+    assert float(_flag(out["door"], "--respawn-wait")) == seconds
+
+
+def test_an_explicit_ready_wait_beats_the_prewarm_floor(target, capsys, monkeypatch):
+    monkeypatch.delenv("LS_PLE_PREWARM", raising=False)
+    rc, out, _ = _dry_run(capsys, "--model", str(target), "--ready-wait", "60")
+    assert rc == 0
+    assert float(_flag(out["door"], "--respawn-wait")) == 60.0
 
 
 def test_draft_spec_needs_the_whole_model_on_one_llamacpp_worker(target, capsys):

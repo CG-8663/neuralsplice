@@ -366,6 +366,7 @@ int main(int argc, char ** argv) {
         else if (!strcmp(pw, "off") || !strcmp(pw, "0") || !strcmp(pw, "none")) mparams.ple_prewarm = 0;
         else fprintf(stderr, "LS_PLE_PREWARM: unknown value '%s' (want willneed|populate|off)\n", pw);
     }
+    fprintf(stderr, "LS_PLE_PREWARM effective=%d\n", mparams.ple_prewarm);
 #else
     if (getenv("LS_PLE_PREWARM"))
         fprintf(stderr, "LS_PLE_PREWARM: llama build lacks ple_prewarm support\n");

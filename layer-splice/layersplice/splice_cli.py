@@ -1568,9 +1568,10 @@ def main(argv=None) -> int:
     sv.add_argument("--timeout", type=float, default=300)
     sv.add_argument("--respawn-wait", type=float,
                     help="max wait for a replacement worker's ready file (s); default --ready-wait")
-    sv.add_argument("--ready-wait", type=float, default=120,
+    sv.add_argument("--ready-wait", type=float, default=None,
                     help="max wait for worker ready files before "
-                    "declaring serving")
+                    "declaring serving (default 120 s, or 300 s when the "
+                    "worker's PLE prewarm populate mode is effective)")
     sv.add_argument("--tokenizer-url", default="",
                     help="external tokenizer base URL (skip sidecar)")
     sv.add_argument("--no-tokenizer", action="store_true")
@@ -1611,6 +1612,18 @@ def main(argv=None) -> int:
         # serve() picks the adaptive policy for a draft-model route unless a controller was named.
         args.metacontroller_default = args.metacontroller is None
         args.metacontroller = args.metacontroller or ("off" if managed else "on")
+        # LS_PLE_PREWARM: the worker defaults to populate (ple_prewarm=2) when
+        # the env is unset; populate faults the whole lazy PLE table during
+        # model load — 98-151 s measured on a cold page cache, past the 120 s
+        # default ready budget (a cold-start request already failed readiness
+        # in the ABBA). The default ready budget becomes 300 s when populate
+        # is the effective mode; willneed (~0 ms) and off keep 120 s, and an
+        # explicit --ready-wait always wins. Workers built without
+        # ple_prewarm support just get a longer failure budget.
+        _pw = os.environ.get("LS_PLE_PREWARM")
+        _pw_populate = _pw is None or _pw.strip().lower() not in ("willneed", "1", "off", "0", "none")
+        if args.ready_wait is None:
+            args.ready_wait = 300.0 if _pw_populate else 120.0
         # A replacement worker repeats the first worker's startup, so it gets the same budget.
         if args.respawn_wait is None:
             args.respawn_wait = args.ready_wait

@@ -7,7 +7,7 @@
 
 ## Method
 
-Two ABBA series, all legs under the shared GPU flock, `free -g`/page-cache state logged around every leg:
+Two ABBA series, all legs under the shared GPU flock, `free -g`/page-cache state logged around every leg. One pass per arm — treat deltas as single-sample, not distributions:
 
 - **Warm ABBA** — page cache already resident: `off → willneed → populate → off` (`off1/wn/pop/off2`).
 - **Cold ABBA** — `posix_fadvise(DONTNEED)` on both model shards before every leg (evicted 21.76 GB in 21 calls; `Cached` dropped ~44.8 → ~7.2 GB each time): `off → willneed → populate` (`coldoff/coldwn/coldpop`).
@@ -18,16 +18,16 @@ Per-prompt `decode_s` (wall seconds for 192 tokens) is the judge per the verify 
 
 Pooled decode_s over 12 prompts:
 
-| leg | env | decode_s sum |
-|---|---|---:|
-| off1 | — | 42.38 (first leg after idle; pcode-1 = 7.00 s first-touch outlier) |
-| wn | `willneed` | 28.98 |
-| pop | `populate` | 28.76 |
-| off2 | — | 29.13 |
+| leg | env | decode_s sum | leg wall (12 workers) |
+|---|---|---:|---:|
+| off1 | — | 42.38 (first leg after idle; pcode-1 = 7.00 s first-touch outlier) | 212 s |
+| wn | `willneed` | 28.98 | 193 s |
+| pop | `populate` | 28.76 | 936 s |
+| off2 | — | 29.13 | 193 s |
 
-`wn`, `pop`, `off2` are within ~1% of each other. On a warm page cache prewarm buys nothing — as expected, since the lazy table is already faulted in.
+`wn`, `pop`, `off2` are within ~1% of each other on decode. The `pop` leg's wall time shows the price: its first worker paid **151.06 s** of `MADV_POPULATE_READ` at load (most of the 20.75 GiB table had never been demand-faulted, so "warm" legs still had it mostly cold on disk); later workers paid ~2.6 s each.
 
-## Cold ABBA — populate is the only arm that works
+## Cold ABBA — populate removes the first-touch stalls
 
 Each leg evicted the model shards first (`Cached` ≈ 7.2 GB at leg start). Per-prompt decode_s:
 
@@ -46,10 +46,27 @@ Each leg evicted the model shards first (`Cached` ≈ 7.2 GB at leg start). Per-
 | preason-2 | 3.80 | 3.88 | 2.91 |
 | preason-3 | 2.00 | 2.12 | 1.53 |
 | **sum (12 / common-11)** | **83.04 / 79.94** | **97.95 / 94.84** | **25.93 / 25.93** |
+| **leg wall** | **409 s** | **401 s** | **1502 s** |
 
-- **populate: 3.08× faster than off** on the 11 common prompts (79.94 → 25.93 s), and faster than the *warm* pooled number — it faults the whole table up front instead of paying scattered demand faults.
+Honest reading (single pass per arm):
+
+- **The pooled 3.08× (79.94 → 25.93 s) is outlier-driven.** Two off-arm stalls — pedit-3 (39.48 s) and pcode-3 (12.42 s) — carry 51.9 s of the 79.94 s total. On the 9 non-stall prompts the comparison is **28.04 s (off) vs 21.85 s (populate) = 1.28×**. The real product claim is *cold stall removal*: worst prompt 39.5 → 1.2 s, and no prompt exceeds ~3.2 s under populate.
 - **willneed is worse than off on cold cache** (94.84 vs 79.94 s): `MADV_WILLNEED` returns in 0.0–0.5 ms and the readahead loses the race to demand faults — pprose-2 alone stormed 66.4 s. Confirms the reviewer's prediction; willneed should not be the default.
-- Stall prompts all clean under populate: pedit-3 39.5 → 1.22 s, pcode-3 12.4 → 2.86 s, pprose-2 66.4 (willneed) → 2.97 s.
+- **populate leg wall 1502 s vs ~400 s** includes the first-worker populate (97.95 s) plus the pcode-1 readiness-timeout gap (below). Per-worker populate once the table is page-cache resident: **2.1–2.5 s**.
+
+## Spawn-to-done latency per arm (fresh worker per prompt, 12 prompts)
+
+| series | arm | leg wall | decode sum | populate cost inside |
+|---|---|---:|---:|---|
+| warm | off1 | 212 s | 42.38 | — |
+| warm | willneed | 193 s | 28.98 | ~0 ms/worker |
+| warm | populate | 936 s | 28.76 | 151.06 s first worker, ~2.6 s × 11 |
+| warm | off2 | 193 s | 29.13 | — |
+| cold | off | 409 s | 83.04 | — |
+| cold | willneed | 401 s | 97.95 | ~0 ms/worker |
+| cold | populate | 1502 s | 25.93 (11 prompts) | 97.95 s first worker, ~2.3 s × 10, + readiness gap |
+
+Production note: a long-lived serving worker pays populate **once per process lifetime** (~98–151 s cold, ~2.5 s warm-cache) and then never pays a first-touch stall — the fresh-worker-per-prompt panel is the worst case for the prewarm tax and still comes out ahead on decode for every prompt.
 
 ## Parity — 0-ULP
 
@@ -59,22 +76,17 @@ Emitted token `ids` are byte-identical across arms:
 - Warm ABBA: **12/12 prompts IDENTICAL** across off1/wn/pop/off2.
 - `VmLck` stays 0 under populate (page cache only, not mlock) — consistent with the earlier `mmap_mlock` null result: the lazy tensor bypasses locking but not `MADV_POPULATE_READ`.
 
-## Populate cost (the price side)
-
-`ple_prewarm=2` timings logged per worker (`load_tensors: ple_prewarm=2 'per_layer_token_embd.weight' 21760487424 bytes in X ms`):
-
-- Cold cache (first worker after eviction): **97.95 s** (~222 MB/s).
-- Warm page cache (subsequent fresh workers, both ABBA series): **2.1–2.7 s** each.
-- Warm-ABBA `pop` first worker paid **151.06 s** — most of the 20.75 GiB table was never demand-faulted by decode, so "warm" legs still had most of the table cold on disk.
-
-So populate is a deploy-time/boot-time cost (~1.5–2.5 min cold, ~2.5 s per fresh worker once resident), not a per-request cost — matching the earlier smoke estimate of ~18 min at idle I/O priority under heavier contention.
-
 ## Caveats
 
-- **pcode-1 readiness error (coldpop only):** the first worker's populate+load exceeded the driver's readiness window on a fully cold cache; the request returned `worker readiness` and the worker process was observed still running afterward (orphaned, ~21 GB RSS, later completed populate). Deployments should populate at boot/deploy time or allow a longer ready window before first request. This is the one real regression surface of default-on.
+- **pcode-1 readiness error (coldpop only):** the first worker's populate+load exceeded the 120 s-class readiness window on a fully cold cache; the request returned `worker readiness` and the worker process was observed still running afterward (orphaned, ~21 GB RSS, later completed populate). Fix shipped in this PR: `splice up` now scales `--ready-wait`/`--respawn-wait` to ≥300 s when the effective prewarm mode is populate (willneed/off unaffected; explicit `--ready-wait` still wins via `max()`). Deployments can also populate at boot or pass a longer window.
 - willneed measured *worse* than off on cold cache — do not ship it as default.
-- Page-cache residency is the mechanism; under memory pressure the table can be evicted again and the next cold worker pays the ~98 s populate (still cheaper than per-prompt fault storms).
+- Page-cache residency is the mechanism; under memory pressure the table can be evicted again and the next cold worker pays the ~98–151 s populate (still cheaper than per-prompt fault storms for any worker that serves more than a couple of prompts).
+- Single pass per arm; the non-stall 1.28× and the stall-removal claim should be replicated before being quoted as a distribution.
 
 ## Verdict and what shipped
 
-`populate` is verified faster (3.08× cold decode) with 0-ULP token parity → **default-on**, per the coordinator's gate. `LS_PLE_PREWARM=willneed|1` remains for experiments, `=off|0|none` opts out, and the `#else` path warns on llama builds without `ple_prewarm` support. Change: `ls_worker_llamacpp.cpp` defaults `mparams.ple_prewarm = 2` when `LS_PLE_PREWARM` is unset (env-gated escape preserved). Warm-cache steady state is unchanged (~29 s pooled, within noise).
+`populate` is verified faster on cold decode (stall removal; 1.28× on non-stall prompts, 3.08× pooled) with 0-ULP token parity → **default-on**, per the coordinator's gate. `LS_PLE_PREWARM=willneed|1` remains for experiments, `=off|0|none` opts out, and the `#else` path warns on llama builds without `ple_prewarm` support. Changes in this PR:
+
+- `ls_worker_llamacpp.cpp`: `mparams.ple_prewarm = 2` when `LS_PLE_PREWARM` is unset; logs `LS_PLE_PREWARM effective=N` at startup so the resolved mode is verifiable (`ple_prewarm=0` produces no fork log line).
+- `splice_cli.py`: `--ready-wait`/`--respawn-wait` floor of 300 s when populate is the effective mode.
+- Worker pin updated.
