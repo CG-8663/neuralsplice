@@ -121,12 +121,14 @@ def test_a_replacement_worker_gets_the_first_workers_ready_budget(target, capsys
 
 
 @pytest.mark.parametrize("pw, seconds", [
-    (None, 300.0), ("populate", 300.0), ("2", 300.0),
+    (None, 120.0), ("detached", 120.0), ("3", 120.0), ("background", 120.0),
+    ("populate", 300.0), ("2", 300.0),
     ("willneed", 120.0), ("1", 120.0), ("off", 120.0), ("0", 120.0), ("none", 120.0),
 ])
 def test_prewarm_populate_extends_the_default_ready_budget(target, capsys, monkeypatch, pw, seconds):
-    # ple_prewarm=2 faults the lazy PLE table during model load (98-151 s cold):
-    # the default ready budget must cover it; willneed/off keep the 120 s default.
+    # ple_prewarm=3 (the worker default when unset) populates on a background
+    # thread: readiness does not wait, so the default stays 120 s. Only the
+    # synchronous populate mode (ple_prewarm=2, 98-151 s cold) extends it.
     if pw is None:
         monkeypatch.delenv("LS_PLE_PREWARM", raising=False)
     else:

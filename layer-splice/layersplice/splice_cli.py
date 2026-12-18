@@ -1612,16 +1612,16 @@ def main(argv=None) -> int:
         # serve() picks the adaptive policy for a draft-model route unless a controller was named.
         args.metacontroller_default = args.metacontroller is None
         args.metacontroller = args.metacontroller or ("off" if managed else "on")
-        # LS_PLE_PREWARM: the worker defaults to populate (ple_prewarm=2) when
-        # the env is unset; populate faults the whole lazy PLE table during
-        # model load — 98-151 s measured on a cold page cache, past the 120 s
-        # default ready budget (a cold-start request already failed readiness
-        # in the ABBA). The default ready budget becomes 300 s when populate
-        # is the effective mode; willneed (~0 ms) and off keep 120 s, and an
-        # explicit --ready-wait always wins. Workers built without
-        # ple_prewarm support just get a longer failure budget.
+        # LS_PLE_PREWARM: the worker defaults to detached (ple_prewarm=3) when
+        # the env is unset — MADV_POPULATE_READ runs on a background thread
+        # and readiness does not wait for it, so the default ready budget
+        # stays 120 s. Only the explicit synchronous populate mode
+        # (ple_prewarm=2: 98-151 s measured on a cold page cache, past the
+        # 120 s budget) extends the default to 300 s; willneed and off keep
+        # 120 s, and an explicit --ready-wait always wins. Workers built
+        # without ple_prewarm support just get a longer failure budget.
         _pw = os.environ.get("LS_PLE_PREWARM")
-        _pw_populate = _pw is None or _pw.strip().lower() not in ("willneed", "1", "off", "0", "none")
+        _pw_populate = _pw is not None and _pw.strip().lower() in ("populate", "2")
         if args.ready_wait is None:
             args.ready_wait = 300.0 if _pw_populate else 120.0
         # A replacement worker repeats the first worker's startup, so it gets the same budget.
