@@ -1,0 +1,33 @@
+ulimit -l: unlimited
+== default width=1
+model load 5.2 s, load_mode=auto
+warm-up (not counted)  width=1 steps=48 mean=17.87 ms median=13.02 p90=16.15 max=191.35
+warm-up (not counted)  width=1 steps=48 mean=8.90 ms median=7.86 p90=9.80 max=29.33
+novel ids, first time  width=1 steps=48 mean=13.48 ms median=12.83 p90=16.06 max=30.42
+same ids, second time  width=1 steps=48 mean=11.07 ms median=7.79 p90=12.83 max=83.08
+novel ids, first time  width=1 steps=48 mean=12.79 ms median=11.72 p90=15.72 max=37.10
+same ids, second time  width=1 steps=48 mean=8.65 ms median=7.84 p90=9.60 max=24.75
+== default width=8
+model load 5.0 s, load_mode=auto
+warm-up (not counted)  width=8 steps=48 mean=46.62 ms median=28.24 p90=39.93 max=825.28
+warm-up (not counted)  width=8 steps=48 mean=14.56 ms median=13.38 p90=20.14 max=25.08
+novel ids, first time  width=8 steps=48 mean=28.69 ms median=27.30 p90=35.15 max=47.50
+same ids, second time  width=8 steps=48 mean=15.27 ms median=13.53 p90=24.27 max=31.48
+novel ids, first time  width=8 steps=48 mean=29.85 ms median=27.80 p90=40.96 max=49.59
+same ids, second time  width=8 steps=48 mean=14.48 ms median=13.48 p90=19.80 max=25.27
+== mlock width=1
+model load 5.2 s, load_mode=mmap+mlock
+warm-up (not counted)  width=1 steps=48 mean=14.69 ms median=10.61 p90=12.10 max=164.11
+warm-up (not counted)  width=1 steps=48 mean=8.27 ms median=7.84 p90=7.93 max=17.59
+novel ids, first time  width=1 steps=48 mean=10.64 ms median=10.12 p90=11.28 max=22.35
+same ids, second time  width=1 steps=48 mean=8.34 ms median=7.86 p90=8.01 max=20.35
+novel ids, first time  width=1 steps=48 mean=12.41 ms median=10.82 p90=15.02 max=48.82
+same ids, second time  width=1 steps=48 mean=8.48 ms median=7.87 p90=8.22 max=22.15
+== mlock width=8
+model load 5.0 s, load_mode=mmap+mlock
+warm-up (not counted)  width=8 steps=48 mean=35.27 ms median=27.68 p90=43.42 max=222.74
+warm-up (not counted)  width=8 steps=48 mean=14.77 ms median=13.59 p90=19.59 max=26.34
+novel ids, first time  width=8 steps=48 mean=31.20 ms median=27.89 p90=40.33 max=86.20
+same ids, second time  width=8 steps=48 mean=15.08 ms median=13.59 p90=18.98 max=38.06
+novel ids, first time  width=8 steps=48 mean=29.34 ms median=27.80 p90=36.46 max=51.24
+same ids, second time  width=8 steps=48 mean=15.08 ms median=13.58 p90=21.21 max=36.19

@@ -33,7 +33,8 @@ the drive". It also reports that the 10.7 GiB PLE table could not be locked in R
 read from the drive on first touch and held only in reclaimable page cache. That is the same mechanism measured in llama.cpp in
 `../2026-12-17-rtx3090-first-touch-ple-rows` (a never-seen token costs 4-6 ms; a sequential read of a model shard on this box ran at
 about 41 MB/s and did not stay cached). The rise from 21 to 63 tok/s inside one process fits a page cache filling with PLE rows; this
-receipt did not test it by raising the limit or pre-reading the table.
+receipt did not test it by raising the limit or pre-reading the table. **Follow-up:** `../2026-12-18-rtx3090-strata-mtp-memlock` raised the limit and
+re-ran: plain decode on the same build went from 24.7 to 86.3 tok/s and MTP over plain from 1.94x to 1.003x. Read the pooled ratios above through that.
 
 ## Limits
 
