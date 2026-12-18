@@ -63,7 +63,8 @@ composition moves tensors over a shared-memory bus; the xkv-bridge
 translates KV state across an engine boundary and lets an MLX decoder
 inherit a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster
 than its own. Neural Reflex sets speculative depth each round from live
-symptoms; Neural Conductor, an advisory on a neural accelerator, vetoes
+symptoms; Neural Conductor, an advisory that can run on a neural
+accelerator (CPU backend in the serving runs here), vetoes
 speculation without holding token authority. On a held-out greedy panel
 the online policy reaches \rv{heldout.lookup} tok/s on Qwen3-14B against
 \rv{heldout.native} for plain serving (\rv{heldout.lookup.vs-plain}\%),
@@ -94,9 +95,12 @@ only if it returns that sequence, and it is kept only if it beats the
 strongest native route. A faster reply with different tokens is a
 different result. Two named policies do the choosing: Neural Reflex
 sets speculative depth round by round, and Neural Conductor, a small
-advisory running on the machine's neural accelerator, can veto a round
-before it runs. Composition across machines is a future extension; every
-measured cell in this paper runs on a single device.
+advisory that can run on the machine's neural accelerator — verified
+there on replayed telemetry, with the serving runs here on its CPU
+backend — can veto a round before it runs. Composition across machines
+is a future extension; the headline cells run on a single machine, and
+the cross-machine bridge cells — Table~\ref{tab:xkvlan} and its row in
+the routing ablation — are declined.
 
 The paper makes four contributions.
 \begin{itemize}
@@ -946,7 +950,7 @@ decode (\qsmall{}, prompt plus 24 greedy tokens).}
 \label{fig:xkv}
 \end{figure}
 Table~\ref{tab:xkv} and Figure~\ref{fig:xkv} measure the phase cut on
-two hosts with the same pipeline. On an Apple M1 Max running Linux with
+two devices in one machine with the same pipeline. On an Apple M1 Max running Linux with
 an RTX 5060 Ti in an external enclosure, llama.cpp prefills on the CUDA
 card, exports the state over loopback, and an MLX decoder on the Apple
 GPU imports it and generates. Against that decoder prefilling alone, the

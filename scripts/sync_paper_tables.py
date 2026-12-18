@@ -1694,11 +1694,11 @@ def summary_table(out):
         "lllllr",
         "Cell & Hardware & Target & Control & Result & Token parity",
         cells,
-        "Winning measured cells, the composition Neural Reflex and Neural "
-        "Conductor route to on each hardware tier. Each result is a ratio of "
+        "Winning measured cells. Each result is a ratio of "
         "emitted-token rates or of buffered wall times against the named "
-        "control, on the same device and build pins; every row passed its "
-        "parity audit. Declined compositions are measured in the routing "
+        "control, on the same device and build pins; the door admits each "
+        "one under the parity gate, and every row passed its parity "
+        "audit. Declined compositions are measured in the routing "
         "ablation (Section~\\ref{sec:routing-ablation}).",
         "tab:summary",
         wide=True,
