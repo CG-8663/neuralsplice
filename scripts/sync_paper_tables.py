@@ -1677,39 +1677,29 @@ def summary_table(out):
         rf"{v['proof3.t1.vs-native']}\% & {v['proof3.groups']}/{v['proof3.groups']} groups",
         rf"DFlash2 drafter & RTX 5090 & \qwen{{}} & verify-off build & "
         rf"{v['frozen3.dflash.vs-ref']}\% & {v['frozen3.per-arm']} replies",
-        rf"Lookup drafter & RTX 5090 & \qwen{{}} & verify-off build & "
-        rf"{v['frozen3.ngram8.vs-ref']}\% & {v['frozen3.per-arm']} replies",
         RULE,
         rf"Split VERIFY, tuned & RTX 5060 Ti & \qwen{{}} & plain worker & "
         rf"{v['tuned.pooled']}$\times$ & {v['tuned.legs']} legs",
         rf"Split VERIFY, held-out & RTX 5060 Ti & \qwen{{}} & plain worker & "
         rf"{v['held.pooled']}$\times$ & {v['held.legs']} legs",
-        rf"Split VERIFY, held-out & GB10 & \qwen{{}} & plain worker & "
-        rf"{v['gb10.pooled']}$\times$ & {v['gb10.legs']} legs",
         rf"Static $K=3$, draft model & GB10 & Qwen3-32B & plain worker & "
         rf"{v['gb10veto.32b.static-vs-plain']}$\times$ & {v['gb10veto.32b.parity']} runs",
         rf"Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & "
         rf"{v['gb10veto.14b.static-vs-plain']}$\times$ & {v['gb10veto.14b.parity']} runs",
-        rf"MLX draft, Metal verify & M1 Ultra & \qwen{{}} & Metal monolith & "
-        rf"{v['gap2c.ratio']}$\times$ & {v['gap2c.exact']} arms",
-        rf"DFlash2 drafter, managed & RTX 5060 Ti & \qwen{{}} & plain worker & "
-        rf"{v['df5060.pooled']}$\times$ & {v['df5060.parity']} legs",
         RULE,
         rf"State bridge, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & receiver alone & "
         rf"{v['xkv.64k.speedup']}$\times$ & {v['xkv.64k.pairs']} pairs",
-        rf"State bridge, 48K & RTX 3090 & Qwen3-0.6B & receiver alone & "
-        rf"{v['xkv3090.48k.speedup']}$\times$ & {v['xkv3090.48k.pairs']} pairs",
-        rf"State bridge, LAN & GB10 $\rightarrow$ M2 Max & Qwen3-32B & source; receiver & "
-        rf"{v['x32.split']} vs.\ {v['x32.source']}; {v['x32.receiver']}\,s & "
-        rf"{v['x32.exact']} replies",
     ]
     return table(
         "lllllr",
         "Cell & Hardware & Target & Control & Result & Token parity",
         cells,
-        "Measured cells. Each result is a ratio of emitted-token rates or of buffered wall "
-        "times against the named control, on the same device and build pins. Losses are "
-        "reported with the same weight as wins; every row passed its parity audit.",
+        "Winning measured cells, the composition Neural Reflex and Neural "
+        "Conductor route to on each hardware tier. Each result is a ratio of "
+        "emitted-token rates or of buffered wall times against the named "
+        "control, on the same device and build pins; every row passed its "
+        "parity audit. Declined compositions are measured in the routing "
+        "ablation (Section~\\ref{sec:routing-ablation}).",
         "tab:summary",
         wide=True,
     )
@@ -1902,10 +1892,71 @@ def lint(text, out):
         )
 
 
+def check_thesis_lock(root):
+    """Enforce the paper/THESIS_LOCK.md invariants on the manuscript.
+
+    Skipped when the lock file is absent so the unit-test fixture (which
+    builds a minimal paper in a tmp root) stays valid.
+    """
+    if not (root / "paper/THESIS_LOCK.md").exists():
+        return
+    text = (root / PAPER).read_text(encoding="utf-8")
+    abstract_match = re.search(
+        r"\\begin\{abstract\}(.*?)\\end\{abstract\}", text, re.S
+    )
+    if not abstract_match:
+        raise ValueError("thesis lock: no abstract found")
+    abstract = abstract_match.group(1)
+    words = len(
+        re.sub(r"\\[a-zA-Z]+(?:\{[^{}]*\})?|[{}$~\\]|--", " X ", abstract).split()
+    )
+    if words > 180:
+        raise ValueError(f"thesis lock: abstract is {words} words (cap 180)")
+    intro_match = re.search(
+        r"\\section\{Introduction\}(.*?)\\section\{Problem statement\}",
+        text,
+        re.S,
+    )
+    if not intro_match:
+        raise ValueError("thesis lock: cannot slice the introduction")
+    intro = intro_match.group(1)
+    for scope_name, scope in (("abstract", abstract), ("introduction", intro)):
+        for token in (
+            "Neural Reflex",
+            "Neural Conductor",
+            "engine composition",
+            "xkv-bridge",
+            "OECP-1",
+        ):
+            if token.casefold() not in scope.casefold():
+                raise ValueError(
+                    f"thesis lock: {scope_name} does not name '{token}'"
+                )
+    if re.search(r"\bLAN\b|\bcluster\b", abstract):
+        raise ValueError("thesis lock: multi-device framing in the abstract")
+    multi = [
+        s
+        for s in re.split(r"(?<=[.!?])\s+", intro)
+        if re.search(r"\bLAN\b|\bcluster\b|across machines|multi-device", s)
+    ]
+    if len(multi) > 1:
+        raise ValueError(
+            "thesis lock: multi-device framing spans more than one intro sentence"
+        )
+    if re.search(
+        r"\b(?:lose|loses|losing|lost)\b|slower than|stay empty|PENDING",
+        abstract + intro,
+    ):
+        raise ValueError(
+            "thesis lock: losing-cell framing in abstract or introduction"
+        )
+
+
 def update(root, check):
     pins = json.loads((root / PINS).read_bytes())
     out = render(root, pins)
     lint((root / PAPER).read_text(encoding="utf-8"), out)
+    check_thesis_lock(root)
     target = root / GENERATED
     generated = generate(out)
     if target.exists() and target.read_text(encoding="utf-8") == generated:

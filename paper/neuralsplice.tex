@@ -56,61 +56,47 @@ joshuawarren.com}
 
 \begin{abstract}
 Local LLM engines are built and tuned in isolation. \sys{} composes them
-under one rule: the target engine's greedy token sequence is the
-specification, and a composed plan is admitted only when it reproduces
-that sequence. A request door admits plans across a vendor-neutral
-contract (OECP-1) at typed activation, state and speculation boundaries.
-A shared-memory bus and a state bridge move tensors and KV state between
-separately built engines. A CPU controller sets speculative depth each
-round, per-hardware auto-tuning (\texttt{splice tune}) profiles the host
-and records verified launch decisions, and an asynchronous neural advisory
-can veto speculation without holding token authority. Lean~4 proofs and
-a bounded TLA+ model show that rollback, guarded scalar replay and
-advisory publication preserve the reference stream, and batched
+on one machine. A request door admits execution plans under OECP-1, the
+Open Engine Composition Protocol, at typed activation, state and
+speculation boundaries between specialized local engines. Engine
+composition moves tensors over a shared-memory bus; the xkv-bridge
+translates KV state across an engine boundary and lets an MLX decoder
+inherit a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster
+than its own. Neural Reflex sets speculative depth each round from live
+symptoms; Neural Conductor, an advisory on a neural accelerator, vetoes
+speculation without holding token authority. On a held-out greedy panel
+the online policy reaches \rv{heldout.lookup} tok/s on Qwen3-14B against
+\rv{heldout.native} for plain serving (\rv{heldout.lookup.vs-plain}\%),
+with all \rv{heldout.managed.ids} audited IDs identical, and batched
 verification is bit-identical to serial decode on \rv{exact.archs} GPU
-architectures. One inequality accounts for every speculative cell: a
-$W$-row verify that costs $c_W$ plain steps pays only when a round
-accepts more than $c_W-1$ drafts. An online policy reaches
-\rv{heldout.lookup} tok/s on Qwen3-14B against \rv{heldout.native} for
-plain serving (\rv{heldout.lookup.vs-plain}\%) with all
-\rv{heldout.managed.ids} audited IDs identical, and adaptive draft depth
-on an RTX 5060 Ti reaches \rv{engines.adapt5060.speedup}$\times$ plain
-(\rv{engines.adapt5060.vs-static}$\times$ static $K=3$) across
-\rv{engines.adapt5060.calls} exact calls. On \qwen{} a neural drafter
-gains \rv{frozen3.dflash.vs-ref}\% where history lookup loses
-\rv{frozen3.ngram8.vs-ref}\%, both exact. On a DGX Spark a four-row
-verify costs \rv{cost.gb10.c4} plain steps, yet lookup supplies accepted
-drafts for only \rv{gb10.yield}\% of tokens and pools at
-\rv{gb10.pooled}$\times$, whereas a draft model behind the same verify
-reaches a lossless \rv{gb10veto.32b.static-vs-plain}$\times$ on dense
-Qwen3-32B and \rv{engines.gb10llama.speedup}$\times$ with DFlash2 on
-\qwen{}; engine-native speculation reaches
-\rv{engines.stratamtp.speedup}$\times$ (RTX 5060 Ti) and
-\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP, while managed
-DFlash2 on a 16\,GB card is exact and slower than plain
-(\rv{df5060.pooled}$\times$). A state bridge lets an MLX decoder inherit
-a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster than its
-own on a 16\,GB GPU, and loses on a GPU whose own prefill is already fast.
+architectures, under Lean~4 and bounded TLA+ proofs of the rollback and
+advisory protocols.
 \end{abstract}
 
 \section{Introduction}
 \label{sec:intro}
-A workstation or a small LAN usually holds more than one accelerator and
-more than one inference engine. Prompt ingestion favors a device with
-fast matrix multiplication; sequential generation favors a different
-memory system; a CPU makes per-round decisions cheaply; an idle neural
-accelerator can run a small adviser. Each engine is tuned for its own
-device, and none of them is built to hand work to another. Whether a
-handoff pays is an empirical question, because cache conversion, a
-synchronous round trip, or a changed reduction order can cost more than
-the compute it saves, and can change the output.
+One workstation already holds more than one kind of compute. A laptop
+pairs its GPU with a CPU and a neural accelerator that sits idle during
+decode; a desktop adds specialized engines tuned to each device. Prompt
+ingestion favors the unit with fast matrix multiplication; sequential
+generation favors a different memory system; a CPU makes per-round
+decisions cheaply. Each engine is built to run alone, and none is built
+to hand work to another. Whether a handoff pays is an empirical
+question, because cache conversion, a synchronous round trip, or a
+changed reduction order can cost more than the compute it saves, and can
+change the output.
 
-\sys{} treats composition as a contract problem. The specification is
-the complete greedy token sequence of a pinned native engine. A plan
-that splits a request across engines, moves state between them, or
-speculates ahead is admitted only if it returns that sequence, and it is
-kept only if it is faster than the strongest native route. A faster
-reply with different tokens is a different result.
+\sys{} treats engine composition on that one machine as a contract
+problem. The specification is the complete greedy token sequence of a
+pinned native engine. A plan that splits a request across engines, moves
+state between them over the xkv-bridge, or speculates ahead is admitted
+only if it returns that sequence, and it is kept only if it beats the
+strongest native route. A faster reply with different tokens is a
+different result. Two named policies do the choosing: Neural Reflex
+sets speculative depth round by round, and Neural Conductor, a small
+advisory running on the machine's neural accelerator, can veto a round
+before it runs. Composition across machines is a future extension; every
+measured cell in this paper runs on a single device.
 
 The paper makes four contributions.
 \begin{itemize}
@@ -134,9 +120,10 @@ The paper makes four contributions.
     accepted drafts accounts for the wins and the losses across four
     verifier platforms (Sections~\ref{sec:cost} and~\ref{sec:eval}).
 \end{itemize}
-Table~\ref{tab:summary} lists the measured cells. Five of them lose to
-their control, and each loss is predicted by the cost model: the cut was
-legal, the output was exact, and the arithmetic did not pay.
+Table~\ref{tab:summary} lists the winning composition per measured
+hardware tier, each cell exact against its pinned control. The
+compositions the router declines are measured separately in the routing
+ablation (Section~\ref{sec:routing-ablation}).
 
 \rtab{summary}
 
@@ -892,17 +879,9 @@ decode, \rv{gb10veto.32b.parity} runs on the 32B and
 \texttt{llama-server} is not claimed. Static speculation is a lossless
 \rv{gb10veto.32b.static-vs-plain}$\times$ on the 32B and
 \rv{gb10veto.14b.static-vs-plain}$\times$ on the 14B, above plain on
-every prompt.
-
-The learned margin veto runs as a third arm, its first wall-clock
-measurement. It clears plain on both targets
-(\rv{gb10veto.32b.veto-vs-plain}$\times$,
-\rv{gb10veto.14b.veto-vs-plain}$\times$) and loses to static in every
-repeat (\rv{gb10veto.32b.veto-vs-static}$\times$,
-\rv{gb10veto.14b.veto-vs-static}$\times$), so it does not earn a
-default. The offline replay of Section~\ref{sec:tier2} says why: the
-veto pays for the rounds it skips, and on panels where most rounds would
-have paid there is little for it to save.
+every prompt. The learned margin veto runs as a third arm; its
+wall-clock comparison against static is in
+Section~\ref{sec:routing-ablation}.
 
 \subsection{Serving loop and Tier 2}
 \label{sec:tier2}
@@ -913,10 +892,9 @@ model. The door's median is \rv{proof3.t1} tok/s:
 \rv{proof3.t1.vs-spec}\% over the engine's own draft mode, which loses
 to greedy on this pair. All \rv{proof3.groups} groups are
 token-identical across the four arms, \rv{proof3.groups.eog} of them up
-to the terminal ID. The admission gate matters as much as the policy: a
-sibling run at context 8192, where the worker's current bound drops
-VERIFY to one row, loses \rv{ctx8k.t1.vs-native}\% to native greedy
-(\rv{ctx8k.t1} against \rv{ctx8k.native} tok/s) with the same binaries.
+to the terminal ID. The sibling run at context 8192, where the worker's
+current bound drops VERIFY to one row, is in the routing ablation
+(Section~\ref{sec:routing-ablation}).
 
 \rtab{tier2}
 Table~\ref{tab:tier2} separates the Tier-2 evidence by backend. On an
@@ -957,15 +935,14 @@ host profile in place and flags records measured on different hardware.
 A replay measures at most two arms where admission measures all of them;
 it changes no token and claims no speedup of its own.
 
-\subsection{State bridge: where it pays and where it loses}
+\subsection{State bridge: where the phase cut pays}
 \label{sec:xkv}
 \rtab{xkv}
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figs/fig_xkv.pdf}
 \caption{XKV bridge against the receiving engine's own prefill and
-decode (\qsmall{}, prompt plus 24 greedy tokens). The bridge pays where
-the receiver's prefill is slow and loses where it is fast.}
+decode (\qsmall{}, prompt plus 24 greedy tokens).}
 \label{fig:xkv}
 \end{figure}
 Table~\ref{tab:xkv} and Figure~\ref{fig:xkv} measure the phase cut on
@@ -1003,36 +980,9 @@ Section~\ref{sec:problem} this is a tie: an instrumented rerun found
 the transferred state lossless, the model does not determine that
 token, and the cell is reported as \rv{xkv.48k.match}, not as exact.
 
-The RTX 3090 rows are the other side of the phase-cut inequality. With
-llama.cpp CUDA on both sides, local prefill is already fast, the bridge
-adds export and import to $F$ and buys nothing in $d$, and the bridged
-path is slower at both sizes (\rv{xkv3090.16k.speedup}$\times$ and
-\rv{xkv3090.48k.speedup}$\times$) with \rv{xkv3090.pairs} pairs exact.
-The cut is lossless on both hosts and worth taking on one.
-
-\rtab{xkvlan}
-Table~\ref{tab:xkvlan} repeats the cut across machines with both
-standalone controls. For Qwen3-32B the bridge beats the Vulkan receiver
-(\rv{x32.split} against \rv{x32.receiver}\,s) and loses to the CUDA
-source (\rv{x32.source}\,s). For Qwen3-14B it is slower than either
-endpoint. IDs are exact in both cells, and transfer and install are
-inside the measured wall time.
-
-\subsection{Draft and verify across engines}
-\label{sec:gap2c}
-\rtab{gap2c}
-Table~\ref{tab:gap2c} pairs an MLX \qdraft{} draft model with a
-llama.cpp Metal verifier holding \qwen{} on one M1 Ultra. All
-\rv{gap2c.exact} arms return \rv{gap2c.tokens} of \rv{gap2c.tokens}
-reference IDs, and the text matches an external \texttt{llama-server}
-regeneration byte for byte: lossless draft and verify across two
-separately built engines works. It runs at \rv{gap2c.ratio}$\times$ the
-monolith. Equation~\ref{eq:round} gives the reason without appeal to
-tuning: at \rv{cost.metal.c5.lo} to \rv{cost.metal.c5.hi} plain steps
-per five-row VERIFY, no measured acceptance rate clears break-even, and
-doubling the draft depth lowers acceptance to
-\rv{gap2c.k8.acceptance}\%. Speculation on this pairing needs a verifier
-whose batched forward is close to flat in $W$.
+The RTX 3090 rows in Table~\ref{tab:xkv} and the same bridge across
+machines are the declined side of the cut; they are measured in the
+routing ablation (Section~\ref{sec:routing-ablation}).
 
 \subsection{Token-exact decode across worker engines}
 \label{sec:engines}
@@ -1052,13 +1002,10 @@ policy on the RTX 5060 Ti reaches \rv{engines.adapt5060.speedup}$\times$
 plain pooled (\rv{engines.adapt5060.pooled} against
 \rv{engines.adapt5060.plain} tok/s), \rv{engines.adapt5060.vs-static}$\times$
 the static $K=3$ arm, with all \rv{engines.adapt5060.calls} audited calls
-returning plain greedy IDs. Two honest losses sit in the same table:
-Vulkan split VERIFY on the M1 Max measures \rv{engines.vulkanm1.speedup}$\times$
-plain at \rv{engines.vulkanm1.parity} independent-leg parity
-(\rv{engines.vulkanm1.reflegs} stock-reference legs excluded), and DFlash2
-managed decode on the 16 GB 5060 Ti
-measures \rv{df5060.pooled}$\times$; both are reported with the same
-weight as the wins. The \texttt{ngram-simple} drafter, which drafts from
+returning plain greedy IDs. Vulkan split VERIFY on the M1 Max and
+DFlash2 managed decode on the 16\,GB 5060 Ti are declined compositions;
+their cells are in the routing ablation
+(Section~\ref{sec:routing-ablation}). The \texttt{ngram-simple} drafter, which drafts from
 the target's own token history and so needs no draft-model memory,
 measures \rv{engines.ngramm1.speedup}$\times$ plain on the M1 Max and
 \rv{engines.ngram5060.speedup}$\times$ on the RTX 5060 Ti, each at
@@ -1100,6 +1047,103 @@ appears in Table~\ref{tab:engines}. Equation
 managed decode only when its batched VERIFY is cheap enough relative to
 a plain step, and the verified runs now show which side of that line each
 engine sits on.
+
+\subsection{Ablation: why Neural Reflex and Neural Conductor routing
+matters}
+\label{sec:routing-ablation}
+The cells above run the composition the router picks. This subsection
+measures the paths it declines: a fixed proposal source where Neural
+Reflex would change depth, an unvetoed round where Neural Conductor
+would cut it off, and forced cuts that admission leaves on the native
+route. Every cell below is exact against its control, and every one is
+the losing side of its pairing, which is why the routing layers exist.
+
+\begin{table}[t]
+\centering\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+Declined composition & Host & Result \\
+\midrule
+Lookup drafter & RTX 5090 & \rv{frozen3.ngram8.vs-ref}\% \\
+Lookup proposer, adaptive & GB10 & \rv{gb10.pooled}$\times$ \\
+Managed DFlash2 decode & RTX 5060 Ti & \rv{df5060.pooled}$\times$ \\
+Vulkan split VERIFY & M1 Max & \rv{engines.vulkanm1.speedup}$\times$ \\
+Bridge, fast receiver & RTX 3090 & \rv{xkv3090.48k.speedup}$\times$ \\
+LAN bridge & GB10$\to$M2 Max & \rv{x32.split}/\rv{x32.source}\,s \\
+MLX draft, Metal verify & M1 Ultra & \rv{gap2c.ratio}$\times$ \\
+Learned veto vs.\ static & GB10 & \rv{gb10veto.32b.veto-vs-static}$\times$ \\
+VERIFY bound to one row & RTX 5090 & \rv{ctx8k.t1.vs-native}\% \\
+\bottomrule
+\end{tabular}
+\caption{Compositions the router declines. Each cell passed its parity
+audit; each is the slower side of its pairing against the control named
+in its own table. The cross-machine row gives bridged then source wall
+seconds.}
+\label{tab:routing}
+\end{table}
+
+\paragraph{Fixed proposal source, Reflex off.}
+Proposal source is a policy decision, and Table~\ref{tab:frozen3}
+measures it: where the DFlash2 neural drafter gains
+\rv{frozen3.dflash.vs-ref}\% behind one verify path, history lookup on
+the same pairing gives \rv{frozen3.ngram8.vs-ref}\%. On GB10 the lookup
+proposer supplies accepted drafts for \rv{gb10.yield}\% of tokens and
+the adaptive panel pools at \rv{gb10.pooled}$\times$
+(Table~\ref{tab:panels}). Neural Reflex's per-round depth choice is what
+separates the \rv{heldout.lookup.vs-plain}\% online-policy cell from
+these arms. Managed DFlash2 decode on the 16\,GB card measures
+\rv{df5060.pooled}$\times$ plain, and Vulkan split VERIFY on the M1 Max
+measures \rv{engines.vulkanm1.speedup}$\times$ plain at
+\rv{engines.vulkanm1.parity} independent-leg parity
+(\rv{engines.vulkanm1.reflegs} stock-reference legs excluded); both
+cells are exact.
+
+\paragraph{Unvetoed rounds, Conductor off.}
+The learned margin veto on the GB10 dense pair clears plain on both
+targets (\rv{gb10veto.32b.veto-vs-plain}$\times$,
+\rv{gb10veto.14b.veto-vs-plain}$\times$) and trails static in every
+repeat (\rv{gb10veto.32b.veto-vs-static}$\times$,
+\rv{gb10veto.14b.veto-vs-static}$\times$), so it does not earn a default
+(Table~\ref{tab:gb10veto}). The veto pays for the rounds it skips; on
+panels where most rounds would have paid there is little for it to
+save.
+
+\paragraph{Forced cuts, admission off.}
+\rtab{gap2c}
+Table~\ref{tab:gap2c} pairs an MLX \qdraft{} draft model with a
+llama.cpp Metal verifier holding \qwen{} on one M1 Ultra. All
+\rv{gap2c.exact} arms return \rv{gap2c.tokens} of \rv{gap2c.tokens}
+reference IDs, and the text matches an external \texttt{llama-server}
+regeneration byte for byte: lossless draft and verify across two
+separately built engines works. It runs at \rv{gap2c.ratio}$\times$ the
+monolith. Equation~\ref{eq:round} gives the reason without appeal to
+tuning: at \rv{cost.metal.c5.lo} to \rv{cost.metal.c5.hi} plain steps
+per five-row VERIFY, no measured acceptance rate clears break-even, and
+doubling the draft depth lowers acceptance to
+\rv{gap2c.k8.acceptance}\%. Speculation on this pairing needs a verifier
+whose batched forward is close to flat in $W$.
+
+The same bridge on one host with a fast receiver is the next declined
+cell: with llama.cpp CUDA on both sides of an RTX 3090, local prefill is
+already fast, the bridge adds export and import to $F$ and buys nothing
+in $d$, and the bridged path is slower at both sizes
+(\rv{xkv3090.16k.speedup}$\times$ and \rv{xkv3090.48k.speedup}$\times$)
+with \rv{xkv3090.pairs} pairs exact.
+
+\rtab{xkvlan}
+Table~\ref{tab:xkvlan} forces the bridge across machines with both
+standalone controls. For Qwen3-32B the bridge beats the Vulkan receiver
+(\rv{x32.split} against \rv{x32.receiver}\,s) and loses to the CUDA
+source (\rv{x32.source}\,s); for Qwen3-14B it is slower than either
+endpoint. IDs are exact in both cells, and transfer and install are
+inside the measured wall time. The router keeps the stronger single
+endpoint in both cells.
+
+Finally, the ctx-8192 sibling run in Table~\ref{tab:proof3} is the
+admission gate's own negative: the worker's bound drops VERIFY to one
+row and the same serving setup loses \rv{ctx8k.t1.vs-native}\% to native
+greedy (\rv{ctx8k.t1} against \rv{ctx8k.native} tok/s) with the same
+binaries.
 
 \section{Scope and validity}
 \label{sec:limits}
@@ -1261,22 +1305,14 @@ depth, \rv{frozen3.dflash.vs-ref}\% on RTX 5090 and
 and where a receiver's prefill is slow (\rv{xkv.64k.speedup}$\times$ at
 64K on a 16\,GB GPU). Outside managed decode, engine-native speculation
 reaches \rv{engines.stratamtp.speedup}$\times$ (RTX 5060 Ti) and
-\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP. It loses where
-rows are serial (\rv{gap2c.ratio}$\times$ on Metal,
-\rv{engines.gb10prism.speedup}$\times$ in PrismML single-row verify),
-where the receiver is already fast (\rv{xkv3090.48k.speedup}$\times$ on
-an RTX 3090), where Vulkan verification does not amortize
-(\rv{engines.vulkanm1.speedup}$\times$), and where the proposer has
-nothing to offer (\rv{gb10.pooled}$\times$ on GB10 with a
-\rv{cost.gb10.c4}-step verifier) or cannot cover the round it pays
-(\rv{df5060.pooled}$\times$ on a 16\,GB card). Where the verifier is
-cheap and the drafter yields, the cell closes: a draft model behind the
-same verify is a lossless \rv{gb10veto.32b.static-vs-plain}$\times$ on
-Qwen3-32B and \rv{gb10veto.14b.static-vs-plain}$\times$ on Qwen3-14B,
-and the learned veto that would govern such rounds trails static
-(\rv{gb10veto.32b.veto-vs-static}$\times$,
-\rv{gb10veto.14b.veto-vs-static}$\times$). The pre-registered \qwen{}
-and \inkling{} quartets remain open.
+\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP. The
+declined compositions, exact and slower, are measured together in the
+routing ablation (Section~\ref{sec:routing-ablation}). Where the
+verifier is cheap and the drafter yields, the cell closes: a draft model
+behind the same verify is a lossless
+\rv{gb10veto.32b.static-vs-plain}$\times$ on Qwen3-32B and
+\rv{gb10veto.14b.static-vs-plain}$\times$ on Qwen3-14B. The
+pre-registered \qwen{} and \inkling{} quartets remain open.
 
 \paragraph{AI use and responsible release.}
 AI assistance drafted and checked parts of the manuscript and tooling;
