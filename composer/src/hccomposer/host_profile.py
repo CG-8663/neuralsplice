@@ -105,6 +105,20 @@ class NaxState(StrEnum):
     undetectable = "undetectable"
 
 
+class SmeState(StrEnum):
+    """The Scalable Matrix Extension level the running OS exposes of the cpu.
+
+    Read from the OS's own words (Linux /proc/cpuinfo Features, a macOS sysctl
+    attempt); `undetectable` means the OS gave this probe nothing, which must
+    never be upgraded to a present by a guess.
+    """
+
+    none = "none"
+    sme = "sme"
+    sme2 = "sme2"
+    undetectable = "undetectable"
+
+
 @dataclass(frozen=True)
 class HostProfile:
     chip_family: str | None
@@ -121,6 +135,7 @@ class HostProfile:
     # carries what `nax_state` measured on this host, never a name match: a machine
     # whose OS exposes no neural device to look at stays `undetectable`.
     nax: NaxState = NaxState.undetectable
+    sme: SmeState = SmeState.undetectable
 
     @property
     def accelerator_kinds(self) -> frozenset[str]:
@@ -402,6 +417,43 @@ def storage_read_bandwidth(
                 raise
 
 
+def sme_level(
+    *, system: str | None = None, root: Path = Path("/"), run: CommandRunner = run_command
+) -> SmeState:
+    """Read the FEAT_SME level from the OS. Linux names it in the cpuinfo
+    Features line (`sme`, then `sme2`); macOS has no sysctl key this build
+    knows of, so darwin reports undetectable rather than a guess — a
+    fabricated present would let the conductor route matrix work to a cpu
+    that cannot run it."""
+    system = system or platform.system().lower()
+    if system == "linux":
+        try:
+            cpuinfo = (root / "proc/cpuinfo").read_text(errors="replace")
+        except OSError:
+            return SmeState.undetectable
+        for line in cpuinfo.splitlines():
+            if line.startswith("Features"):
+                tokens = set(line.split())
+                if "sme2" in tokens:
+                    return SmeState.sme2
+                if "sme" in tokens:
+                    return SmeState.sme
+                return SmeState.none
+        return SmeState.undetectable
+    if system == "darwin":
+        for key, level in (
+            ("hw.optional.arm.FEAT_SME2", SmeState.sme2),
+            ("hw.optional.arm.FEAT_SME", SmeState.sme),
+        ):
+            try:
+                if run(("sysctl", "-n", key)).strip() == "1":
+                    return level
+            except (OSError, KeyError, subprocess.SubprocessError):
+                pass
+        return SmeState.undetectable
+    return SmeState.undetectable
+
+
 def profile_host(
     *,
     system: str | None = None,
@@ -467,6 +519,7 @@ def profile_host(
         ssd_random_read_Bps=rnd,
         inventory=inv,
         nax=nax,
+        sme=sme_level(system=system, root=root, run=run),
         notes=(*notes, *nax_notes),
     )
 
@@ -508,6 +561,7 @@ def to_json(profile: HostProfile) -> dict:
         "ssd_seq_read_Bps": profile.ssd_seq_read_Bps,
         "ssd_random_read_Bps": profile.ssd_random_read_Bps,
         "nax": profile.nax.value,
+        "sme": profile.sme.value,
         "accelerators": sorted({f"{a.kind}:{a.vendor}" for a in inventory.accelerators}) if inventory else [],
         "accelerator_detail": [accelerator_facts(a) for a in inventory.accelerators] if inventory else [],
         "hardware_signature": hardware_signature(inventory) if inventory else "",
@@ -565,6 +619,10 @@ def load(path: Path) -> HostProfile:
         nax = NaxState(data.get("nax", "undetectable"))
     except ValueError as exc:
         raise UnsupportedProfile(f"host profile nax {data.get('nax')!r} is not a state this build knows") from exc
+    try:
+        sme = SmeState(data.get("sme", "undetectable"))
+    except ValueError as exc:
+        raise UnsupportedProfile(f"host profile sme {data.get('sme')!r} is not a state this build knows") from exc
     return HostProfile(
         chip_family=data["chip"]["family"],
         chip_tier=data["chip"]["tier"],
@@ -572,6 +630,7 @@ def load(path: Path) -> HostProfile:
         power_source=data.get("power_source", "file"),
         thermal=ThermalState(data.get("thermal", "unknown")),
         nax=nax,
+        sme=sme,
         ram_read_Bps=data["ram_read_Bps"],
         ssd_seq_read_Bps=data["ssd_seq_read_Bps"],
         ssd_random_read_Bps=data["ssd_random_read_Bps"],
