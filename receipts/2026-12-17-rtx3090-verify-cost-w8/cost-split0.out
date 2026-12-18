@@ -1,0 +1,9 @@
+n_rs_seq=7
+VERIFY_COST width=1 ms_per_batch=8.105 ms_per_row=8.105
+VERIFY_COST width=2 ms_per_batch=9.525 ms_per_row=4.763
+VERIFY_COST width=3 ms_per_batch=11.038 ms_per_row=3.679
+VERIFY_COST width=4 ms_per_batch=12.260 ms_per_row=3.065
+VERIFY_COST width=5 ms_per_batch=14.584 ms_per_row=2.917
+VERIFY_COST width=6 ms_per_batch=14.652 ms_per_row=2.442
+VERIFY_COST width=7 ms_per_batch=16.483 ms_per_row=2.355
+VERIFY_COST width=8 ms_per_batch=15.175 ms_per_row=1.897

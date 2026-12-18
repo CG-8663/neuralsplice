@@ -1,0 +1,4 @@
+n_rs_seq=7
+ALT_COST pattern=1 ms_per_cycle=9.294 rows=1
+n_rs_seq=7
+ALT_COST pattern=8 ms_per_cycle=31.354 rows=8
