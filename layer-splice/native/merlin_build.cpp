@@ -189,7 +189,7 @@ double fp32_dot(const float * a, const float * b, int64_t n) {
 int main(int argc, char ** argv) {
     const char * gguf_path = nullptr, * tensor = nullptr, * out = nullptr;
     const char * acts_path = nullptr;
-    bool act_f16 = false;
+    bool act_f16 = false, analyze = false;
     int64_t act_stride = 0, act_offset = 0;
     int rank = 32, oversample = 16, verify = 0, threads = 8;
     uint64_t seed = 1;
@@ -205,6 +205,7 @@ int main(int argc, char ** argv) {
         else if (a == "--act-format") act_f16 = std::string(next()) == "f16";
         else if (a == "--act-stride") act_stride = std::atoll(next());
         else if (a == "--act-offset") act_offset = std::atoll(next());
+        else if (a == "--analyze") analyze = true;
         else if (a == "--rank") rank = std::atoi(next());
         else if (a == "--oversample") oversample = std::atoi(next());
         else if (a == "--seed") seed = std::strtoull(next(), nullptr, 10);
@@ -213,7 +214,7 @@ int main(int argc, char ** argv) {
         else if (a == "--threads") threads = std::atoi(next());
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
     }
-    if (!gguf_path || !out) {
+    if (!gguf_path || (!analyze && !out)) {
         std::fprintf(stderr, "usage: merlin_build --gguf PATH [--tensor NAME] --out FILE "
                      "[--activations FILE [--act-format f32|f16] [--act-stride N] [--act-offset K]] "
                      "[--rank 32] [--oversample 16] [--seed 1] [--verify N] [--threads T]\n");
@@ -271,6 +272,39 @@ int main(int argc, char ** argv) {
         Qd = merlin_build::sketched_basis(row_at, tv.V, tv.d, rank, oversample, seed, pfor);
     }
     (void) basis_rows;
+
+    // --analyze: report the fraction of ||h||^2 captured by col(Q) on
+    // sampled activation rows — the go/no-go number for the whole pivot
+    // (h_perp -> 0 is what collapses the CS residual bound).
+    if (analyze) {
+        if (!acts.n) { std::fprintf(stderr, "--analyze requires --activations\n"); return 2; }
+        std::mt19937_64 rng2(seed);
+        std::uniform_int_distribution<uint32_t> pick(0, acts.n - 1);
+        const uint32_t sample = std::min<uint32_t>(acts.n, 4096);
+        std::vector<double> caps;
+        caps.reserve(sample);
+        for (uint32_t t = 0; t < sample; t++) {
+            const float * h = acts(pick(rng2));
+            double h2 = 0.0, cap = 0.0;
+            for (int64_t i = 0; i < tv.d; i++) h2 += (double) h[i] * h[i];
+            for (int32_t j = 0; j < rank; j++) {
+                double s = 0.0;
+                for (int64_t i = 0; i < tv.d; i++)
+                    s += (double) h[i] * Qd[(size_t) j * tv.d + i];
+                cap += s * s;
+            }
+            caps.push_back(cap / std::max(h2, 1e-30));
+        }
+        std::sort(caps.begin(), caps.end());
+        auto pct = [&](double p) { return caps[(size_t) (p * (caps.size() - 1))]; };
+        double mean = 0.0;
+        for (double c : caps) mean += c;
+        mean /= caps.size();
+        std::fprintf(stderr,
+            "analyze: n=%u rank=%d h-energy capture p10=%.4f p50=%.4f p90=%.4f mean=%.4f\n",
+            acts.n, rank, pct(0.10), pct(0.50), pct(0.90), mean);
+        return 0;
+    }
 
     // 1. Sketch basis Q (r x d, fp64).
     std::vector<float> Qf(Qd.begin(), Qd.end());
