@@ -169,6 +169,11 @@ def test_external_patch_budget():
     # MADV_POPULATE_READ over the lazy host PLE table at load), a candidate
     # for the RTX 3090 PLE first-touch stall pending the matched ABBA.
     # Measured total at this commit is 11362.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11362
+    # Budget 11362 -> 11418: llama-ple-prewarm.patch 77 -> 133 lines adds
+    # ple_prewarm=3, MADV_POPULATE_READ on a joinable background thread
+    # (cancelled and joined in ~llama_model::impl before mappings are freed;
+    # readiness no longer waits on populate).
+    # Measured total at this commit is 11418.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11418
     for path in patches:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path
