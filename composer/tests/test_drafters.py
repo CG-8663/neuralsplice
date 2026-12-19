@@ -44,6 +44,33 @@ def test_pinned_mirror_and_quantized_child_with_blob_symlinks(tmp_path):
     assert paths == {str(primary), str(child)}
 
 
+@pytest.mark.parametrize("revision, relation, matches", [
+    ("a" * 40, "quantized", True),
+    ("b" * 40, "quantized", False),
+    ("a" * 40, "finetune", False),
+])
+def test_gguf_only_snapshot_requires_pinned_quantization(tmp_path, monkeypatch, revision, relation, matches):
+    repo = "unsloth/Inkling-2-Mini-GGUF"
+    target = _snapshot(tmp_path, repo, "", "a" * 40) / "target.gguf"
+    target.touch()
+    local = _snapshot(tmp_path, DRAFT, CARD) / "local.gguf"
+    local.touch()
+
+    def response(url, timeout):
+        if "/revision/" in url:
+            assert urlsplit(url).path == f"/api/models/{repo}/revision/" + "a" * 40
+            data = {"id": repo, "sha": revision, "cardData": {"base_model": [BASE]},
+                    "tags": ["gguf", f"base_model:{relation}:{BASE}"]}
+            return io.BytesIO(json.dumps(data).encode())
+        return io.BytesIO(b"[]")
+
+    monkeypatch.setattr(drafters.urllib.request, "urlopen", response)
+    assert [r["gguf"] for r in drafters.discover(target)] == ([str(local)] if matches else [])
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    assert drafters.discover(target) == []
+    assert drafters.discover(target, hf_repo=BASE)[0]["gguf"] == str(local)
+
+
 def test_conflicting_revision_does_not_inherit_a_matching_card(tmp_path):
     a = _snapshot(tmp_path, DRAFT, CARD, "a") / "draft.gguf"
     b = _snapshot(tmp_path, DRAFT, CARD, "b") / "draft.gguf"

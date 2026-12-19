@@ -43,9 +43,11 @@ establish that relationship.
 Keep the GGUF and its model card together in the Hugging Face cache.
 `splice up MODEL.gguf --dry-run` lists the local candidates without loading
 them. NeuralSplice does not download weights or run code from a model card.
-Set `HF_HUB_OFFLINE=1` to use only local metadata. For a loose GGUF, add
-`--hf-repo OWNER/MODEL` to specify the target. Use `--no-auto-draft` to
-skip Hugging Face discovery.
+If the target snapshot lacks a model card, NeuralSplice checks the pinned
+Hub revision for a quantization link. Set `HF_HUB_OFFLINE=1` to use only
+local metadata. For a loose GGUF or a missing offline card, add
+`--hf-repo OWNER/MODEL` to specify the base. Use `--no-auto-draft` to skip
+Hugging Face discovery.
 
 `splice up MODEL.gguf` compares the local DFlash2 and EAGLE3 candidates
 against the native server. A candidate must match the reference output,

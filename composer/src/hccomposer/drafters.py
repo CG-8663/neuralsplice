@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 HUB = "https://huggingface.co/api/models"
 METHODS = {"dflash2": "draft-dflash2", "eagle3": "draft-eagle3"}
@@ -26,6 +28,13 @@ def _strings(value: Any) -> list[str]:
     if isinstance(value, str):
         return [value]
     return [s for s in value if isinstance(s, str)] if isinstance(value, list) else []
+
+
+def _field(raw: str) -> list[str] | str:
+    value = raw.strip()
+    if value.startswith("[") and value.endswith("]"):
+        return [v.strip().strip("\"'") for v in value[1:-1].split(",")]
+    return value.strip("\"'") if value else []
 
 
 def _frontmatter(path: Path) -> dict[str, Any]:
@@ -52,11 +61,7 @@ def _frontmatter(path: Path) -> dict[str, Any]:
         if not sep or key not in ("base_model_relation", "base_model", "tags"):
             key = ""
             continue
-        value = raw.strip()
-        if value.startswith("[") and value.endswith("]"):
-            card[key] = [v.strip().strip("\"'") for v in value[1:-1].split(",")]
-        else:
-            card[key] = value.strip("\"'") if value else []
+        card[key] = _field(raw)
     return {}
 
 
@@ -67,15 +72,41 @@ def _parent(card: dict) -> str:
     return _repo(bases[0]) if len(bases) == 1 and (relation == "quantized" or mirror) else ""
 
 
-def _target(model: str | Path) -> str:
+def _hub_json(url: str) -> Any:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as response:
+            return json.loads(response.read(2_000_000))
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def _pinned_parent(repo: str, revision: str) -> str:
+    if not repo or not re.fullmatch("[0-9a-f]{40}", revision):
+        return ""
+    data = _hub_json(f"{HUB}/{repo}/revision/{revision}?expand=cardData&expand=tags&expand=sha")
+    if not isinstance(data, dict) or data.get("id") != repo or data.get("sha") != revision:
+        return ""
+    card = data.get("cardData")
+    if not isinstance(card, dict):
+        return ""
+    bases = _strings(card.get("base_model"))
+    if len(bases) == 1 and f"base_model:quantized:{bases[0]}" in _strings(data.get("tags")):
+        return _repo(bases[0])
+    return _parent(card)
+
+
+def _target(model: str | Path, offline: bool) -> str:
     path = Path(model).expanduser().absolute()
     if not path.exists():
         return _repo(str(model))
     folder = path if path.is_dir() else path.parent
     for directory in (folder, *folder.parents):
         if directory.parent.name == "snapshots" and directory.parent.parent.name.startswith("models--"):
-            name = directory.parent.parent.name.removeprefix("models--").replace("--", "/")
-            return _parent(_frontmatter(directory / "README.md")) or _repo(name)
+            repo = _repo(directory.parent.parent.name.removeprefix("models--").replace("--", "/"))
+            parent = _parent(_frontmatter(directory / "README.md"))
+            if not parent and not offline and path.suffix.lower() == ".gguf":
+                parent = _pinned_parent(repo, directory.name)
+            return parent or repo
     if path.is_file() and (base := _parent(_frontmatter(path.with_suffix(".md")))):
         return base
     return _parent(_frontmatter(folder / "README.md"))
@@ -91,11 +122,7 @@ def _method(card: dict, target: str, tags: Any = None) -> str:
 
 def _hub_drafters(target: str) -> dict[str, tuple[str, str]]:
     query = urllib.parse.urlencode({"filter": f"base_model:drafter:{target}", "cardData": "true", "full": "true"})
-    try:
-        with urllib.request.urlopen(f"{HUB}?{query}", timeout=3) as response:
-            hits = json.loads(response.read(2_000_000))
-    except (OSError, ValueError):
-        return {}
+    hits = _hub_json(f"{HUB}?{query}")
     found = {}
     for hit in hits if isinstance(hits, list) else ():
         if not isinstance(hit, dict) or not isinstance(card := hit.get("cardData"), dict):
@@ -119,27 +146,34 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def discover(model: str | Path, *, hf_repo: str = "") -> list[dict[str, str]]:
-    """Return local contenders and metadata-only matches, never downloaded weights."""
-    target = _repo(hf_repo) if hf_repo else _target(model)
-    if not target:
-        return []
-    root = _cache_root()
-    snapshots = []
-    methods = {}
+class _Snapshot(NamedTuple):
+    repo: str
+    folder: Path
+    spec: str
+    parent: str
+    missing_card: bool
+
+
+def _snapshots(root: Path, target: str) -> Iterator[_Snapshot]:
     for folder in sorted(root.glob("models--*--*/snapshots/*")):
         repo = _repo(folder.parent.parent.name.removeprefix("models--").replace("--", "/"))
         if not repo or not _inside(folder, root):
             continue
         readme = folder / "README.md"
         card = _frontmatter(readme) if _inside(readme, root) else {}
-        spec = _method(card, target)
-        snapshots.append((repo, folder, spec, _parent(card), not card))
-        if spec:
-            methods[repo] = spec
+        yield _Snapshot(repo, folder, _method(card, target), _parent(card), not card)
 
+
+def discover(model: str | Path, *, hf_repo: str = "") -> list[dict[str, str]]:
+    """Return local contenders and metadata-only matches, never downloaded weights."""
     offline = os.environ.get("HF_HUB_OFFLINE", "").lower() in {"1", "yes", "true", "on"}
-    need_hub = not methods or any(missing for _, _, _, _, missing in snapshots)
+    target = _repo(hf_repo) if hf_repo else _target(model, offline)
+    if not target:
+        return []
+    root = _cache_root()
+    snapshots = list(_snapshots(root, target))
+    methods = {s.repo: s.spec for s in snapshots if s.spec}
+    need_hub = not methods or any(s.missing_card for s in snapshots)
     remote = _hub_drafters(target) if not offline and need_hub else {}
     methods.update({repo: spec for repo, (spec, _) in remote.items()})
     rows = []
