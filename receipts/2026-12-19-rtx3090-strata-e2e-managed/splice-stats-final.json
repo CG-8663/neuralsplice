@@ -3,15 +3,15 @@
   "engine": "strata",
   "spec_decode_active": true,
   "acceleration": true,
-  "uptime_s": 39.5,
+  "uptime_s": 32.3,
   "requests": 26,
   "prompt_tokens": 1942,
   "completion_tokens": 4808,
-  "decode_tok_s": 309.19,
+  "decode_tok_s": 300.73,
   "spec": {
-    "offered": 8226,
-    "accepted": 3574,
-    "accept_rate": 0.4345
+    "offered": 8240,
+    "accepted": 3572,
+    "accept_rate": 0.4335
   },
   "engines": [
     {
@@ -73,20 +73,20 @@
   },
   "latency": {
     "samples": 26,
-    "p50_ms": 653.27,
-    "p95_ms": 981.75
+    "p50_ms": 693.21,
+    "p95_ms": 949.65
   },
   "managed": {
-    "rounds": 1208,
-    "drafted": 1200,
-    "verify_rows": 9434,
-    "draft_us": 86876,
-    "verify_us": 15110784,
+    "rounds": 1210,
+    "drafted": 1202,
+    "verify_rows": 9450,
+    "draft_us": 80563,
+    "verify_us": 15177491,
     "commit_us": 0
   },
   "savings": {
     "native_equiv_us": 0,
-    "splice_decode_us": 15550185,
+    "splice_decode_us": 15987724,
     "saved_us": 0,
     "savings_pct": 0.0
   },

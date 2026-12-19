@@ -113,15 +113,15 @@
 \@namedef{rv@engines.prismml.parity}{192/192}
 \@namedef{rv@engines.strata.parity}{16/16}
 \@namedef{rv@engines.strata3090.fnv}{12/12}
-\@namedef{rv@engines.strata3090.managed}{304.11}
+\@namedef{rv@engines.strata3090.managed}{303.79}
 \@namedef{rv@engines.strata3090.parity}{48/48}
-\@namedef{rv@engines.strata3090.peak}{448.69}
-\@namedef{rv@engines.strata3090.plain}{138.73}
+\@namedef{rv@engines.strata3090.peak}{446.97}
+\@namedef{rv@engines.strata3090.plain}{138.27}
 \@namedef{rv@engines.strata3090.spec-k}{7}
-\@namedef{rv@engines.strata3090.speedup}{2.19}
-\@namedef{rv@engines.strata3090.wall}{276.64}
-\@namedef{rv@engines.strata3090.wall-plain}{132.89}
-\@namedef{rv@engines.strata3090.wall-speedup}{2.08}
+\@namedef{rv@engines.strata3090.speedup}{2.20}
+\@namedef{rv@engines.strata3090.wall}{280.35}
+\@namedef{rv@engines.strata3090.wall-plain}{133.22}
+\@namedef{rv@engines.strata3090.wall-speedup}{2.10}
 \@namedef{rv@engines.stratamtp.gb10.best}{1.48}
 \@namedef{rv@engines.stratamtp.gb10.best-k}{2}
 \@namedef{rv@engines.stratamtp.gb10.k1}{1.42}
@@ -472,7 +472,7 @@ Learned SPLM & 65.45 & 6/6 & 77.31 & 57.38 & 64.61 \\
 Engine & Host & Target & Speedup & Parity \\
 \midrule
 llama.cpp, DFlash2 & RTX 3090 & Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} & 1.06$\times$ & 88/88 legs \\
-Strata, DFlash2 & RTX 3090 & Qwen4-35B-A3B Compact & 2.19$\times$ & 48/48 legs \\
+Strata, DFlash2 & RTX 3090 & Qwen4-35B-A3B Compact & 2.20$\times$ & 48/48 legs \\
 llama.cpp, adaptive-K & RTX 5060 Ti & Qwen3-4B \texttt{Q4\_K\_M} & 1.45$\times$ & 1{,}788 calls \\
 llama.cpp, Vulkan & M1 Max & Qwen4-35B IQ2X-mix & 0.84$\times$ & 72/72 legs \\
 llama.cpp, DFlash2 & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 0.71$\times$ & 132/132 legs \\
@@ -726,7 +726,7 @@ Online policy with lookup & RTX 5090 & Qwen3-14B & plain serving & +22.4\% & 30{
 Door serving loop & RTX 5090 & Qwen3-14B & native greedy & +9.8\% & 24/24 groups \\
 DFlash2 drafter & RTX 5090 & \qwen{} & verify-off build & +8.6\% & 48/48 replies \\
 \midrule%
-Strata managed, DFlash2 & RTX 3090 & \qwen{} Compact & plain worker & 2.19$\times$ & 48/48 legs \\
+Strata managed, DFlash2 & RTX 3090 & \qwen{} Compact & plain worker & 2.20$\times$ & 48/48 legs \\
 Split VERIFY, tuned & RTX 5060 Ti & \qwen{} & plain worker & 1.155$\times$ & 72/72 legs \\
 Split VERIFY, held-out & RTX 5060 Ti & \qwen{} & plain worker & 1.055$\times$ & 72/72 legs \\
 Static $K=3$, draft model & GB10 & Qwen3-32B & plain worker & 1.84$\times$ & 48/48 runs \\

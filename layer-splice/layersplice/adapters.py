@@ -109,6 +109,7 @@ SPECS = {
         "bin": "ls-worker-strata-q4",
         "verify": True,
         "strata": True,
+        "probe_capabilities": True,
     },
     "phosphene": {
         "worker": PHOSPHENE_WORKER,

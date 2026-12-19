@@ -1,0 +1,466 @@
+// ls_strata_q4_loop.h: Host-independent LSP1 protocol loop, inline PieceTable,
+// and IEEE-754 fp16 logits serialization for ls-worker-strata-q4.
+//
+// Factored out of ls_worker_strata_q4.cpp (mirroring ls_strata_worker.h) so the
+// exact managed-decode + SEND_LOGITS record loop can be tested offline against
+// splice-core without CUDA or the Strata Q4Lite SDK.
+#pragma once
+
+#include "lsp1.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#ifndef LS_STRATA_Q4_DIE
+#define LS_STRATA_Q4_DIE(msg)                                      \
+    do {                                                           \
+        fprintf(stderr, "ls-worker-strata-q4: %s\n", (msg));       \
+        exit(1);                                                   \
+    } while (0)
+#endif
+
+// IEEE-754 fp32 -> fp16 (round-to-nearest-even); matches ls_worker_llamacpp.cpp
+// and ls_strata_worker.h for ABI.md SEND_LOGITS [1,1,V] fp16 records.
+static inline uint16_t ls_q4_f32_to_f16(float x) {
+    uint32_t b = 0;
+    std::memcpy(&b, &x, 4);
+    const uint32_t sign = (b >> 16) & 0x8000u;
+    const uint32_t exp_raw = (b >> 23) & 0xffu;
+    const uint32_t m = b & 0x7fffffu;
+    if (exp_raw == 0xffu) {
+        if (m != 0) return static_cast<uint16_t>(sign | 0x7e00u);  // NaN
+        return static_cast<uint16_t>(sign | 0x7c00u);              // Inf
+    }
+    const int e = static_cast<int>(exp_raw) - 112;
+    if (e <= 0) return static_cast<uint16_t>(sign);
+    if (e >= 31) return static_cast<uint16_t>(sign | 0x7bffu);
+    return static_cast<uint16_t>(
+        sign | ((static_cast<uint32_t>(e) << 10) + ((m + 0xfffu + ((m >> 13) & 1u)) >> 13)));
+}
+
+// ------------------------------------------------------------------ PieceTable
+// Minimal, dependency-free HuggingFace ByteLevel-BPE tokenizer.json decoder
+// for inline LSP1_HAS_PIECES streaming (zero HTTP detokenize round-trips during
+// SSE or buffered decode).
+struct PieceTable {
+    std::vector<std::string> pieces;
+    bool loaded = false;
+
+    static void build_byte_decoder(int rev[512]) {
+        for (int i = 0; i < 512; ++i) rev[i] = -1;
+        bool direct[256] = {};
+        for (int b = 33; b <= 126; ++b) direct[b] = true;
+        for (int b = 161; b <= 172; ++b) direct[b] = true;
+        for (int b = 174; b <= 255; ++b) direct[b] = true;
+        int n = 0;
+        for (int b = 0; b < 256; ++b) {
+            if (direct[b]) rev[b] = b;
+            else rev[256 + n++] = b;
+        }
+    }
+
+    static std::string decode_byte_level(const std::string & s, const int rev[512]) {
+        std::string out;
+        out.reserve(s.size());
+        size_t i = 0;
+        while (i < s.size()) {
+            uint32_t cp = 0;
+            unsigned char c0 = static_cast<unsigned char>(s[i]);
+            if (c0 < 0x80) {
+                cp = c0;
+                i += 1;
+            } else if ((c0 & 0xE0) == 0xC0 && i + 1 < s.size()) {
+                cp = ((c0 & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+                i += 2;
+            } else if ((c0 & 0xF0) == 0xE0 && i + 2 < s.size()) {
+                cp = ((c0 & 0x0Fu) << 12) |
+                     ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+                     (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+                i += 3;
+            } else if ((c0 & 0xF8) == 0xF0 && i + 3 < s.size()) {
+                cp = ((c0 & 0x07u) << 18) |
+                     ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+                     ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
+                     (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
+                i += 4;
+            } else {
+                out.push_back(s[i++]);
+                continue;
+            }
+            if (cp < 512 && rev[cp] >= 0) {
+                out.push_back(static_cast<char>(rev[cp]));
+            } else {
+                if (cp < 0x80) out.push_back(static_cast<char>(cp));
+                else if (cp < 0x800) {
+                    out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else if (cp < 0x10000) {
+                    out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else {
+                    out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                }
+            }
+        }
+        return out;
+    }
+
+    static bool parse_json_string(const std::string & src, size_t & p, std::string & out) {
+        if (p >= src.size() || src[p] != '"') return false;
+        ++p;
+        out.clear();
+        auto hex4 = [&](uint32_t & val) -> bool {
+            if (p + 4 > src.size()) return false;
+            val = 0;
+            for (int k = 0; k < 4; ++k) {
+                char ch = src[p++];
+                val <<= 4;
+                if (ch >= '0' && ch <= '9') val |= static_cast<uint32_t>(ch - '0');
+                else if (ch >= 'a' && ch <= 'f') val |= static_cast<uint32_t>(ch - 'a' + 10);
+                else if (ch >= 'A' && ch <= 'F') val |= static_cast<uint32_t>(ch - 'A' + 10);
+                else return false;
+            }
+            return true;
+        };
+        auto append_utf8 = [&](uint32_t cp) {
+            if (cp < 0x80) out.push_back(static_cast<char>(cp));
+            else if (cp < 0x800) {
+                out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            } else if (cp < 0x10000) {
+                out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            } else {
+                out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            }
+        };
+        while (p < src.size()) {
+            char c = src[p++];
+            if (c == '"') return true;
+            if (c != '\\') { out.push_back(c); continue; }
+            if (p >= src.size()) return false;
+            char esc = src[p++];
+            switch (esc) {
+                case '"':  out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/':  out.push_back('/'); break;
+                case 'b':  out.push_back('\b'); break;
+                case 'f':  out.push_back('\f'); break;
+                case 'n':  out.push_back('\n'); break;
+                case 'r':  out.push_back('\r'); break;
+                case 't':  out.push_back('\t'); break;
+                case 'u': {
+                    uint32_t cp = 0;
+                    if (!hex4(cp)) return false;
+                    if (cp >= 0xD800 && cp <= 0xDBFF && p + 2 <= src.size() && src[p] == '\\' && src[p + 1] == 'u') {
+                        p += 2;
+                        uint32_t lo = 0;
+                        if (!hex4(lo)) return false;
+                        cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                    }
+                    append_utf8(cp);
+                    break;
+                }
+                default: return false;
+            }
+        }
+        return false;
+    }
+
+    static void skip_ws(const std::string & s, size_t & p) {
+        while (p < s.size() && (s[p] == ' ' || s[p] == '\n' || s[p] == '\r' || s[p] == '\t')) ++p;
+    }
+
+    bool load_tokenizer_json(const std::string & path) {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return false;
+        std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (src.empty()) return false;
+
+        int rev[512];
+        build_byte_decoder(rev);
+
+        const size_t vpos = src.find("\"vocab\"");
+        if (vpos == std::string::npos) return false;
+        size_t p = src.find('{', vpos + 7);
+        if (p == std::string::npos) return false;
+        ++p;
+        pieces.clear();
+        pieces.reserve(262144);
+        std::string key;
+        while (p < src.size()) {
+            skip_ws(src, p);
+            if (p >= src.size() || src[p] == '}') { ++p; break; }
+            if (src[p] == ',') { ++p; continue; }
+            if (!parse_json_string(src, p, key)) return false;
+            skip_ws(src, p);
+            if (p >= src.size() || src[p] != ':') return false;
+            ++p;
+            skip_ws(src, p);
+            char * endp = nullptr;
+            long id = std::strtol(src.c_str() + p, &endp, 10);
+            if (endp == src.c_str() + p || id < 0) return false;
+            p = static_cast<size_t>(endp - src.c_str());
+            if (static_cast<size_t>(id) >= pieces.size()) pieces.resize(static_cast<size_t>(id) + 1);
+            pieces[static_cast<size_t>(id)] = decode_byte_level(key, rev);
+        }
+
+        const size_t apos = src.find("\"added_tokens\"");
+        if (apos != std::string::npos) {
+            size_t q = src.find('[', apos + 14);
+            if (q != std::string::npos) {
+                ++q;
+                while (q < src.size()) {
+                    skip_ws(src, q);
+                    if (q >= src.size() || src[q] == ']') break;
+                    if (src[q] == ',') { ++q; continue; }
+                    if (src[q] != '{') break;
+                    ++q;
+                    long aid = -1;
+                    std::string content;
+                    int depth = 1;
+                    while (q < src.size() && depth > 0) {
+                        skip_ws(src, q);
+                        if (q >= src.size()) break;
+                        if (src[q] == '}') { --depth; ++q; break; }
+                        if (src[q] == ',') { ++q; continue; }
+                        std::string fk;
+                        if (!parse_json_string(src, q, fk)) break;
+                        skip_ws(src, q);
+                        if (q >= src.size() || src[q] != ':') break;
+                        ++q;
+                        skip_ws(src, q);
+                        if (fk == "id") {
+                            char * ep = nullptr;
+                            aid = std::strtol(src.c_str() + q, &ep, 10);
+                            q = static_cast<size_t>(ep - src.c_str());
+                        } else if (fk == "content") {
+                            parse_json_string(src, q, content);
+                        } else if (src[q] == '"') {
+                            std::string dummy;
+                            parse_json_string(src, q, dummy);
+                        } else {
+                            while (q < src.size() && src[q] != ',' && src[q] != '}') ++q;
+                        }
+                    }
+                    if (aid >= 0) {
+                        if (static_cast<size_t>(aid) >= pieces.size()) pieces.resize(static_cast<size_t>(aid) + 1);
+                        pieces[static_cast<size_t>(aid)] = content;
+                    }
+                }
+            }
+        }
+        loaded = !pieces.empty();
+        return loaded;
+    }
+
+    const std::string * get(uint32_t id) const {
+        if (!loaded || id >= pieces.size()) return nullptr;
+        return &pieces[id];
+    }
+};
+
+static inline void ls_q4_produce_tokens(lsp1_channel * out, const uint32_t * ids, uint32_t n,
+                                        uint32_t flags, bool end, const PieceTable & pt) {
+    constexpr uint32_t stride = 1 + LSP1_PIECE_BYTES / 4;
+    constexpr uint32_t width = 1 + stride;
+    uint32_t shape[3] = { 1, n, 1 };
+    flags &= ~LSP1_END_OF_SESSION;
+    if ((flags & LSP1_WANT_PIECES) && pt.loaded && n <= 16 &&
+        static_cast<uint64_t>(n) * width * 4 <= lsp1_channel_capacity(out)) {
+        uint32_t packet[16 * width];
+        std::memcpy(packet, ids, n * 4);
+        bool ok = true;
+        for (uint32_t i = 0; i < n; ++i) {
+            const std::string * pc = pt.get(ids[i]);
+            if (!pc || pc->size() > LSP1_PIECE_BYTES) { ok = false; break; }
+            uint32_t * slot = packet + n + i * stride;
+            char * data = reinterpret_cast<char *>(slot + 1);
+            slot[0] = static_cast<uint32_t>(pc->size());
+            std::memcpy(data, pc->data(), pc->size());
+            if (pc->size() < LSP1_PIECE_BYTES)
+                std::memset(data + pc->size(), 0, LSP1_PIECE_BYTES - pc->size());
+        }
+        if (ok) {
+            shape[2] = width;
+            if (!lsp1_produce(out, packet, static_cast<uint64_t>(n) * width * 4, shape, flags | LSP1_HAS_PIECES, end))
+                LS_STRATA_Q4_DIE("token+pieces record exceeds channel capacity");
+            return;
+        }
+    }
+    if (!lsp1_produce(out, ids, static_cast<uint64_t>(n) * 4, shape, flags, end))
+        LS_STRATA_Q4_DIE("token record exceeds channel capacity");
+}
+
+struct LsStrataQ4Stats {
+    uint64_t total_reqs = 0;
+    uint64_t total_rounds = 0;
+    uint64_t total_offered = 0;
+    uint64_t total_accepted = 0;
+};
+
+template <typename Eng>
+static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_channel * out,
+                                          const PieceTable & pt, const std::vector<int32_t> & eog_ids) {
+    auto is_eog = [&](int32_t tok) -> bool {
+        return std::binary_search(eog_ids.begin(), eog_ids.end(), tok);
+    };
+    auto eog_at = [&](const uint32_t * toks, uint32_t n) -> uint32_t {
+        for (uint32_t i = 0; i < n; ++i)
+            if (is_eog(static_cast<int32_t>(toks[i])))
+                return static_cast<uint32_t>(i + 1) << LSP1_EOG_SHIFT;
+        return 0u;
+    };
+
+    std::vector<uint8_t> buf(lsp1_channel_capacity(in));
+    std::vector<float> logits_f32;
+    std::vector<uint16_t> logits_f16;
+    bool in_request = false;
+    bool in_sampled = false;
+    bool state_dirty = false;  // avoids redundant eng.reset() when already reset
+    LsStrataQ4Stats st;
+    std::string err;
+
+    for (;;) {
+        uint32_t shape[3] = {}, flags = 0;
+        if (buf.size() < lsp1_channel_capacity(in)) buf.resize(lsp1_channel_capacity(in));
+        int rc = lsp1_consume(in, buf.data(), buf.size(), shape, &flags, 3600.0);
+        if (rc <= 0) LS_STRATA_Q4_DIE("consume timeout/error");
+        const bool pending_end = (flags & LSP1_END_OF_SESSION) != 0;
+
+        if (flags & LSP1_COMMIT) {
+            const uint32_t n_trim = *reinterpret_cast<const uint32_t *>(buf.data());
+            if ((flags & LSP1_RESET) || n_trim == UINT32_MAX) {
+                if (state_dirty || in_request) {
+                    eng.reset();
+                    state_dirty = false;
+                }
+                in_request = false;
+                in_sampled = false;
+            }
+            if (pending_end) break;
+            continue;
+        }
+
+        if (flags & (LSP1_ROOT_SNAP | LSP1_ROOT_RESTORE | LSP1_ROOT_DROP)) {
+            const uint32_t reply[2] = { 9u, static_cast<uint32_t>(eng.pos()) };
+            const uint32_t rshape[3] = { 1, 2, 1 };
+            lsp1_produce(out, reply, sizeof(reply), rshape, 0, pending_end);
+            if (pending_end) break;
+            continue;
+        }
+
+        if (flags & LSP1_MANAGED) {
+            if (flags & LSP1_SEND_LOGITS)
+                LS_STRATA_Q4_DIE("LSP1_MANAGED does not support SEND_LOGITS");
+            if (in_sampled)
+                LS_STRATA_Q4_DIE("LSP1_MANAGED cannot follow a sampled SEND_LOGITS prefill");
+            const int32_t anchor = reinterpret_cast<const int32_t *>(buf.data())[0];
+            const uint32_t K = reinterpret_cast<const uint32_t *>(buf.data())[1];
+            uint32_t out_u32[16] = {};
+            int out_i32[16] = {};
+            int n_out = 0, n_off = 0, n_rows = 1;
+            uint32_t draft_us = 0, verify_us = 0;
+            if (!eng.step_managed(anchor, static_cast<int>(K), out_i32, n_out, n_off, n_rows,
+                                  draft_us, verify_us, err))
+                LS_STRATA_Q4_DIE(("managed step failed: " + err).c_str());
+            const uint32_t emit = static_cast<uint32_t>(n_out);
+            for (uint32_t i = 0; i < emit; ++i) out_u32[i] = static_cast<uint32_t>(out_i32[i]);
+            const uint32_t offered = static_cast<uint32_t>(n_off);
+            const uint32_t accepted = (offered > 0 && emit > 0) ? (emit - 1u) : 0u;
+            const uint32_t rows = static_cast<uint32_t>(n_rows);
+            st.total_rounds += 1;
+            st.total_offered += offered;
+            st.total_accepted += accepted;
+            state_dirty = true;
+            const uint32_t reply_flags = (flags & LSP1_WANT_PIECES) | LSP1_MANAGED_DONE | eog_at(out_u32, emit);
+            ls_q4_produce_tokens(out, out_u32, emit, reply_flags, false, pt);
+            const uint32_t stats[LSP1_MANAGED_STATS] = { offered, accepted, rows, draft_us, verify_us, 0u };
+            const uint32_t sshape[3] = { 1, LSP1_MANAGED_STATS, 1 };
+            if (!lsp1_produce(out, stats, sizeof(stats), sshape, 0, pending_end))
+                LS_STRATA_Q4_DIE("managed stats record exceeds channel capacity");
+            if (pending_end) break;
+            continue;
+        }
+
+        if (flags & LSP1_VERIFY)
+            LS_STRATA_Q4_DIE("LSP1_VERIFY unsupported: use LSP1_MANAGED");
+
+        // Plain token record: prefill (start of request) or single-token plain/sampled decode step.
+        const int S = static_cast<int>(shape[1] ? shape[1] : shape[0]);
+        if (S <= 0) LS_STRATA_Q4_DIE("empty token record");
+        const int32_t * ids = reinterpret_cast<const int32_t *>(buf.data());
+        const bool want_logits = (flags & LSP1_SEND_LOGITS) != 0;
+        const bool just_prefilled = !in_request;
+        int next_tok = 0;
+
+        if (just_prefilled) {
+            st.total_reqs += 1;
+            const bool need_reset = state_dirty;
+            if (eng.has_df2() && !want_logits) {
+                if (!eng.prefill_df2(ids, S, need_reset, next_tok, err))
+                    LS_STRATA_Q4_DIE(("prefill failed: " + err).c_str());
+            } else {
+                if (!eng.prefill_plain(ids, S, need_reset, want_logits ? &logits_f32 : nullptr, next_tok, err))
+                    LS_STRATA_Q4_DIE(("plain prefill failed: " + err).c_str());
+            }
+            in_request = true;
+            in_sampled = want_logits;
+            state_dirty = true;
+        } else {
+            if (!eng.decode_plain(ids, S, want_logits ? &logits_f32 : nullptr, next_tok, err))
+                LS_STRATA_Q4_DIE(("plain decode failed: " + err).c_str());
+            state_dirty = true;
+        }
+
+        const uint32_t tok_u32 = static_cast<uint32_t>(next_tok);
+        uint32_t reply_flags = (flags & ~(LSP1_END_OF_SESSION)) | eog_at(&tok_u32, 1);
+        if (want_logits) {
+            // Sampled steps (runSampledPipeline / sampleStep) ignore worker pieces and
+            // expect a plain [1,1,1] u32 argmax record followed by [1,1,V] fp16 logits.
+            reply_flags &= ~LSP1_WANT_PIECES;
+        }
+        ls_q4_produce_tokens(out, &tok_u32, 1, reply_flags, want_logits ? false : pending_end, pt);
+
+        if (want_logits) {
+            const size_t full_v = logits_f32.size();
+            const size_t eng_v = static_cast<size_t>(std::max(0, eng.vocab()));
+            if (full_v == 0 || (eng_v > 0 && full_v < eng_v))
+                LS_STRATA_Q4_DIE("SEND_LOGITS returned empty or short logits");
+            // When tokenizer.json is loaded, emit up to its unpadded vocabulary size so
+            // shape[2] matches strata_tokenizer_srv GET /vocab (e.g. 248077 vs padded 248320)
+            // and sampling can never draw an unmapped padding row.
+            size_t n_emit = eng_v > 0 ? eng_v : full_v;
+            if (pt.loaded && !pt.pieces.empty() && pt.pieces.size() < n_emit)
+                n_emit = pt.pieces.size();
+            logits_f16.resize(n_emit);
+            for (size_t i = 0; i < n_emit; ++i)
+                logits_f16[i] = ls_q4_f32_to_f16(logits_f32[i]);
+            const uint32_t lshape[3] = { 1, 1, static_cast<uint32_t>(n_emit) };
+            if (!lsp1_produce(out, logits_f16.data(), static_cast<uint64_t>(n_emit) * 2, lshape, 0, pending_end))
+                LS_STRATA_Q4_DIE("SEND_LOGITS output exceeds channel capacity");
+        } else if (just_prefilled && eng.has_df2()) {
+            // Overlap initial DFlash2 draft after sending the prefill token so GPU work
+            // runs while splice-core processes the prefill reply and sends LSP1_MANAGED.
+            eng.after_prefill_reply();
+        }
+        if (pending_end) break;
+    }
+    return st;
+}

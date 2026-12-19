@@ -352,7 +352,7 @@ splice up                      your app ──OpenAI API──▶ <span class="h
       </thead>
       <tbody>
         <tr class="win"><td><strong>xkv-bridge 64K KV streaming</strong>, wall-clock (not speculation)</td><td>M1 Max iGPU (Vulkan) + RTX 5060 Ti</td><td>Qwen3-0.6B bf16</td><td class="num"><strong>7.16x</strong></td><td>exact, 4/4 ABBA pairs</td></tr>
-        <tr class="win"><td><strong>Managed decode, Strata Q4Lite + DFlash2</strong> (304.11 vs 138.73 tok/s; 276.64 HTTP wall)</td><td>RTX 3090</td><td>Qwen4-35B-A3B Compact</td><td class="num"><strong>2.19x</strong></td><td>48/48 legs + 12/12 cross-binary FNV-64</td></tr>
+        <tr class="win"><td><strong>Managed decode, Strata Q4Lite + DFlash2</strong> (303.79 vs 138.27 tok/s decode; 280.35 pooled HTTP wall)</td><td>RTX 3090</td><td>Qwen4-35B-A3B Compact</td><td class="num"><strong>2.20x</strong></td><td>48/48 legs + 12/12 cross-binary FNV-64</td></tr>
         <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-32B Q4_K_M</td><td class="num">1.84x</td><td>48/48 runs token-identical</td></tr>
         <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-14B Q4_K_M fine-tune</td><td class="num">1.43x</td><td>48/48 runs token-identical</td></tr>
         <tr><td>Managed decode, llama.cpp + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">1.37x</td><td>132/132 legs</td></tr>
@@ -397,7 +397,7 @@ splice up                      your app ──OpenAI API──▶ <span class="h
         <tr><td><strong>mlx-serve</strong></td><td>macOS Metal</td><td>Tier-1 · CI if configured</td><td>R10 monolith + split seams</td></tr>
         <tr><td><strong>vLLM</strong></td><td>Linux CUDA</td><td>Tier-1 · CI if configured</td><td>R5 layer-range, 12/12 greedy</td></tr>
         <tr><td><strong>SGLang</strong></td><td>Linux CUDA</td><td>Tier-1 · CI if configured</td><td>R6 bitwise-equal hidden records</td></tr>
-        <tr><td><strong>Strata</strong></td><td>CUDA</td><td>experimental</td><td>RTX 3090 managed decode 304.11 tok/s (2.19x, 48/48 legs); GB10 16/16 split</td></tr>
+        <tr><td><strong>Strata</strong></td><td>CUDA</td><td>experimental</td><td>RTX 3090 managed decode 303.79 tok/s (2.20x; 280.35 pooled HTTP wall, 48/48 legs); GB10 16/16 split</td></tr>
         <tr><td>ik_llama.cpp</td><td>CUDA · CPU</td><td>experimental</td><td>token-identical 3-stage split</td></tr>
         <tr><td>sandrune</td><td>Apple-Silicon Linux/Vulkan</td><td>experimental</td><td>R8, 8/8 greedy on 3 arms</td></tr>
         <tr><td>Ollama</td><td>all</td><td>experimental</td><td>token-identical 2-stage split</td></tr>

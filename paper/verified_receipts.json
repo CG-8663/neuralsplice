@@ -214,14 +214,14 @@
     "sha256": "77e66a05195b4d4c43520c19eb6b0e3d130a497a009df23cdfa7ab6ab290fb0e"
   },
   "ENGSTRATA3090": {
-    "note": "NeuralSplice managed decode through Strata Q4Lite worker + DFlash2 on RTX 3090 (zero opt-in env vars, warm RAM-locked PLE-Q8): 2.192x plain (304.11 vs 138.73 tok/s decode; 276.64 tok/s HTTP wall), 48/48 ABBA legs bit-identical, 12/12 cross-binary FNV-64 exact",
+    "note": "NeuralSplice managed decode through Strata Q4Lite worker + DFlash2 on RTX 3090 (zero opt-in env vars, warm RAM-locked PLE-Q8): 2.197x plain decode (303.79 vs 138.27 tok/s decode; 280.35 vs 133.22 tok/s pooled HTTP wall, 2.104x), 48/48 ABBA legs bit-identical, 12/12 cross-binary FNV-64 exact, live positive-temperature SEND_LOGITS fallback verified",
     "path": "receipts/2026-12-19-rtx3090-strata-e2e-managed/receipt.json",
-    "sha256": "d4e25ba5d86b750217edcc48b6a1631b008dfe326e1a3fad31a0ec49d7b00684"
+    "sha256": "ebb568ebee090f37c60956d54cfda644b0a9893b10d1222e1ced61dff9e6d2cf"
   },
   "ENGSTRATA3090ROWS": {
     "note": "Per-leg raw token IDs and timing behind ENGSTRATA3090 (S0 warmup + 48 ABBA legs A1/B1/B2/A2)",
     "path": "receipts/2026-12-19-rtx3090-strata-e2e-managed/rows.json",
-    "sha256": "36bcc2134e969d24a2da5a9da897c9c67093996adfa2b832edc8c1aad2f7608d"
+    "sha256": "39937ddf6312f496aa01443ad397c8292b21fc2a1d2eebf07244f48bc252c9d1"
   },
   "ENGVULKANM1": {
     "note": "Vulkan split-VERIFY on Apple M1 Max: 0.84x plain measured loss, 84/84 legs token-exact of which 72 are independent decode legs and 12 are the stock-reference S0 legs (#124)",

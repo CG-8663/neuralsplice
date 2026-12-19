@@ -417,14 +417,49 @@ def _py_imports(py: str, module: str, path: str = "", timeout: float = 30) -> bo
         return False
 
 
+def _probe_bin_capabilities(binp: str, timeout: float = 5.0) -> tuple[bool, bool]:
+    """Query a native worker binary's --capabilities manifest.
+
+    Returns (linked_engine, verify_supported). A protocol-only build built
+    without its engine SDK reports `engine_bind=none ...` and `cap=verify stub`
+    and exits 1 on start, so it must never be treated as spawnable or
+    verify-capable.
+    """
+    exe = binp if os.path.isfile(binp) else shutil.which(binp)
+    if not exe or not os.access(exe, os.X_OK):
+        return False, False
+    try:
+        proc = subprocess.run(
+            [exe, "--capabilities"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return False, False
+    if proc.returncode != 0:
+        return False, False
+    engine_bind = ""
+    verify_cap = ""
+    for line in proc.stdout.splitlines():
+        s = line.strip()
+        if s.startswith("engine_bind="):
+            engine_bind = s.split("=", 1)[1].strip()
+        elif s.startswith("cap=verify"):
+            parts = s.split(None, 1)
+            verify_cap = parts[1].strip() if len(parts) > 1 else ""
+    linked = engine_bind.startswith("linked")
+    verify_ok = linked and verify_cap.startswith("supported")
+    return linked, verify_ok
+
+
 def probe_engines() -> dict:
     """{engine: {'spawnable': bool, 'kind': 'bin'|'py', 'verify': bool}}.
     Spawnable = the binary (or python + worker script) actually exists here
-    or via its LS_* override. `verify` = the adapter spec's fact that the
-    worker answers FLAG_VERIFY with one argmax per row and rolls back on
-    COMMIT, so the door may draft against it (n-gram or a draft worker) and
-    every emitted token is still the target's argmax. It is not a manifest
-    draft_verify claim: that still needs a managed receipt."""
+    or via its LS_* override (and, for binaries that ship protocol-only
+    SDK-free builds, reports a linked engine binding via --capabilities).
+    `verify` = the adapter spec's fact that the worker answers FLAG_VERIFY
+    with one argmax per row and rolls back on COMMIT, so the door may draft
+    against it (n-gram or a draft worker) and every emitted token is still
+    the target's argmax. It is not a manifest draft_verify claim: that still
+    needs a managed receipt."""
     out = {}
     for eng, spec in adapters.SPECS.items():
         eu = eng.upper().replace("-", "_")
@@ -440,6 +475,12 @@ def probe_engines() -> dict:
         ok = bin_ok or \
             bool(py and worker and os.path.isfile(py)
                  and os.path.isfile(worker))
+        verify = bool(spec.get("verify"))
+        if spec.get("probe_capabilities"):
+            if bin_ok and binp:
+                ok, verify = _probe_bin_capabilities(binp)
+            else:
+                ok, verify = False, False
         # An mlx-family worker spawns on the spec's interpreter; off macOS
         # mlx cannot exist there unless a venv carrying it is given, so a
         # spawn would die on ImportError. Probe the interpreter itself.
@@ -453,7 +494,7 @@ def probe_engines() -> dict:
                              os.environ.get(spec.get("path_env", ""), ""), timeout=180)
         out[eng] = {"spawnable": ok and not spec.get("manifest_only", False),
                     "kind": "bin" if binp else "py",
-                    "verify": bool(spec.get("verify"))}
+                    "verify": verify}
     return out
 
 

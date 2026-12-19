@@ -55,7 +55,7 @@ the same as wins. Decode tok/s unless noted.
 | Path | Hardware | Model | Speedup | Parity |
 |---|---|---|---:|---|
 | xkv-bridge 64K KV streaming, wall-clock (not speculation) | M1 Max iGPU (Vulkan) + RTX 5060 Ti | Qwen3-0.6B bf16 | 7.16x | exact, 4/4 ABBA pairs |
-| NeuralSplice managed decode, Strata Q4Lite + DFlash2 (`304.11` vs `138.73` tok/s; `276.64` HTTP wall) | RTX 3090 | Qwen4-35B-A3B Compact | 2.19x | 48/48 legs + 12/12 cross-binary FNV-64 |
+| NeuralSplice managed decode, Strata Q4Lite + DFlash2 (`303.79` vs `138.27` tok/s decode; `280.35` pooled HTTP wall) | RTX 3090 | Qwen4-35B-A3B Compact | 2.20x | 48/48 legs + 12/12 cross-binary FNV-64 |
 | NeuralSplice managed decode, static K=3 + 1.7B draft | DGX Spark GB10 | Qwen3-32B Q4_K_M | 1.84x | 48/48 runs token-identical |
 | NeuralSplice managed decode, static K=3 + 1.7B draft | DGX Spark GB10 | Qwen3-14B Q4_K_M fine-tune | 1.43x | 48/48 runs token-identical |
 | NeuralSplice managed decode, llama.cpp + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B-UD-Q4_K_M | 1.37x | 132/132 legs |
@@ -65,7 +65,7 @@ the same as wins. Decode tok/s unless noted.
 | NeuralSplice managed decode, PrismML + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B-UD-Q4_K_M | 0.89x | 84/84 legs |
 
 Receipts: [xkv-bridge long context](docs/benchmarking-and-parity.md) ·
-[RTX 3090 Strata managed (>=300 tok/s)](receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md) ·
+[RTX 3090 Strata managed (303.8 decode / 280.4 HTTP wall)](receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md) ·
 [GB10 margin veto](receipts/2026-12-16-gb10-margin-veto/README.md) ·
 [GB10 llama.cpp](receipts/2026-12-17-gb10-llamacpp-dflash2-managed/README.md) ·
 [M1 Max Vulkan managed](receipts/2026-12-16-m1-max-ngram-managed/README.md) ·

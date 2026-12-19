@@ -1,0 +1,351 @@
+// test_strata_q4_worker: unit + --serve harness for ls_strata_q4_loop.h
+// (the exact LSP1 managed-decode + SEND_LOGITS record loop used by
+// ls-worker-strata-q4). Runs offline without CUDA or the Strata Q4Lite SDK.
+//
+// Exercises:
+//   1. Greedy managed rounds (LSP1_MANAGED -> LSP1_MANAGED_DONE + inline pieces
+//      + LSP1_MANAGED_STATS) matching the target's deterministic chain.
+//   2. Positive-temperature SEND_LOGITS on plain prefill + decode steps:
+//      emits [1,1,1] u32 argmax (with SEND_LOGITS flag, no pieces) followed by
+//      [1,1,V_emit] fp16 logits truncated to tokenizer vocab (e.g. 24 < padded 32).
+//   3. Clean RESET between sampled (SEND_LOGITS) and greedy (LSP1_MANAGED)
+//      requests without redundant double resets.
+//   4. Explicit refusal of unsupported LSP1_VERIFY and LSP1_MANAGED|SEND_LOGITS.
+//   5. --serve <session> <in> <out> <eog> [tokenizer.json] mode for live
+//      end-to-end HTTP tests behind splice-core --managed-decode --engine strata.
+
+#include <exception>
+#include <string>
+
+struct LsQ4Refusal : std::exception {
+    std::string msg;
+    explicit LsQ4Refusal(const char * m) : msg(m) {}
+    const char * what() const noexcept override { return msg.c_str(); }
+};
+
+#define LS_STRATA_Q4_DIE(msg) throw LsQ4Refusal(msg)
+#include "ls_strata_q4_loop.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+static int failures = 0;
+#define CHECK(cond, ...)                                         \
+    do {                                                         \
+        if (!(cond)) {                                           \
+            failures++;                                          \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
+            fprintf(stderr, __VA_ARGS__);                        \
+            fprintf(stderr, "\n");                               \
+        }                                                        \
+    } while (0)
+
+// Deterministic fake Q4Lite engine with padded lm_head vocab (32) > tokenizer
+// vocab (24), mirroring Qwen4's 248320 vs 248077 padding.
+struct FakeQ4Engine {
+    int padded_vocab = 32;
+    int active_vocab = 16;  // tokens produced by deterministic transition
+    int cur_pos = 0;
+    int resets = 0;
+    int round_idx = 0;
+    bool df2_enabled = true;
+
+    int pos() const { return cur_pos; }
+    int vocab() const { return padded_vocab; }
+    bool has_df2() const { return df2_enabled; }
+
+    static int next_tok(int tok, int mod = 16) {
+        return (tok * 5 + 3) % mod;
+    }
+
+    // Build a peaked but non-degenerate logits row so argmax == next_tok(tok)
+    // and positive-temperature sampling draws diverse tokens inside [0, active_vocab).
+    void fill_logits(int tok, std::vector<float> & out, int & argmax) const {
+        argmax = next_tok(tok, active_vocab);
+        out.assign(static_cast<size_t>(padded_vocab), -20.0f);
+        for (int v = 0; v < active_vocab; ++v) {
+            const int dist = (v - argmax + active_vocab) % active_vocab;
+            if (dist == 0) out[static_cast<size_t>(v)] = 4.0f;
+            else if (dist == 1) out[static_cast<size_t>(v)] = 3.5f;
+            else if (dist == 2) out[static_cast<size_t>(v)] = 3.0f;
+            else if (dist == 3) out[static_cast<size_t>(v)] = 2.5f;
+            else out[static_cast<size_t>(v)] = -4.0f;
+        }
+        // Padded rows >= active_vocab have huge sentinel logits if not truncated
+        for (int v = active_vocab; v < padded_vocab; ++v)
+            out[static_cast<size_t>(v)] = -10.0f;
+    }
+
+    void reset() {
+        resets += 1;
+        cur_pos = 0;
+        round_idx = 0;
+    }
+
+    bool prefill_df2(const int32_t * ids, int S, bool need_reset, int & out_tok, std::string &) {
+        if (need_reset) reset();
+        cur_pos += S;
+        out_tok = next_tok(ids[S - 1], active_vocab);
+        return true;
+    }
+
+    void after_prefill_reply() {}
+
+    bool prefill_plain(const int32_t * ids, int S, bool need_reset,
+                       std::vector<float> * logits, int & out_tok, std::string &) {
+        if (need_reset) reset();
+        cur_pos += S;
+        if (logits) fill_logits(ids[S - 1], *logits, out_tok);
+        else out_tok = next_tok(ids[S - 1], active_vocab);
+        return true;
+    }
+
+    bool decode_plain(const int32_t * ids, int S,
+                      std::vector<float> * logits, int & out_tok, std::string &) {
+        cur_pos += S;
+        if (logits) fill_logits(ids[S - 1], *logits, out_tok);
+        else out_tok = next_tok(ids[S - 1], active_vocab);
+        return true;
+    }
+
+    bool step_managed(int32_t anchor, int K, int * out_toks, int & out_n, int & out_off,
+                      int & out_rows, uint32_t & draft_us, uint32_t & verify_us, std::string &) {
+        const int k = std::max(0, std::min(K, 7));
+        const int miss = (round_idx % 3 == 1);
+        const int acc = (df2_enabled && k > 0) ? (miss ? std::min(1, k) : k) : 0;
+        int cur = anchor;
+        out_n = acc + 1;
+        for (int i = 0; i < out_n; ++i) {
+            cur = next_tok(cur, active_vocab);
+            out_toks[i] = cur;
+        }
+        cur_pos += out_n;
+        out_off = df2_enabled ? k : 0;
+        out_rows = out_off + 1;
+        draft_us = 10;
+        verify_us = 50;
+        round_idx += 1;
+        return true;
+    }
+};
+
+struct Pipe {
+    std::string sess;
+    lsp1_channel * w_in = nullptr;
+    lsp1_channel * r_in = nullptr;
+    lsp1_channel * w_out = nullptr;
+    lsp1_channel * r_out = nullptr;
+
+    explicit Pipe(const char * tag) {
+        sess = std::string("tq4-") + tag + "-" +
+               std::to_string(static_cast<long long>(
+                   std::chrono::steady_clock::now().time_since_epoch().count()));
+        char p[LSP1_PATH_MAX];
+        lsp1_channel_path(p, sess.c_str(), "in");
+        lsp1_channel * c_in = lsp1_channel_create(p, "in", 1u << 16, LSP1_DTYPE_U32, 3);
+        lsp1_channel_path(p, sess.c_str(), "out");
+        lsp1_channel * c_out = lsp1_channel_create(p, "out", 1u << 16, LSP1_DTYPE_U32, 3);
+        lsp1_channel_close(c_in);
+        lsp1_channel_close(c_out);
+        lsp1_channel_path(p, sess.c_str(), "in");
+        w_in = lsp1_channel_open(p, false, 5.0);
+        r_in = lsp1_channel_open(p, false, 5.0);
+        lsp1_channel_path(p, sess.c_str(), "out");
+        w_out = lsp1_channel_open(p, false, 5.0);
+        r_out = lsp1_channel_open(p, false, 5.0);
+    }
+    ~Pipe() {
+        lsp1_channel_close(w_in); lsp1_channel_close(r_in);
+        lsp1_channel_close(w_out); lsp1_channel_close(r_out);
+        char p[LSP1_PATH_MAX];
+        lsp1_channel_path(p, sess.c_str(), "in"); unlink(p);
+        lsp1_channel_path(p, sess.c_str(), "out"); unlink(p);
+    }
+};
+
+static bool recv_rec(lsp1_channel * ch, std::vector<uint8_t> & dst,
+                     uint32_t shape[3], uint32_t * flags) {
+    dst.resize(lsp1_channel_capacity(ch));
+    return lsp1_consume(ch, dst.data(), dst.size(), shape, flags, 5.0) == 1;
+}
+
+static void t_managed_and_send_logits() {
+    Pipe pipe("ml");
+    FakeQ4Engine eng;
+    PieceTable pt;
+    pt.loaded = true;
+    pt.pieces.resize(24);  // unpadded tokenizer vocab (24) < padded lm_head (32)
+    for (size_t i = 0; i < pt.pieces.size(); ++i)
+        pt.pieces[i] = std::string(1, static_cast<char>('a' + (i % 24)));
+    std::vector<int32_t> eogs = { 19, 21 };
+
+    std::string died;
+    LsStrataQ4Stats st{};
+    std::thread th([&] {
+        try {
+            st = ls_strata_q4_serve(eng, pipe.r_in, pipe.w_out, pt, eogs);
+        } catch (const LsQ4Refusal & r) {
+            died = r.msg;
+        }
+    });
+
+    // 1. Greedy managed request with inline pieces
+    const uint32_t prompt[3] = { 5, 6, 7 };
+    uint32_t psh[3] = { 1, 3, 0 };
+    CHECK(lsp1_produce(pipe.w_in, prompt, sizeof(prompt), psh, LSP1_WANT_PIECES, false) > 0, "prefill produce");
+    std::vector<uint8_t> got;
+    uint32_t rs[3] = {}, rf = 0;
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "prefill reply");
+    CHECK((rf & LSP1_HAS_PIECES) != 0, "prefill inline piece flag");
+    const uint32_t first_tok = *reinterpret_cast<const uint32_t *>(got.data());
+    CHECK(first_tok == static_cast<uint32_t>(FakeQ4Engine::next_tok(7)), "first tok %u", first_tok);
+
+    const uint32_t mreq[2] = { first_tok, 3 };
+    uint32_t msh[3] = { 1, 2, 0 };
+    CHECK(lsp1_produce(pipe.w_in, mreq, sizeof(mreq), msh, LSP1_MANAGED | LSP1_WANT_PIECES, false) > 0, "managed produce");
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "managed tokens reply");
+    CHECK((rf & LSP1_MANAGED_DONE) != 0 && (rf & LSP1_HAS_PIECES) != 0, "managed flags 0x%x", rf);
+    CHECK(rs[1] == 4, "managed emit %u", rs[1]);
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "managed stats reply");
+    CHECK(rs[1] == LSP1_MANAGED_STATS, "stats len %u", rs[1]);
+
+    // 2. RESET -> sampled request (SEND_LOGITS on prefill and decode step)
+    const uint32_t rst = UINT32_MAX;
+    uint32_t csh[3] = { 1, 1, 0 };
+    CHECK(lsp1_produce(pipe.w_in, &rst, 4, csh, LSP1_COMMIT | LSP1_RESET, false) > 0, "reset produce");
+
+    CHECK(lsp1_produce(pipe.w_in, prompt, sizeof(prompt), psh, LSP1_SEND_LOGITS, false) > 0, "sampled prefill");
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "sampled prefill argmax");
+    CHECK((rf & LSP1_SEND_LOGITS) != 0 && (rf & LSP1_HAS_PIECES) == 0, "sampled argmax flags 0x%x", rf);
+    CHECK(rs[0] == 1 && rs[1] == 1 && rs[2] == 1, "sampled argmax shape [%u,%u,%u]", rs[0], rs[1], rs[2]);
+    const uint32_t am0 = *reinterpret_cast<const uint32_t *>(got.data());
+    CHECK(am0 == first_tok, "sampled argmax %u != %u", am0, first_tok);
+
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "sampled prefill logits");
+    CHECK(rs[0] == 1 && rs[1] == 1 && rs[2] == 24, "logits shape [%u,%u,%u] expected [1,1,24]", rs[0], rs[1], rs[2]);
+    const uint16_t * lg = reinterpret_cast<const uint16_t *>(got.data());
+    CHECK(lg[am0] == ls_q4_f32_to_f16(4.0f), "logits[argmax]=0x%04x != 0x%04x", lg[am0], ls_q4_f32_to_f16(4.0f));
+    const uint32_t alt = (am0 + 1) % 16;
+    CHECK(lg[alt] == ls_q4_f32_to_f16(3.5f), "logits[alt]=0x%04x != 0x%04x", lg[alt], ls_q4_f32_to_f16(3.5f));
+
+    // Single-token sampled decode step choosing non-argmax `alt`
+    uint32_t dsh[3] = { 1, 1, 0 };
+    CHECK(lsp1_produce(pipe.w_in, &alt, 4, dsh, LSP1_SEND_LOGITS, false) > 0, "sampled step");
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "sampled step argmax");
+    CHECK((rf & LSP1_SEND_LOGITS) != 0, "sampled step flags 0x%x", rf);
+    const uint32_t am1 = *reinterpret_cast<const uint32_t *>(got.data());
+    CHECK(am1 == static_cast<uint32_t>(FakeQ4Engine::next_tok(static_cast<int>(alt))), "step argmax %u", am1);
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "sampled step logits");
+    CHECK(rs[0] == 1 && rs[1] == 1 && rs[2] == 24, "step logits shape [%u,%u,%u]", rs[0], rs[1], rs[2]);
+
+    // 3. RESET -> back to greedy managed request cleanly (and no double reset!)
+    CHECK(lsp1_produce(pipe.w_in, &rst, 4, csh, LSP1_COMMIT | LSP1_RESET, false) > 0, "reset2 produce");
+    CHECK(lsp1_produce(pipe.w_in, prompt, sizeof(prompt), psh, 0, false) > 0, "greedy2 prefill");
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "greedy2 prefill reply");
+    const uint32_t mreq2[2] = { *reinterpret_cast<const uint32_t *>(got.data()), 2 };
+    CHECK(lsp1_produce(pipe.w_in, mreq2, sizeof(mreq2), msh, LSP1_MANAGED, true) > 0, "greedy2 managed end");
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "greedy2 managed tokens");
+    CHECK(recv_rec(pipe.r_out, got, rs, &rf), "greedy2 managed stats");
+
+    th.join();
+    CHECK(died.empty(), "worker died: %s", died.c_str());
+    CHECK(st.total_reqs == 3 && st.total_rounds == 2, "reqs=%llu rounds=%llu",
+          (unsigned long long) st.total_reqs, (unsigned long long) st.total_rounds);
+    // Two RESETs between 3 requests, zero redundant resets inside prefill
+    CHECK(eng.resets == 2, "expected 2 resets (no double reset), got %d", eng.resets);
+}
+
+static void t_refusals() {
+    // LSP1_VERIFY must fail explicitly rather than silently emitting a 1-row argmax
+    {
+        Pipe pipe("ver");
+        FakeQ4Engine eng;
+        PieceTable pt;
+        std::string died;
+        std::thread th([&] {
+            try { ls_strata_q4_serve(eng, pipe.r_in, pipe.w_out, pt, {}); }
+            catch (const LsQ4Refusal & r) { died = r.msg; }
+        });
+        uint32_t ids[2] = { 1, 2 };
+        uint32_t sh[3] = { 1, 2, 0 };
+        lsp1_produce(pipe.w_in, ids, sizeof(ids), sh, LSP1_VERIFY, false);
+        th.join();
+        CHECK(died.find("LSP1_VERIFY unsupported") != std::string::npos, "verify refusal: %s", died.c_str());
+    }
+    // LSP1_MANAGED | LSP1_SEND_LOGITS must fail explicitly
+    {
+        Pipe pipe("mlg");
+        FakeQ4Engine eng;
+        PieceTable pt;
+        std::string died;
+        std::thread th([&] {
+            try { ls_strata_q4_serve(eng, pipe.r_in, pipe.w_out, pt, {}); }
+            catch (const LsQ4Refusal & r) { died = r.msg; }
+        });
+        uint32_t req[2] = { 1, 3 };
+        uint32_t sh[3] = { 1, 2, 0 };
+        lsp1_produce(pipe.w_in, req, sizeof(req), sh, LSP1_MANAGED | LSP1_SEND_LOGITS, false);
+        th.join();
+        CHECK(died.find("does not support SEND_LOGITS") != std::string::npos, "managed+logits refusal: %s", died.c_str());
+    }
+}
+
+static int serve_mode(int argc, char ** argv) {
+    if (argc < 6) {
+        fprintf(stderr, "usage: test_strata_q4_worker --serve SESSION IN OUT EOG [TOKENIZER.json]\n");
+        return 2;
+    }
+    const char * sess = argv[2];
+    const char * cin = argv[3];
+    const char * cout = argv[4];
+    const int32_t eog = std::atoi(argv[5]);
+    PieceTable pt;
+    if (argc >= 7 && argv[6][0]) {
+        if (!pt.load_tokenizer_json(argv[6])) {
+            fprintf(stderr, "failed to load tokenizer %s\n", argv[6]);
+            return 2;
+        }
+    }
+    char pin[LSP1_PATH_MAX], pout[LSP1_PATH_MAX];
+    lsp1_channel_path(pin, sess, cin);
+    lsp1_channel_path(pout, sess, cout);
+    lsp1_channel * in = lsp1_channel_open(pin, false, 30.0);
+    lsp1_channel * out = lsp1_channel_open(pout, false, 30.0);
+    if (!in || !out) {
+        fprintf(stderr, "cannot open lsp1 channels\n");
+        return 1;
+    }
+    FakeQ4Engine eng;
+    std::vector<int32_t> eogs;
+    if (eog >= 0) eogs.push_back(eog);
+    try {
+        ls_strata_q4_serve(eng, in, out, pt, eogs);
+    } catch (const LsQ4Refusal & r) {
+        fprintf(stderr, "serve refusal: %s\n", r.what());
+        lsp1_channel_close(in);
+        lsp1_channel_close(out);
+        return 1;
+    }
+    lsp1_channel_close(in);
+    lsp1_channel_close(out);
+    return 0;
+}
+
+int main(int argc, char ** argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "--serve") == 0)
+        return serve_mode(argc, argv);
+    t_managed_and_send_logits();
+    t_refusals();
+    if (failures) {
+        fprintf(stderr, "test_strata_q4_worker: %d failure(s)\n", failures);
+        return 1;
+    }
+    printf("test_strata_q4_worker: all tests passed\n");
+    return 0;
+}

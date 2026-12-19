@@ -87,8 +87,9 @@ extern "C" {
 /* Argmax replies only: first model EOG position, one-based (0 = absent). */
 #define LSP1_EOG_SHIFT      16u
 
-/* Bounded spin before futex wait, per ABI section 3. */
-#define LSP1_SPIN_NS 20000u
+/* Bounded spin before futex wait, per ABI section 3 (150 us covers one Linux
+ * futex wakeup so back-to-back managed token+stats handoffs avoid extra parks). */
+#define LSP1_SPIN_NS 150000u
 
 typedef struct lsp1_channel lsp1_channel;
 

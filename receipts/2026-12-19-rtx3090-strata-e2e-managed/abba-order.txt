@@ -1,122 +1,124 @@
-[2026-12-19T08:24:01Z] Captured card.txt
-[2026-12-19T08:24:01Z] Running zero-env strata-q4-lite --bench-window 1,2,3,4,5,6,7,8 --reps 20
-[2026-12-19T08:24:41Z] bench-window rc=0
-[2026-12-19T08:24:41Z]   [bw] PLE table Q8_0: 160003086 rows
-[2026-12-19T08:24:41Z]   [bw] PLE table: locked in RAM (20.3 GiB; RAM budget 60.7 GiB, experts pinned 5.2 GiB)
-[2026-12-19T08:24:41Z]   [bw] bench: plain decode step 7.082 ms
-[2026-12-19T08:24:41Z]   [bw] bench: window N=1 not available
-[2026-12-19T08:24:41Z]   [bw] bench: window N=2: 9.063 ms per window over 20 windows (20 fully accepted)
-[2026-12-19T08:24:41Z]   [bw] bench: window N=3: 11.144 ms per window over 20 windows (20 fully accepted)
-[2026-12-19T08:24:41Z]   [bw] bench: window N=4: 9.665 ms per window over 20 windows (20 fully accepted)
-[2026-12-19T08:24:41Z]   [bw] bench: window N=5: 10.673 ms per window over 20 windows (20 fully accepted)
-[2026-12-19T08:24:41Z]   [bw] bench: window N=6: 11.247 ms per window over 20 windows (20 fully accepted)
-[2026-12-19T08:24:41Z]   [bw] bench: window N=7: 11.806 ms per window over 20 windows (20 fully accepted)
-[2026-12-19T08:24:41Z]   [bw] bench: window N=8: 11.740 ms per window over 20 windows (20 fully accepted)
-[2026-12-19T08:24:41Z]   [bw] drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
-[2026-12-19T08:24:41Z] === Starting leg S0 (arm=S0, managed=True, ZERO opt-in env vars) ===
-[2026-12-19T08:25:19Z] Leg S0 READY in 38.72s
-[2026-12-19T08:25:19Z] Leg S0 /health: {"status": "ok", "mode": "managed-decode", "engine": "strata", "respawn_fails": 0}
-[2026-12-19T08:25:19Z] Leg S0 8-tok kernel warmup done (92.6ms); running 12x192 panel...
-[2026-12-19T08:25:20Z]   S0 p00: n=192 decode=385.32 (pure=383.31) wall=341.93 tok/s (wall=561.5ms) off=260 acc=153 rds=38 fnv64=3891037fff8d638c pr198=True
-[2026-12-19T08:25:21Z]   S0 p01: n=192 decode=333.16 (pure=331.42) wall=297.67 tok/s (wall=645.0ms) off=315 acc=145 rds=46 fnv64=6be71a5b1735b70a pr198=True
-[2026-12-19T08:25:21Z]   S0 p02: n=192 decode=264.28 (pure=262.90) wall=245.90 tok/s (wall=780.8ms) off=376 acc=135 rds=56 fnv64=2311e71cd3dd198f pr198=True
-[2026-12-19T08:25:22Z]   S0 p03: n=192 decode=446.95 (pure=444.62) wall=395.24 tok/s (wall=485.8ms) off=232 acc=157 rds=34 fnv64=71efa5cca0eeeb53 pr198=True
-[2026-12-19T08:25:23Z]   S0 p04: n=192 decode=279.24 (pure=277.79) wall=257.55 tok/s (wall=745.5ms) off=376 acc=137 rds=54 fnv64=d76286650adac7de pr198=True
-[2026-12-19T08:25:23Z]   S0 p05: n=192 decode=443.56 (pure=441.25) wall=392.99 tok/s (wall=488.6ms) off=232 acc=157 rds=34 fnv64=e46302adb3ef8115 pr198=True
-[2026-12-19T08:25:24Z]   S0 p06: n=192 decode=444.60 (pure=442.29) wall=391.12 tok/s (wall=490.9ms) off=227 acc=158 rds=33 fnv64=808691adc75b8df6 pr198=True
-[2026-12-19T08:25:24Z]   S0 p07: n=192 decode=309.57 (pure=307.96) wall=282.10 tok/s (wall=680.6ms) off=306 acc=145 rds=46 fnv64=fc6572aef748b273 pr198=True
-[2026-12-19T08:25:25Z]   S0 p08: n=192 decode=291.75 (pure=290.23) wall=265.89 tok/s (wall=722.1ms) off=336 acc=142 rds=49 fnv64=55ca1671a33dc189 pr198=True
-[2026-12-19T08:25:26Z]   S0 p09: n=192 decode=209.91 (pure=208.82) wall=197.00 tok/s (wall=974.6ms) off=508 acc=116 rds=75 fnv64=aee499a8aa7c0bd9 pr198=True
-[2026-12-19T08:25:27Z]   S0 p10: n=192 decode=227.36 (pure=226.17) wall=210.95 tok/s (wall=910.2ms) off=456 acc=123 rds=68 fnv64=776ceaf634d7f1fe pr198=True
-[2026-12-19T08:25:28Z]   S0 p11: n=192 decode=282.88 (pure=281.40) wall=259.56 tok/s (wall=739.7ms) off=379 acc=136 rds=55 fnv64=9e24ab1def8de463 pr198=True
-[2026-12-19T08:25:28Z] Leg S0 SUMMARY: {"arm": "S0", "decode_tok_s": 307.23, "pure_decode_tok_s": 305.63, "wall_tok_s": 280.11, "n_tokens": 2304, "decode_s": 7.499171, "wall_s": 8.225269, "offered": 4003, "accepted": 1704, "rounds": 588, "verify_rows": 4591, "tokens_per_round": 3.898, "accept_rate": 0.4257, "ms_per_round": 12.75}
-[2026-12-19T08:25:35Z] === Starting leg A1 (arm=A, managed=False, ZERO opt-in env vars) ===
-[2026-12-19T08:26:00Z] Leg A1 READY in 22.51s
-[2026-12-19T08:26:00Z] Leg A1 /health: {"status": "ok", "mode": "managed-plain", "engine": "strata", "spec_decode_active": false, "warning": "metacontroller off and spec_k=0: plain engine-native decode, no managed spec acceleration", "respawn_fails": 0}
-[2026-12-19T08:26:00Z] Leg A1 8-tok kernel warmup done (120.4ms); running 12x192 panel...
-[2026-12-19T08:26:01Z]   A1 p00: n=192 decode=139.23 (pure=138.51) wall=133.33 tok/s (wall=1440.0ms) off=0 acc=0 rds=0 fnv64=3891037fff8d638c pr198=True
-[2026-12-19T08:26:03Z]   A1 p01: n=192 decode=139.37 (pure=138.65) wall=132.79 tok/s (wall=1445.9ms) off=0 acc=0 rds=0 fnv64=6be71a5b1735b70a pr198=True
-[2026-12-19T08:26:04Z]   A1 p02: n=192 decode=141.11 (pure=140.37) wall=135.77 tok/s (wall=1414.2ms) off=0 acc=0 rds=0 fnv64=2311e71cd3dd198f pr198=True
-[2026-12-19T08:26:05Z]   A1 p03: n=192 decode=140.40 (pure=139.67) wall=135.01 tok/s (wall=1422.1ms) off=0 acc=0 rds=0 fnv64=71efa5cca0eeeb53 pr198=True
-[2026-12-19T08:26:07Z]   A1 p04: n=192 decode=140.10 (pure=139.37) wall=134.60 tok/s (wall=1426.5ms) off=0 acc=0 rds=0 fnv64=d76286650adac7de pr198=True
-[2026-12-19T08:26:08Z]   A1 p05: n=192 decode=139.65 (pure=138.92) wall=134.18 tok/s (wall=1431.0ms) off=0 acc=0 rds=0 fnv64=e46302adb3ef8115 pr198=True
-[2026-12-19T08:26:10Z]   A1 p06: n=192 decode=140.03 (pure=139.30) wall=134.23 tok/s (wall=1430.4ms) off=0 acc=0 rds=0 fnv64=808691adc75b8df6 pr198=True
-[2026-12-19T08:26:11Z]   A1 p07: n=192 decode=139.05 (pure=138.32) wall=133.02 tok/s (wall=1443.4ms) off=0 acc=0 rds=0 fnv64=fc6572aef748b273 pr198=True
-[2026-12-19T08:26:13Z]   A1 p08: n=192 decode=138.83 (pure=138.11) wall=132.68 tok/s (wall=1447.1ms) off=0 acc=0 rds=0 fnv64=55ca1671a33dc189 pr198=True
-[2026-12-19T08:26:14Z]   A1 p09: n=192 decode=138.51 (pure=137.79) wall=132.38 tok/s (wall=1450.4ms) off=0 acc=0 rds=0 fnv64=aee499a8aa7c0bd9 pr198=True
-[2026-12-19T08:26:16Z]   A1 p10: n=192 decode=139.85 (pure=139.12) wall=133.43 tok/s (wall=1438.9ms) off=0 acc=0 rds=0 fnv64=776ceaf634d7f1fe pr198=True
-[2026-12-19T08:26:17Z]   A1 p11: n=192 decode=139.54 (pure=138.82) wall=133.17 tok/s (wall=1441.8ms) off=0 acc=0 rds=0 fnv64=9e24ab1def8de463 pr198=True
-[2026-12-19T08:26:17Z] Leg A1 SUMMARY: {"arm": "A", "decode_tok_s": 139.64, "pure_decode_tok_s": 138.91, "wall_tok_s": 133.71, "n_tokens": 2304, "decode_s": 16.499991, "wall_s": 17.231603, "offered": 0, "accepted": 0, "rounds": 0, "verify_rows": 0, "tokens_per_round": 1.0, "accept_rate": 0.0, "ms_per_round": 0.0}
-[2026-12-19T08:26:24Z] === Starting leg B1 (arm=B, managed=True, ZERO opt-in env vars) ===
-[2026-12-19T08:27:01Z] Leg B1 READY in 37.20s
-[2026-12-19T08:27:01Z] Leg B1 /health: {"status": "ok", "mode": "managed-decode", "engine": "strata", "respawn_fails": 0}
-[2026-12-19T08:27:01Z] Leg B1 splice doctor rc=0: {"ready": true, "model": "Qwen4-35B-A3B-Compact"}
-[2026-12-19T08:27:01Z] Leg B1 8-tok kernel warmup done (86.7ms); running 12x192 panel...
-[2026-12-19T08:27:02Z]   B1 p00: n=192 decode=388.84 (pure=386.81) wall=345.04 tok/s (wall=556.5ms) off=260 acc=153 rds=38 fnv64=3891037fff8d638c pr198=True
-[2026-12-19T08:27:03Z]   B1 p01: n=192 decode=325.29 (pure=323.59) wall=290.82 tok/s (wall=660.2ms) off=315 acc=145 rds=46 fnv64=6be71a5b1735b70a pr198=True
-[2026-12-19T08:27:04Z]   B1 p02: n=192 decode=263.70 (pure=262.33) wall=243.60 tok/s (wall=788.2ms) off=376 acc=135 rds=56 fnv64=2311e71cd3dd198f pr198=True
-[2026-12-19T08:27:04Z]   B1 p03: n=192 decode=447.28 (pure=444.95) wall=391.35 tok/s (wall=490.6ms) off=232 acc=157 rds=34 fnv64=71efa5cca0eeeb53 pr198=True
-[2026-12-19T08:27:05Z]   B1 p04: n=192 decode=279.82 (pure=278.36) wall=252.70 tok/s (wall=759.8ms) off=376 acc=137 rds=54 fnv64=d76286650adac7de pr198=True
-[2026-12-19T08:27:05Z]   B1 p05: n=192 decode=440.36 (pure=438.07) wall=387.72 tok/s (wall=495.2ms) off=232 acc=157 rds=34 fnv64=e46302adb3ef8115 pr198=True
-[2026-12-19T08:27:06Z]   B1 p06: n=192 decode=442.76 (pure=440.45) wall=389.54 tok/s (wall=492.9ms) off=227 acc=158 rds=33 fnv64=808691adc75b8df6 pr198=True
-[2026-12-19T08:27:06Z]   B1 p07: n=192 decode=304.85 (pure=303.26) wall=277.43 tok/s (wall=692.1ms) off=306 acc=145 rds=46 fnv64=fc6572aef748b273 pr198=True
-[2026-12-19T08:27:07Z]   B1 p08: n=192 decode=289.78 (pure=288.27) wall=263.85 tok/s (wall=727.7ms) off=336 acc=142 rds=49 fnv64=55ca1671a33dc189 pr198=True
-[2026-12-19T08:27:08Z]   B1 p09: n=192 decode=205.29 (pure=204.22) wall=192.85 tok/s (wall=995.6ms) off=508 acc=116 rds=75 fnv64=aee499a8aa7c0bd9 pr198=True
-[2026-12-19T08:27:09Z]   B1 p10: n=192 decode=226.67 (pure=225.49) wall=209.88 tok/s (wall=914.8ms) off=456 acc=123 rds=68 fnv64=776ceaf634d7f1fe pr198=True
-[2026-12-19T08:27:10Z]   B1 p11: n=192 decode=286.22 (pure=284.73) wall=261.61 tok/s (wall=733.9ms) off=379 acc=136 rds=55 fnv64=9e24ab1def8de463 pr198=True
-[2026-12-19T08:27:10Z] Leg B1 SUMMARY: {"arm": "B", "decode_tok_s": 305.46, "pure_decode_tok_s": 303.87, "wall_tok_s": 277.34, "n_tokens": 2304, "decode_s": 7.542704, "wall_s": 8.307466, "offered": 4003, "accepted": 1704, "rounds": 588, "verify_rows": 4591, "tokens_per_round": 3.898, "accept_rate": 0.4257, "ms_per_round": 12.83}
-[2026-12-19T08:27:17Z] === Starting leg B2 (arm=B, managed=True, ZERO opt-in env vars) ===
-[2026-12-19T08:27:41Z] Leg B2 READY in 24.11s
-[2026-12-19T08:27:41Z] Leg B2 /health: {"status": "ok", "mode": "managed-decode", "engine": "strata", "respawn_fails": 0}
-[2026-12-19T08:27:42Z] Leg B2 8-tok kernel warmup done (86.5ms); running 12x192 panel...
-[2026-12-19T08:27:42Z]   B2 p00: n=192 decode=394.51 (pure=392.45) wall=347.89 tok/s (wall=551.9ms) off=260 acc=153 rds=38 fnv64=3891037fff8d638c pr198=True
-[2026-12-19T08:27:43Z]   B2 p01: n=192 decode=327.50 (pure=325.79) wall=292.81 tok/s (wall=655.7ms) off=315 acc=145 rds=46 fnv64=6be71a5b1735b70a pr198=True
-[2026-12-19T08:27:44Z]   B2 p02: n=192 decode=256.67 (pure=255.34) wall=238.69 tok/s (wall=804.4ms) off=376 acc=135 rds=56 fnv64=2311e71cd3dd198f pr198=True
-[2026-12-19T08:27:44Z]   B2 p03: n=192 decode=450.12 (pure=447.77) wall=396.20 tok/s (wall=484.6ms) off=232 acc=157 rds=34 fnv64=71efa5cca0eeeb53 pr198=True
-[2026-12-19T08:27:45Z]   B2 p04: n=192 decode=275.88 (pure=274.44) wall=255.25 tok/s (wall=752.2ms) off=376 acc=137 rds=54 fnv64=d76286650adac7de pr198=True
-[2026-12-19T08:27:45Z]   B2 p05: n=192 decode=440.16 (pure=437.86) wall=390.14 tok/s (wall=492.1ms) off=232 acc=157 rds=34 fnv64=e46302adb3ef8115 pr198=True
-[2026-12-19T08:27:46Z]   B2 p06: n=192 decode=439.77 (pure=437.48) wall=386.19 tok/s (wall=497.2ms) off=227 acc=158 rds=33 fnv64=808691adc75b8df6 pr198=True
-[2026-12-19T08:27:47Z]   B2 p07: n=192 decode=302.89 (pure=301.31) wall=274.21 tok/s (wall=700.2ms) off=306 acc=145 rds=46 fnv64=fc6572aef748b273 pr198=True
-[2026-12-19T08:27:47Z]   B2 p08: n=192 decode=288.89 (pure=287.38) wall=262.55 tok/s (wall=731.3ms) off=336 acc=142 rds=49 fnv64=55ca1671a33dc189 pr198=True
-[2026-12-19T08:27:48Z]   B2 p09: n=192 decode=205.36 (pure=204.29) wall=193.10 tok/s (wall=994.3ms) off=508 acc=116 rds=75 fnv64=aee499a8aa7c0bd9 pr198=True
-[2026-12-19T08:27:49Z]   B2 p10: n=192 decode=221.51 (pure=220.36) wall=205.92 tok/s (wall=932.4ms) off=456 acc=123 rds=68 fnv64=776ceaf634d7f1fe pr198=True
-[2026-12-19T08:27:50Z]   B2 p11: n=192 decode=276.89 (pure=275.44) wall=254.90 tok/s (wall=753.2ms) off=379 acc=136 rds=55 fnv64=9e24ab1def8de463 pr198=True
-[2026-12-19T08:27:50Z] Leg B2 SUMMARY: {"arm": "B", "decode_tok_s": 302.76, "pure_decode_tok_s": 301.19, "wall_tok_s": 275.94, "n_tokens": 2304, "decode_s": 7.609926, "wall_s": 8.349527, "offered": 4003, "accepted": 1704, "rounds": 588, "verify_rows": 4591, "tokens_per_round": 3.898, "accept_rate": 0.4257, "ms_per_round": 12.94}
-[2026-12-19T08:27:50Z] === Running Wiktor live streaming checks on B2 (unbuffered SSE client) ===
-[2026-12-19T08:27:50Z]   stream p00: n=192 ttft=212.8ms wall=345.91 post_ttft_decode=558.08 tok/s done=True
-[2026-12-19T08:27:51Z]   stream p01: n=192 ttft=259.6ms wall=293.35 post_ttft_decode=483.61 tok/s done=True
-[2026-12-19T08:27:52Z]   stream p02: n=192 ttft=178.8ms wall=239.37 post_ttft_decode=306.42 tok/s done=True
-[2026-12-19T08:27:52Z]   stream p03: n=192 ttft=146.2ms wall=388.75 post_ttft_decode=549.34 tok/s done=True
-[2026-12-19T08:27:53Z]   stream p04: n=192 ttft=231.1ms wall=256.80 post_ttft_decode=369.74 tok/s done=True
-[2026-12-19T08:27:54Z]   stream p05: n=192 ttft=148.8ms wall=386.14 post_ttft_decode=548.11 tok/s done=True
-[2026-12-19T08:27:54Z]   stream p06: n=192 ttft=202.4ms wall=387.96 post_ttft_decode=652.92 tok/s done=True
-[2026-12-19T08:27:55Z]   stream p07: n=192 ttft=251.5ms wall=295.19 post_ttft_decode=478.74 tok/s done=True
-[2026-12-19T08:27:56Z]   stream p08: n=192 ttft=197.8ms wall=276.96 post_ttft_decode=385.51 tok/s done=True
-[2026-12-19T08:27:57Z]   stream p09: n=192 ttft=189.5ms wall=195.41 post_ttft_decode=240.86 tok/s done=True
-[2026-12-19T08:27:57Z]   stream p10: n=192 ttft=231.9ms wall=209.89 post_ttft_decode=279.73 tok/s done=True
-[2026-12-19T08:27:58Z]   stream p11: n=192 ttft=211.3ms wall=259.43 post_ttft_decode=361.21 tok/s done=True
-[2026-12-19T08:27:59Z]   stream /v1/chat/completions: n=192 ttft=211.0ms wall=362.41 post_ttft_decode=599.15 tok/s done=True
-[2026-12-19T08:28:06Z] === Starting leg A2 (arm=A, managed=False, ZERO opt-in env vars) ===
-[2026-12-19T08:28:30Z] Leg A2 READY in 21.52s
-[2026-12-19T08:28:30Z] Leg A2 /health: {"status": "ok", "mode": "managed-plain", "engine": "strata", "spec_decode_active": false, "warning": "metacontroller off and spec_k=0: plain engine-native decode, no managed spec acceleration", "respawn_fails": 0}
-[2026-12-19T08:28:30Z] Leg A2 8-tok kernel warmup done (123.4ms); running 12x192 panel...
-[2026-12-19T08:28:31Z]   A2 p00: n=192 decode=140.01 (pure=139.28) wall=134.16 tok/s (wall=1431.1ms) off=0 acc=0 rds=0 fnv64=3891037fff8d638c pr198=True
-[2026-12-19T08:28:33Z]   A2 p01: n=192 decode=137.75 (pure=137.03) wall=131.18 tok/s (wall=1463.6ms) off=0 acc=0 rds=0 fnv64=6be71a5b1735b70a pr198=True
-[2026-12-19T08:28:34Z]   A2 p02: n=192 decode=137.12 (pure=136.40) wall=131.92 tok/s (wall=1455.5ms) off=0 acc=0 rds=0 fnv64=2311e71cd3dd198f pr198=True
-[2026-12-19T08:28:36Z]   A2 p03: n=192 decode=135.91 (pure=135.20) wall=130.70 tok/s (wall=1469.1ms) off=0 acc=0 rds=0 fnv64=71efa5cca0eeeb53 pr198=True
-[2026-12-19T08:28:37Z]   A2 p04: n=192 decode=138.17 (pure=137.45) wall=132.93 tok/s (wall=1444.4ms) off=0 acc=0 rds=0 fnv64=d76286650adac7de pr198=True
-[2026-12-19T08:28:39Z]   A2 p05: n=192 decode=139.13 (pure=138.40) wall=133.70 tok/s (wall=1436.0ms) off=0 acc=0 rds=0 fnv64=e46302adb3ef8115 pr198=True
-[2026-12-19T08:28:40Z]   A2 p06: n=192 decode=137.31 (pure=136.60) wall=131.60 tok/s (wall=1459.0ms) off=0 acc=0 rds=0 fnv64=808691adc75b8df6 pr198=True
-[2026-12-19T08:28:41Z]   A2 p07: n=192 decode=135.55 (pure=134.85) wall=129.98 tok/s (wall=1477.2ms) off=0 acc=0 rds=0 fnv64=fc6572aef748b273 pr198=True
-[2026-12-19T08:28:43Z]   A2 p08: n=192 decode=138.33 (pure=137.60) wall=132.07 tok/s (wall=1453.8ms) off=0 acc=0 rds=0 fnv64=55ca1671a33dc189 pr198=True
-[2026-12-19T08:28:44Z]   A2 p09: n=192 decode=138.00 (pure=137.28) wall=132.20 tok/s (wall=1452.4ms) off=0 acc=0 rds=0 fnv64=aee499a8aa7c0bd9 pr198=True
-[2026-12-19T08:28:46Z]   A2 p10: n=192 decode=138.04 (pure=137.32) wall=131.54 tok/s (wall=1459.7ms) off=0 acc=0 rds=0 fnv64=776ceaf634d7f1fe pr198=True
-[2026-12-19T08:28:47Z]   A2 p11: n=192 decode=138.87 (pure=138.15) wall=133.08 tok/s (wall=1442.8ms) off=0 acc=0 rds=0 fnv64=9e24ab1def8de463 pr198=True
-[2026-12-19T08:28:47Z] Leg A2 SUMMARY: {"arm": "A", "decode_tok_s": 137.84, "pure_decode_tok_s": 137.12, "wall_tok_s": 132.08, "n_tokens": 2304, "decode_s": 16.715378, "wall_s": 17.444423, "offered": 0, "accepted": 0, "rounds": 0, "verify_rows": 0, "tokens_per_round": 1.0, "accept_rate": 0.0, "ms_per_round": 0.0}
-[2026-12-19T08:28:55Z] === FINAL SUMMARY ===
-[2026-12-19T08:28:55Z] Plain decode (A1+A2):   138.73 tok/s (pure=138.01, client-wall=132.89)
-[2026-12-19T08:28:55Z] Managed decode (B1+B2): 304.11 tok/s (pure=302.52, client-wall=276.64)
-[2026-12-19T08:28:55Z] Speedup:                x2.192 decode, x2.082 client-wall
-[2026-12-19T08:28:55Z] Streaming 12p:          wall=280.07 tok/s, post-TTFT decode=397.59 tok/s, median TTFT=211.3ms, all_done=True
-[2026-12-19T08:28:55Z] Parity:                 ABBA=48/48, cross-binary FNV-64=12/12
-[2026-12-19T08:28:55Z] Stats final:            mode=managed-decode active=True decode_tok_s=309.19 offered=8226 accepted=3574 rounds=1208 respawn_fails=0
+[2026-12-19T11:13:01Z] Captured card.txt
+[2026-12-19T11:13:01Z] Running zero-env strata-q4-lite --bench-window 1,2,3,4,5,6,7,8 --reps 20
+[2026-12-19T11:13:48Z] bench-window rc=0
+[2026-12-19T11:13:48Z]   [bw] PLE table Q8_0: 160003086 rows
+[2026-12-19T11:13:48Z]   [bw] PLE table: locked in RAM (20.3 GiB; RAM budget 60.7 GiB, experts pinned 5.2 GiB)
+[2026-12-19T11:13:48Z]   [bw] bench: plain decode step 7.008 ms
+[2026-12-19T11:13:48Z]   [bw] bench: window N=1 not available
+[2026-12-19T11:13:48Z]   [bw] bench: window N=2: 9.024 ms per window over 20 windows (20 fully accepted)
+[2026-12-19T11:13:48Z]   [bw] bench: window N=3: 11.054 ms per window over 20 windows (20 fully accepted)
+[2026-12-19T11:13:48Z]   [bw] bench: window N=4: 9.617 ms per window over 20 windows (20 fully accepted)
+[2026-12-19T11:13:48Z]   [bw] bench: window N=5: 10.183 ms per window over 20 windows (20 fully accepted)
+[2026-12-19T11:13:48Z]   [bw] bench: window N=6: 10.890 ms per window over 20 windows (20 fully accepted)
+[2026-12-19T11:13:48Z]   [bw] bench: window N=7: 11.486 ms per window over 20 windows (20 fully accepted)
+[2026-12-19T11:13:48Z]   [bw] bench: window N=8: 11.800 ms per window over 20 windows (20 fully accepted)
+[2026-12-19T11:13:48Z]   [bw] drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+[2026-12-19T11:13:48Z] === Starting leg S0 (arm=S0, managed=True, ZERO opt-in env vars) ===
+[2026-12-19T11:14:19Z] Leg S0 READY in 30.09s
+[2026-12-19T11:14:19Z] Leg S0 /health: {"status": "ok", "mode": "managed-decode", "engine": "strata", "respawn_fails": 0}
+[2026-12-19T11:14:19Z] Leg S0 8-tok kernel warmup done (87.4ms); running 12x192 panel (HTTP/1.1 keep-alive)...
+[2026-12-19T11:14:19Z]   S0 p00: n=192 decode=402.04 (pure=399.95) wall=359.18 tok/s (wall=534.5ms) off=260 acc=153 rds=38 fnv64=3891037fff8d638c pr198=True
+[2026-12-19T11:14:20Z]   S0 p01: n=192 decode=337.47 (pure=335.71) wall=302.87 tok/s (wall=633.9ms) off=315 acc=145 rds=46 fnv64=6be71a5b1735b70a pr198=True
+[2026-12-19T11:14:21Z]   S0 p02: n=192 decode=265.51 (pure=264.13) wall=248.02 tok/s (wall=774.1ms) off=376 acc=135 rds=56 fnv64=2311e71cd3dd198f pr198=True
+[2026-12-19T11:14:21Z]   S0 p03: n=192 decode=444.21 (pure=441.90) wall=396.32 tok/s (wall=484.5ms) off=232 acc=157 rds=34 fnv64=71efa5cca0eeeb53 pr198=True
+[2026-12-19T11:14:22Z]   S0 p04: n=192 decode=279.26 (pure=277.80) wall=259.40 tok/s (wall=740.2ms) off=376 acc=137 rds=54 fnv64=d76286650adac7de pr198=True
+[2026-12-19T11:14:22Z]   S0 p05: n=192 decode=442.36 (pure=440.05) wall=394.29 tok/s (wall=487.0ms) off=232 acc=157 rds=34 fnv64=e46302adb3ef8115 pr198=True
+[2026-12-19T11:14:23Z]   S0 p06: n=192 decode=446.48 (pure=444.16) wall=393.10 tok/s (wall=488.4ms) off=227 acc=158 rds=33 fnv64=808691adc75b8df6 pr198=True
+[2026-12-19T11:14:23Z]   S0 p07: n=192 decode=309.47 (pure=307.86) wall=283.29 tok/s (wall=677.8ms) off=306 acc=145 rds=46 fnv64=fc6572aef748b273 pr198=True
+[2026-12-19T11:14:24Z]   S0 p08: n=192 decode=282.45 (pure=280.98) wall=259.23 tok/s (wall=740.7ms) off=336 acc=142 rds=49 fnv64=55ca1671a33dc189 pr198=True
+[2026-12-19T11:14:25Z]   S0 p09: n=192 decode=203.80 (pure=202.74) wall=196.13 tok/s (wall=979.0ms) off=501 acc=117 rds=74 fnv64=aee499a8aa7c0bd9 pr198=True
+[2026-12-19T11:14:26Z]   S0 p10: n=192 decode=222.46 (pure=221.30) wall=212.36 tok/s (wall=904.1ms) off=463 acc=122 rds=69 fnv64=776ceaf634d7f1fe pr198=True
+[2026-12-19T11:14:27Z]   S0 p11: n=192 decode=274.43 (pure=273.01) wall=259.82 tok/s (wall=739.0ms) off=386 acc=135 rds=56 fnv64=9e24ab1def8de463 pr198=True
+[2026-12-19T11:14:27Z] Leg S0 SUMMARY: {"arm": "S0", "decode_tok_s": 304.82, "pure_decode_tok_s": 303.24, "wall_tok_s": 281.56, "n_tokens": 2304, "decode_s": 7.558458, "wall_s": 8.1831, "offered": 4010, "accepted": 1703, "rounds": 589, "verify_rows": 4599, "tokens_per_round": 3.891, "accept_rate": 0.4247, "ms_per_round": 12.83}
+[2026-12-19T11:14:34Z] === Starting leg A1 (arm=A, managed=False, ZERO opt-in env vars) ===
+[2026-12-19T11:15:02Z] Leg A1 READY in 26.02s
+[2026-12-19T11:15:02Z] Leg A1 /health: {"status": "ok", "mode": "managed-plain", "engine": "strata", "spec_decode_active": false, "warning": "metacontroller off and spec_k=0: plain engine-native decode, no managed spec acceleration", "respawn_fails": 0}
+[2026-12-19T11:15:02Z] Leg A1 8-tok kernel warmup done (119.6ms); running 12x192 panel (HTTP/1.1 keep-alive)...
+[2026-12-19T11:15:03Z]   A1 p00: n=192 decode=139.14 (pure=138.42) wall=133.49 tok/s (wall=1438.3ms) off=0 acc=0 rds=0 fnv64=3891037fff8d638c pr198=True
+[2026-12-19T11:15:05Z]   A1 p01: n=192 decode=137.80 (pure=137.08) wall=131.30 tok/s (wall=1462.3ms) off=0 acc=0 rds=0 fnv64=6be71a5b1735b70a pr198=True
+[2026-12-19T11:15:06Z]   A1 p02: n=192 decode=139.35 (pure=138.62) wall=134.32 tok/s (wall=1429.4ms) off=0 acc=0 rds=0 fnv64=2311e71cd3dd198f pr198=True
+[2026-12-19T11:15:08Z]   A1 p03: n=192 decode=140.42 (pure=139.69) wall=135.22 tok/s (wall=1419.9ms) off=0 acc=0 rds=0 fnv64=71efa5cca0eeeb53 pr198=True
+[2026-12-19T11:15:09Z]   A1 p04: n=192 decode=140.72 (pure=139.98) wall=135.52 tok/s (wall=1416.7ms) off=0 acc=0 rds=0 fnv64=d76286650adac7de pr198=True
+[2026-12-19T11:15:10Z]   A1 p05: n=192 decode=140.01 (pure=139.28) wall=134.77 tok/s (wall=1424.7ms) off=0 acc=0 rds=0 fnv64=e46302adb3ef8115 pr198=True
+[2026-12-19T11:15:12Z]   A1 p06: n=192 decode=139.91 (pure=139.19) wall=134.29 tok/s (wall=1429.8ms) off=0 acc=0 rds=0 fnv64=808691adc75b8df6 pr198=True
+[2026-12-19T11:15:13Z]   A1 p07: n=192 decode=137.80 (pure=137.08) wall=132.33 tok/s (wall=1450.9ms) off=0 acc=0 rds=0 fnv64=fc6572aef748b273 pr198=True
+[2026-12-19T11:15:15Z]   A1 p08: n=192 decode=138.28 (pure=137.56) wall=132.34 tok/s (wall=1450.9ms) off=0 acc=0 rds=0 fnv64=55ca1671a33dc189 pr198=True
+[2026-12-19T11:15:16Z]   A1 p09: n=192 decode=137.20 (pure=136.48) wall=133.50 tok/s (wall=1438.2ms) off=0 acc=0 rds=0 fnv64=aee499a8aa7c0bd9 pr198=True
+[2026-12-19T11:15:18Z]   A1 p10: n=192 decode=139.09 (pure=138.37) wall=135.23 tok/s (wall=1419.8ms) off=0 acc=0 rds=0 fnv64=776ceaf634d7f1fe pr198=True
+[2026-12-19T11:15:19Z]   A1 p11: n=192 decode=140.03 (pure=139.30) wall=136.30 tok/s (wall=1408.7ms) off=0 acc=0 rds=0 fnv64=9e24ab1def8de463 pr198=True
+[2026-12-19T11:15:19Z] Leg A1 SUMMARY: {"arm": "A", "decode_tok_s": 139.14, "pure_decode_tok_s": 138.41, "wall_tok_s": 134.04, "n_tokens": 2304, "decode_s": 16.559212, "wall_s": 17.189362, "offered": 0, "accepted": 0, "rounds": 0, "verify_rows": 0, "tokens_per_round": 1.0, "accept_rate": 0.0, "ms_per_round": 0.0}
+[2026-12-19T11:15:26Z] === Starting leg B1 (arm=B, managed=True, ZERO opt-in env vars) ===
+[2026-12-19T11:15:45Z] Leg B1 READY in 19.07s
+[2026-12-19T11:15:45Z] Leg B1 /health: {"status": "ok", "mode": "managed-decode", "engine": "strata", "respawn_fails": 0}
+[2026-12-19T11:15:45Z] Leg B1 splice doctor rc=0: {"ready": true, "model": "Qwen4-35B-A3B-Compact"}
+[2026-12-19T11:15:45Z] Leg B1 8-tok kernel warmup done (82.6ms); running 12x192 panel (HTTP/1.1 keep-alive)...
+[2026-12-19T11:15:46Z]   B1 p00: n=192 decode=391.82 (pure=389.78) wall=349.90 tok/s (wall=548.7ms) off=260 acc=153 rds=38 fnv64=3891037fff8d638c pr198=True
+[2026-12-19T11:15:47Z]   B1 p01: n=192 decode=327.61 (pure=325.90) wall=293.99 tok/s (wall=653.1ms) off=315 acc=145 rds=46 fnv64=6be71a5b1735b70a pr198=True
+[2026-12-19T11:15:47Z]   B1 p02: n=192 decode=265.50 (pure=264.11) wall=247.20 tok/s (wall=776.7ms) off=376 acc=135 rds=56 fnv64=2311e71cd3dd198f pr198=True
+[2026-12-19T11:15:48Z]   B1 p03: n=192 decode=451.22 (pure=448.87) wall=401.45 tok/s (wall=478.3ms) off=232 acc=157 rds=34 fnv64=71efa5cca0eeeb53 pr198=True
+[2026-12-19T11:15:49Z]   B1 p04: n=192 decode=281.55 (pure=280.08) wall=261.67 tok/s (wall=733.7ms) off=376 acc=137 rds=54 fnv64=d76286650adac7de pr198=True
+[2026-12-19T11:15:49Z]   B1 p05: n=192 decode=445.05 (pure=442.73) wall=396.43 tok/s (wall=484.3ms) off=232 acc=157 rds=34 fnv64=e46302adb3ef8115 pr198=True
+[2026-12-19T11:15:50Z]   B1 p06: n=192 decode=438.53 (pure=436.24) wall=387.50 tok/s (wall=495.5ms) off=227 acc=158 rds=33 fnv64=808691adc75b8df6 pr198=True
+[2026-12-19T11:15:50Z]   B1 p07: n=192 decode=310.88 (pure=309.26) wall=284.65 tok/s (wall=674.5ms) off=306 acc=145 rds=46 fnv64=fc6572aef748b273 pr198=True
+[2026-12-19T11:15:51Z]   B1 p08: n=192 decode=292.28 (pure=290.76) wall=267.44 tok/s (wall=717.9ms) off=336 acc=142 rds=49 fnv64=55ca1671a33dc189 pr198=True
+[2026-12-19T11:15:52Z]   B1 p09: n=192 decode=216.08 (pure=214.95) wall=207.75 tok/s (wall=924.2ms) off=501 acc=117 rds=74 fnv64=aee499a8aa7c0bd9 pr198=True
+[2026-12-19T11:15:53Z]   B1 p10: n=192 decode=229.13 (pure=227.94) wall=218.89 tok/s (wall=877.1ms) off=463 acc=122 rds=69 fnv64=776ceaf634d7f1fe pr198=True
+[2026-12-19T11:15:54Z]   B1 p11: n=192 decode=286.25 (pure=284.75) wall=271.62 tok/s (wall=706.9ms) off=386 acc=135 rds=56 fnv64=9e24ab1def8de463 pr198=True
+[2026-12-19T11:15:54Z] Leg B1 SUMMARY: {"arm": "B", "decode_tok_s": 309.36, "pure_decode_tok_s": 307.74, "wall_tok_s": 285.47, "n_tokens": 2304, "decode_s": 7.447739, "wall_s": 8.070933, "offered": 4010, "accepted": 1703, "rounds": 589, "verify_rows": 4599, "tokens_per_round": 3.891, "accept_rate": 0.4247, "ms_per_round": 12.64}
+[2026-12-19T11:16:00Z] === Starting leg B2 (arm=B, managed=True, ZERO opt-in env vars) ===
+[2026-12-19T11:16:17Z] Leg B2 READY in 16.57s
+[2026-12-19T11:16:17Z] Leg B2 /health: {"status": "ok", "mode": "managed-decode", "engine": "strata", "respawn_fails": 0}
+[2026-12-19T11:16:17Z] Leg B2 8-tok kernel warmup done (82.0ms); running 12x192 panel (HTTP/1.1 keep-alive)...
+[2026-12-19T11:16:17Z]   B2 p00: n=192 decode=385.93 (pure=383.92) wall=344.91 tok/s (wall=556.7ms) off=260 acc=153 rds=38 fnv64=3891037fff8d638c pr198=True
+[2026-12-19T11:16:18Z]   B2 p01: n=192 decode=321.60 (pure=319.92) wall=287.51 tok/s (wall=667.8ms) off=315 acc=145 rds=46 fnv64=6be71a5b1735b70a pr198=True
+[2026-12-19T11:16:19Z]   B2 p02: n=192 decode=255.27 (pure=253.94) wall=237.62 tok/s (wall=808.0ms) off=376 acc=135 rds=56 fnv64=2311e71cd3dd198f pr198=True
+[2026-12-19T11:16:19Z]   B2 p03: n=192 decode=442.79 (pure=440.49) wall=393.87 tok/s (wall=487.5ms) off=232 acc=157 rds=34 fnv64=71efa5cca0eeeb53 pr198=True
+[2026-12-19T11:16:20Z]   B2 p04: n=192 decode=275.07 (pure=273.64) wall=255.77 tok/s (wall=750.7ms) off=376 acc=137 rds=54 fnv64=d76286650adac7de pr198=True
+[2026-12-19T11:16:21Z]   B2 p05: n=192 decode=437.57 (pure=435.29) wall=389.69 tok/s (wall=492.7ms) off=232 acc=157 rds=34 fnv64=e46302adb3ef8115 pr198=True
+[2026-12-19T11:16:21Z]   B2 p06: n=192 decode=412.94 (pure=410.79) wall=366.96 tok/s (wall=523.2ms) off=227 acc=158 rds=33 fnv64=808691adc75b8df6 pr198=True
+[2026-12-19T11:16:22Z]   B2 p07: n=192 decode=286.01 (pure=284.52) wall=262.59 tok/s (wall=731.2ms) off=306 acc=145 rds=46 fnv64=fc6572aef748b273 pr198=True
+[2026-12-19T11:16:23Z]   B2 p08: n=192 decode=275.69 (pure=274.26) wall=252.46 tok/s (wall=760.5ms) off=336 acc=142 rds=49 fnv64=55ca1671a33dc189 pr198=True
+[2026-12-19T11:16:24Z]   B2 p09: n=192 decode=210.68 (pure=209.58) wall=202.03 tok/s (wall=950.4ms) off=501 acc=117 rds=74 fnv64=aee499a8aa7c0bd9 pr198=True
+[2026-12-19T11:16:25Z]   B2 p10: n=192 decode=223.52 (pure=222.36) wall=213.66 tok/s (wall=898.6ms) off=463 acc=122 rds=69 fnv64=776ceaf634d7f1fe pr198=True
+[2026-12-19T11:16:25Z]   B2 p11: n=192 decode=274.15 (pure=272.72) wall=259.94 tok/s (wall=738.6ms) off=386 acc=135 rds=56 fnv64=9e24ab1def8de463 pr198=True
+[2026-12-19T11:16:25Z] Leg B2 SUMMARY: {"arm": "B", "decode_tok_s": 298.43, "pure_decode_tok_s": 296.87, "wall_tok_s": 275.41, "n_tokens": 2304, "decode_s": 7.720446, "wall_s": 8.365847, "offered": 4010, "accepted": 1703, "rounds": 589, "verify_rows": 4599, "tokens_per_round": 3.891, "accept_rate": 0.4247, "ms_per_round": 13.11}
+[2026-12-19T11:16:25Z] === Running live streaming checks on B2 (unbuffered SSE client) ===
+[2026-12-19T11:16:26Z]   stream p00: n=192 ttft=68.6ms wall=344.76 post_ttft_decode=391.14 tok/s done=True
+[2026-12-19T11:16:27Z]   stream p01: n=192 ttft=79.5ms wall=290.68 post_ttft_decode=328.70 tok/s done=True
+[2026-12-19T11:16:27Z]   stream p02: n=192 ttft=66.3ms wall=246.06 post_ttft_decode=267.53 tok/s done=True
+[2026-12-19T11:16:28Z]   stream p03: n=192 ttft=66.9ms wall=389.52 post_ttft_decode=448.31 tok/s done=True
+[2026-12-19T11:16:29Z]   stream p04: n=192 ttft=65.9ms wall=248.01 post_ttft_decode=269.66 tok/s done=True
+[2026-12-19T11:16:29Z]   stream p05: n=192 ttft=68.5ms wall=366.03 post_ttft_decode=418.80 tok/s done=True
+[2026-12-19T11:16:30Z]   stream p06: n=192 ttft=75.4ms wall=359.09 post_ttft_decode=415.84 tok/s done=True
+[2026-12-19T11:16:30Z]   stream p07: n=192 ttft=75.2ms wall=276.52 post_ttft_decode=308.50 tok/s done=True
+[2026-12-19T11:16:31Z]   stream p08: n=192 ttft=78.9ms wall=262.01 post_ttft_decode=292.09 tok/s done=True
+[2026-12-19T11:16:32Z]   stream p09: n=192 ttft=53.2ms wall=187.97 post_ttft_decode=197.26 tok/s done=True
+[2026-12-19T11:16:33Z]   stream p10: n=192 ttft=55.5ms wall=205.64 post_ttft_decode=217.49 tok/s done=True
+[2026-12-19T11:16:34Z]   stream p11: n=192 ttft=51.1ms wall=252.00 post_ttft_decode=268.69 tok/s done=True
+[2026-12-19T11:16:34Z]   stream /v1/chat/completions: n=192 ttft=96.0ms wall=387.94 post_ttft_decode=478.77 tok/s done=True
+[2026-12-19T11:16:34Z] === Running live positive-temperature SEND_LOGITS check on B2 ===
+[2026-12-19T11:16:38Z]   live SEND_LOGITS sampled: {"temperature": 0.7, "max_tokens": 32, "seed42_replay_identical": true, "seed42_vs_seed99_distinct": true, "stream_done": true, "stream_tokens": 32, "sampled_requests": 4, "spec_offered_unchanged_during_sampled": true, "greedy_recovery_pr198_match": true, "greedy_recovery_fnv64": "3891037fff8d638c", "sample_wall_s": 0.6644, "sample_text_preview": "```rust\nfn merge_intervals(mut v: Vec<(i32, i32)> -> Vec<(i32, i32)>\n```"}
+[2026-12-19T11:16:46Z] === Starting leg A2 (arm=A, managed=False, ZERO opt-in env vars) ===
+[2026-12-19T11:17:04Z] Leg A2 READY in 16.52s
+[2026-12-19T11:17:04Z] Leg A2 /health: {"status": "ok", "mode": "managed-plain", "engine": "strata", "spec_decode_active": false, "warning": "metacontroller off and spec_k=0: plain engine-native decode, no managed spec acceleration", "respawn_fails": 0}
+[2026-12-19T11:17:04Z] Leg A2 8-tok kernel warmup done (121.0ms); running 12x192 panel (HTTP/1.1 keep-alive)...
+[2026-12-19T11:17:06Z]   A2 p00: n=192 decode=134.64 (pure=133.94) wall=129.20 tok/s (wall=1486.1ms) off=0 acc=0 rds=0 fnv64=3891037fff8d638c pr198=True
+[2026-12-19T11:17:07Z]   A2 p01: n=192 decode=135.99 (pure=135.28) wall=129.44 tok/s (wall=1483.3ms) off=0 acc=0 rds=0 fnv64=6be71a5b1735b70a pr198=True
+[2026-12-19T11:17:09Z]   A2 p02: n=192 decode=138.48 (pure=137.76) wall=133.44 tok/s (wall=1438.9ms) off=0 acc=0 rds=0 fnv64=2311e71cd3dd198f pr198=True
+[2026-12-19T11:17:10Z]   A2 p03: n=192 decode=139.44 (pure=138.71) wall=134.33 tok/s (wall=1429.4ms) off=0 acc=0 rds=0 fnv64=71efa5cca0eeeb53 pr198=True
+[2026-12-19T11:17:12Z]   A2 p04: n=192 decode=135.82 (pure=135.11) wall=130.96 tok/s (wall=1466.1ms) off=0 acc=0 rds=0 fnv64=d76286650adac7de pr198=True
+[2026-12-19T11:17:13Z]   A2 p05: n=192 decode=136.26 (pure=135.55) wall=131.29 tok/s (wall=1462.4ms) off=0 acc=0 rds=0 fnv64=e46302adb3ef8115 pr198=True
+[2026-12-19T11:17:14Z]   A2 p06: n=192 decode=138.91 (pure=138.19) wall=133.33 tok/s (wall=1440.1ms) off=0 acc=0 rds=0 fnv64=808691adc75b8df6 pr198=True
+[2026-12-19T11:17:16Z]   A2 p07: n=192 decode=139.99 (pure=139.26) wall=134.29 tok/s (wall=1429.7ms) off=0 acc=0 rds=0 fnv64=fc6572aef748b273 pr198=True
+[2026-12-19T11:17:17Z]   A2 p08: n=192 decode=140.10 (pure=139.37) wall=134.07 tok/s (wall=1432.0ms) off=0 acc=0 rds=0 fnv64=55ca1671a33dc189 pr198=True
+[2026-12-19T11:17:19Z]   A2 p09: n=192 decode=135.17 (pure=134.46) wall=131.74 tok/s (wall=1457.4ms) off=0 acc=0 rds=0 fnv64=aee499a8aa7c0bd9 pr198=True
+[2026-12-19T11:17:20Z]   A2 p10: n=192 decode=137.86 (pure=137.15) wall=134.02 tok/s (wall=1432.7ms) off=0 acc=0 rds=0 fnv64=776ceaf634d7f1fe pr198=True
+[2026-12-19T11:17:22Z]   A2 p11: n=192 decode=136.70 (pure=135.99) wall=133.10 tok/s (wall=1442.6ms) off=0 acc=0 rds=0 fnv64=9e24ab1def8de463 pr198=True
+[2026-12-19T11:17:22Z] Leg A2 SUMMARY: {"arm": "A", "decode_tok_s": 137.42, "pure_decode_tok_s": 136.71, "wall_tok_s": 132.41, "n_tokens": 2304, "decode_s": 16.7659, "wall_s": 17.4005, "offered": 0, "accepted": 0, "rounds": 0, "verify_rows": 0, "tokens_per_round": 1.0, "accept_rate": 0.0, "ms_per_round": 0.0}
+[2026-12-19T11:17:29Z] === FINAL SUMMARY ===
+[2026-12-19T11:17:29Z] Plain decode (A1+A2):   138.27 tok/s (pure=137.55, client-wall=133.22)
+[2026-12-19T11:17:29Z] Managed decode (B1+B2): 303.79 tok/s (pure=302.21, client-wall=280.35)
+[2026-12-19T11:17:29Z] Speedup:                x2.197 decode, x2.104 client-wall
+[2026-12-19T11:17:29Z] Streaming 12p:          wall=272.08 tok/s, post-TTFT decode=299.08 tok/s, median TTFT=68.5ms, all_done=True
+[2026-12-19T11:17:29Z] Parity:                 ABBA=48/48, cross-binary FNV-64=12/12
+[2026-12-19T11:17:29Z] Stats final:            mode=managed-decode active=True decode_tok_s=300.73 offered=8240 accepted=3572 rounds=1210 respawn_fails=0

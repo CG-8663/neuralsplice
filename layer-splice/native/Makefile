@@ -140,7 +140,7 @@ STRATA_Q4_HAS_SDK := $(if $(and $(wildcard $(STRATA_Q4_BUILD)/libq4lite_gpu.a),$
 STRATA_Q4_DEFINES := $(if $(STRATA_Q4_HAS_SDK),-DQ4LITE_BW_Q4_ENABLED=1)
 STRATA_Q4_LIBS := $(if $(STRATA_Q4_HAS_SDK),-L$(STRATA_Q4_BUILD) -lq4lite_gpu -lq4lite_core -lstrata_zstd_dec $(STRATA_CUDA_LIB) -lcudart -lcublas -lcublasLt -lcuda -lpthread -ldl -Xlinker -rpath -Xlinker $(abspath $(STRATA_Q4_BUILD)))
 
-ls-worker-strata-q4: ls_worker_strata_q4.cpp lsp1.o lsp1.h
+ls-worker-strata-q4: ls_worker_strata_q4.cpp ls_strata_q4_loop.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) $(STRATA_Q4_DEFINES) $(if $(STRATA_Q4_HAS_SDK),$(STRATA_CUDA_INC) $(STRATA_Q4_INC)) -o $@ \
 	    ls_worker_strata_q4.cpp lsp1.o $(STRATA_Q4_LIBS)
 
@@ -309,7 +309,10 @@ test_spec_tree: test_spec_tree.cpp spec_tree.h
 test_strata_worker: test_strata_worker.cpp ls_strata_worker.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) -o $@ test_strata_worker.cpp lsp1.o -lpthread
 
-test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate test_merlin_head test_merlin_build test_strata_worker test_tqllm_worker test_tqllm_driver test_spec_tree
+test_strata_q4_worker: test_strata_q4_worker.cpp ls_strata_q4_loop.h lsp1.o lsp1.h
+	$(CXX) $(CXXFLAGS) -o $@ test_strata_q4_worker.cpp lsp1.o -lpthread
+
+test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate test_merlin_head test_merlin_build test_strata_worker test_strata_q4_worker test_tqllm_worker test_tqllm_driver test_spec_tree
 	./test_draft_pick
 	./test_reflex_price
 	./test_managed
@@ -318,6 +321,7 @@ test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate te
 	./test_merlin_build
 	./test_spec_tree
 	./test_strata_worker
+	./test_strata_q4_worker
 	./test_tqllm_worker
 	./lsp1_echo selftest 1000 2560
 	$(MAKE) ls-worker-generic LS_BACKEND=ls_engine_stub.o
@@ -329,7 +333,7 @@ ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
 
 clean:
 	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_aldrise_hooks \
-	    test_draft_pick test_reflex_price test_managed test_merlin_head test_merlin_build test_strata_worker test_tqllm_worker test_tqllm_fake_worker \
+	    test_draft_pick test_reflex_price test_managed test_merlin_head test_merlin_build test_strata_worker test_strata_q4_worker test_tqllm_worker test_tqllm_fake_worker \
 	    merlin_build \
 	    ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
 

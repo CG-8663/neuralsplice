@@ -52,8 +52,8 @@ M_5060_ADAPTIVE = Measured(
     "llamacpp", "RTX 5060 Ti", "adaptive draft depth, Qwen3-4B Q4_K_M", 1.446, "ENGADAPT5060",
     "receipts/2026-12-16-5060ti-adaptive-k-mixed/README.md")
 M_3090_STRATA_MANAGED = Measured(
-    "strata", "RTX 3090", "Strata Q4Lite + DFlash2 managed decode, Qwen4-35B-A3B Compact (304.11 tok/s)",
-    2.19, "ENGSTRATA3090",
+    "strata", "RTX 3090", "Strata Q4Lite + DFlash2 managed decode, Qwen4-35B-A3B Compact (303.79 tok/s decode; 280.35 HTTP wall)",
+    2.20, "ENGSTRATA3090",
     "receipts/2026-12-19-rtx3090-strata-e2e-managed/receipt.json")
 M_STRATA_OWN = Measured(
     "strata", "RTX 5060 Ti", "Strata's own MTP, Qwen4-35B-A3B Compact", 1.42, "STRATAK1",
