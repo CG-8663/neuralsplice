@@ -54,7 +54,7 @@ ENGINE_KEYS = (
     "ENGLLAMA3090", "ENGADAPT5060", "ENGVULKANM1", "ENGVULKANM1ROWS",
     "ENGMLXCPU", "ENGSTRATA", "ENGSTRATA3090", "ENGSTRATA3090ROWS", "ENGPRISMML",
     "ENGNGM1MAX", "ENGNGM1ROWS", "ENGNG5060", "ENGNG5060ROWS",
-    "ENGLLAMAGB10", "ENGPRISMGB10", "STRATABGB10",
+    "ENGLLAMAGB10", "ENGPRISMGB10", "STRATABGB10", "BETELGEUSE3090",
 )
 REQUIRED = {
     "C14", "X32", "X14", "FROZEN3", "GAP2C", "GAP2C_HQ1", "GAP2C_HQ2",
@@ -1752,6 +1752,39 @@ def engines_table(root, pins, out, df5060):
             out.put(f"engines.mlxmtp.k{kk}.speedup",
                     r2(qarms[f'mtp{kk}']["speedup_vs_plain"]))
 
+    # Betelgeuse own DFlash2 speculation (Sagittarius-A drafter), engine-native
+    # and not managed decode: sequential greedy verify is byte-identical to the
+    # engine's own plain decode across a 12-prompt panel but slower on the
+    # ratio of decode medians; batched verify is faster-per-round but not
+    # bitwise and is reported, not hidden.
+    b = verified(root, pins["BETELGEUSE3090"])
+    arms = b.get("arms")
+    if not isinstance(arms, dict) or "spec_sequential" not in arms or "plain" not in arms:
+        raise ValueError("BETELGEUSE3090: receipt lost its arm block")
+    plain_b = float(arms["plain"]["decode_tok_s"])
+    seq = arms["spec_sequential"]
+    spec_b = float(seq["decode_tok_s"])
+    speed_b = spec_b / plain_b
+    parity_b = seq.get("parity", "")
+    if "byte-identical" not in parity_b:
+        raise ValueError("BETELGEUSE3090: sequential parity claim changed")
+    n_prompts = int(b.get("n_prompts", 1))
+    n_ident = int(b.get("byte_identical_prompts", 1))
+    native_rows.append(" & ".join((
+        r"Betelgeuse (own DFlash2, no worker)", "RTX 3090",
+        r"Qwen4-35B-A3B GSQ-RCO IQ3\_XXS",
+        rf"{r2(speed_b)}$\times$", f"{n_ident}/{n_prompts} prompts byte-identical",
+    )))
+    if "no worker" not in native_rows[-1]:
+        raise ValueError("BETELGEUSE3090: the row must say no worker took part")
+    out.put("engines.betelgeuse.speedup", r2(speed_b))
+    out.put("engines.betelgeuse.managed", r2(spec_b))
+    out.put("engines.betelgeuse.plain", r2(plain_b))
+    out.put("engines.betelgeuse.parity", f"{n_ident}/{n_prompts}")
+    batched = arms.get("spec_batched")
+    if isinstance(batched, dict):
+        out.put("engines.betelgeuse.batched", r2(float(batched["decode_tok_s"])))
+
     return table(
         "lllrl",
         "Engine & Host & Target & Speedup & Parity",
@@ -1769,6 +1802,11 @@ def engines_table(root, pins, out, df5060):
         r"and two repeats per prompt; the ngram rows count managed legs only. "
         r"MTP rows run outside \sys{}; the MLX MTP rate fails the equality test. "
         r"On GB10 the two DFlash2 workers share a checkpoint; Strata uses Compact. "
+        r"The Betelgeuse row reports its own DFlash2 speculation with the Sagittarius-A "
+        r"drafter on a Qwen4-35B-A3B GSQ-RCO IQ3\_XXS target in a CPU-expert regime: "
+        r"sequential greedy verify is byte-identical to the engine's plain decode "
+        r"across a 12-prompt panel but slower than plain on the ratio of decode "
+        r"medians, while its batched verify is not bitwise and is not tabled here. "
         r"The ratios do not rank engines.",
         "tab:engines",
         wide=True,

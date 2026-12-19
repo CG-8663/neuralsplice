@@ -1115,7 +1115,14 @@ M1 Max, native MLX multi-token prediction (MTP) reaches
 lossless gain. On the RTX 5060 Ti, native Strata MTP reaches
 \rv{engines.stratamtp.speedup}$\times$ at
 \rv{engines.stratamtp.parity} exact prompts. Neither MTP run uses a
-\sys{} worker.
+\sys{} worker. Outside the door as well, Betelgeuse's own DFlash2
+speculation with the Sagittarius-A drafter measures
+\rv{engines.betelgeuse.speedup}$\times$ plain on the RTX 3090
+(\rv{engines.betelgeuse.managed} against \rv{engines.betelgeuse.plain}
+tok/s medians across a 12-prompt panel) with byte-identical greedy
+output on every prompt; an earlier one-prompt \const{2.69}$\times$ figure was a
+cold-vs-warm artifact, and the batched verify mode is not bitwise and is
+logged in the run artifact, not the table.
 
 The PrismML PTQ1\_0 arm matches \rv{engines.prismml.parity} IDs
 across three prompts on the RTX 3090, with draft offers on
@@ -1423,9 +1430,12 @@ the receiver alone; and managed Strata Q4Lite with DFlash2 reaches
 (\rv{engines.strata3090.speedup}$\times$ plain,
 \rv{engines.strata3090.wall} tok/s buffered HTTP, within
 \rv{strata3090.overhead}\% of the standalone CLI at \rv{strata3090.cli}
-tok/s). Machine-checked Lean~4 and TLA+ protocol proofs, OECP-1
-capabilities, and zero-conflict delegation to native self-tuning engines
-make multi-engine local composition practical and verifiable.
+tok/s). Betelgeuse's own DFlash2 speculation is byte-identical across a
+12-prompt RTX 3090 panel but slower than plain
+(\rv{engines.betelgeuse.speedup}$\times$). Machine-checked Lean~4 and
+TLA+ protocol proofs, OECP-1 capabilities, and zero-conflict delegation
+to native self-tuning engines make multi-engine local composition
+practical and verifiable.
 
 \paragraph{AI use and responsible release.}
 AI assistance drafted and checked parts of the manuscript and tooling;

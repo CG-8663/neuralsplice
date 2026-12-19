@@ -99,6 +99,11 @@
 \@namedef{rv@engines.adapt5060.pooled}{165.97}
 \@namedef{rv@engines.adapt5060.speedup}{1.45}
 \@namedef{rv@engines.adapt5060.vs-static}{1.26}
+\@namedef{rv@engines.betelgeuse.batched}{65.44}
+\@namedef{rv@engines.betelgeuse.managed}{88.58}
+\@namedef{rv@engines.betelgeuse.parity}{12/12}
+\@namedef{rv@engines.betelgeuse.plain}{102.21}
+\@namedef{rv@engines.betelgeuse.speedup}{0.87}
 \@namedef{rv@engines.gb10llama.managed}{72.46}
 \@namedef{rv@engines.gb10llama.parity}{132/132}
 \@namedef{rv@engines.gb10llama.plain}{52.93}
@@ -533,12 +538,13 @@ Strata (own MTP, no worker) & GB10 & Qwen4-35B-A3B Compact & 1.48$\times$ & 24/2
 \multicolumn{5}{@{}l}{\textit{Engine-native speculation}} \\
 Strata (own MTP, no worker) & RTX 5060 Ti & Qwen4-35B-A3B Compact & 1.42$\times$ & 12/12 prompts \\
 MLX (own MTP, no worker) & M1 Max & Qwen4-35B-A3B oQ4e-mtp, $K=2$ & 1.35$\times$ & 0/12 prompts \\
+Betelgeuse (own DFlash2, no worker) & RTX 3090 & Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} & 0.87$\times$ & 12/12 prompts byte-identical \\
 \midrule%
 \multicolumn{5}{@{}l}{\textit{Layer split without speculation}} \\
 Strata (greedy parity) & GB10 & Qwen4-35B, 40-layer split & -- & 16/16 steps \\
 \bottomrule
 \end{tabular}
-\caption{Each ratio uses that engine's own plain control, not a cross-engine rate. Worker panels time decode; adaptive-$K$ and HTTP wall include prefill. A dash means parity only. Strata on the RTX 3090 uses a warm Q4Lite worker with locked PLE-Q8 tables. The ngram-simple total includes the stock reference and two repeats per prompt; the ngram rows count managed legs only. MTP rows run outside \sys{}; the MLX MTP rate fails the equality test. On GB10 the two DFlash2 workers share a checkpoint; Strata uses Compact. The ratios do not rank engines.}
+\caption{Each ratio uses that engine's own plain control, not a cross-engine rate. Worker panels time decode; adaptive-$K$ and HTTP wall include prefill. A dash means parity only. Strata on the RTX 3090 uses a warm Q4Lite worker with locked PLE-Q8 tables. The ngram-simple total includes the stock reference and two repeats per prompt; the ngram rows count managed legs only. MTP rows run outside \sys{}; the MLX MTP rate fails the equality test. On GB10 the two DFlash2 workers share a checkpoint; Strata uses Compact. The Betelgeuse row reports its own DFlash2 speculation with the Sagittarius-A drafter on a Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} target in a CPU-expert regime: sequential greedy verify is byte-identical to the engine's plain decode across a 12-prompt panel but slower than plain on the ratio of decode medians, while its batched verify is not bitwise and is not tabled here. The ratios do not rank engines.}
 \label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%
