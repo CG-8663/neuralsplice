@@ -249,13 +249,15 @@ fn relay(alloc: std.mem.Allocator, io: std.Io, req: *std.http.Server.Request, up
 }
 
 test "classifyMessages distinguishes text, image, and video" {
-    const alloc = std.testing.allocator;
-    const text_root = std.json.parseFromSliceLeaky(std.json.Value, alloc, "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", .{});
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const text_root = try std.json.parseFromSliceLeaky(std.json.Value, alloc, "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", .{});
     try std.testing.expectEqual(MultimodalKind.text_only, classifyMessages(text_root.object.get("messages")));
-    const img_root = std.json.parseFromSliceLeaky(std.json.Value, alloc,
+    const img_root = try std.json.parseFromSliceLeaky(std.json.Value, alloc,
         "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:x\"}}]}]}", .{});
     try std.testing.expectEqual(MultimodalKind.image, classifyMessages(img_root.object.get("messages")));
-    const vid_root = std.json.parseFromSliceLeaky(std.json.Value, alloc,
+    const vid_root = try std.json.parseFromSliceLeaky(std.json.Value, alloc,
         "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"video_url\",\"video_url\":{\"url\":\"file://x\"}}]}]}", .{});
     try std.testing.expectEqual(MultimodalKind.unsupported_media, classifyMessages(vid_root.object.get("messages")));
 }
@@ -264,5 +266,5 @@ test "vision target rejects recursion and credentials" {
     try validateVisionTarget("http://127.0.0.1:18093", "127.0.0.1", 18092);
     try std.testing.expectError(error.VisionRecursion, validateVisionTarget("http://127.0.0.1:18092", "127.0.0.1", 18092));
     try std.testing.expectError(error.BadVisionUrl, validateLocalBase("http://user:pass@127.0.0.1:9"));
-    try std.testing.expectError(error.RemoteVisionUrl, validateLocalBase("http://10.0.0.1:1"));
+    try std.testing.expectError(error.RemoteVisionUrl, validateLocalBase("http://192.0.2.1:1"));
 }
