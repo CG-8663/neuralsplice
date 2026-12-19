@@ -423,10 +423,7 @@ def xkv_table(samehost, r64, note, r3090, out):
         raise ValueError("XKVSAMEHOST: the 48K tie record changed; review it")
     if int(tie[3]) != int(tie[1]) + 1:
         raise ValueError("XKVSAMEHOST: the 48K streams differ at more than one index")
-    # The table says MLX decodes on the Apple GPU. Two pinned statements carry that: the
-    # 64K setup (XKV64KNOTE) and this receipt's own note that the local MLX arm hit that
-    # GPU's buffer limit. Its `device` field still says "CUDA decode"; if the owning lane
-    # corrects or contests the label, the pin changes and this cell is reviewed again.
+    # Only the 64K rerun overrides the original CUDA receiver.
     if (
         "local MLX prefill" not in by_size[64]["parity_detail"]
         or "xkv.64k.receiver" not in note
@@ -444,7 +441,7 @@ def xkv_table(samehost, r64, note, r3090, out):
     out.put("xkv.64k.min-margin", f"{min(margins):.2f}")
     out.put("xkv.64k.pairs", f"{len(r64['pairs'])}/{len(r64['pairs'])}")
     cells.append(
-        r"\multicolumn{5}{@{}l}{\textit{MLX decoder on M1 Max GPU, prefill on RTX 5060 Ti}}"
+        r"\multicolumn{5}{@{}l}{\textit{MLX on RTX 5060 Ti (16K, 48K) or M1 Max (64K)}}"
     )
     for size, remote, local, par in (
         (16, by_size[16]["remote_s"], by_size[16]["local_s"], f"{n}/{n} IDs"),
@@ -490,9 +487,9 @@ def xkv_table(samehost, r64, note, r3090, out):
         "XKV state bridge on one host, Qwen3-0.6B, prompt plus "
         f"{n} greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state "
         "exported over loopback, imported by the receiving decoder. Local: the receiving "
-        "engine prefills and decodes alone. Top rows: an MLX decoder on an Apple M1 Max GPU "
-        "fed by an RTX 5060 Ti in the same machine (f16 state; 16K and 48K are single "
-        "runs, 64K is a counterbalanced R,L,L,R run). Bottom rows: llama.cpp CUDA on both "
+        "engine prefills and decodes alone. Top rows: RTX 5060 Ti prefill, f16 state. "
+        "The two CUDA runs are single trials; the Vulkan run uses R,L,L,R. "
+        "Bottom rows: llama.cpp CUDA on both "
         "sides of an RTX 3090 (Q8\\_0 "
         f"state, R,L,L,R). $^{{\\dagger}}$One ID differs at decode index {tie[1]}, where the "
         "local run's top two logits are exactly tied.",
@@ -1298,6 +1295,34 @@ def tier2_table(ane, m6, thermal, veto, out):
     )
 
 
+def check_strata_panel(rows, summary):
+    prompts = 12
+    budget = 192
+    measured = [row for row in rows if row["label"] != "S0"]
+    expected = [(leg, f"p{i:02}") for leg in ("A1", "B1", "B2", "A2") for i in range(prompts)]
+    if [(r["label"], r["prompt"]) for r in measured] != expected:
+        raise ValueError("ENGSTRATA3090ROWS: expected all 12 prompts in ABBA order")
+    for index, row in enumerate(measured):
+        ref = measured[index % prompts]
+        if row["arm"] != row["label"][0] or row["prompt_tokens"] != ref["prompt_tokens"]:
+            raise ValueError("ENGSTRATA3090ROWS: mismatched arm or prompt length")
+        if row["n_decode"] != budget or len(token_ids(row["ids"])) != budget or row["ids"] != ref["ids"]:
+            raise ValueError("ENGSTRATA3090ROWS: expected 192 identical IDs per prompt")
+        if not 0 < row["decode_s"] <= row["wall_s"] < math.inf:
+            raise ValueError("ENGSTRATA3090ROWS: invalid decode or wall time")
+
+    for arm, name in (("A", "plain"), ("B", "managed")):
+        legs = [row for row in measured if row["arm"] == arm]
+        decode = sum(r["decode_s"] for r in legs)
+        wall = sum(r["wall_s"] for r in legs)
+        tokens = len(legs) * budget
+        close(tokens / decode, summary[f"{name}_tok_s"], 1e-4, f"{name} decode")
+        close((tokens - len(legs)) / decode, summary[f"{name}_pure_decode_tok_s"], 1e-4, f"{name} post-prefill")
+        close(tokens / wall, summary[f"{name}_wall_tok_s"], 1e-4, f"{name} HTTP wall")
+    close(summary["managed_wall_tok_s"] / summary["plain_wall_tok_s"], summary["wall_speedup"], 1e-4, "HTTP ratio")
+    return len(measured)
+
+
 def engines_table(root, pins, out, df5060):
     """Decode rates and parity by worker or engine-native mode."""
     rows = []
@@ -1323,18 +1348,10 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.llama3090.parity", f"{r['token_parity']['legs']}/{r['token_parity']['legs']}")
     out.put("engines.llama3090.spec-k", r["spec_k"])
 
-    # Strata Q4Lite managed decode on RTX 3090: re-verify all 48 ABBA legs
-    # leg-by-leg from ENGSTRATA3090ROWS against A1 before rendering the row.
-    st_rows = verified(root, pins["ENGSTRATA3090ROWS"])
-    st_abba = [row for row in st_rows if row.get("arm") in ("A", "B")]
-    st_ref = {row["prompt"]: row["ids"] for row in st_abba if row.get("label") == "A1"}
-    if len(st_abba) != 48 or len(st_ref) != 12:
-        raise ValueError("ENGSTRATA3090ROWS: expected 48 ABBA legs across 12 prompts")
-    for row in st_abba:
-        if row["ids"] != st_ref.get(row["prompt"]):
-            raise ValueError(f"ENGSTRATA3090ROWS: {row.get('label')} {row.get('prompt')} differs from A1")
-    rs = managed_row("ENGSTRATA3090", r"Strata, DFlash2", "RTX 3090",
-                     r"Qwen4-35B-A3B Compact", parity=f"{len(st_abba)}/{len(st_abba)} legs")
+    rs = managed_row("ENGSTRATA3090", "Strata, DFlash2", "RTX 3090", "Qwen4-35B-A3B Compact")
+    audited = check_strata_panel(verified(root, pins["ENGSTRATA3090ROWS"]), rs)
+    if audited != rs["token_parity"]["legs"]:
+        raise ValueError("ENGSTRATA3090: parity count differs from the measured panel")
     if rs.get("mode") != "managed-decode" or rs.get("engine") != "strata":
         raise ValueError("ENGSTRATA3090: expected managed-decode Strata worker receipt")
     if rs.get("offered", 0) <= 0 or rs.get("accepted", 0) <= 0:
@@ -1345,8 +1362,10 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.strata3090.wall", r2(rs["managed_wall_tok_s"]))
     out.put("engines.strata3090.wall-plain", r2(rs["plain_wall_tok_s"]))
     out.put("engines.strata3090.wall-speedup", r2(rs["wall_speedup"]))
-    out.put("engines.strata3090.peak", r2(rs["peak_prompt_decode_tok_s"]))
-    out.put("engines.strata3090.parity", f"{len(st_abba)}/{len(st_abba)}")
+    out.put("engines.strata3090.pure", r2(rs["managed_pure_decode_tok_s"]))
+    out.put("engines.strata3090.pure-plain", r2(rs["plain_pure_decode_tok_s"]))
+    out.put("engines.strata3090.stream", r2(rs["streaming_12p"]["pooled_wall_tok_s"]))
+    out.put("engines.strata3090.parity", f"{audited}/{audited}")
     out.put("engines.strata3090.fnv", rs["token_parity"]["cross_binary_fnv64_vs_strata_cli"])
     out.put("engines.strata3090.spec-k", rs["spec_k"])
 
@@ -1667,29 +1686,12 @@ def engines_table(root, pins, out, df5060):
         "lllrl",
         "Engine & Host & Target & Speedup & Parity",
         rows,
-        r"Decode coverage by engine. Speedup compares managed or engine-native "
-        r"speculation with plain tok/s on the same host "
-        r"and target: decode tok/s with prefill excluded for the worker panels, and "
-        r"emitted tokens over HTTP wall seconds with prefill included for the "
-        r"adaptive-depth row. ``--'' marks cells with no measured speed claim, and "
-        r"losses carry the same weight as wins. Each Parity cell names its unit: "
-        r"legs, calls, steps, prompts or IDs equal to the plain or stock reference. The "
-        r"RTX 3090 Strata, DFlash2 row is full managed decode through the Strata Q4Lite "
-        r"worker over LSP1 shared memory with warm RAM-locked PLE-Q8 tables. The "
-        r"Strata (greedy parity) row is a GB10 layer-split parity check with no draft round. "
-        r"The Strata (own MTP, no worker) rows are the engine's own MTP speculation, "
-        r"identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so "
-        r"they are not managed decode. The PrismML row's draft offers covered one of "
-        r"its three prompts, with single-row verify per round. The MLX row is "
-        r"the same kind of engine-native speculation on the Qwen4-35B-A3B "
-        r"oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, "
-        r"counted per prompt against mlx-lm's own plain decode; prompts that "
-        r"diverge are counted in the Parity cell rather than hidden, and no "
-        r"NeuralSplice worker took part, so it is not managed decode. The three "
-        r"GB10 rows come from one matched panel: the same 12-prompt $\times$ 192-token "
-        r"decode set on one host, stock reference legs plus ABBA plain/managed "
-        r"legs; the two managed rows share the DFlash2 drafter, and the Strata "
-        r"row is the engine's own MTP at its best verified $K$.",
+        r"Each ratio uses that engine's own plain control. Worker panels time decode; "
+        r"adaptive-$K$ includes prefill and HTTP. A dash means parity only. "
+        r"Strata on the RTX 3090 uses a warm Q4Lite worker with locked PLE-Q8 tables. "
+        r"The ngram rows count managed legs only. MTP rows run outside \sys{}; "
+        r"the MLX MTP rate fails the equality test. On GB10 the two DFlash2 workers "
+        r"share a checkpoint; Strata uses Compact. The ratios do not rank engines.",
         "tab:engines",
         wide=True,
         font_size=r"\footnotesize",
@@ -1725,12 +1727,10 @@ def summary_table(out):
         "lllllr",
         "Cell & Hardware & Target & Control & Result & Token parity",
         cells,
-        "Winning measured cells. Each result is a ratio of "
-        "emitted-token rates or of buffered wall times against the named "
-        "control, on the same device and build pins; the door admits each "
-        "one under the parity gate, and every row passed its parity "
-        "audit. Declined compositions are measured in the routing "
-        "ablation (Section~\\ref{sec:routing-ablation}).",
+        "Selected wins against the named controls. The RTX 3090 row compares decode rates; "
+        rf"buffered HTTP including prefill gives {v['engines.strata3090.wall-speedup']}$\times$. "
+        "The bridge compares total time against the receiver alone. "
+        "See Section~\\ref{sec:routing-ablation} for slower routes.",
         "tab:summary",
         wide=True,
     )

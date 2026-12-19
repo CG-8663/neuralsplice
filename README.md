@@ -1,22 +1,27 @@
 # NeuralSplice
 
-**NeuralSplice puts a two-tier AI inside your AI:** Neural Reflex reacts in
-microseconds on CPU to hardware drift and faults, while Neural Conductor runs
-on an idle NPU to steer engines, experts, and coherence across the run.
+**NeuralSplice lets local inference engines share work on a live request.**
+On compatible routes, one engine reads the prompt and a second continues
+from the first engine's working memory. On a single GPU, a worker can also
+draft several tokens and check them together against the target model.
 
-**Neural Reflex (Tier 1, under 5 microseconds on host CPU L1).** The spinal
-reflex arc, like pulling your hand off a hot stove before the signal even
-reaches your brain. It senses latency and contention drift and bad drafts in
-microseconds and steers around them on any single GPU or laptop, with zero
-clustering required.
+[EvoEngine](https://github.com/infinigence/EvoInf-EvoEngine) builds and
+evaluates an engine offline for a workload. NeuralSplice makes decisions
+while serving requests. A fast engine can be useful in either approach.
 
-**Neural Conductor (Tier 2, under 1 ms async on an idle NPU/ANE, 0% GPU/VRAM).**
-Optional and experimental today. The conductor watching the whole orchestra:
-it reads serving telemetry and entropy trajectories off the GPU to advise on
-reasoning loops, active experts, and phase handoffs, without taking cycles
-from the GPU.
+## What runs on port 18092
 
-**It measures the machine it lands on.** On the first `splice serve`, before
+- `splice up` forwards requests to existing engines by model ID. Forwarding alone adds no acceleration.
+- `splice up MODEL.gguf` or `splice up MODEL.strata` starts model-specific serving.
+  A direct server can win the GGUF startup trial. Check `/v1/splice/stats` for an increase
+  in `spec.offered` during a greedy request before attributing a result to speculation.
+- [Cross-engine handoff](docs/xkv-bridge-long-context.md) requires a compatible split route.
+  The RTX 3090 result below used one Strata worker and a fixed draft policy, without a handoff.
+
+Neural Reflex can adjust drafting on the CPU. Neural Conductor is an optional,
+experimental adviser. Neither controller explains the fixed-policy RTX 3090 result.
+
+**Host profiling.** On the first `splice serve`, before
 the model loads, the Conductor measures the host: the chip (Apple M1 through
 M6, base to Ultra), which accelerators it has (ANE, NPU, GPU), sustained RAM
 read bandwidth, storage sequential and random read speed, and the live power
@@ -33,24 +38,23 @@ while serving (a laptop unplugged), the door re-reads the profile in place,
 without a restart or a dropped request. To tune policy configs for one model
 against real tok/s, TTFT and lossless parity, see `splice engines tune`.
 
-**Not another inference engine.** NeuralSplice serves one OpenAI port,
-`:18092`, in two modes. `splice up MODEL.gguf` (or `MODEL.strata`) runs the decode loop itself
-(managed decode): it drafts tokens and the real model checks every draft, so
-responses are identical, not approximated. `splice up` with no model only
-routes each request by model ID to an engine you already run (llama.cpp,
-Strata, oMLX, mlx-serve): no drafts, no speedup.
-
-```
-splice up MODEL.{gguf,strata}   your app ──> NeuralSplice :18092 ──drafts + checks──> llama.cpp / Strata worker
-                                           └── live counters: GET /v1/splice/stats
-splice up                       your app ──> NeuralSplice :18092 ──forwards as is──> llama.cpp / Strata / oMLX / mlx-serve
-```
-
 ## Measured speedups
 
-Every row below is a run where a NeuralSplice worker executed the decode
-loop. Real runs on real hardware; every row links its receipt. Losses count
-the same as wins. Decode tok/s unless noted.
+The first row compares total elapsed time against the receiving engine
+reading the prompt itself. Other rows compare decode rates on the same
+worker with drafting off and on. Ratios below one mean drafting lost.
+
+On the RTX 3090, **138 to 304 tok/s** measures warm decode. The buffered
+HTTP client saw **133 to 280 tok/s** including prompt processing. A separate
+streaming run reached **272 tok/s**. The 48 outputs cover 12 prompts in
+four passes at temperature zero. Matching tokens on that set does not
+guarantee identical output on other inputs or runtimes.
+
+Check the saved times and token IDs from the repository root without a GPU:
+
+```sh
+python3 scripts/sync_paper_tables.py --check && python3 tools/check_engine_ratios.py
+```
 
 | Path | Hardware | Model | Speedup | Parity |
 |---|---|---|---:|---|
@@ -64,8 +68,8 @@ the same as wins. Decode tok/s unless noted.
 | NeuralSplice managed decode, ngram-simple drafter | RTX 5060 Ti | Qwen4-35B-A3B IQ2X-mix | 1.06x | 84/84 legs token-identical |
 | NeuralSplice managed decode, PrismML + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B-UD-Q4_K_M | 0.89x | 84/84 legs |
 
-Receipts: [xkv-bridge long context](docs/benchmarking-and-parity.md) ·
-[RTX 3090 Strata managed (303.8 decode / 280.4 HTTP wall)](receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md) ·
+Run data: [xkv-bridge long context](docs/xkv-bridge-long-context.md) ·
+[RTX 3090 Strata managed](receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md) ·
 [GB10 margin veto](receipts/2026-12-16-gb10-margin-veto/README.md) ·
 [GB10 llama.cpp](receipts/2026-12-17-gb10-llamacpp-dflash2-managed/README.md) ·
 [M1 Max Vulkan managed](receipts/2026-12-16-m1-max-ngram-managed/README.md) ·
@@ -76,7 +80,7 @@ Receipts: [xkv-bridge long context](docs/benchmarking-and-parity.md) ·
 
 ### Engine-native reference runs (no NeuralSplice worker)
 
-These receipts measure the underlying engines running **by themselves** —
+These tests measure the underlying engines running **by themselves**:
 no NeuralSplice worker took part. They are context for what each engine
 achieves unaided, **not** NeuralSplice speedups, and none count toward the
 table above.
@@ -88,7 +92,7 @@ table above.
 | MLX own MTP, K=2 | M1 Max | Qwen4-35B-A3B oQ4e-mtp | 1.35x | **not token-exact (0/12 identical)** |
 | Betelgeuse + DFlash2, sm_120 source build | RTX 5060 Ti | Qwen4-35B-A3B Q4_K_M | 0.94x | byte-identical |
 
-Receipts: [GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md) ·
+Run data: [GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md) ·
 [5060 Ti Strata MTP](receipts/2026-12-17-strata-qwen4-compact-5060ti/README.md) ·
 [MLX own-MTP](receipts/2026-12-17-m1-max-mlx-qwen4-mtp/README.md) ·
 [Betelgeuse RTX 5060 Ti](receipts/2026-12-17-betelgeuse-dflash2-5060ti/README.md)
@@ -149,26 +153,16 @@ hardware and models. Set `LS_CUDA_VERIFY=0` to turn it off.
 
 ## What runs where
 
-**Serve modes — what is actually accelerating.** A splice deployment runs in
-exactly one of these modes; each splice door states its mode on `/health`
-and `/v1/splice/stats` (`"mode"` + `"spec_decode_active"`), and the startup
-log prints it:
+Read the startup log and `/v1/splice/stats` before timing a request.
 
-- **`http-proxy`** — `splice-engine-door` routes by model ID to engine-native
-  decode over plain HTTP. **No Splice spec-decode is active**: token counts
-  come from the engine; `spec.offered`/`accepted` are honestly zero. Do not
-  read proxying as acceleration.
-- **`managed-decode`** — the single-model splice door drives the decode loop
-  itself with draft/verify active; `spec` counters and `decode_tok_s` are
-  real ([formats](docs/metacontroller-formats.md#native-serving-floor-splice-door-serve)).
-  This label appears on both `/health` and `/v1/splice/stats`.
-- **`xkv-bridge`** — a split route whose decode side serves through
-  [xkv-bridge](xkv-bridge/README.md). The bridge is its own service surface
-  (`python -m xkv.service`), not a splice door, so there is no third door
-  label today: the composer's split-route selection names the bridge, and a
-  bridged deployment's doors still carry one of the two labels above per
-  hop. If a bridge-side door label ships later, this section is where it is
-  defined.
+- **`http-proxy`** routes by model ID. The engine does its own decoding.
+- **`managed-plain`** runs the worker without speculative decoding.
+- **`managed-decode`** supports drafting. Check the change in `spec.offered`
+  for the request you timed. A sampled request can run target-only.
+
+The [cross-engine bridge](xkv-bridge/README.md) is a separate service
+(`python -m xkv.service`). A split route can use the bridge without
+changing the mode labels at its endpoints.
 
 - **One endpoint.** `splice-engine-door` routes by model ID (mode
   `http-proxy`). For acceleration,

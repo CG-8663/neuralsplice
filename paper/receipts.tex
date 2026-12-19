@@ -115,10 +115,12 @@
 \@namedef{rv@engines.strata3090.fnv}{12/12}
 \@namedef{rv@engines.strata3090.managed}{303.79}
 \@namedef{rv@engines.strata3090.parity}{48/48}
-\@namedef{rv@engines.strata3090.peak}{446.97}
 \@namedef{rv@engines.strata3090.plain}{138.27}
+\@namedef{rv@engines.strata3090.pure}{302.21}
+\@namedef{rv@engines.strata3090.pure-plain}{137.55}
 \@namedef{rv@engines.strata3090.spec-k}{7}
 \@namedef{rv@engines.strata3090.speedup}{2.20}
+\@namedef{rv@engines.strata3090.stream}{272.08}
 \@namedef{rv@engines.strata3090.wall}{280.35}
 \@namedef{rv@engines.strata3090.wall-plain}{133.22}
 \@namedef{rv@engines.strata3090.wall-speedup}{2.10}
@@ -488,7 +490,7 @@ MLX (mlx-lm, oMLX) & CPU & tiny Qwen3 & -- & 2 engines, 144/144 IDs each \\
 MLX (own MTP, no worker) & M1 Max & Qwen4-35B-A3B oQ4e-mtp, $K=2$ & 1.35$\times$ & 0/12 prompts \\
 \bottomrule
 \end{tabular}
-\caption{Decode coverage by engine. Speedup compares managed or engine-native speculation with plain tok/s on the same host and target: decode tok/s with prefill excluded for the worker panels, and emitted tokens over HTTP wall seconds with prefill included for the adaptive-depth row. ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps, prompts or IDs equal to the plain or stock reference. The RTX 3090 Strata, DFlash2 row is full managed decode through the Strata Q4Lite worker over LSP1 shared memory with warm RAM-locked PLE-Q8 tables. The Strata (greedy parity) row is a GB10 layer-split parity check with no draft round. The Strata (own MTP, no worker) rows are the engine's own MTP speculation, identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so they are not managed decode. The PrismML row's draft offers covered one of its three prompts, with single-row verify per round. The MLX row is the same kind of engine-native speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, counted per prompt against mlx-lm's own plain decode; prompts that diverge are counted in the Parity cell rather than hidden, and no NeuralSplice worker took part, so it is not managed decode. The three GB10 rows come from one matched panel: the same 12-prompt $\times$ 192-token decode set on one host, stock reference legs plus ABBA plain/managed legs; the two managed rows share the DFlash2 drafter, and the Strata row is the engine's own MTP at its best verified $K$.}
+\caption{Each ratio uses that engine's own plain control. Worker panels time decode; adaptive-$K$ includes prefill and HTTP. A dash means parity only. Strata on the RTX 3090 uses a warm Q4Lite worker with locked PLE-Q8 tables. The ngram rows count managed legs only. MTP rows run outside \sys{}; the MLX MTP rate fails the equality test. On GB10 the two DFlash2 workers share a checkpoint; Strata uses Compact. The ratios do not rank engines.}
 \label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%
@@ -735,7 +737,7 @@ Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & 1.43$\times$ & 48/
 State bridge, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & receiver alone & 7.16$\times$ & 4/4 pairs \\
 \bottomrule
 \end{tabular}
-\caption{Winning measured cells. Each result is a ratio of emitted-token rates or of buffered wall times against the named control, on the same device and build pins; the door admits each one under the parity gate, and every row passed its parity audit. Declined compositions are measured in the routing ablation (Section~\ref{sec:routing-ablation}).}
+\caption{Selected wins against the named controls. The RTX 3090 row compares decode rates; buffered HTTP including prefill gives 2.10$\times$. The bridge compares total time against the receiver alone. See Section~\ref{sec:routing-ablation} for slower routes.}
 \label{tab:summary}
 \end{table*}}
 \@namedef{rt@tier2}{%
@@ -794,7 +796,7 @@ RTX 3090, DFlash2, $K=2$ & 8.61 & 2.98 & 15.05 & 1.75 & 1.90 \\
 \toprule
 Prompt & Bridge s & Local s & Local/bridge & Parity \\
 \midrule
-\multicolumn{5}{@{}l}{\textit{MLX decoder on M1 Max GPU, prefill on RTX 5060 Ti}} \\
+\multicolumn{5}{@{}l}{\textit{MLX on RTX 5060 Ti (16K, 48K) or M1 Max (64K)}} \\
 16K & 10.26 & 45.23 & 4.41$\times$ & 24/24 IDs \\
 48K & 41.61 & 251.13 & 6.04$\times$ & 23/24 IDs$^{\dagger}$ \\
 64K & 47.48 & 339.90 & 7.16$\times$ & 4/4 pairs \\
@@ -804,7 +806,7 @@ Prompt & Bridge s & Local s & Local/bridge & Parity \\
 48K & 110.52 & 8.12 & 0.07$\times$ & 4/4 pairs \\
 \bottomrule
 \end{tabular}
-\caption{XKV state bridge on one host, Qwen3-0.6B, prompt plus 24 greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state exported over loopback, imported by the receiving decoder. Local: the receiving engine prefills and decodes alone. Top rows: an MLX decoder on an Apple M1 Max GPU fed by an RTX 5060 Ti in the same machine (f16 state; 16K and 48K are single runs, 64K is a counterbalanced R,L,L,R run). Bottom rows: llama.cpp CUDA on both sides of an RTX 3090 (\texttt{Q8\_0} state, R,L,L,R). $^{\dagger}$One ID differs at decode index 4, where the local run's top two logits are exactly tied.}
+\caption{XKV state bridge on one host, Qwen3-0.6B, prompt plus 24 greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state exported over loopback, imported by the receiving decoder. Local: the receiving engine prefills and decodes alone. Top rows: RTX 5060 Ti prefill, f16 state. The two CUDA runs are single trials; the Vulkan run uses R,L,L,R. Bottom rows: llama.cpp CUDA on both sides of an RTX 3090 (\texttt{Q8\_0} state, R,L,L,R). $^{\dagger}$One ID differs at decode index 4, where the local run's top two logits are exactly tied.}
 \label{tab:xkv}
 \end{table}}
 \@namedef{rt@xkvlan}{%
