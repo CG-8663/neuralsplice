@@ -30,6 +30,11 @@ import time
 import numpy as np
 
 try:
+    from layersplice import mlx_sushi_ports
+except ImportError:
+    from . import mlx_sushi_ports
+
+try:
     import mlx.core as mx
 except ImportError:  # headless unit tests import the pure helpers only
     mx = None
@@ -141,6 +146,12 @@ def _produce(writer, arr, flags=0, end=False):
     arr = np.ascontiguousarray(arr)
     writer.send_frame(arr.tobytes(), tuple(arr.shape),
                       flags | (END_OF_SESSION if end else 0))
+
+
+def _greedy_top(normed, lm_head, *, verify_rows: bool = False):
+    top, _logits = mlx_sushi_ports.greedy_lm_head_ids(
+        normed, lm_head, verify_rows=verify_rows)
+    return np.asarray(top).astype(np.uint32), _logits
 
 
 def main():
@@ -500,11 +511,10 @@ def main():
                         ended = end
                         if args.last:
                             normed = model.model.norm(h[:, -1:, :])
-                            logits = lm_head(normed)
-                            mx.eval(logits)
-                            top = mx.argmax(logits, axis=-1)
-                            _produce(out_ch, np.asarray(top).astype(
-                                np.uint32).reshape(1, 1, 1), flags=flags)
+                            top, logits = _greedy_top(normed, lm_head)
+                            if flags & SEND_LOGITS:
+                                mx.eval(logits)
+                            _produce(out_ch, top.reshape(1, 1, 1), flags=flags)
                             if flags & SEND_LOGITS:
                                 _produce(out_ch, np.asarray(
                                     logits.astype(mx.float16)))
@@ -555,12 +565,12 @@ def main():
             for _ in range(k):
                 h = model.model.embed_tokens(mx.array([[t]]))
                 untrim.note(1)
-                h, _ = fwd(h, None, caches)
+                with mlx_sushi_ports.metal_matmul_phase(1):
+                    h, _ = fwd(h, None, caches)
                 mx.eval(h)
                 normed = model.model.norm(h[:, -1:, :])
-                logits = lm_head(normed)
-                mx.eval(logits)
-                t = int(mx.argmax(logits, -1).item())
+                top, _ = _greedy_top(normed, lm_head)
+                t = int(top.reshape(-1)[0])
                 drafts.append(t)
             _produce(out_ch, np.asarray(drafts, dtype=np.uint32).reshape(1, k, 1), end=end)
             stats["chunks"].append(
@@ -609,18 +619,19 @@ def main():
                 ex_t = threading.Thread(target=exporter, daemon=True)
                 ex_t.start()
 
-        if export_q is None:
-            h, comps = fwd(h, mask, caches, comp)
-        else:
-            comps = []
-            for layer, c in zip(owned, caches):
-                cx = (mx.array(comp[len(comps)]).astype(h_dtype)
-                      if comp is not None else None)
-                h, comp_h = _step(layer, c, h, mask, cx)
-                comps.append(comp_h)
-                if args.parts in ("all", "attn"):
-                    mx.eval(c.keys, c.values)  # schedule rows before export reads them
-                    export_q.put(c)
+        with mlx_sushi_ports.metal_matmul_phase(int(h.shape[1])):
+            if export_q is None:
+                h, comps = fwd(h, mask, caches, comp)
+            else:
+                comps = []
+                for layer, c in zip(owned, caches):
+                    cx = (mx.array(comp[len(comps)]).astype(h_dtype)
+                          if comp is not None else None)
+                    h, comp_h = _step(layer, c, h, mask, cx)
+                    comps.append(comp_h)
+                    if args.parts in ("all", "attn"):
+                        mx.eval(c.keys, c.values)  # schedule rows before export reads them
+                        export_q.put(c)
         mx.eval(h)
         stats["chunks"].append(
             {"S": int(h.shape[1]), "ms": round((time.perf_counter() - t0) * 1e3, 2)})
@@ -628,9 +639,9 @@ def main():
         if args.last:
             normed = model.model.norm(
                 h if flags & VERIFY else h[:, -1:, :])
-            logits = lm_head(normed)
-            mx.eval(logits)
-            top = np.asarray(mx.argmax(logits, axis=-1)).astype(np.uint32)
+            top, logits = _greedy_top(normed, lm_head, verify_rows=bool(flags & VERIFY))
+            if flags & SEND_LOGITS:
+                mx.eval(logits)
             for index, token in enumerate(top.flat, 1):
                 if int(token) in eog_ids:
                     flags |= index << 16
