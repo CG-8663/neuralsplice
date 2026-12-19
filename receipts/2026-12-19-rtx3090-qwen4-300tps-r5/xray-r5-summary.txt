@@ -1,0 +1,32 @@
+TU               Kernel                                              Reg   SMEM  Stk  LL  LS Blk  Occ% Lim     
+q4_dflash2_bw    k_q4_df2_attn_part_gqa                              154  26144    0   0   0   3  25.0 register
+q4_gdn           void k_bw_gdn_out_norm_rot_quant<3>                  24    528    0   0   0  16  33.3 barriers
+q4_gdn           void k_bw_gdn_step_split_tree<4>                    104  18432    0   0   0   5  10.4 smem    
+q4_gdn           k_bw_gdn_conv_l2_tree                                30     16    0   0   0  16  33.3 barriers
+q4_router        void k_gemv_pair<8, 1>                              126      0    0   0   0   2  33.3 register
+q4_router        void k_router<8, 8>                                  59   1028    0   0   0   4  66.7 register
+q4_verify_bw     void k_bw_ver_moe_dn_flat<7, 3>                      59  17712    0   0   0   5  41.7 smem    
+q4_verify_bw     void k_bw_ver_moe_dn_flat<4, 3>                      89  23856    0   0   0   4  33.3 smem    
+q4_verify_bw     void k_bw_ver_moe_dn_flat<3, 3>                      58  19760    0   0   0   4  33.3 smem    
+q4_verify_bw     void k_bw_ver_moe_dn_flat<1, 3>                      63  15408    0   0   0   6  50.0 smem    
+q4_verify_bw     void k_bw_ver_moe<7, false, 3, 8>                    64  23104    0   0   0   4  33.3 smem    
+q4_verify_bw     void k_bw_ver_moe<4, false, 3, 8>                    78  17984    0   0   0   5  41.7 smem    
+q4_verify_bw     void k_bw_ver_moe<3, false, 3, 8>                    64  15936    0   0   0   6  50.0 smem    
+q4_verify_bw     void k_bw_ver_moe<1, false, 3, 8>                    72  18240    0   0   0   5  41.7 smem    
+q4_verify_bw     void k_bw_ver_dense_qp_pipe<3, false>               106  22660    0   0   0   4  33.3 register
+q4_verify_bw     void k_bw_ver_moe_act_quant<3>                       26      0    0   0   0  12 100.0 warps   
+q4_verify_bw     void k_bw_ver_fwht128_quant<3>                       27      0    0   0   0  12 100.0 warps   
+q4_verify_bw     void k_bw_ver_swiglu_rot_quant<3>                    30      0    0   0   0  12 100.0 warps   
+q4_verify_bw     void k_bw_ver_hc_mix_rot_quant<3>                    32      0    0   0   0  12 100.0 warps   
+q4_verify_bw     void k_bw_ver_hc_down_act_rot_quant<3>               27      0    0   0   0  12 100.0 warps   
+q4_verify_bw     void k_bw_ver_hc_norm_rot_quant<3>                   39   8224    0   0   0  10  83.3 smem    
+q4_verify_bw     void k_bw_ver_dense_qp_pipe<3, true>                111  22660    0   0   0   4  33.3 register
+q4_verify_bw     void k_bw_ver_dense_wire_s6_pair<3>                  96  21636    0   0   0   4  33.3 smem    
+q4_vhead_bw      void k_bp_stage1_tc<8>                               72  23552    0   0   0   4  33.3 smem    
+q4_vhead_bw      k_bp_draft_merge_exact                               64  24000    0   0   0   4  33.3 smem    
+q4_vhead_bw      k_bp_draft_scan_tc                                   63  23744    0   0   0   4  33.3 smem    
+
+ACTIVE ROUND 5 KERNEL SPILLS: 0
+Pre-existing unused sampled-spec spills (not invoked in greedy verify): 2
+  UNUSED: ('q4_dflash2_bw', 'detail::k_spec_merge_and_reject', 63, 576, 92, 42)
+  UNUSED: ('q4_dflash2_bw', 'detail::k_spec_block_topk', 47, 192, 12, 53)
