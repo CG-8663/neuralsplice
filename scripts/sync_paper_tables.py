@@ -422,7 +422,7 @@ def xkv_table(samehost, r64, note, r3090, out):
         raise ValueError("XKVSAMEHOST: the 48K tie record changed; review it")
     if int(tie[3]) != int(tie[1]) + 1:
         raise ValueError("XKVSAMEHOST: the 48K streams differ at more than one index")
-    # Check the corrected summary against the 64K setup and local prefill evidence.
+
     if (
         "local MLX prefill" not in by_size[64]["parity_detail"]
         or note.get("xkv.64k.receiver") != "Vulkan decode on the Apple iGPU"
@@ -440,7 +440,7 @@ def xkv_table(samehost, r64, note, r3090, out):
     out.put("xkv.64k.min-margin", f"{min(margins):.2f}")
     out.put("xkv.64k.pairs", f"{len(r64['pairs'])}/{len(r64['pairs'])}")
     cells.append(
-        r"\multicolumn{5}{@{}l}{\textit{RTX 5060 Ti prefill, MLX decode on the indicated GPU}}"
+        r"\multicolumn{5}{@{}l}{\textit{RTX 5060 Ti prefill; MLX CUDA (16K, 48K) or M1 Max Vulkan (64K)}}"
     )
     for size, remote, local, par in (
         (16, by_size[16]["remote_s"], by_size[16]["local_s"], f"{n}/{n} IDs"),
@@ -486,9 +486,10 @@ def xkv_table(samehost, r64, note, r3090, out):
         "XKV state bridge on one host, Qwen3-0.6B, prompt plus "
         f"{n} greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state "
         "exported over loopback, imported by the receiving decoder. Local: the receiving "
-        "engine prefills and decodes alone. MLX receivers (f16 state): "
+        "engine prefills and decodes alone. MLX receivers use f16 state: "
         "16K and 48K: RTX 5060 Ti (CUDA), single runs; "
-        "64K: M1 Max GPU (Vulkan), R,L,L,R. Bottom rows: llama.cpp CUDA on both "
+        "64K: M1 Max GPU (Vulkan), R,L,L,R. The two CUDA runs are single trials; "
+        "the Vulkan run is counterbalanced. Bottom rows: llama.cpp CUDA on both "
         "sides of an RTX 3090 (Q8\\_0 "
         f"state, R,L,L,R). $^{{\\dagger}}$One ID differs at decode index {tie[1]}, where the "
         "local run's top two logits are exactly tied.",
@@ -1298,6 +1299,34 @@ def tier2_table(ane, m6, thermal, veto, out):
     )
 
 
+def check_strata_panel(rows, summary):
+    prompts = 12
+    budget = 192
+    measured = [row for row in rows if row["label"] != "S0"]
+    expected = [(leg, f"p{i:02}") for leg in ("A1", "B1", "B2", "A2") for i in range(prompts)]
+    if [(r["label"], r["prompt"]) for r in measured] != expected:
+        raise ValueError("ENGSTRATA3090ROWS: expected all 12 prompts in ABBA order")
+    for index, row in enumerate(measured):
+        ref = measured[index % prompts]
+        if row["arm"] != row["label"][0] or row["prompt_tokens"] != ref["prompt_tokens"]:
+            raise ValueError("ENGSTRATA3090ROWS: mismatched arm or prompt length")
+        if row["n_decode"] != budget or len(token_ids(row["ids"])) != budget or row["ids"] != ref["ids"]:
+            raise ValueError("ENGSTRATA3090ROWS: expected 192 identical IDs per prompt")
+        if not 0 < row["decode_s"] <= row["wall_s"] < math.inf:
+            raise ValueError("ENGSTRATA3090ROWS: invalid decode or wall time")
+
+    for arm, name in (("A", "plain"), ("B", "managed")):
+        legs = [row for row in measured if row["arm"] == arm]
+        decode = sum(r["decode_s"] for r in legs)
+        wall = sum(r["wall_s"] for r in legs)
+        tokens = len(legs) * budget
+        close(tokens / decode, summary[f"{name}_tok_s"], 1e-4, f"{name} decode")
+        close((tokens - len(legs)) / decode, summary[f"{name}_pure_decode_tok_s"], 1e-4, f"{name} post-prefill")
+        close(tokens / wall, summary[f"{name}_wall_tok_s"], 1e-4, f"{name} HTTP wall")
+    close(summary["managed_wall_tok_s"] / summary["plain_wall_tok_s"], summary["wall_speedup"], 1e-4, "HTTP ratio")
+    return len(measured)
+
+
 def engines_table(root, pins, out, df5060):
     """Decode rates and parity by worker or engine-native mode."""
     managed_rows = []
@@ -1326,18 +1355,10 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.llama3090.parity", f"{r['token_parity']['legs']}/{r['token_parity']['legs']}")
     out.put("engines.llama3090.spec-k", r["spec_k"])
 
-    # Strata Q4Lite managed decode on RTX 3090: re-verify all 48 ABBA legs
-    # leg-by-leg from ENGSTRATA3090ROWS against A1 before rendering the row.
-    st_rows = verified(root, pins["ENGSTRATA3090ROWS"])
-    st_abba = [row for row in st_rows if row.get("arm") in ("A", "B")]
-    st_ref = {row["prompt"]: row["ids"] for row in st_abba if row.get("label") == "A1"}
-    if len(st_abba) != 48 or len(st_ref) != 12:
-        raise ValueError("ENGSTRATA3090ROWS: expected 48 ABBA legs across 12 prompts")
-    for row in st_abba:
-        if row["ids"] != st_ref.get(row["prompt"]):
-            raise ValueError(f"ENGSTRATA3090ROWS: {row.get('label')} {row.get('prompt')} differs from A1")
-    rs = managed_row("ENGSTRATA3090", r"Strata, DFlash2", "RTX 3090",
-                     r"Qwen4-35B-A3B Compact", parity=f"{len(st_abba)}/{len(st_abba)} legs")
+    rs = managed_row("ENGSTRATA3090", "Strata, DFlash2", "RTX 3090", "Qwen4-35B-A3B Compact")
+    audited = check_strata_panel(verified(root, pins["ENGSTRATA3090ROWS"]), rs)
+    if audited != rs["token_parity"]["legs"]:
+        raise ValueError("ENGSTRATA3090: parity count differs from the measured panel")
     if rs.get("mode") != "managed-decode" or rs.get("engine") != "strata":
         raise ValueError("ENGSTRATA3090: expected managed-decode Strata worker receipt")
     if rs.get("offered", 0) <= 0 or rs.get("accepted", 0) <= 0:
@@ -1348,8 +1369,10 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.strata3090.wall", r2(rs["managed_wall_tok_s"]))
     out.put("engines.strata3090.wall-plain", r2(rs["plain_wall_tok_s"]))
     out.put("engines.strata3090.wall-speedup", r2(rs["wall_speedup"]))
-    out.put("engines.strata3090.peak", r2(rs["peak_prompt_decode_tok_s"]))
-    out.put("engines.strata3090.parity", f"{len(st_abba)}/{len(st_abba)}")
+    out.put("engines.strata3090.pure", r2(rs["managed_pure_decode_tok_s"]))
+    out.put("engines.strata3090.pure-plain", r2(rs["plain_pure_decode_tok_s"]))
+    out.put("engines.strata3090.stream", r2(rs["streaming_12p"]["pooled_wall_tok_s"]))
+    out.put("engines.strata3090.parity", f"{audited}/{audited}")
     out.put("engines.strata3090.fnv", rs["token_parity"]["cross_binary_fnv64_vs_strata_cli"])
     out.put("engines.strata3090.spec-k", rs["spec_k"])
     cli = verified(root, pins["STRATACLI3090"])["strata3090.cli"]
@@ -1684,10 +1707,14 @@ def engines_table(root, pins, out, df5060):
             r"\multicolumn{5}{@{}l}{\textit{Engine-native speculation}}", *native_rows, RULE,
             r"\multicolumn{5}{@{}l}{\textit{Layer split without speculation}}", *split_rows,
         ],
-        r"Within-row ratios to plain decode (same host, build and quantization), "
-        r"not cross-engine rates. Adaptive-$K$ uses HTTP wall time including prefill; "
-        r"other rates exclude prefill. Dashes indicate parity-only checks. "
-        r"For ngram-simple the total includes the stock reference and two repeats per prompt.",
+        r"Each ratio uses that engine's own plain control, not a cross-engine rate. "
+        r"Worker panels time decode; adaptive-$K$ and HTTP wall include prefill. "
+        r"A dash means parity only. Strata on the RTX 3090 uses a warm Q4Lite worker "
+        r"with locked PLE-Q8 tables. The ngram-simple total includes the stock reference "
+        r"and two repeats per prompt; the ngram rows count managed legs only. "
+        r"MTP rows run outside \sys{}; the MLX MTP rate fails the equality test. "
+        r"On GB10 the two DFlash2 workers share a checkpoint; Strata uses Compact. "
+        r"The ratios do not rank engines.",
         "tab:engines",
         wide=True,
         font_size=r"\footnotesize",
@@ -1722,10 +1749,12 @@ def summary_table(out):
         "lllllr",
         "Cell & Hardware & Target & Control & Speedup & Token parity",
         cells,
-        "Speedup over the named control. Blocks report serving tok/s, decode tok/s, "
-        "wall-clock tok/s and buffered request time, respectively. Strata compares "
-        "DFlash2 with the same worker without drafts. XKV includes 24 greedy tokens "
-        "after prefill and compares with the MLX receiver, not standalone CUDA.",
+        "Selected wins against the named controls. Strata compares DFlash2 decode rates "
+        "with the same worker without drafts; buffered HTTP including prefill gives "
+        rf"{v['engines.strata3090.wall-speedup']}$\times$. Blocks report serving tok/s, "
+        "decode tok/s, wall-clock tok/s and buffered request time. The bridge compares "
+        "total time against the MLX receiver, not standalone CUDA; it includes 24 greedy "
+        "tokens after prefill. See Section~\\ref{sec:routing-ablation} for slower routes.",
         "tab:summary",
         wide=True,
     )

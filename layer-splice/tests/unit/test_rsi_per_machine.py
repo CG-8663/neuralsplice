@@ -143,7 +143,7 @@ def test_admission_never_records_a_sub_1x_arm(target, tmp_path, monkeypatch, cap
     arm = {"us_per_token": 10, "holdout_us": 9.0, "ids": [1, 2],
            "samples": [{"tokens": 3, "text": "abc", "elapsed_us": 30}]}
     record = {"choice": "managed", "hardware_signature": other,
-              "measured_at": "2026-12-16T00:00:00+00:00", "dflash2": "d.gguf",
+              "measured_at": "2026-12-16T00:00:00+00:00", "managed": {"spec": "draft-dflash2", "path": "d.gguf"},
               "native_cmd": ["native", "--model", "m"],
               "native": arm, "winner": arm,
               "power": "high", "thermal": "nominal"}

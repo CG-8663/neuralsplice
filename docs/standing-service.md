@@ -44,46 +44,50 @@ policy or `--tier2-shm PATH` for a fresh advisory page. Start the optional
 that page. Missing or stale advice never blocks decoding. On the managed
 path, check `splice doctor` and `GET /v1/splice/stats` on port 18092.
 
-### Strata Q4Lite on RTX 3090
+### Find a compatible drafter
 
-For the [measured CUDA build](../receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md),
-use CMake 3.24+, a CUDA toolkit (`nvcc` on PATH, `CUDA_HOME` pointing at the
-toolkit) and a fresh [Strata](https://github.com/Niko1221/Strata) checkout
-at `5a08db6123e230a898198923ce5bdb55b9fc3b84`. Set `STRATA_ROOT` to its
-absolute path. Apply the receipt's defaults patch once, from the NeuralSplice
-root. The worker links the bundled zstd decoder; rebuild it even if a
-protocol-only binary already exists.
+Run `splice init --model thinkingmachines/Inkling-2-Mini` to see candidate
+drafters. A Hugging Face card must name the target in `base_model` and set
+`base_model_relation: drafter`. A `dflash2` or `eagle3` tag alone does not
+establish that relationship.
 
-```sh
-git -C "$STRATA_ROOT" apply "$PWD/receipts/2026-12-19-rtx3090-strata-e2e-managed/strata-rtx3090-e2e-defaults.diff"
-export STRATA_SRC="$STRATA_ROOT/engine"
-export STRATA_Q4_BUILD="$STRATA_SRC/build-q4"
-cmake -S "$STRATA_SRC/src/q4lite" -B "$STRATA_Q4_BUILD" -DCMAKE_BUILD_TYPE=Release \
-  -DQ4LITE_CUDA_ARCH=86 -DQ4LITE_BW_Q4=ON -DQ4LITE_VENDORED_ZSTD=ON
-cmake --build "$STRATA_Q4_BUILD" --target q4lite_gpu -j4
-make -B -C layer-splice/native ls-worker-strata-q4
-layer-splice/native/ls-worker-strata-q4 --capabilities
-```
+Keep the GGUF and its model card together in the Hugging Face cache.
+`splice up MODEL.gguf --dry-run` lists the local candidates without loading
+them. NeuralSplice does not download weights or run code from a model card.
+If the target snapshot lacks a model card, NeuralSplice checks the pinned
+Hub revision for a quantization link. Set `HF_HUB_OFFLINE=1` to use only
+local metadata. For a loose GGUF or a missing offline card, add
+`--hf-repo OWNER/MODEL` to specify the base. Use `--no-auto-draft` to skip
+Hugging Face discovery.
 
-Require `engine_bind=linked (q4lite)` and `cap=verify supported`. If the
-worker reports `engine_bind=none`, check the SDK paths and rebuild; that
-binary cannot serve. The Strata path uses the Python tokenizer, not
-`ls-tokenizer`. Place the matching `tokenizer.json`,
-`Qwen4-35B-A3B-PLE-Q8_0.gguf` and `qwen4-dflash2-q8-clean.pack` beside
-the Compact pack. For the warm result allow at least 32 GiB free host RAM
-and a locked-memory limit sufficient for the 20.3 GiB PLE table.
+`splice up MODEL.gguf` compares the local DFlash2 and EAGLE3 candidates
+against the native server. A candidate must match the reference output,
+including all 128 token IDs on the holdout, and beat the reference timings.
+Use `--retune` to repeat the comparison. To choose a specific drafter
+instead, pass `--draft-spec draft-dflash2 --draft-model DRAFT.gguf`.
+
+### Serve Qwen4 Compact on an RTX 3090
+
+Set `STRATA` to a clean Strata checkout at `5a08db6123e230a898198923ce5bdb55b9fc3b84`.
+Build the SDK and worker together. Older SDK archives lack the prefix interface.
 
 ```sh
-ulimit -l
-splice up /path/to/Qwen4-35B-A3B-Compact.strata
+git -C "$STRATA" apply "$PWD/receipts/2026-12-19-rtx3090-strata-e2e-managed/strata-rtx3090-e2e-defaults.diff"
+git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-prefix.patch"
+cmake -S "$STRATA/engine/src/q4lite" -B "$STRATA/build" -DCMAKE_BUILD_TYPE=Release -DQ4LITE_BW_Q4=ON -DQ4LITE_CUDA_ARCH=86
+cmake --build "$STRATA/build" --target q4lite_gpu q4lite_core strata_zstd_dec -j8
+make -B -C layer-splice/native ls-worker-strata-q4 STRATA_SRC="$STRATA/engine" STRATA_Q4_BUILD="$STRATA/build"
+(cd layer-splice/native/splice-core && zig build -Doptimize=ReleaseFast)
+splice up Qwen4-35B-A3B-Compact.strata
 ```
 
-Check for `PLE table locked+faulted in RAM` rather than mmap fallback.
-The worker runs DFlash2 with `--spec-k 7 --metacontroller off` on the
-server. [Send a greedy request and check stats](quickstart.md#repoint-the-client):
-expect `engine: strata`, `mode: managed-decode` and nonzero offers and
-acceptances on the measured panel. Positive temperatures use target-only
-`SEND_LOGITS` sampling and do not increment offers.
+Keep the PLE GGUF, DFlash2 pack and `tokenizer.json` beside the model.
+The HTTP endpoint and worker default to 262,144 tokens. Use `--n-ctx` to change both.
+Send the full conversation on each turn. Greedy requests reuse the last matching
+prompt through its last full prefill chunk. A different prefix replaces it.
+For branches, send `session`, `root_prefix` (token count) and `root_epoch`
+to hold one fixed root. Change the epoch to discard it. The cache stays in
+the worker and does not survive a restart.
 
 ## What a host runs
 

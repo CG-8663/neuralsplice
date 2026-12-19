@@ -10,9 +10,7 @@
 //     optional inline UTF-8 pieces via LSP1_HAS_PIECES, EOG packed at LSP1_EOG_SHIFT)
 //     followed by [1,LSP1_MANAGED_STATS,1] u32 {offered, accepted, rows, draft_us,
 //     verify_us, commit_us}.
-//   * Accepts LSP1_COMMIT (LSP1_RESET or UINT32_MAX resets KV/GDN/PLE/DFlash2 state
-//     at request boundaries).
-//   * Answers LSP1_ROOT_{SNAP,RESTORE,DROP} with status 9 (unsupported).
+//   * Reuses exact prompt prefixes across RESET and parks explicit LSP1 roots.
 //   * Warms CUDA graphs and locks/pre-faults the PLE table in RAM before writing
 //     --ready-file so the first served request runs warm with zero cold-paging.
 //   * --capabilities prints the composable capability manifest and exits.
@@ -72,6 +70,7 @@ static void print_capabilities() {
     printf("cap=draft %s\n",              eng ? "supported (in-worker DFlash2 Tree8 CUDA Graph; receipt receipts/2026-12-19-rtx3090-strata-e2e-managed/receipt.json)" : "stub");
     printf("cap=verify %s\n",             eng ? "supported (exact NS=3 m16n8k32 verify widths 2..8)" : "stub");
     printf("cap=commit_trim %s\n",        eng ? "supported (on-GPU atomic tree commit + RESET)" : "stub");
+    printf("cap=root %s\n",               eng ? "supported (single resident prefix)" : "stub");
     printf("cap=pieces %s\n",             "supported (inline LSP1_HAS_PIECES with --tokenizer)");
     printf("wire=tokens [1,S] u32; argmax [1,1] u32 (+[1,1,V] fp16 on SEND_LOGITS); managed [1,emit,1] u32 + stats [1,6,1] u32\n");
 }
@@ -134,6 +133,57 @@ struct Q4LiteWorkerAdapter {
     bool use_df2;
     int tree_n;
     float eff_draft_conf;
+    std::unique_ptr<uint8_t, decltype(&cudaFree)> image{nullptr, cudaFree};
+    size_t image_bytes = 0;
+
+    int chunk_size() const { return std::max(1, eng.opt.max_tokens); }
+
+    bool visit(const int32_t * ids, int n, const strata::q4lite::PrefixVisit & copy) {
+        return eng.visit_prefix(ids, n, copy) && (!use_df2 || df2.visit_prefix(copy));
+    }
+
+    bool save_prefix() {
+        size_t bytes = 0;
+        if (!visit(nullptr, pos(), [&](void *, size_t len) { bytes += len; return true; })) return false;
+        if (bytes > image_bytes) {
+            image.reset();
+            image_bytes = 0;
+            uint8_t * buf = nullptr;
+            if (cudaMalloc(&buf, bytes) != cudaSuccess) {
+                fprintf(stderr, "ls-worker-strata-q4: cannot allocate %zu bytes for prefix\n", bytes);
+                cudaGetLastError();
+                return false;
+            }
+            image.reset(buf);
+            image_bytes = bytes;
+        }
+        return copy_prefix(nullptr, pos());
+    }
+
+    bool copy_prefix(const int32_t * ids, int n) {
+        size_t offset = 0;
+        return visit(ids, n, [&](void * live, size_t len) {
+            if (len > image_bytes - offset) return false;
+            void * parked = image.get() + offset;
+            offset += len;
+            return cudaMemcpyAsync(ids ? live : parked, ids ? parked : live, len,
+                                   cudaMemcpyDeviceToDevice, eng.stream()) == cudaSuccess;
+        }) && cudaStreamSynchronize(eng.stream()) == cudaSuccess;
+    }
+
+    void reset_suffix(const int32_t * ids, int n) {
+        if (!use_df2) return;
+        df2_runner.reset_greedy();
+        df2_runner.reset_suffix(eng.stream());
+        for (int i = 0; i < n; i += chunk_size())
+            df2_runner.ingest_suffix_host(ids + i, std::min(chunk_size(), n - i), eng.stream());
+    }
+
+    bool restore_prefix(const int32_t * ids, int n) {
+        if (!copy_prefix(ids, n)) return false;
+        reset_suffix(ids, n);
+        return true;
+    }
 
     int pos() const { return eng.pos(); }
     int vocab() const { return eng.vocab(); }
@@ -148,13 +198,8 @@ struct Q4LiteWorkerAdapter {
         }
     }
 
-    bool prefill_df2(const int32_t * ids, int S, bool need_reset, int & next_tok, std::string & err) {
-        double pf_ms = 0.0;
-        if (!df2_runner.prefill(eng, df2, ids, S, next_tok, pf_ms, err,
-                                /*skip_reset=*/!need_reset, /*defer_sync=*/true))
-            return false;
+    void start_greedy(int next_tok) {
         df2_runner.begin_greedy(eng, next_tok, tree_n, eff_draft_conf);
-        return true;
     }
 
     void after_prefill_reply() {
@@ -162,16 +207,20 @@ struct Q4LiteWorkerAdapter {
         (void) df2_runner.prepare_initial_async(eng, df2, ignore_err);
     }
 
-    bool prefill_plain(const int32_t * ids, int S, bool need_reset,
-                       std::vector<float> * logits, int & next_tok, std::string & err) {
-        if (need_reset) eng.reset();
-        const int chunk = std::max(1, eng.opt.max_tokens);
+    bool prefill(const int32_t * ids, int S, std::vector<float> * logits, int & next_tok, std::string & err) {
+        const int chunk = chunk_size();
         for (int off = 0; off < S; off += chunk) {
             const int nb = std::min(chunk, S - off);
             const bool last = (off + nb == S);
             if (!last) eng.hint_next(ids + off + nb, std::min(chunk, S - (off + nb)));
             if (!eng.forward(ids + off, nb, last ? 1 : 0, last ? logits : nullptr, err, last ? &next_tok : nullptr))
                 return false;
+            if (use_df2 && !logits) {
+                // Older tap projections would be overwritten before the first draft.
+                if (S - off - nb < df2.kRing &&
+                    !df2.ingest_taps(eng.taps_dev(), nb, eng.pos() - nb, eng.stream(), err)) return false;
+                df2_runner.ingest_suffix_host(ids + off, nb, eng.stream());
+            }
         }
         return true;
     }
@@ -211,7 +260,7 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     std::string eog_csv = "248044,248046";
     int device = 0;
     int max_ctx = 262144;
-    int max_tokens = 1024;
+    int max_tokens = 0;
     int tree_n = 8;
     float draft_conf = -1.0f;
     uint64_t vram_reserve_mb = 4000;
@@ -291,6 +340,7 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     // Query device profile early (activates sm_86 RTX 3090 default-ON + EXACT NS=3 automatically!)
     if (cudaSetDevice(device) != cudaSuccess) die("cudaSetDevice failed");
     const auto & bwp = bw::device_profile(device);
+    if (!max_tokens) max_tokens = bwp.sku == bw::BwSku::Rtx3090Class ? 4096 : 1024;
     strata::spec::SuffixDrafter::set_v2_default(bwp.enabled);
 
     std::string err;

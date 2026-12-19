@@ -4,21 +4,40 @@ Measurements below belong to the revision, hardware, prompts and controls in eac
 
 ## RTX 3090 Strata Q4Lite + DFlash2 managed decode (`303.79 tok/s` decode / `280.35 tok/s` pooled HTTP wall)
 
-[Full end-to-end receipt, 60-leg raw token IDs, and live managed + positive-temperature verification](../receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md).
-`Qwen4-35B-A3B-Compact.strata` (`100.0%` of 10,240 experts resident in 8.00 GiB VRAM, 0 drive reads) + warm RAM-locked `Qwen4-35B-A3B-PLE-Q8_0.gguf` (`20.27 GiB` locked and pre-faulted in RAM) + in-worker Q8_0 DFlash2 drafter (`tree_n=8`, `draft_conf=0.95`) on one RTX 3090 24 GB (`sm_86`). Launched with zero opt-in environment variables via `splice up Qwen4-35B-A3B-Compact.strata` (`splice-core serve --managed-decode --engine strata --spec-k 7 --metacontroller off` + `ls-worker-strata-q4` over LSP1 SHM + `strata_tokenizer_srv`).
+[Run configuration and raw token IDs](../receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md) ·
+[12 prompts](../receipts/2026-12-17-gb10-strata-mtp-panel/strata-prompts.txt)
 
 Strata supplies DFlash2 and CUDA Graphs. The [standalone CLI](../receipts/2026-12-19-rtx3090-qwen4-300tps-r5/README.md)
 reached 309.89 tok/s in a separate run, so the managed rate is about 2% lower.
 The 2.20x comparison below is **against the no-draft worker**, not the CLI.
+Both paths used the same managed Strata Q4Lite worker on one 24 GB RTX 3090.
+The 8 GiB expert weights stayed on the GPU. A 20.27 GiB per-layer embedding
+table stayed locked in host memory. The test excluded model load and warmup.
 
 Matched interleaved ABBA (`S0` warmup discarded, then `A1, B1, B2, A2`) over all 12 prompts in `prompts12.txt` × 192 greedy tokens (`temperature: 0.0`, persistent HTTP/1.1 `/v1/completions`):
 
-| Arm | Decode (tok/s) | Pure post-prefill (tok/s) | Pooled HTTP client-wall (tok/s) | Speedup | Parity |
-|---|---:|---:|---:|---:|---|
-| Plain direct (`A1+A2`, `ls-worker-strata-q4 --no-draft`) | 138.27 | 137.55 | 133.22 | 1.00x | 24/24 legs |
-| **NeuralSplice managed decode (`B1+B2`, DFlash2 N=8)** | **303.79** | **302.21** | **280.35** | **2.197x** (`2.104x` wall) | **48/48 ABBA legs + 12/12 cross-binary FNV-64** |
+After the warmup, each pass ran all 12 prompts at temperature zero, 192 output
+tokens per request, over persistent HTTP/1.1 `/v1/completions`. A ran with
+`--no-draft`. B used DFlash2 with a window of eight, confidence 0.95 and
+the adaptive controller off. Pass order: A1, B1, B2, A2.
 
-Pooled 12-prompt managed **decode** cleared `>= 300 tok/s` (`303.79 tok/s`, `302.21` pure post-prefill), whereas pooled 12-prompt **HTTP client-wall** including prefill stayed below `300 tok/s` (`280.35 tok/s` buffered, `52.9 ms`/prompt mean prefill+HTTP overhead; `272.08 tok/s` live unbuffered streaming wall with `299.08 tok/s` post-TTFT decode, `68.5 ms` median TTFT, and `12/12` terminal `[DONE]`). Peak prompt (`p03`) reached **446.97 tok/s** decode (**397.63 tok/s** buffered HTTP client-wall, `3.194x` plain decode); a separate single-sample streaming `/v1/chat/completions` call reached `387.94 tok/s` client-wall (`478.77 tok/s` post-TTFT decode, `96.0 ms` TTFT). Zero-env `--bench-window 1,2,3,4,5,6,7,8 --reps 20` confirmed zero serial fallback on widths 7–8 (`7.008 ms` plain, `11.486 ms` at `N=7`, `11.800 ms` at `N=8`, 20/20 accepted at every width). Live `GET /v1/splice/stats` recorded `mode: "managed-decode"`, `spec_decode_active: true`, `decode_tok_s: 300.73`, `spec.offered: 8240`, `spec.accepted: 3572`, `managed.rounds: 1210`, `respawn_fails: 0`, `splice doctor` exited `0` (`ready: true`), and live positive-temperature (`temperature: 0.7`) requests passed via `LSP1_SEND_LOGITS` `[1,1,248077]` fp16 target-only fallback with seed replay, streaming `[DONE]`, unchanged `spec.offered`, and exact greedy recovery afterward.
+| Clock | A: plain (tok/s) | B: draft (tok/s) | B/A |
+|---|---:|---:|---:|
+| Worker decode, 192 tokens per request | 138.27 | 303.79 | 2.197x |
+| Same time, 191 tokens after prefill | 137.55 | 302.21 | 2.197x |
+| Buffered HTTP, including prefill | 133.22 | 280.35 | 2.104x |
+
+Divide total tokens by total seconds per arm. The 48 sequences include the
+12 A1 references. Every later sequence matched its reference. A separate
+12-request streaming run reached 272.08 tok/s over HTTP. All streams finished.
+Its middle two first-token times were 66.87 and 68.47 ms (median 67.67 ms).
+The saved summary uses the upper middle value.
+
+From the repository root, check the recorded runs without loading weights:
+
+```sh
+python3 scripts/sync_paper_tables.py --check && python3 tools/check_engine_ratios.py
+```
 
 ## Held-out RTX 5090
 

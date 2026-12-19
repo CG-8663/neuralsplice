@@ -56,6 +56,20 @@ struct FakeQ4Engine {
     int resets = 0;
     int round_idx = 0;
     bool df2_enabled = true;
+    int saved_pos = 0;
+    int restored = 0;
+    int processed = 0;
+
+    int chunk_size() const { return 4; }
+    bool save_prefix() { saved_pos = cur_pos; return true; }
+    bool restore_prefix(const int32_t *, int n) {
+        if (n != saved_pos || n > cur_pos) return false;
+        cur_pos = n;
+        restored++;
+        return true;
+    }
+    void start_greedy(int) { round_idx = 0; }
+    void reset_suffix(const int32_t *, int) {}
 
     int pos() const { return cur_pos; }
     int vocab() const { return padded_vocab; }
@@ -89,18 +103,10 @@ struct FakeQ4Engine {
         round_idx = 0;
     }
 
-    bool prefill_df2(const int32_t * ids, int S, bool need_reset, int & out_tok, std::string &) {
-        if (need_reset) reset();
-        cur_pos += S;
-        out_tok = next_tok(ids[S - 1], active_vocab);
-        return true;
-    }
-
     void after_prefill_reply() {}
 
-    bool prefill_plain(const int32_t * ids, int S, bool need_reset,
-                       std::vector<float> * logits, int & out_tok, std::string &) {
-        if (need_reset) reset();
+    bool prefill(const int32_t * ids, int S, std::vector<float> * logits, int & out_tok, std::string &) {
+        processed += S;
         cur_pos += S;
         if (logits) fill_logits(ids[S - 1], *logits, out_tok);
         else out_tok = next_tok(ids[S - 1], active_vocab);
@@ -262,6 +268,43 @@ static void t_managed_and_send_logits() {
     CHECK(eng.resets == 2, "expected 2 resets (no double reset), got %d", eng.resets);
 }
 
+static void t_prefix() {
+    Pipe pipe("prefix");
+    FakeQ4Engine eng;
+    PieceTable pt;
+    std::thread worker([&] { ls_strata_q4_serve(eng, pipe.r_in, pipe.w_out, pt, {}); });
+    std::vector<uint8_t> got;
+    auto send = [&](std::vector<uint32_t> ids, uint32_t flags, bool end = false) -> uint32_t {
+        uint32_t shape[3] = {1, static_cast<uint32_t>(ids.size()), 0}, rf = 0;
+        CHECK(lsp1_produce(pipe.w_in, ids.data(), 4 * ids.size(), shape, flags, end), "send");
+        if (flags & LSP1_COMMIT) return 0;
+        CHECK(recv_rec(pipe.r_out, got, shape, &rf), "receive");
+        uint32_t reply = *reinterpret_cast<uint32_t *>(got.data());
+        if (flags & LSP1_MANAGED) CHECK(recv_rec(pipe.r_out, got, shape, &rf), "stats");
+        return reply;
+    };
+    auto reset = [&] { send({UINT32_MAX}, LSP1_COMMIT | LSP1_RESET); };
+    const auto first = send({1,2,3,4,5}, 0);
+    send({first, 3}, LSP1_MANAGED);
+    reset();
+    CHECK(send({1,2,3,4,5}, 0) == first, "repeat after speculative decode");
+    reset();
+    CHECK(send({1,2,3,4,6,7}, 0) == 6, "branch from aligned prefix");
+    reset();
+    send({1,9,3,4}, 0);
+    CHECK(send({0}, LSP1_ROOT_SNAP) == 0, "snapshot");
+    const auto branch = send({8,9,10}, 0);
+    send({branch, 2}, LSP1_MANAGED);
+    CHECK(send({0}, LSP1_ROOT_RESTORE) == 0, "restore after decode");
+    CHECK(reinterpret_cast<uint32_t *>(got.data())[1] == 4, "root position");
+    CHECK(send({8,9,10}, 0) == branch, "repeat branch");
+    CHECK(send({0}, LSP1_ROOT_DROP) == 0, "drop");
+    CHECK(send({0}, LSP1_ROOT_RESTORE, true) == 1, "no image after drop");
+    worker.join();
+    CHECK(eng.processed == 5 + 1 + 2 + 4 + 3 + 3, "prefilled %d tokens", eng.processed);
+    CHECK(eng.restored == 3 && eng.resets == 1, "restores=%d resets=%d", eng.restored, eng.resets);
+}
+
 static void t_refusals() {
     // LSP1_VERIFY must fail explicitly rather than silently emitting a 1-row argmax
     {
@@ -366,6 +409,7 @@ int main(int argc, char ** argv) {
         return serve_mode(argc, argv);
     t_f16_wire_bits();
     t_managed_and_send_logits();
+    t_prefix();
     t_refusals();
     if (failures) {
         fprintf(stderr, "test_strata_q4_worker: %d failure(s)\n", failures);

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from hccomposer import discovery, hardware, host_profile, linkprobe, onboard, policy_tune, recommend, service
+from hccomposer import discovery, drafters, hardware, host_profile, linkprobe, onboard, policy_tune, recommend, service
 from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff
 from hccomposer.hardware import probe_host
 from hccomposer.parity import ParityLedger, run_parity_gate
@@ -146,6 +146,22 @@ def _profile_host(args: argparse.Namespace) -> int:
     return 0
 
 
+def _draft_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--hf-repo", default="", help="target Hugging Face repo ID for a loose GGUF")
+    parser.add_argument("--no-auto-draft", action="store_true", help="skip Hugging Face drafter discovery")
+
+
+def _draft_args(model: Path, args: argparse.Namespace) -> list[str]:
+    if args.no_auto_draft or os.environ.get("LS_DFLASH2_DRAFT") or model.suffix.lower() != ".gguf":
+        return []
+    flags = []
+    for row in drafters.discover(model, hf_repo=args.hf_repo):
+        print(f"splice: {row['spec']} {row['repo']}: {row['state']}", file=sys.stderr)
+        if row["gguf"]:
+            flags.extend(["--draft-candidate", row["spec"], row["gguf"]])
+    return flags
+
+
 def _tune(args: argparse.Namespace) -> int:
     """Re-measure this machine for the Conductor. The model supervisor owns the
     per-box profile path and the running doors, so it does the work."""
@@ -157,7 +173,8 @@ def _tune(args: argparse.Namespace) -> int:
     if args.host_profile:
         cmd += ["--host-profile", args.host_profile]
     if args.model:
-        cmd += ["--model", str(Path(args.model).resolve())]
+        model = Path(args.model).absolute()
+        cmd += ["--model", str(model), *_draft_args(model, args)]
     try:
         os.execv(binary, cmd)
     except OSError as error:
@@ -549,11 +566,11 @@ _ROUTER_ONLY_KEYS = frozenset({"xkv", "prefill_node", "slot_dir", "relay", "pref
 
 def _splice_needs_router(route: Any) -> bool:
     """True when a route file declares state the engine door cannot run: a
-    specfabric executor, or any endpoint carrying a stateful/xkv key. Plain
+    specfabric executor, a handoff block, or a stateful/xkv endpoint. Plain
     engine-only routes keep the door's model-ID routing, streaming and all."""
     if not isinstance(route, dict):
         return False
-    if route.get("specfabric_executor"):
+    if route.get("specfabric_executor") or "handoff" in route:
         return True
     engines = route.get("engines")
     if not isinstance(engines, dict):
@@ -601,6 +618,9 @@ def _splice_serve(args: argparse.Namespace) -> int:
                     f"OpenAI base URL: http://{args.bind}:{port}/v1\nModel: {models[0]}",
                     file=sys.stderr,
                 )
+                if "handoff" in route:
+                    print("Router: /v1/completions plus /v1/chat/completions for model 'handoff' only. "
+                          "Handoffs are routing, not speculative acceleration.", file=sys.stderr)
                 server.serve_forever()
             return 0
         binary = _engine_door()
@@ -639,11 +659,13 @@ def _up_model(argv: Sequence[str]) -> int:
         help="managed decode: speculator types the target worker hosts in-process (draft-mtp, draft-dflash2, ...)",
     )
     parser.add_argument("--draft-model", help="managed decode: draft GGUF for --draft-spec types that need one")
+    parser.add_argument("--chonk-cache-mib", type=int, help="NemoChonk expert cache in MiB; requires an MTP draft")
     parser.add_argument(
         "--n-ctx",
         type=_context,
-        help="context size in tokens (default 8192): a prompt past it is refused with context_length_exceeded",
+        help="context size in tokens (default 262144 for .strata, 8192 otherwise)",
     )
+    _draft_options(parser)
     parser.add_argument(
         "--no-persist-state",
         action="store_true",
@@ -666,18 +688,22 @@ def _up_model(argv: Sequence[str]) -> int:
             file=sys.stderr,
         )
         return 1
-    cmd = [binary, "serve", "--model", str(args.weights.resolve()), "--port", str(args.port)]
+    cmd = [binary, "serve", "--model", str(args.weights.absolute()), "--port", str(args.port)]
     managed = []
     if args.draft_spec:
         managed += ["--draft-spec", args.draft_spec]
     if args.draft_model:
         managed += ["--draft-model", args.draft_model]
+    if args.chonk_cache_mib is not None:
+        managed += ["--chonk-cache-mib", str(args.chonk_cache_mib)]
     if managed:
         if args.meta_weights or args.tier2_shm:
             parser.error("--draft-spec/--draft-model start managed decode, which replaces Neural Reflex and Conductor")
         cmd.extend(managed)
     else:
         cmd.extend(["--metacontroller", "on" if args.meta_weights else "online"])
+        if not args.meta_weights and not args.tier2_shm:
+            cmd.extend(_draft_args(args.weights, args))
     if args.meta_weights:
         cmd.extend(["--splice-only", "--meta-weights", args.meta_weights])
     if args.tier2_shm:
@@ -1074,6 +1100,7 @@ def _parser() -> argparse.ArgumentParser:
         default="",
         help="also measure every serving arm for this model and record the fastest lossless one for the Conductor",
     )
+    _draft_options(command)
     command.set_defaults(run=_tune)
 
     command = commands.add_parser("profile-host", help="measure this machine's RAM, storage and power mode")
@@ -1266,6 +1293,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--yes", action="store_true", help="with --install: do not ask before an automated installer")
     command.add_argument("--json", action="store_true", help="print the plan as JSON instead of text")
+    _draft_options(command)
     command.set_defaults(run=_init)
 
     command = commands.add_parser("doctor", help="probe a running front door's /v1/splice/ready; exit 1 when not ready")

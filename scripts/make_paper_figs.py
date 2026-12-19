@@ -45,8 +45,8 @@ plt.rcParams.update({
 def fig_xkv(v):
     """Bridge against receiver-local wall time: where the cut pays and where it loses."""
     groups = [
-        ("MLX: CUDA", [("16K", "xkv.16k"), ("48K", "xkv.48k")]),
-        ("M1 Max", [("64K", "xkv.64k")]),
+        ("RTX 5060 Ti (MLX CUDA)", [("16K", "xkv.16k"), ("48K", "xkv.48k")]),
+        ("M1 Max (MLX Vulkan)", [("64K", "xkv.64k")]),
         ("RTX 3090 receiver", [("16K", "xkv3090.16k"), ("48K", "xkv3090.48k")]),
     ]
     fig, ax = plt.subplots(figsize=(3.3, 2.0))

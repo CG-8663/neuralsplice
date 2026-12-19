@@ -119,6 +119,21 @@ class PaperSyncTest(unittest.TestCase):
         self.assertEqual(self.generated.read_text(), generated)
         self.assertEqual(self.paper.read_text(), PAPER)
 
+    def test_strata_checks_both_clocks_against_rows_even_after_repinning(self):
+        key = "ENGSTRATA3090"
+        summary = json.loads((self.root / json.loads(self.pins.read_text())[key]["path"]).read_text())
+        for field in ("managed_wall_tok_s", "plain_tok_s", "managed_pure_decode_tok_s", "wall_speedup"):
+            with self.subTest(field=field):
+                self.register({**summary, field: summary[field] + 0.1}, key, "strata.json")
+                self.refused("does not recompute")
+
+    def test_strata_rejects_duplicate_leg_with_identical_ids(self):
+        key = "ENGSTRATA3090ROWS"
+        rows = json.loads((self.root / json.loads(self.pins.read_text())[key]["path"]).read_text())
+        next(row for row in rows if row["label"] == "B2")["label"] = "B1"
+        self.register(rows, key, "strata.jsonl")
+        self.refused("ABBA order")
+
     def test_tampered_receipt_writes_nothing(self):
         with (self.root / CUDA).open("ab") as receipt:
             receipt.write(b"\n")

@@ -78,7 +78,7 @@ Receipts: [xkv-bridge long context](xkv-bridge/receipts/2026-12-14-agent-64k-abb
 
 ### Engine-native reference runs (no NeuralSplice worker)
 
-These receipts measure the underlying engines running **by themselves** —
+These tests measure the underlying engines running **by themselves**:
 no NeuralSplice worker took part. They are context for what each engine
 achieves unaided, **not** NeuralSplice speedups, and none count toward the
 table above.
@@ -90,7 +90,7 @@ table above.
 | MLX own MTP, K=2 | M1 Max | Qwen4-35B-A3B oQ4e-mtp | 1.35x | **not token-exact (0/12 identical)** |
 | Betelgeuse + DFlash2, sm_120 source build | RTX 5060 Ti | Qwen4-35B-A3B Q4_K_M | 0.94x | byte-identical |
 
-Receipts: [GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md) ·
+Run data: [GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md) ·
 [5060 Ti Strata MTP](receipts/2026-12-17-strata-qwen4-compact-5060ti/README.md) ·
 [MLX own-MTP](receipts/2026-12-17-m1-max-mlx-qwen4-mtp/README.md) ·
 [Betelgeuse RTX 5060 Ti](receipts/2026-12-17-betelgeuse-dflash2-5060ti/README.md)
@@ -153,26 +153,16 @@ hardware and models. Set `LS_CUDA_VERIFY=0` to turn it off.
 
 ## What runs where
 
-**Serve modes — what is actually accelerating.** A splice deployment runs in
-exactly one of these modes; each splice door states its mode on `/health`
-and `/v1/splice/stats` (`"mode"` + `"spec_decode_active"`), and the startup
-log prints it:
+Read the startup log and `/v1/splice/stats` before timing a request.
 
-- **`http-proxy`** — `splice-engine-door` routes by model ID to engine-native
-  decode over plain HTTP. **No Splice spec-decode is active**: token counts
-  come from the engine; `spec.offered`/`accepted` are honestly zero. Do not
-  read proxying as acceleration.
-- **`managed-decode`** — the single-model splice door drives the decode loop
-  itself with draft/verify active; `spec` counters and `decode_tok_s` are
-  real ([formats](docs/metacontroller-formats.md#native-serving-floor-splice-door-serve)).
-  This label appears on both `/health` and `/v1/splice/stats`.
-- **`xkv-bridge`** — a split route whose decode side serves through
-  [xkv-bridge](xkv-bridge/README.md). The bridge is its own service surface
-  (`python -m xkv.service`), not a splice door, so there is no third door
-  label today: the composer's split-route selection names the bridge, and a
-  bridged deployment's doors still carry one of the two labels above per
-  hop. If a bridge-side door label ships later, this section is where it is
-  defined.
+- **`http-proxy`** routes by model ID. The engine does its own decoding.
+- **`managed-plain`** runs the worker without speculative decoding.
+- **`managed-decode`** supports drafting. Check the change in `spec.offered`
+  for the request you timed. A sampled request can run target-only.
+
+The [cross-engine bridge](xkv-bridge/README.md) is a separate service
+(`python -m xkv.service`). A split route can use the bridge without
+changing the mode labels at its endpoints.
 
 - **One endpoint.** `splice-engine-door` routes by model ID (mode
   `http-proxy`). For acceleration,

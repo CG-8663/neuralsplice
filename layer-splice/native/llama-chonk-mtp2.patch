@@ -1,0 +1,285 @@
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -402,6 +402,8 @@
+
+     // Set a callback to be called when the inputs weights of a split are being copied
+     GGML_API void                 ggml_backend_sched_set_copy_callback(ggml_backend_sched_t sched, ggml_backend_sched_copy_callback callback, void * user_data);
++    // From a weight-copy callback only, after the weight is ready: enqueue [0, end) once, before auxiliary uploads.
++    GGML_API bool ggml_backend_sched_submit_prefix(ggml_backend_sched_t sched, int end);
+
+     // Set a callback to be called when the compute buffers of a graph are being reallocated
+     GGML_API void                 ggml_backend_sched_set_realloc_callback(ggml_backend_sched_t sched, ggml_backend_sched_realloc_callback callback, void * user_data);
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1259,6 +1259,8 @@
+
+     ggml_backend_sched_copy_callback callback_copy;
+     void * callback_copy_user_data;
++    ggml_backend_sched_split * copying;
++    int submitted;
+
+     ggml_backend_sched_realloc_callback callback_realloc;
+     void * callback_realloc_user_data;
+@@ -2312,9 +2314,14 @@
+         ggml_backend_synchronize(split_backend);
+     }
+
+-    if (sched->callback_copy != NULL && ggml_backend_sched_is_host_weight(input) &&
+-        sched->callback_copy(split_backend, input, input_cpy, &split->graph, sched->callback_copy_user_data)) {
+-        return false;
++    if (sched->callback_copy != NULL && ggml_backend_sched_is_host_weight(input)) {
++        sched->copying = split;
++        const bool copied = sched->callback_copy(split_backend, input, input_cpy, &split->graph,
++                                                  sched->callback_copy_user_data);
++        sched->copying = nullptr;
++        if (copied) {
++            return false;
++        }
+     }
+
+     // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
+@@ -2392,6 +2399,27 @@
+     }
+ }
+
++bool ggml_backend_sched_submit_prefix(ggml_backend_sched_t sched, int end) {
++    auto * split = sched->copying;
++    if (!split || sched->submitted || sched->callback_eval || split->prefill_begin || split->prefill_end ||
++            end <= 0 || end > split->graph.n_nodes) {
++        return false;
++    }
++    // All activations have arrived. Never race another host weight in this split.
++    int weights = 0;
++    for (int i = 0; i < split->n_inputs; ++i) {
++        weights += ggml_backend_sched_is_host_weight(split->inputs[i].tensor);
++    }
++    if (weights != 1) {
++        return false;
++    }
++    auto prefix = ggml_graph_view(&split->graph, 0, end);
++    const auto status = ggml_backend_graph_compute_async(sched->backends[split->backend_id], &prefix);
++    // Never reissue a failed submit. Propagate failure before running the suffix.
++    sched->submitted = status == GGML_STATUS_SUCCESS ? end : -1;
++    return sched->submitted > 0;
++}
++
+ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
+     GGML_ASSERT(sched);
+     struct ggml_backend_sched_split * splits = sched->splits;
+@@ -2429,6 +2457,7 @@
+         // after the copies above, which may read host memory reused by the copies of the next split
+         // before the weights, whose copy callback may queue large uploads
+         ggml_backend_sched_prefetch_inputs(sched, split_id);
++        sched->submitted = 0;
+         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+             struct ggml_tensor * input = split->inputs[input_id].tensor;
+             if (ggml_backend_sched_is_host_weight(input) && ggml_backend_sched_split_input_requires_copy(sched, &split->inputs[input_id])) {
+@@ -2441,7 +2470,18 @@
+             return GGML_STATUS_FAILED;
+         }
+
+-        if (!sched->callback_eval) {
++        if (sched->submitted < 0) {
++            return GGML_STATUS_FAILED;
++        }
++        if (sched->submitted > 0) {
++            if (sched->submitted < split->graph.n_nodes) {
++                auto rest = ggml_graph_view(&split->graph, sched->submitted, split->graph.n_nodes);
++                const auto ec = ggml_backend_graph_compute_async(split_backend, &rest);
++                if (ec != GGML_STATUS_SUCCESS) {
++                    return ec;
++                }
++            }
++        } else if (!sched->callback_eval) {
+             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
+             if (ec != GGML_STATUS_SUCCESS) {
+                 return ec;
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -596,6 +596,8 @@
+     LLAMA_API uint32_t llama_n_ubatch   (const struct llama_context * ctx);
+     LLAMA_API uint32_t llama_n_seq_max  (const struct llama_context * ctx);
+     LLAMA_API uint32_t llama_n_rs_seq   (const struct llama_context * ctx);
++    // Synchronizes cache statistics. Call only at admission, not in the decode loop.
++    LLAMA_API bool llama_moe_prefetch_active(struct llama_context * ctx);
+
+     LLAMA_API const struct llama_model * llama_get_model   (const struct llama_context * ctx);
+     LLAMA_API           llama_memory_t   llama_get_memory  (const struct llama_context * ctx);
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3524,7 +3524,7 @@
+     auto * lctx = static_cast<llama_context *>(user_data);
+
+     // the slot maps of the MoE cache
+-    if (lctx->moe_cache && lctx->moe_cache->copy(backend, src, dst, graph)) {
++    if (lctx->moe_cache && lctx->moe_cache->copy(lctx->sched.get(), backend, src, dst, graph)) {
+         return true;
+     }
+
+@@ -4630,6 +4630,10 @@
+
+ size_t llama_context::moe_cache_borrow_size(ggml_backend_dev_t dev) const {
+     return moe_cache ? moe_cache->borrow_size(dev) : 0;
++}
++
++bool llama_context::moe_prefetch_active() {
++    return moe_cache && moe_cache->prefetch_active();
+ }
+
+ //
+@@ -5093,6 +5097,10 @@
+     return ctx->get_cparams().n_rs_seq;
+ }
+
++bool llama_moe_prefetch_active(llama_context * ctx) {
++    return ctx->moe_prefetch_active();
++}
++
+ const llama_model * llama_get_model(const llama_context * ctx) {
+     return &ctx->get_model();
+ }
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -218,6 +218,7 @@
+     llama_test_moe_cache_borrow_info moe_cache_borrow_info(ggml_backend_dev_t dev) const;
+
+     size_t moe_cache_borrow_size(ggml_backend_dev_t dev) const;
++    bool moe_prefetch_active();
+
+     // whether this context allows sched_shared_parent, as the parent or as the child
+     bool sched_shareable() const;
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -376,6 +376,29 @@
+         return true;
+     }
+ };
++
++// Stop at the first cache read. A split of only metadata or slot operations cannot hide a transfer.
++static int moe_prefetch_prefix(ggml_tensor * const * nodes, int count, ggml_backend_buffer_t bank) {
++    bool work = false;
++    int end = 0;
++    for (; end < count; ++end) {
++        const auto * node = nodes[end];
++        if (node->op == GGML_OP_VIEW || node->op == GGML_OP_RESHAPE ||
++            node->op == GGML_OP_TRANSPOSE || node->op == GGML_OP_PERMUTE) {
++            continue;
++        }
++        if (node->op == GGML_OP_MUL_MAT_ID) {
++            break;
++        }
++        for (const auto * input : node->src) {
++            if (input && (input->view_src ? input->view_src : input)->buffer == bank) {
++                return work ? end : 0;
++            }
++        }
++        work |= node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_FLASH_ATTN_EXT;
++    }
++    return work ? end : 0;
++}
+
+ using llama_moe_cache_scales = std::array<ggml_tensor *, LLAMA_MOE_CACHE_SCALE_COUNT>;
+
+@@ -2657,7 +2680,8 @@
+         return n;
+     }
+
+-    bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
++    bool copy(ggml_backend_sched_t sched, ggml_backend_t backend, const ggml_tensor * src,
++              ggml_tensor * dst, ggml_cgraph * graph) {
+         const auto it = layer_of.find(src);
+         if (it == layer_of.end()) {
+             return false;
+@@ -2732,6 +2756,16 @@
+                 cpu_map[f.expert] = f.expert;
+                 l.cpu_experts.push_back(f.expert);
+             }
++        }
++
++        // Publish the slot map before the mixer, but defer bank transfers until the mixer is in flight.
++        constexpr char tag[] = "ffn_moe_early_slots-";
++        const bool ahead = !fills.empty() && !strncmp(lookup->name, tag, sizeof(tag) - 1);
++        bool early = false;
++        if (ahead) {
++            ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++            const int end = moe_prefetch_prefix(ggml_graph_nodes(graph), n_nodes, g.banks.front()->buffer);
++            early = end > 0 && ggml_backend_sched_submit_prefix(sched, end);
+         }
+
+         // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
+@@ -2780,8 +2814,13 @@
+         st.cpu    += cpu.size();
+         st.bytes  += bytes;
+
+-        // the next copy synchronizes the backend before it changes the slot map again
+-        ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++        if (!ahead) {
++            ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++        }
++        if (early) {
++            st.issued += fills.size();
++            st.early_bytes += bytes;
++        }
+
+         return true;
+     }
+@@ -3534,7 +3573,16 @@
+         return ig >= 0;
+     }
+ #endif
+-    return pimpl->prefetch && ig >= 0 && pimpl->lookup_in_graph(g, ig);
++    if (!pimpl->prefetch || ig < 0) {
++        return false;
++    }
++    const auto & group = pimpl->groups[ig];
++    const auto tokens = g.ubatch.n_tokens;
++    return pimpl->lookup_in_graph(g, ig) ||
++        (!group.dev.ok && group.host && !pimpl->is_borrowed(ig) && !pimpl->cpu_share_q &&
++         !g.cparams.cb_eval && tokens > 0 && tokens <= 3 &&
++         !strncmp(ggml_backend_name(pimpl->backend(il)), "Vulkan", 6) &&
++         pimpl->get_slot_map(il, tokens, pimpl->n_expert_used, false));
+ }
+
+ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g, const llama_moe_cache_layer & layer, ggml_tensor * selected_experts) const {
+@@ -3696,7 +3744,7 @@
+     }
+     count_tokens();
+     ggml_backend_sched_set_tensor_backend(g.sched, slots, pimpl->backend(il));
+-    g.cb(slots, "ffn_moe_slots", il);
++    g.cb(slots, layer.early ? "ffn_moe_early_slots" : "ffn_moe_slots", il);
+
+     pimpl->layers[il].n_used = (int32_t) selected_experts->ne[0];
+
+@@ -3774,8 +3822,17 @@
+     return pimpl->get_scales(w, kind, il);
+ }
+
+-bool llama_moe_cache::copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
+-    return pimpl->copy(backend, src, dst, graph);
++bool llama_moe_cache::prefetch_active() {
++    for (auto & group : pimpl->groups) {
++        pimpl->download(group);
++    }
++    const auto & st = pimpl->stats_small;
++    return st.hits && st.issued && st.early_bytes && !st.cpu;
++}
++
++bool llama_moe_cache::copy(ggml_backend_sched_t sched, ggml_backend_t backend, const ggml_tensor * src,
++                           ggml_tensor * dst, ggml_cgraph * graph) {
++    return pimpl->copy(sched, backend, src, dst, graph);
+ }
+
+ int64_t llama_moe_cache::copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -91,7 +91,9 @@
+     ggml_tensor * get_scales(const ggml_tensor * w, llama_moe_cache_scale kind, int32_t il) const;
+
+     // ggml_backend_sched copy callback, returns false if src is not a slot map
+-    bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph);
++    bool prefetch_active();
++    bool copy(ggml_backend_sched_t sched, ggml_backend_t backend, const ggml_tensor * src,
++              ggml_tensor * dst, ggml_cgraph * graph);
+
+     // for large batches: copy the experts of w that are in the cache, starting at expert e and up to expert last, to the copy dst of w
+     // returns the number of experts copied, 0 if expert e is not in the cache

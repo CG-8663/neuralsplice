@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from hccomposer import discovery, recommend
+from hccomposer import discovery, drafters, recommend
 from hccomposer.hardware import HostInventory, probe_host
 
 PORTABLE = "llamacpp"
@@ -277,7 +277,8 @@ def _steps(family: str, hw: recommend.HwClass, which: Which) -> dict[str, Any]:
 
 def build_plan(host: HostInventory, found: Mapping[str, str], *, model: str = "",
                which: Which = _which, partner: str = "",
-               build_dirs: Sequence[str] | None = None) -> dict[str, Any]:
+               build_dirs: Sequence[str] | None = None,
+               draft_rows: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     hw = recommend.classify_host(host)
     family = recommend.classify_model(model) if model else "*"
     wf = recommend.detect_weight_format(model) if model else None
@@ -319,6 +320,7 @@ def build_plan(host: HostInventory, found: Mapping[str, str], *, model: str = ""
         "partner_speed_under_neuralsplice": "measured" if partner_speed else "not measured",
         "alternatives": [{"partner": r.partner, "families": list(r.families), "formats": list(r.formats),
                           "basis": r.basis, "fits_this_model": r in fits} for r in fits[1:] + others],
+        "drafters": [dict(row) for row in draft_rows],
         "ready": ready,
         "trial": TRIAL_SENTENCE,
     }
@@ -351,6 +353,13 @@ def render(plan: Mapping[str, Any]) -> str:
             out.append(f"  Models    {pair['model_note']}")
     else:
         out.append(f"  Pair      none: {plan['no_pair']}")
+    for i, row in enumerate(plan["drafters"]):
+        label = "  Drafters  " if i == 0 else "            "
+        where = row["gguf"] or row["state"]
+        provenance = row["source"] + (f", {row['lineage']}" if row["lineage"] else "")
+        out.append(f"{label}{row['spec']}  {row['repo']}  {where}  [{provenance}]")
+    if any(row["state"] == drafters.PENDING_PROBE for row in plan["drafters"]):
+        out.append("            a candidate is used only after the door's token parity and speed probes pass")
     out.append("")
     out.append("What is measured (pinned receipts in this repository):")
     if plan["measured"]:
@@ -404,8 +413,12 @@ def run(args: Any, *, host: HostInventory | None = None, found: Mapping[str, str
     out, err = out or sys.stdout, err or sys.stderr  # looked up per call, so redirected streams are honoured
     host = host or probe_host()
     found = dict(detect_engines(which) if found is None else found)
+    drafts = []
+    if args.model and not getattr(args, "no_auto_draft", False):
+        drafts = drafters.discover(args.model, hf_repo=getattr(args, "hf_repo", ""))
     try:
-        plan = build_plan(host, found, model=args.model, which=which, partner=args.partner)
+        plan = build_plan(host, found, model=args.model, which=which, partner=args.partner,
+                          draft_rows=drafts)
     except ValueError as error:
         print(f"splice init: {error}", file=err)
         return 2
@@ -417,6 +430,7 @@ def run(args: Any, *, host: HostInventory | None = None, found: Mapping[str, str
             _, rc = recommend.run_install(engine["family"], auto=args.yes, dry_run=False, run=runner, err=err)
             if rc == 0:
                 found[engine["family"]] = "installed"
-        plan = build_plan(host, found, model=args.model, which=which, partner=args.partner)
+        plan = build_plan(host, found, model=args.model, which=which, partner=args.partner,
+                          draft_rows=drafts)
     print(json.dumps(plan, indent=2) if args.json else render(plan), file=out)
     return 0 if plan["ready"] else 1

@@ -31,7 +31,7 @@ PR lands and CI is green.
     (`302.21` pure post-prefill) vs `138.27` plain (`2.197x`; peak prompt
     `446.97 tok/s`), `48/48` ABBA legs bit-identical and `12/12` cross-binary
     FNV-64 exact, `splice doctor` rc=0, live unbuffered streaming `[DONE]`
-    (`68.5 ms` median TTFT), `/v1/splice/stats`, and live positive-temperature
+    (`68.5 ms` upper median TTFT), `/v1/splice/stats`, and live positive-temperature
     `SEND_LOGITS` fallback verified. **Pooled 12-prompt HTTP client-wall
     (incl. prefill) remains below 300 tok/s** (`280.35 tok/s` buffered vs
     `133.22` plain, `2.104x`; `272.08 tok/s` live unbuffered streaming wall;

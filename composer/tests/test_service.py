@@ -455,6 +455,36 @@ def native_door(monkeypatch, tmp_path):
     return launched
 
 
+def test_up_and_tune_offer_local_drafter_without_forcing_managed_decode(native_door, tmp_path, monkeypatch):
+    from hccomposer.cli import main
+
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.delenv("LS_DFLASH2_DRAFT", raising=False)
+    (tmp_path / "splice-door").symlink_to("/bin/true")
+    target = tmp_path / "models--test--model/snapshots/rev/model.gguf"
+    target.parent.mkdir(parents=True)
+    blob = tmp_path / "blob"
+    blob.touch()
+    target.symlink_to(blob)
+    draft = tmp_path / "models--test--eagle/snapshots/other/e.gguf"
+    draft.parent.mkdir(parents=True)
+    draft.touch()
+    (draft.parent / "README.md").write_text(
+        "---\nbase_model: test/model\nbase_model_relation: drafter\ntags: [eagle3]\n---\n"
+    )
+    for command in (["up", str(target)], ["tune", "--model", str(target)]):
+        assert main(command) == 0
+        argv = native_door.pop()
+        assert argv[argv.index("--model") + 1] == str(target)
+        index = argv.index("--draft-candidate")
+        assert argv[index + 1:index + 3] == ["draft-eagle3", str(draft)]
+        assert "--draft-spec" not in argv
+    for override in (["--draft-spec", "draft-mtp"], ["--no-auto-draft"], ["--tier2-shm", "advice"]):
+        assert main(["up", str(target), *override]) == 0
+        assert "--draft-candidate" not in native_door.pop()
+
+
 def test_up_model_runs_controlled_decoder_without_probing_other_engines(native_door, tmp_path):
     from hccomposer.cli import main
 
@@ -508,6 +538,9 @@ def test_up_model_with_a_draft_spec_asks_the_supervisor_for_managed_decode(nativ
     assert main(["up", str(model), "--draft-spec", "draft-dflash2", "--draft-model", str(draft), "--dry-run"]) == 0
     assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "18092",
                                  "--draft-spec", "draft-dflash2", "--draft-model", str(draft), "--dry-run"]
+    assert main(["up", str(model), "--draft-model", str(draft), "--chonk-cache-mib", "4096"]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "18092",
+                                 "--draft-model", str(draft), "--chonk-cache-mib", "4096"]
     for clash in (["--meta-weights", "policy"], ["--tier2-shm", "advice"]):
         with pytest.raises(SystemExit):
             main(["up", str(model), "--draft-spec", "draft-mtp", *clash])

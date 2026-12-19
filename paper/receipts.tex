@@ -116,10 +116,12 @@
 \@namedef{rv@engines.strata3090.fnv}{12/12}
 \@namedef{rv@engines.strata3090.managed}{303.79}
 \@namedef{rv@engines.strata3090.parity}{48/48}
-\@namedef{rv@engines.strata3090.peak}{446.97}
 \@namedef{rv@engines.strata3090.plain}{138.27}
+\@namedef{rv@engines.strata3090.pure}{302.21}
+\@namedef{rv@engines.strata3090.pure-plain}{137.55}
 \@namedef{rv@engines.strata3090.spec-k}{7}
 \@namedef{rv@engines.strata3090.speedup}{2.20}
+\@namedef{rv@engines.strata3090.stream}{272.08}
 \@namedef{rv@engines.strata3090.wall}{280.35}
 \@namedef{rv@engines.strata3090.wall-plain}{133.22}
 \@namedef{rv@engines.strata3090.wall-speedup}{2.10}
@@ -513,7 +515,7 @@ MLX (own MTP, no worker) & M1 Max & Qwen4-35B-A3B oQ4e-mtp, $K=2$ & 1.35$\times$
 Strata (greedy parity) & GB10 & Qwen4-35B, 40-layer split & -- & 16/16 steps \\
 \bottomrule
 \end{tabular}
-\caption{Within-row ratios to plain decode (same host, build and quantization), not cross-engine rates. Adaptive-$K$ uses HTTP wall time including prefill; other rates exclude prefill. Dashes indicate parity-only checks. For ngram-simple the total includes the stock reference and two repeats per prompt.}
+\caption{Each ratio uses that engine's own plain control, not a cross-engine rate. Worker panels time decode; adaptive-$K$ and HTTP wall include prefill. A dash means parity only. Strata on the RTX 3090 uses a warm Q4Lite worker with locked PLE-Q8 tables. The ngram-simple total includes the stock reference and two repeats per prompt; the ngram rows count managed legs only. MTP rows run outside \sys{}; the MLX MTP rate fails the equality test. On GB10 the two DFlash2 workers share a checkpoint; Strata uses Compact. The ratios do not rank engines.}
 \label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%
@@ -740,7 +742,7 @@ Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & 1.43$\times$ & 48/
 XKV qualification, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & MLX alone & 7.16$\times$ & 4/4 pairs \\
 \bottomrule
 \end{tabular}
-\caption{Speedup over the named control. Blocks report serving tok/s, decode tok/s, wall-clock tok/s and buffered request time, respectively. Strata compares DFlash2 with the same worker without drafts. XKV includes 24 greedy tokens after prefill and compares with the MLX receiver, not standalone CUDA.}
+\caption{Selected wins against the named controls. Strata compares DFlash2 decode rates with the same worker without drafts; buffered HTTP including prefill gives 2.10$\times$. Blocks report serving tok/s, decode tok/s, wall-clock tok/s and buffered request time. The bridge compares total time against the MLX receiver, not standalone CUDA; it includes 24 greedy tokens after prefill. See Section~\ref{sec:routing-ablation} for slower routes.}
 \label{tab:summary}
 \end{table*}}
 \@namedef{rt@tier2}{%
@@ -799,7 +801,7 @@ RTX 3090, DFlash2, $K=2$ & 8.61 & 2.98 & 15.05 & 1.75 & 1.90 \\
 \toprule
 Prompt & Bridge s & Local s & Local/bridge & Parity \\
 \midrule
-\multicolumn{5}{@{}l}{\textit{RTX 5060 Ti prefill, MLX decode on the indicated GPU}} \\
+\multicolumn{5}{@{}l}{\textit{RTX 5060 Ti prefill; MLX CUDA (16K, 48K) or M1 Max Vulkan (64K)}} \\
 16K & 10.26 & 45.23 & 4.41$\times$ & 24/24 IDs \\
 48K & 41.61 & 251.13 & 6.04$\times$ & 23/24 IDs$^{\dagger}$ \\
 64K & 47.48 & 339.90 & 7.16$\times$ & 4/4 pairs \\
@@ -809,7 +811,7 @@ Prompt & Bridge s & Local s & Local/bridge & Parity \\
 48K & 110.52 & 8.12 & 0.07$\times$ & 4/4 pairs \\
 \bottomrule
 \end{tabular}
-\caption{XKV state bridge on one host, Qwen3-0.6B, prompt plus 24 greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state exported over loopback, imported by the receiving decoder. Local: the receiving engine prefills and decodes alone. MLX receivers (f16 state): 16K and 48K: RTX 5060 Ti (CUDA), single runs; 64K: M1 Max GPU (Vulkan), R,L,L,R. Bottom rows: llama.cpp CUDA on both sides of an RTX 3090 (\texttt{Q8\_0} state, R,L,L,R). $^{\dagger}$One ID differs at decode index 4, where the local run's top two logits are exactly tied.}
+\caption{XKV state bridge on one host, Qwen3-0.6B, prompt plus 24 greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state exported over loopback, imported by the receiving decoder. Local: the receiving engine prefills and decodes alone. MLX receivers use f16 state: 16K and 48K: RTX 5060 Ti (CUDA), single runs; 64K: M1 Max GPU (Vulkan), R,L,L,R. The two CUDA runs are single trials; the Vulkan run is counterbalanced. Bottom rows: llama.cpp CUDA on both sides of an RTX 3090 (\texttt{Q8\_0} state, R,L,L,R). $^{\dagger}$One ID differs at decode index 4, where the local run's top two logits are exactly tied.}
 \label{tab:xkv}
 \end{table}}
 \@namedef{rt@xkvlan}{%

@@ -47,6 +47,7 @@ import shlex
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -291,7 +292,10 @@ def tune(args) -> int:
                       file=sys.stderr)
         print(f"[splice] measuring every serving arm for {args.model}", file=sys.stderr)
         # The configuration `splice up MODEL` serves, so the decision is the one it replays.
-        return main(["serve", "--model", args.model, "--metacontroller", "online", "--retune", "--tune-only"])
+        argv = ["serve", "--model", args.model, "--metacontroller", "online", "--retune", "--tune-only"]
+        for spec, gguf in getattr(args, "draft_candidate", None) or []:
+            argv += ["--draft-candidate", spec, gguf]
+        return main(argv)
     return 0
 
 
@@ -716,6 +720,8 @@ def managed_flags(args) -> list:
     for name in ("draft_spec", "draft_model"):
         if value := getattr(args, name, ""):
             flags += ["--" + name.replace("_", "-"), value]
+    if (mib := getattr(args, "chonk_cache_mib", None)) is not None:
+        flags += ["--chonk-cache-mib", str(mib)]
     return flags
 
 
@@ -832,14 +838,33 @@ def banner(args, p: auto_router.ModelProfile, r: auto_router.Route,
 NATIVE_HANDOFF = 75
 
 
+def collect_draft_candidates(args, roots, arch: str) -> list[tuple[str, str]]:
+    if managed_flags(args) or args.draft or args.alt_target:
+        return []
+    pairs = getattr(args, "draft_candidate", ())
+    if os.environ.get("LS_DFLASH2_DRAFT") or (not pairs and arch == "qwen4exp"):
+        path = find_dflash2_draft(args.model, roots)
+        return [("draft-dflash2", path)] if path else []
+
+    candidates = {}
+    for spec, raw in pairs:
+        if spec not in admission.MANAGED_SPECS:
+            raise ValueError(f"unknown draft candidate method: {spec}")
+        path = Path(raw).expanduser()
+        if path.suffix.lower() != ".gguf" or not path.is_file():
+            raise ValueError(f"draft candidate must be a local GGUF file: {raw}")
+        # HF snapshots use .gguf symlinks to extensionless blobs.
+        candidates[spec, str(path.absolute())] = None
+    return list(candidates)
+
+
 def find_dflash2_draft(model, roots):
     """A DFlash2 block drafter GGUF for this target, if one is on disk.
 
     The drafter is target-specific (arch `dflash`, it reads the trunk's
     hidden-state taps), so it cannot come from the same-vocab draft scan.
     Convention: `dflash2-*.gguf` in the model's own directory or a models
-    root; LS_DFLASH2_DRAFT overrides. Only qwen4exp targets get the
-    candidate — the only arch the drafter is proven against.
+    root; LS_DFLASH2_DRAFT overrides. Only qwen4exp uses this filename fallback.
     """
     env = os.environ.get("LS_DFLASH2_DRAFT")
     if env:
@@ -864,7 +889,7 @@ def find_dflash2_draft(model, roots):
     return str(cands[0])
 
 
-def native_commands(args, draft="", *, embedded_mtp=False, dflash2=""):
+def native_commands(args, draft="", *, embedded_mtp=False, candidates=()):
     """Only interchangeable local OpenAI servers. Explicit door contracts stay on LSP1."""
     if (getattr(args, "splice_only", False) or args.no_tokenizer or args.tokenizer_url
             or args.meta_trace or getattr(args, "tier2_shm", "") or getattr(args, "hot_experts", 0)
@@ -883,9 +908,11 @@ def native_commands(args, draft="", *, embedded_mtp=False, dflash2=""):
                 commands.append([*plain, "--spec-type", "draft-mtp"])
             if draft.endswith(".gguf"):
                 commands.append([*plain, "--spec-type", "draft-simple", "--model-draft", draft])
-            if dflash2:
-                commands.append([*plain, "--spec-type", "draft-dflash2",
-                                 "--model-draft", dflash2, "--spec-draft-n-max", "4"])
+            for spec, gguf in candidates:
+                arm = [*plain, "--spec-type", spec, "--model-draft", gguf]
+                if spec == "draft-dflash2":
+                    arm += ["--spec-draft-n-max", "4"]
+                commands.append(arm)
         return commands
     mlx = shutil.which("mlx_lm.server")
     commands = [[mlx, *base]] if mlx else []
@@ -1025,16 +1052,11 @@ def splice_wins(native, candidate):
     return outputs(native) == outputs(candidate) and total(candidate) < total(native)
 
 
-def managed_arm(args, r, plan, dflash2):
-    """(args, plan) for managed decode with a discovered DFlash2 drafter, or None.
-
-    The same door `splice up MODEL --draft-spec draft-dflash2 --draft-model D`
-    starts: the drafter runs inside the one llama.cpp target worker, and the
-    host policies managed decode replaces are dropped from this arm only.
-    """
-    if not dflash2 or r.mode != "monolith" or r.engine not in LLAMA_TARGETS or args.alt_target or args.draft:
+def managed_arm(args, r, plan, spec: str, path: str):
+    """(args, plan) for in-worker managed decode with one admitted drafter, or None."""
+    if r.mode != "monolith" or r.engine not in LLAMA_TARGETS or not r.verify:
         return None
-    arm = argparse.Namespace(**{**vars(args), "draft_spec": "draft-dflash2", "draft_model": dflash2,
+    arm = argparse.Namespace(**{**vars(args), "draft_spec": spec, "draft_model": path,
                                 "metacontroller": "off", "mc_state": "", "router_state": "",
                                 "component_profile": "", "meta_trace": "", "meta_max_k": None})
     arm_plan = json.loads(json.dumps(plan))
@@ -1053,11 +1075,11 @@ class Launch:
     door_cmd: list
     door_env: dict
     tok: tuple
-    dflash2: str
+    draft_candidates: list[tuple[str, str]]
 
-    def managed(self):
-        """(args, plan, door command) of the managed arm, or None. ValueError for a bad door command."""
-        arm = managed_arm(self.args, self.r, self.plan, self.dflash2)
+    def managed(self, spec: str, path: str):
+        """(args, plan, door command) of one managed arm, or None."""
+        arm = managed_arm(self.args, self.r, self.plan, spec, path)
         if not arm:
             return None
         arm_args, arm_plan = arm
@@ -1091,7 +1113,8 @@ class Launch:
             return exec_native(decision["native_cmd"], args.port)
         pace = ["--native-us-per-token", str(native["us_per_token"])] if native else []
         if choice == "managed":
-            arm_args, arm_plan, arm_cmd = self.managed()
+            managed = decision["managed"]
+            arm_args, arm_plan, arm_cmd = self.managed(managed["spec"], managed["path"])
             rc = run_plan(arm_args, self.p, self.r, arm_plan, arm_cmd + pace, self.door_env, *self.tok)
         else:
             self.door_cmd += pace
@@ -1112,18 +1135,28 @@ def admit(launch, commands):
         return {"choice": "door", "native": None, "complete": False}
     baseline, cmd = winner
     decided = {"native": baseline, "native_cmd": cmd}
-    if arm := launch.managed():
+    best_managed = None
+    for spec, path in launch.draft_candidates:
+        arm = launch.managed(spec, path)
+        if arm is None:
+            continue
         measured = launch.probe_managed(arm)
-        if splice_wins(baseline, measured):
-            print(f"[splice] managed decode (in-worker draft-dflash2 {os.path.basename(launch.dflash2)}): "
-                  f"{measured['us_per_token']} vs native {baseline['us_per_token']} us/token, "
-                  "token-identical", file=sys.stderr)
-            return {**decided, "choice": "managed", "winner": measured, "dflash2": launch.dflash2,
-                    "complete": not failed}
-        print("[splice] managed decode (draft-dflash2): not token-identical and faster than native; not used",
-              file=sys.stderr)
         if not isinstance(measured, dict):
-            failed.append("managed decode")
+            failed.append(f"managed {spec}")
+            continue
+        if splice_wins(baseline, measured):
+            if not best_managed or measured["us_per_token"] < best_managed[0]["us_per_token"]:
+                best_managed = (measured, spec, path)
+        else:
+            print(f"[splice] managed decode ({spec} {os.path.basename(path)}): "
+                  "not token-identical and faster than native; not used", file=sys.stderr)
+    if best_managed:
+        measured, spec, path = best_managed
+        print(f"[splice] managed decode (in-worker {spec} {os.path.basename(path)}): "
+              f"{measured['us_per_token']} vs native {baseline['us_per_token']} us/token, "
+              "token-identical", file=sys.stderr)
+        return {**decided, "choice": "managed", "winner": measured, "complete": not failed,
+                "managed": {"spec": spec, "path": path}}
     measured = launch.probe_door()
     if not isinstance(measured, dict):
         failed.append("the door")
@@ -1151,9 +1184,10 @@ def replay(launch, record, commands):
     if choice == "native":
         measured = native
     elif choice == "managed":
-        arm = launch.managed() if record["dflash2"] == launch.dflash2 else None
+        spec, path = record["managed"]["spec"], record["managed"]["path"]
+        arm = launch.managed(spec, path) if (spec, path) in launch.draft_candidates else None
         if arm is None:
-            return None, "its managed arm is no longer available"
+            return None, "its managed arm is no longer offered"
         measured = launch.probe_managed(arm)
     else:
         measured = launch.probe_door()
@@ -1167,7 +1201,7 @@ def replay(launch, record, commands):
         return None, (f"it regressed: {measured['us_per_token']} us/token against "
                       f"{record['winner']['us_per_token']} recorded")
     return {"choice": choice, "native": native, "native_cmd": cmd, "winner": measured,
-            "dflash2": record["dflash2"]}, ""
+            "managed": record.get("managed")}, ""
 
 
 def live_signature() -> str:
@@ -1239,6 +1273,8 @@ def report_decision(decision, record_file) -> int:
         print("[splice] tune: no native reference could be measured, so no decision is recorded", file=sys.stderr)
         return 1
     print(f"  serves:       {decision['choice']} arm")
+    if decision["choice"] == "managed":
+        print(f"  drafter:      {decision['managed']['spec']} {decision['managed']['path']}")
     print(f"  native:       {native['us_per_token']} us/token ({shlex.join(decision['native_cmd'])})")
     print(f"  chosen:       {winner['us_per_token']} us/token, "
           f"{native['us_per_token'] / winner['us_per_token']:.2f}x native, token-identical")
@@ -1277,6 +1313,11 @@ def serve(args) -> int:
         signal.signal(signal.SIGTERM, teardown)
 
     p = auto_router.profile_model(args.model)
+    if args.n_ctx is None:
+        args.n_ctx = auto_router.default_context(p)
+    if getattr(args, "chonk_cache_mib", None) is not None and args.n_ctx < 259:
+        print("[splice] --chonk-cache-mib requires --n-ctx >= 259", file=sys.stderr)
+        return 2
     engines = auto_router.probe_engines()
     parent = os.path.dirname(os.path.abspath(args.model))
     roots = [args.models_root] if args.models_root else []
@@ -1302,6 +1343,20 @@ def serve(args) -> int:
             return 2
         engines = {"llamacpp-cpu": engines["llamacpp-cpu"]}
     r = auto_router.decide(p, engines, draft, args.budget_gb, args.spec_k)
+    if getattr(args, "chonk_cache_mib", None) is not None:
+        if (r.mode != "monolith" or r.engine != "llamacpp" or p.fmt != "gguf"
+                or p.arch != "nemochonk" or not p.is_moe or p.nextn_layers):
+            print("[splice] --chonk-cache-mib needs a NemoChonk trunk on one GPU worker", file=sys.stderr)
+            return 2
+        try:
+            head = auto_router.profile_gguf(args.draft_model)
+        except (OSError, ValueError, struct.error, KeyError) as exc:
+            print(f"[splice] invalid --draft-model: {exc}", file=sys.stderr)
+            return 2
+        if (head.arch != p.arch or head.nextn_layers != 1 or head.hidden != p.hidden or head.vocab != p.vocab
+                or (head.tokenizer_fp and p.tokenizer_fp and head.tokenizer_fp != p.tokenizer_fp)):
+            print("[splice] --chonk-cache-mib needs a matching NemoChonk MTP head", file=sys.stderr)
+            return 2
     # With a draft model, the adaptive policy beat static K=3, the on policy and the online
     # bandit on a held-out mixed panel, every leg token-identical
     # (receipts/2026-12-16-5060ti-adaptive-k-mixed).
@@ -1324,9 +1379,13 @@ def serve(args) -> int:
         args.mc_state = ""
         args.router_state = ""
         args.component_profile = ""
-    dflash2 = find_dflash2_draft(args.model, roots) if p.arch == "qwen4exp" else ""
+    try:
+        candidates = collect_draft_candidates(args, roots, p.arch or "")
+    except ValueError as exc:
+        print(f"[splice] {exc}", file=sys.stderr)
+        return 2
     commands = native_commands(args, draft, embedded_mtp=p.arch == "qwen4exp" and p.nextn_layers == 1,
-                               dflash2=dflash2)
+                               candidates=candidates)
     if r.engine and not r.verify:
         # The door must never send drafts to a worker that cannot verify them.
         args.metacontroller = "off"
@@ -1438,6 +1497,7 @@ def serve(args) -> int:
     if args.dry_run:
         out = {"session": session, "plan": plan,
                "native_candidates": commands,
+               "draft_candidates": [{"method": s, "path": g} for s, g in candidates],
                "door": door_cmd, "door_env": door_env,
                "tier2": tier2_argv(args) if getattr(args, "tier2_pkg", "") else None,
                "tokenizer": (tokenizer_argv(tok_kind, tok_bin, args.model,
@@ -1446,7 +1506,7 @@ def serve(args) -> int:
         print(json.dumps(out, indent=2))
         return 0
 
-    launch = Launch(core, args, p, r, plan, door_cmd, door_env, (tok_port, tok_bin, tok_kind), dflash2)
+    launch = Launch(core, args, p, r, plan, door_cmd, door_env, (tok_port, tok_bin, tok_kind), candidates)
     # The Neural Conductor keeps the measured launch decision per machine and
     # model, bound to this machine's hardware and to every binary the arms run,
     # so a restart replays it instead of re-measuring every arm.
@@ -1455,8 +1515,8 @@ def serve(args) -> int:
         record_file = persist_state.admission_path(p, r, args)
         stages = [st["argv"][0] for st in plan["stages"] if st.get("argv")]
         files = admission.identity([shutil.which(f) or f for f in (
-            core, args.model, draft, dflash2, getattr(args, "draft_model", ""),
-            *stages, *(cmd[0] for cmd in commands))])
+            core, args.model, draft, getattr(args, "draft_model", ""),
+            *(path for _, path in candidates), *stages, *(cmd[0] for cmd in commands))])
     try:
         decision = conduct(launch, commands, record_file, files)
         if tune_only:
@@ -1567,7 +1627,7 @@ def main(argv=None) -> int:
     sv.add_argument("--draft", default="")
     sv.add_argument("--models-root", default="")
     sv.add_argument("--budget-gb", type=float, default=0.0)
-    sv.add_argument("--n-ctx", type=int, default=8192)
+    sv.add_argument("--n-ctx", type=int)
     sv.add_argument("--spec-k", type=int, default=0, choices=range(13),
                     help="try this draft depth on dense models, including below the automatic threshold")
     sv.add_argument("--meta-max-k", type=int, choices=range(1, 13),
@@ -1580,6 +1640,7 @@ def main(argv=None) -> int:
                     help="managed decode: llama.cpp speculator types the target worker hosts in-process "
                          "(draft-mtp, draft-dflash2, draft-simple, ngram-simple, ...)")
     sv.add_argument("--draft-model", default="", help="managed decode: draft GGUF for --draft-spec types that need one")
+    sv.add_argument("--chonk-cache-mib", type=int, help="NemoChonk GPU expert cache in MiB; implies draft-mtp, K=2")
     sv.add_argument("--splice-only", action="store_true",
                     help="require NeuralSplice-specific endpoints/response fields; skip native handoff")
     sv.add_argument("--component-profile", default="", help="F.1 JSON from splice-core profile")
@@ -1628,8 +1689,20 @@ def main(argv=None) -> int:
     tn.add_argument("--host-profile", default="", help="profile to refresh (default: this box's persisted one)")
     tn.add_argument("--model", default="",
                     help="also measure every serving arm for this model and record the fastest lossless one")
+    for parser in (sv, tn):
+        parser.add_argument("--draft-candidate", action="append", nargs=2, metavar=("METHOD", "PATH"), default=[],
+                            help="local drafter to probe (draft-dflash2 or draft-eagle3)")
     args = ap.parse_args(argv)
     if args.cmd == "serve":
+        if args.chonk_cache_mib is not None:
+            if not 0 < args.chonk_cache_mib <= sys.maxsize >> 20:
+                ap.error("--chonk-cache-mib requires a positive cache size and --n-ctx >= 259")
+            if args.n_ctx is not None and args.n_ctx < 259:
+                ap.error("--chonk-cache-mib requires a positive cache size and --n-ctx >= 259")
+            if not args.draft_model or args.draft_spec not in ("", "draft-mtp") or args.spec_k not in (0, 2):
+                ap.error("--chonk-cache-mib requires --draft-model with draft-mtp and --spec-k 2")
+            args.draft_spec = "draft-mtp"
+            args.spec_k = 2
         managed = bool(managed_flags(args))
         if managed:
             # splice-core refuses --managed-decode beside these; say so before

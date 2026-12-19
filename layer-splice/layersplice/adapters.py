@@ -49,6 +49,7 @@ NATIVE = str(LS_ROOT / "native")
 MLX_WORKER = os.path.join(HERE, "worker_mlx.py")
 OMLX_WORKER = os.path.join(HERE, "worker_omlx.py")
 PHOSPHENE_WORKER = os.path.join(HERE, "worker_phosphene.py")
+STRATA_CONTEXT = 262144
 
 
 def _xdg_venv_python(*parts):
@@ -107,6 +108,7 @@ SPECS = {
         # DFlash2 Tree8 single-graph CUDA Graph speculation, default-ON exact
         # NS=3 on sm_86 RTX 3090 with zero opt-in flags).
         "bin": "ls-worker-strata-q4",
+        "extra": ["--n-ctx", str(STRATA_CONTEXT)],
         "verify": True,
         "strata": True,
         "probe_capabilities": True,

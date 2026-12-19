@@ -33,6 +33,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field, asdict
 
 from . import adapters, checkout, stage_plan
@@ -660,11 +661,44 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
     return r
 
 
+def handoff_executor(
+    profile: ModelProfile,
+    engines: dict,
+    run: Callable[[ModelProfile, Route, dict], dict],
+    *,
+    draft_path: str = "",
+    budget_gb: float = 0.0,
+    spec_k: int = 0,
+) -> Callable[[dict], dict]:
+    """Bind one model tier as a handoff Node's buffered chat callable.
+
+    Bind each tier independently: a worker is NOT a speculative draft of the
+    planner and need not share its vocabulary. Only this tier's own draft must
+    match. The managed executor owns its usual Reflex/Conductor state and
+    capability checks. Neither a classifier nor the request sets decode flags.
+    """
+    draft = discover_draft(profile, [], draft_path) if draft_path else ""
+
+    def complete(body: dict) -> dict:
+        route = decide(profile, engines, draft, budget_gb, spec_k)
+        if not route.engine:
+            raise RuntimeError("no spawnable engine for handoff tier")
+        return run(profile, route, body)
+
+    return complete
+
+
 # ------------------------------------------------------------ plan emit ----
 
+def default_context(p: ModelProfile) -> int:
+    return adapters.STRATA_CONTEXT if p.fmt == "strata" else 8192
+
+
 def emit_plan(p: ModelProfile, r: Route, session: str,
-              n_ctx: int = 8192, alt_engine: str = "") -> dict:
+              n_ctx: int | None = None, alt_engine: str = "") -> dict:
     """splice-core plan.json: channels + stage argvs."""
+    if n_ctx is None:
+        n_ctx = default_context(p)
     vocab = max(p.vocab, 1)
     chans = [
         {"name": "drv2a", "dtype": "u32", "shape": [1, n_ctx]},
@@ -730,7 +764,7 @@ def main(argv=None) -> int:
     ap.add_argument("--budget-gb", type=float, default=0.0,
                     help="single-worker memory budget; exceeding it forces "
                     "a layer-range split")
-    ap.add_argument("--n-ctx", type=int, default=8192)
+    ap.add_argument("--n-ctx", type=int)
     ap.add_argument("--spec-k", type=int, default=0, choices=range(13),
                     help="override the router's draft depth")
     ap.add_argument("--session", default="auto")

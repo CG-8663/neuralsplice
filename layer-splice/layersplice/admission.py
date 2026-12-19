@@ -28,13 +28,14 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2
 # Replayed arms are timed once, like the arm they replace; one run on a shared
 # machine moves by a few percent. A replay slower than its record by more than
 # this is a regression, and every arm is measured again.
 REGRESSION_TOLERANCE = 0.10
 HISTORY = 8
 CHOICES = ("native", "door", "managed")
+MANAGED_SPECS = frozenset({"draft-dflash2", "draft-eagle3"})
 
 
 def identity(paths) -> dict:
@@ -80,10 +81,17 @@ def _profile_ok(profile) -> bool:
 
 
 def _record_ok(data: dict) -> bool:
-    return (data.get("choice") in CHOICES and _profile_ok(data.get("native")) and _profile_ok(data.get("winner"))
+    choice = data.get("choice")
+    managed = data.get("managed")
+    if choice == "managed" and not (
+        isinstance(managed, dict) and isinstance(managed.get("spec"), str)
+        and managed["spec"] in MANAGED_SPECS and isinstance(managed.get("path"), str) and managed["path"]
+    ):
+        return False
+    return (choice in CHOICES and _profile_ok(data.get("native")) and _profile_ok(data.get("winner"))
             and isinstance(data.get("native_cmd"), list) and bool(data["native_cmd"])
             and all(isinstance(a, str) for a in data["native_cmd"])
-            and all(isinstance(data.get(k), str) for k in ("measured_at", "hardware_signature", "dflash2"))
+            and all(isinstance(data.get(k), str) for k in ("measured_at", "hardware_signature"))
             and isinstance(data.get("identity"), dict))
 
 
@@ -151,7 +159,7 @@ def save(path: Path, decision: dict, *, signature: str, state: dict, files: dict
         "native_cmd": decision["native_cmd"],
         "native": decision["native"],
         "winner": decision["winner"],
-        "dflash2": decision.get("dflash2", ""),
+        "managed": decision.get("managed"),
         "hardware_signature": signature,
         "power": state["power"],
         "thermal": state["thermal"],

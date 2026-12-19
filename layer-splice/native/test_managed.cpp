@@ -1,6 +1,65 @@
 #include "ls_managed.h"
+#include "chonk.h"
+#include <cstring>
+#include <unistd.h>
 #include <cassert>
 #include <cstdio>
+
+static void test_chonk() {
+    for (const char * bad : {"", "0", "-1", "+1", "1.5", "1GB", " 12", "18446744073709551615"})
+        assert(!chonk_cache_bytes(bad));
+    assert(chonk_cache_bytes("4096") == (uint64_t(4) << 30));
+    setenv("LLAMA_MOE_CACHE_TRACE", "trace", 1);
+    assert(!chonk_configure(true));
+    unsetenv("LLAMA_MOE_CACHE_TRACE");
+    assert(chonk_configure(true));
+    assert(!strcmp(getenv("LLAMA_NEMOCHONK_GDP3"), "compact"));
+    assert(!strcmp(getenv("LLAMA_NEMOCHONK_MOE_PREFETCH"), "1"));
+    assert(chonk_configure(false));
+    assert(!strcmp(getenv("LLAMA_CHONK_MOE_PREFETCH"), "0"));
+    assert(!strcmp(getenv("LLAMA_NEMOCHONK_MOE_PREFETCH"), "0"));
+
+    assert(managed_request_ok(9, 2, 10, 256, 259, CHONK_K));
+    assert(managed_request_ok(9, 0, 10, 258, 259, CHONK_K));
+    assert(!managed_request_ok(9, 3, 10, 0, 259, CHONK_K));
+    assert(!managed_request_ok(10, 1, 10, 0, 259, CHONK_K));
+    assert(!managed_request_ok(9, 2, 10, 257, 259, CHONK_K));
+    assert(!managed_request_ok(9, UINT32_MAX, 10, 0, 259, CHONK_K));
+
+    char path[] = "/tmp/ls-chonk-XXXXXX";
+    const int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    auto * writer = lsp1_channel_create(path, "managed", 64, LSP1_DTYPE_U32, 3);
+    auto * reader = lsp1_channel_open(path, false, 1);
+    unlink(path);
+    assert(reader && writer);
+    const uint32_t draft[] = {7, 8};
+    for (uint32_t offered = 0; offered <= CHONK_K; ++offered) {
+        for (uint32_t keep = 0; keep <= offered; ++keep) {
+            uint32_t target[] = {7, 8, 9};
+            target[keep] = 99; // correction or full-accept bonus; later matches are not emitted
+            const auto r = managed_resolve(draft, offered, target, offered + 1, 0);
+            assert(r.ok && r.emit == keep + 1 && r.trim == offered - keep && r.accepted == keep);
+            const uint32_t shape[] = {1, r.emit, 1};
+            const uint32_t end = (offered + 1) << LSP1_EOG_SHIFT;
+            const uint32_t reply = managed_reply_flags(LSP1_MANAGED, end, r.emit);
+            assert(lsp1_produce(writer, target, r.emit * 4, shape, reply, false));
+            uint32_t payload[LSP1_MANAGED_STATS], dims[3], flags;
+            assert(lsp1_consume(reader, payload, sizeof(payload), dims, &flags, 1) == 1);
+            assert(flags == (LSP1_MANAGED_DONE | (keep == offered ? end : 0)));
+            assert(dims[1] == keep + 1 && payload[keep] == 99);
+            const uint32_t stats[] = {offered, r.accepted, offered + 1, 11, 22, 33};
+            assert(managed_send_stats(writer, stats));
+            assert(lsp1_consume(reader, payload, sizeof(payload), dims, &flags, 1) == 1);
+            assert(!flags && dims[0] == 1 && dims[1] == 6 && dims[2] == 1);
+            assert(payload[0] == offered && payload[1] == keep && payload[2] - payload[1] - 1 == r.trim);
+        }
+    }
+    lsp1_channel_close(reader);
+    lsp1_channel_close(writer);
+    std::puts("PASS Chonk budget, controls and LSP1 K=0..2 acceptance, correction, EOG and stats");
+}
 
 int main() {
     const uint32_t draft[] = { 5, 6, 7 };
@@ -68,4 +127,5 @@ int main() {
         assert(!q4_split_wanted("0", true) && !q4_split_wanted("0", false) && !q4_split_wanted("", true));
     }
     std::puts("PASS managed round resolution");
+    test_chonk();
 }
