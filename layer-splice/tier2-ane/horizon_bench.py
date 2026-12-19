@@ -27,6 +27,7 @@ from tier2_ane.ane_compiler import DEFAULT_MIL_HWXC
 from tier2_ane.ane_runtime import DEFAULT_LOCK_PATH, _held_lock_fd
 from tier2_ane.backend import bind_banks
 from tier2_ane.branch_mlp import BranchMLP, BranchWorker, emit_mlp
+from tier2_ane.conductor import Conductor, Policy, row_entropy
 from tier2_ane.horizon import BANDS, Bank, Horizon, verified
 from tier2_ane.horizon_device import AppleConductorBackend, emit, mac_mlp
 from tier2_ane.parity import cache_digest, check_rows, restore
@@ -200,6 +201,180 @@ def decode(model, prompt, eos, count, width, banks, arm, worker, audit=False):
     return ids, result
 
 
+class _BankSource:
+    """Conductor source adapter over Horizon: start returns a ticket, finish a draft."""
+
+    def __init__(self, horizon):
+        self.horizon = horizon
+
+    def start(self, history):
+        return self.horizon.start(history)
+
+    def finish(self, ticket, committed, limit):
+        return self.horizon.finish(ticket, committed, limit)
+
+
+class _MlpSource:
+    """Conductor source adapter over BranchWorker; ready is the verify-window end."""
+
+    def __init__(self, worker):
+        self.worker = worker
+        self.ready = 0
+
+    def start(self, history):
+        return self.worker.start(history)
+
+    def finish(self, job, committed, limit):
+        return self.worker.finish(job, committed, limit, self.ready)
+
+
+def decode_conducted(model, prompt, eos, count, conductor, audit=False):
+    """Same decode as `decode`; the draft and every scheduling choice come from the conductor."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import ArraysCache, KVCache, make_prompt_cache
+    from tier2_ane.exact_rows import exact_rows
+
+    cache = make_prompt_cache(model)
+    if any(type(c) not in (ArraysCache, KVCache) for c in cache):
+        raise ValueError('this benchmark requires append-only KVCache or single-stream ArraysCache')
+    recurrent = [c for c in cache if isinstance(c, ArraysCache)]
+    prefill = clock()
+    model(mx.array([prompt[:-1]], dtype=mx.uint32), cache=cache)
+    mx.eval([c.state for c in cache])
+    start = clock()
+    history, draft = list(prompt), ()
+    offered = accepted = rounds = repairs = checked = 0
+    first = start
+    if audit:
+        oracle = make_prompt_cache(model)
+        model(mx.array([prompt[:-1]], dtype=mx.uint32), cache=oracle)
+    while len(history) - len(prompt) < count:
+        t_batch = clock()
+        inputs = (history[-1], *draft)
+        if draft:
+            logits, checkpoints = exact_rows(model, inputs, cache)
+        else:
+            logits = model(mx.array([inputs], dtype=mx.uint32), cache=cache)
+        predictions = mx.argmax(logits[0], axis=-1)
+        mx.async_eval(predictions)
+        conductor.begin(history)  # policy + source scoring run inside the verify window
+        rows = predictions.tolist()
+        # Feed the verify batch's real wall time into the width-cost term.
+        conductor.observe_round((clock() - t_batch) / 1e6, len(inputs) - 1)
+        for src in conductor.sources.values():
+            if hasattr(src.worker, 'ready'):
+                src.worker.ready = clock()
+        committed = verified(draft, rows, eos)
+        if not rounds:
+            first = clock()
+        ent = row_entropy(np.asarray(logits[0, -1].astype(mx.float32)))
+        conductor.settle(committed, ent)
+        offered += len(draft)
+        accepted += sum(a == b for a, b in zip(draft, committed, strict=False))
+        rounds += 1
+        ended = committed[-1] in eos
+        keep = len(committed)
+        if keep < len(inputs):
+            restore(cache, checkpoints, keep)
+            repairs += 1
+        if audit:
+            serial_states = []
+            for i, token in enumerate(inputs):
+                row = model(mx.array([[token]], dtype=mx.uint32), cache=oracle)
+                mx.eval(row)
+                actual = np.asarray(mx.contiguous(logits[:, i:i + 1]).view(mx.uint8))
+                if not np.array_equal(actual, np.asarray(row.view(mx.uint8))):
+                    raise RuntimeError(f'conductor: raw logits differ at round {rounds}, row {i}')
+                serial_states.append([c.cache.copy() for c in oracle if isinstance(c, ArraysCache)])
+                checked += 1
+            if keep < len(inputs):
+                restore(oracle, serial_states, keep)
+            if cache_digest(mx, cache) != cache_digest(mx, oracle):
+                raise RuntimeError(f'conductor: cache differs at round {rounds}, cut {keep}')
+        history.extend(committed)
+        remaining = count - (len(history) - len(prompt)) - 1
+        draft = ()
+        if remaining > 0 and not ended:
+            draft, _ = conductor.commit(committed, ent)
+            draft = tuple(draft[:remaining])
+        if ended:
+            break
+    elapsed = clock() - start
+    ids = history[len(prompt):]
+    result = dict(arm='conductor', tokens=len(ids), rounds=rounds, offered=offered, accepted=accepted,
+                  repairs=repairs, prefill_ms=(start - prefill) / 1e6, decode_ms=elapsed / 1e6,
+                  tok_s=len(ids) * 1e9 / elapsed, ttft_ms=(first - prefill) / 1e6,
+                  request_ms=(start - prefill + elapsed) / 1e6)
+    if audit:
+        print(json.dumps(dict(arm='conductor', raw_rows_checked=checked, cache_cuts_checked=rounds,
+                              max_ulp=0)), flush=True)
+    from collections import Counter
+    histogram = Counter((d.source, d.width, d.probe) for d in conductor.decisions)
+    result['decisions'] = {f'{s}@{w}{"-probe" if p else ""}': n
+                           for (s, w, p), n in sorted(histogram.items())}
+    result['sources'] = {n: dict(offered=s.offered, accepted=s.accepted, missed=s.missed,
+                                 asleep_until=s.asleep_until) for n, s in conductor.sources.items()}
+    result['policy_missed'] = conductor.missed
+    result['width_cost_learned'] = conductor.policy._width_cost
+    if conductor.policy_us:
+        result['policy_us'] = percentiles(conductor.policy_us)
+    result['cache_sha256'] = cache_digest(mx, cache)
+    return ids, result
+
+
+def compare_conductor(model, prompt, eos, backend, args, mlp):
+    """plain vs fixed-width ane vs conducted arms, same greedy stream, mirrored schedule."""
+    from tier2_ane.backend import bind_banks
+    from tier2_ane.conductor import Conductor, Policy
+
+    net, mlp_project = mlp
+    policy = Policy(prompt)
+    banks = [Bank(prompt, engine) for engine in range(backend.engines)]
+    arms = ('plain', 'fixed', 'conductor')
+    reference = None
+    results = []
+    print(json.dumps({'verifier': 'affine-rows', 'width': args.width, 'warmup': list(arms),
+                      'gate': check_rows(model, prompt, args.width)}), flush=True)
+    order = arms + (*arms, *reversed(arms)) * args.pairs
+    with ExitStack() as stack:
+        engines = stack.enter_context(bind_banks(backend, banks))
+        policy_project = stack.enter_context(backend.resident(policy.weights, 0, 1))
+        for i, arm in enumerate(order):
+            audit = i < len(arms)
+            if arm == 'plain':
+                with nullcontext() as worker:
+                    ids, result = decode(model, prompt, eos, args.tokens, args.width,
+                                         [b for b, _ in engines], 'plain', worker, audit)
+            elif arm == 'fixed':
+                with Horizon(engines) as worker:
+                    ids, result = decode(model, prompt, eos, args.tokens, args.width,
+                                         [b for b, _ in engines], 'ane', worker, audit)
+            else:
+                with Horizon(engines) as horizon, \
+                     BranchWorker(net, 'mlp_ane', mlp_project, audit) as mlp_worker:
+                    conductor = Conductor(policy, policy_project,
+                                          {'bank': _BankSource(horizon), 'mlp': _MlpSource(mlp_worker)})
+                    with conductor:
+                        ids, result = decode_conducted(model, prompt, eos, args.tokens, conductor, audit)
+            result['arm'] = arm
+            if reference is None:
+                reference, state = ids, result['cache_sha256']
+            if ids != reference:
+                mismatch = next((i for i, pair in enumerate(zip(ids, reference, strict=False)) if pair[0] != pair[1]),
+                                min(len(ids), len(reference)))
+                raise RuntimeError(f'{arm}: greedy divergence at {mismatch}: {ids[mismatch:mismatch+1]} '
+                                   f'vs {reference[mismatch:mismatch+1]}; reject this verifier')
+            if result['cache_sha256'] != state:
+                raise RuntimeError(f'{arm}: final cache differs from plain; reject this verifier')
+            if i >= len(arms):
+                results.append(result)
+                print(json.dumps(result), flush=True)
+    medians = {arm: float(np.median([r['tok_s'] for r in results if r['arm'] == arm])) for arm in arms}
+    print(json.dumps(dict(greedy_ids=reference, median_tok_s=medians,
+                          conductor_vs_plain=medians['conductor'] / medians['plain'],
+                          conductor_vs_fixed=medians['conductor'] / medians['fixed'])))
+
+
 def schedule(arms, pairs):
     """Five-arm Williams design: balance positions and preceding workloads across five mirrors."""
     yield from arms
@@ -293,6 +468,18 @@ def run(args):
 
             benchmark(model, prompt, backend, args)
             return
+        if args.conductor:
+            mlp_root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            start = clock()
+            net = BranchMLP(prompt, args.width)
+            trained = clock()
+            mlp_project = stack.enter_context(mac_mlp(emit_mlp(mlp_root, net), args.dylib, net))
+            print(json.dumps(dict(branches=len(net.ids), input=net.shape,
+                                  weights=[w.shape for w in net.weights],
+                                  train_ms=(trained - start) / 1e6,
+                                  load_ms=(clock() - trained) / 1e6)), flush=True)
+            compare_conductor(model, prompt, eos, backend, args, (net, mlp_project))
+            return
         banks = [Bank(prompt, engine) for engine in range(backend.engines)]
         if any(not b.candidates for b in banks):
             raise ValueError('not enough prompt positions for two banks')
@@ -329,9 +516,12 @@ if __name__ == '__main__':
     parser.add_argument('--pack', type=Path)
     parser.add_argument('--dual', action='store_true')
     parser.add_argument('--mlp', action='store_true')
+    parser.add_argument('--conductor', action='store_true')
     args = parser.parse_args()
     if args.mlp and (args.backend != 'macos' or not args.model or args.coda or args.out):
         parser.error('--mlp requires macos and a live local model, without --coda or --out')
+    if args.conductor and (args.backend != 'macos' or not args.model or args.coda or args.out or args.mlp):
+        parser.error('--conductor requires macos and a live local model, without --coda, --mlp or --out')
     if args.coda and (not args.model or args.pack):
         parser.error('--coda requires live model keys, not a prompt pack')
     if args.pairs < 1:

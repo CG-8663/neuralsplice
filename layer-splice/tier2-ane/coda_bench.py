@@ -60,7 +60,7 @@ def _attention(q, k, v, indices, scale):
     return mx.fast.scaled_dot_product_attention(q, keys, values, scale=scale)
 
 
-def _run(model, prompt, sample, summaries, queries, ctx, selector):
+def _run(model, prompt, sample, summaries, queries, ctx, selector, conductor=None, schedule=None):
     end, _, scale, q, k, v = sample
     cache = make_prompt_cache(model)
     model(mx.array([prompt[:-1]], dtype=mx.uint32), cache=cache)
@@ -69,25 +69,50 @@ def _run(model, prompt, sample, summaries, queries, ctx, selector):
     sink = np.arange(PAGE, dtype=np.int32)
     tail = end - PAGE + sink
     digest = hashlib.sha256()
-    elapsed = kv = rescored = hits = 0
+    elapsed = kv = rescored = hits = wasted = 0
+    ahead = None
+    decisions = []
+    step = 0
     for i, query in enumerate(queries, PAGE - len(queries)):
         t = clock()
+        if conductor is not None:
+            conductor.live.kv_pending = 0 if ahead is None else 1
+            conductor.live.phase = i % PAGE
+            conductor.live.kv_pressure = min(1.0, len(summaries) / 1024)
+            decision = conductor.decide_page(()) if schedule is None else schedule[step]
+            budget = min(decision.budget, len(summaries))
+            decisions.append(decision)
+            step += 1
+        else:
+            budget = BUDGET
         if selector:
-            ticket = selector.start(query, BUDGET)
+            if ahead is not None and ahead[1] == budget:
+                ticket, _ = ahead
+            else:
+                wasted += ahead is not None
+                ticket = selector.start(query, budget)
+            ahead = None
         # This is a separate, real decode stream. No future target query is read from that stream.
         prediction = mx.argmax(model(mx.array([[token]], dtype=mx.uint32), cache=cache))
         mx.async_eval(prediction)
         if not selector:
-            pages = exact_topk(summaries, query, BUDGET)
+            pages = exact_topk(summaries, query, budget)
         token = prediction.item()
         boundary = clock()
         if selector:
             pages = selector.finish(ticket, query, **ctx)
             if pages is None:
-                pages = exact_topk(summaries, query, BUDGET)
+                pages = exact_topk(summaries, query, budget)
             else:
                 rescored += selector.last_rescored
                 hits += 1
+        if conductor is not None:
+            conductor.note_selection(pages, len(summaries))
+            if selector and decision.prefetch >= 1 and i + 1 < len(queries):
+                # The replay knows the next query; production would predict it.
+                started = selector.start(queries[i + 1], budget)
+                if started is not None:
+                    ahead = (started, budget)
         # Sink and causal tail are outside the contest. The GPU reads only selected rows, in original order.
         body = ((pages[:, None] + 1) * PAGE + sink).ravel()
         indices = np.concatenate((sink, body, tail[:i + 1]))
@@ -99,14 +124,22 @@ def _run(model, prompt, sample, summaries, queries, ctx, selector):
         digest.update(np.asarray(pages, dtype='<i8'))
         digest.update(np.asarray(mx.contiguous(output).view(mx.uint8)))
         digest.update(int(token).to_bytes(4, 'little'))
-    return dict(arm='coda' if selector else 'cpu', queries=len(queries), hits=hits, rescored=rescored,
-                exposed_kv_us=kv / len(queries) / 1000, combined_us=elapsed / len(queries) / 1000,
-                pages_output_ids_sha256=digest.hexdigest())
+    arm = 'cpu' if not selector else 'conductor' if conductor is not None else 'coda'
+    result = dict(arm=arm, queries=len(queries), hits=hits, rescored=rescored,
+                  exposed_kv_us=kv / len(queries) / 1000, combined_us=elapsed / len(queries) / 1000,
+                  pages_output_ids_sha256=digest.hexdigest())
+    if conductor is not None:
+        result['decisions'] = decisions
+        result['wasted_prefetch'] = wasted
+        result['evictable'] = len(conductor.evictable())
+    return result
 
 
 def benchmark(model, prompt, backend, args):
     if not 1 <= args.tokens <= PAGE:
         raise ValueError('choose 1 to 128 queries in the last page')
+    from tier2_ane.conductor import Conductor, Policy
+
     for sample in _capture(model, prompt, sorted(set(args.coda))):
         end, layer, _, q, keys, _ = sample
         setup = clock()
@@ -118,6 +151,8 @@ def benchmark(model, prompt, backend, args):
             setup_ms = (clock() - setup) / 1e6
             reference = None
             runs = []
+            policy = Policy(prompt)
+            schedule = None
             for i, selector in enumerate([None, coda] + [None, coda, coda, None] * args.pairs):
                 run = _run(model, prompt, sample, summaries, queries, ctx, selector)
                 if reference is None:
@@ -128,3 +163,23 @@ def benchmark(model, prompt, backend, args):
                     runs.append(run)
             print(json.dumps(dict(context=end, layer=layer, group=0, page_size=PAGE, selected=BUDGET,
                                   candidates=len(summaries), setup_ms=setup_ms, runs=runs)), flush=True)
+            # Conductor arm: adaptive certified budget + prefetch-1 rescore + eviction ledger.
+            # The recorded schedule is replayed on both cpu and coda sides so digests still prove parity.
+            reference = None
+            runs = []
+            with Conductor(policy, None) as conductor:
+                for i, selector in enumerate([None, coda] + [None, coda, coda, None] * args.pairs):
+                    run = _run(model, prompt, sample, summaries, queries, ctx, selector,
+                               conductor=conductor, schedule=schedule)
+                    if schedule is None:
+                        schedule = run['decisions']
+                    run.pop('decisions', None)
+                    if reference is None:
+                        reference = run['pages_output_ids_sha256']
+                    if run['pages_output_ids_sha256'] != reference:
+                        raise RuntimeError(f'{end}: conducted pages, attention bytes or concurrent decode IDs differ')
+                    if i >= 2:
+                        runs.append(run)
+            print(json.dumps(dict(context=end, layer=layer, group=0, page_size=PAGE,
+                                  selected=[d.budget for d in schedule], candidates=len(summaries),
+                                  prefetch=[d.prefetch for d in schedule], runs=runs)), flush=True)
