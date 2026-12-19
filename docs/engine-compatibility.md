@@ -78,6 +78,25 @@ The llama.cpp patch declares 17 architectures with layer-range and sub-layer cut
 
 Hybrid models that keep recurrent state beside the KV cache are carried by xkv-bridge for the Qwen3.5 gated delta-net family. See [xkv-bridge long context](xkv-bridge-long-context.md#what-crosses-the-wire).
 
+### Whole-model routing
+
+`python -m layersplice.auto_router --model PATH --json` inspects a local GGUF or Hugging Face directory. The following profiles describe the **text trunk**, not the vision encoder or auxiliary prediction weights.
+
+| Release | Routing ID | Geometry and format |
+|---|---|---|
+| [Meta Muse-Glimmer-1.5-30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/config.json) | `muse_glimmer` | HF `muse_glimmer_text` or GGUF `muse-glimmer`. 52 dense layers: 39 sliding-window, 13 global NoPE. The five-layer DFlash2 drafter is separate. |
+| [Mistral 5 Nano](https://huggingface.co/antirez/mistral-5-nano-gguf) | `mistral5` | GDP, squared ReLU, MXFP4 routed experts and Tekken. DwarfStar GGUF counts 44 blocks, excluding MTP. This format is profile-only, not a llama.cpp pack. |
+| [NemoChonk-Nano-95B-A7B](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/params.json) | `nemochonk` | The same Nano checkpoint has 72 source slots. llama.cpp folds them into 40 mixers (32 GDP, 8 MQA/NoPE with DSA), with 28 MoE and four dense FFNs. MXFP4 experts use a latent projection. MTP-2 and external DFlash2 are distinct candidates. |
+| [NVIDIA Nemotron-Labs-Cascade-3-30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/main/config.json) | `nemotron_cascade3` | 52 layers: 23 Mamba-2, six attention, 23 MoE. Keep `Cascade-3` in the model path or metadata to distinguish it from other `nemotron_h` / `nemotron_h_moe` packs. |
+
+Recognition is not a parity receipt. The router considers whole-model llama.cpp workers for compatible GGUFs and the whole-model oMLX worker for compatible HF conversions. The installed engine must support the pack. Native Mistral `params.json` directories are profile-only. The router refuses unqualified layer splits and replays on alternate-target switches instead of reusing KV.
+
+### DFlash2 discovery
+
+For GGUF targets `qwen4exp`, `inkling2`, `muse_glimmer`, `nemochonk` and `glm5_next`, `splice up` looks for `DFlash2` or `DFlash-2` GGUFs beside the model and in configured model roots. It prefers Q8_0 among compatible files. `LS_DFLASH2_DRAFT=/path/to/draft.gguf` pins one candidate; an invalid pin disables discovery. Explicit draft flags take precedence.
+
+Use the drafter trained for that exact target. The launcher checks architecture, hidden width, target taps, vocabulary size when present and conflicting family labels. These checks cannot prove training provenance. The automatic managed arm must still beat the native baseline with identical token IDs. No additional batched-verify or speedup claim follows from discovery.
+
 ## What fits my hardware
 
 ```sh

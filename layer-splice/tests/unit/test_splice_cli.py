@@ -211,25 +211,24 @@ class NativeFloor(unittest.TestCase):
                 self.assertFalse(splice_cli.native_commands(_args(**flags)))
 
     def test_dflash2_draft_discovery(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        from test_auto_router import _mk_gguf
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"LS_DFLASH2_DRAFT": ""}):
             model = Path(tmp, "qwen.gguf")
-            model.touch()
-            Path(tmp, "dflash2-gufo-Q4_K_M.gguf").touch()
-            Path(tmp, "dflash2-Q8_0.gguf").touch()
-            Path(tmp, "other.gguf").touch()
+            _mk_gguf(model, arch="qwen4exp", n_layers=40)
+            draft = Path(tmp, "explicit.gguf")
+            for path in (Path(tmp, "dflash2-gufo-Q4_K_M.gguf"), Path(tmp, "dflash2-Q8_0.gguf"), draft):
+                _mk_gguf(path, arch="dflash", n_layers=5, extra=[("dflash.target_layers", 4, [0, 30])])
             found = splice_cli.find_dflash2_draft(str(model), [])
             self.assertTrue(found.endswith("dflash2-Q8_0.gguf"))
-            self.assertEqual(splice_cli.find_dflash2_draft(
-                str(Path(tmp, "empty", "qwen.gguf")), []), "")
-        with tempfile.TemporaryDirectory() as tmp:
-            draft = Path(tmp, "explicit.gguf")
-            draft.touch()
+            empty = Path(tmp, "empty", "qwen.gguf")
+            empty.parent.mkdir()
+            _mk_gguf(empty, arch="qwen4exp", n_layers=40)
+            self.assertEqual(splice_cli.find_dflash2_draft(str(empty), []), "")
             with mock.patch.dict(os.environ, {"LS_DFLASH2_DRAFT": str(draft)}):
-                self.assertEqual(
-                    splice_cli.find_dflash2_draft("/nonexistent/qwen.gguf", []), str(draft))
+                self.assertEqual(splice_cli.find_dflash2_draft(str(model), []), str(draft))
             with mock.patch.dict(os.environ, {"LS_DFLASH2_DRAFT": "/nonexistent/x.gguf"}):
-                self.assertEqual(
-                    splice_cli.find_dflash2_draft("/nonexistent/qwen.gguf", []), "")
+                self.assertEqual(splice_cli.find_dflash2_draft(str(model), []), "")
 
     def test_dflash2_native_candidate(self):
         with tempfile.TemporaryDirectory() as tmp, \

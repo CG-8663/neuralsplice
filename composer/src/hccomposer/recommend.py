@@ -637,6 +637,10 @@ _MODEL_FAMILIES: tuple[tuple[re.Pattern, str], ...] = tuple(
     (re.compile(pat, re.IGNORECASE), cls)
     for pat, cls in (
         (r"deepseek[-_]?v?4\.1|deepseek[-_]?v?41", "deepseek_v41"),
+        (r"muse[-_ ]?glimmer", "muse_glimmer"),
+        (r"nemo[-_ ]?chonk", "nemochonk"),
+        (r"mistral[-_ ]?5(?!\d)", "mistral5"),
+        (r"nemotron[-_ ]?(?:labs[-_ ]?)?cascade[-_ ]?3(?!\d)", "nemotron_cascade3"),
         (r"nemotron[-_]?h", "nemotron-h"),
         (r"inkling", "inkling"),
         (r"gemma", "gemma"),
