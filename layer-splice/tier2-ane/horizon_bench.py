@@ -6,13 +6,13 @@
 
 Build horizon.dylib per horizon_macos.m. Linux takes --backend H17 or H18G and --compiler,
 or --pack pointing to the output of --emit for the same prompt. Use --dual on dual H18G only.
+For sparse layer replay add --coda 32768 65536 131072 --tokens 16 (see coda_bench.py).
 """
 
 from __future__ import annotations
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 import tempfile
@@ -24,8 +24,10 @@ import numpy as np
 
 from tier2_ane.ane_compiler import DEFAULT_MIL_HWXC
 from tier2_ane.ane_runtime import DEFAULT_LOCK_PATH, _held_lock_fd
+from tier2_ane.backend import bind_banks
 from tier2_ane.horizon import BANDS, Bank, Horizon, verified
-from tier2_ane.horizon_device import emit, linux_projection, mac_projection
+from tier2_ane.horizon_device import AppleConductorBackend, emit
+from tier2_ane.parity import cache_digest, check_rows, restore
 
 
 def percentiles(samples):
@@ -90,60 +92,48 @@ def cpu_lookup(bank, history, limit):
     return best
 
 
-def cache_digest(mx, cache):
-    """Hash logical state outside the timed window. Ignore spare KV capacity."""
-    digest = hashlib.sha256()
-    for layer in cache:
-        for tensor in layer.state:
-            if tensor is None:
-                digest.update(b'None')
-                continue
-            digest.update(str((tensor.shape, tensor.dtype)).encode())
-            digest.update(np.asarray(mx.contiguous(tensor).view(mx.uint8)))
-    return digest.hexdigest()
-
-
-def decode(model, prompt, eos, count, width, banks, arm, worker, probe_batch=False):
+def decode(model, prompt, eos, count, width, banks, arm, worker, audit=False):
     import mlx.core as mx
     from mlx_lm.models.cache import ArraysCache, KVCache, make_prompt_cache
+
+    from tier2_ane.exact_rows import exact_rows
 
     cache = make_prompt_cache(model)
     if any(type(c) not in (ArraysCache, KVCache) for c in cache):
         raise ValueError('this benchmark requires append-only KVCache or single-stream ArraysCache')
     recurrent = [c for c in cache if isinstance(c, ArraysCache)]
-    kv = [c for c in cache if isinstance(c, KVCache)]
-
-    def forward(ids):
-        logits = model(mx.array([ids], dtype=mx.uint32), cache=cache)
-        return mx.argmax(logits[0], axis=-1)
-
-    def snapshot():
-        return [(list(c.cache), c.left_padding, c.lengths) for c in recurrent]
-
+    use_device = arm in ('ane', 'shadow', 'serial')
     # Keep the last prompt ID as the first verify anchor. Exclude prefill equally in all arms.
     prefill = clock()
     model(mx.array([prompt[:-1]], dtype=mx.uint32), cache=cache)
     mx.eval([c.state for c in cache])
     start = clock()
     history, draft = list(prompt), ()
-    offered = accepted = rounds = repairs = 0
+    offered = accepted = rounds = repairs = checked = 0
     polls = []
+    if audit:
+        oracle = make_prompt_cache(model)
+        model(mx.array([prompt[:-1]], dtype=mx.uint32), cache=oracle)
     while len(history) - len(prompt) < count:
-        if arm in ('ane', 'shadow'):
+        if use_device:
             ticket = worker.start(history)
         inputs = (history[-1], *draft)
-        if not draft or probe_batch:
-            before = snapshot() if draft else None
-            rows = forward(inputs).tolist()
-        else:
-            # Queue serial-shaped forwards, never a wider GEMM. Preserve a checkpoint at each possible cut.
+        if not draft:
+            logits = model(mx.array([inputs], dtype=mx.uint32), cache=cache)
+            rows = mx.argmax(logits[0], axis=-1).tolist()
+        elif arm == 'serial':
             queued, checkpoints = [], []
             for token in inputs:
-                prediction = forward((token,))
+                prediction = mx.argmax(model(mx.array([[token]], dtype=mx.uint32), cache=cache))
                 mx.async_eval(prediction)
                 queued.append(prediction)
-                checkpoints.append(snapshot())
+                checkpoints.append([c.cache.copy() for c in recurrent])
             rows = [int(row.item()) for row in queued]
+        else:
+            logits, checkpoints = exact_rows(model, inputs, cache)
+            rows = mx.argmax(logits[0], axis=-1).tolist()
+        if not rounds:
+            first = clock()
         committed = verified(draft, rows, eos)
         offered += len(draft)
         accepted += sum(a == b for a, b in zip(draft, committed))
@@ -151,24 +141,30 @@ def decode(model, prompt, eos, count, width, banks, arm, worker, probe_batch=Fal
         ended = committed[-1] in eos
         keep = len(committed)
         if keep < len(inputs):
-            replay_prefix = probe_batch and bool(recurrent)
-            for c in kv:
-                c.trim(len(inputs) if replay_prefix else len(inputs) - keep)
-            if recurrent:
-                restore = before if probe_batch else checkpoints[keep - 1]
-                for c, (state, padding, lengths) in zip(recurrent, restore, strict=True):
-                    c.cache, c.left_padding, c.lengths = state, padding, lengths
-                if replay_prefix:
-                    mx.eval(forward(inputs[:keep]))
+            restore(cache, checkpoints, keep)
             repairs += 1
+        if audit:
+            serial_states = []
+            for i, token in enumerate(inputs):
+                row = model(mx.array([[token]], dtype=mx.uint32), cache=oracle)
+                mx.eval(row)
+                actual = np.asarray(mx.contiguous(logits[:, i:i + 1]).view(mx.uint8))
+                if not np.array_equal(actual, np.asarray(row.view(mx.uint8))):
+                    raise RuntimeError(f'{arm}: raw logits differ at round {rounds}, row {i}')
+                serial_states.append([c.cache.copy() for c in oracle if isinstance(c, ArraysCache)])
+                checked += 1
+            if keep < len(inputs):
+                restore(oracle, serial_states, keep)
+            if cache_digest(mx, cache) != cache_digest(mx, oracle):
+                raise RuntimeError(f'{arm}: cache differs at round {rounds}, cut {keep}')
         history.extend(committed)
         limit = min(width, count - (len(history) - len(prompt)) - 1)
         draft = ()
-        if arm in ('ane', 'shadow'):
+        if use_device:
             t = clock()
             span = worker.finish(ticket, committed, limit)
             polls.append((clock() - t) / 1000)
-            if arm == 'ane':
+            if arm != 'shadow':
                 draft = span
         elif arm == 'cpu' and limit > 0:
             draft = max((cpu_lookup(b, history, limit) for b in banks), key=len)
@@ -177,7 +173,10 @@ def decode(model, prompt, eos, count, width, banks, arm, worker, probe_batch=Fal
     elapsed = clock() - start
     ids = history[len(prompt):]
     result = dict(arm=arm, tokens=len(ids), rounds=rounds, offered=offered, accepted=accepted, repairs=repairs,
-                  prefill_ms=(start - prefill) / 1e6, decode_ms=elapsed / 1e6, tok_s=len(ids) * 1e9 / elapsed)
+                  prefill_ms=(start - prefill) / 1e6, decode_ms=elapsed / 1e6, tok_s=len(ids) * 1e9 / elapsed,
+                  ttft_ms=(first - prefill) / 1e6, request_ms=(start - prefill + elapsed) / 1e6)
+    if audit:
+        print(json.dumps(dict(arm=arm, raw_rows_checked=checked, cache_cuts_checked=rounds, max_ulp=0)), flush=True)
     if polls:
         result.update(poll_us=percentiles(polls), submitted=worker.submitted, missed=worker.missed)
     result['cache_sha256'] = cache_digest(mx, cache)
@@ -186,14 +185,15 @@ def decode(model, prompt, eos, count, width, banks, arm, worker, probe_batch=Fal
 
 def compare(model, prompt, eos, engines, args):
     banks = [b for b, _ in engines]
-    arms = ('plain', 'shadow', 'cpu', 'ane')
+    arms = ('plain', 'shadow', 'serial', 'cpu', 'ane')
     reference = None
     results = []
-    print(json.dumps({'verifier': 'experimental-batch' if args.probe_batch else 'single-row',
-                      'width': args.width, 'warmup': list(arms)}), flush=True)
-    for i, arm in enumerate((*arms, *arms, *reversed(arms))):
+    print(json.dumps({'verifier': 'affine-rows', 'width': args.width, 'warmup': list(arms),
+                      'gate': check_rows(model, prompt, args.width)}), flush=True)
+    for i, arm in enumerate(arms + (*arms, *reversed(arms)) * args.pairs):
         with Horizon(engines) as worker:
-            ids, result = decode(model, prompt, eos, args.tokens, args.width, banks, arm, worker, args.probe_batch)
+            audit = i < len(arms) and arm in ('cpu', 'ane')
+            ids, result = decode(model, prompt, eos, args.tokens, args.width, banks, arm, worker, audit)
         if reference is None:
             reference, state = ids, result['cache_sha256']
         if ids != reference:
@@ -209,7 +209,7 @@ def compare(model, prompt, eos, engines, args):
     medians = {arm: float(np.median([r['tok_s'] for r in results if r['arm'] == arm]))
                for arm in arms}
     print(json.dumps(dict(greedy_ids=reference, median_tok_s=medians, ane_vs_plain=medians['ane']/medians['plain'],
-                          ane_vs_cpu=medians['ane']/medians['cpu'])))
+                          ane_vs_serial=medians['ane']/medians['serial'], ane_vs_cpu=medians['ane']/medians['cpu'])))
 
 
 def run(args):
@@ -235,27 +235,25 @@ def run(args):
         if not isinstance(prompt, list) or len(prompt) < 3 or not all(type(i) is int and i >= 0 for i in prompt):
             raise ValueError('expected a JSON array of at least three nonnegative token IDs')
         root = args.out or Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        engines = []
-        for device in range(2 if args.dual else 1):
-            bank = Bank(prompt, device)
-            if not bank.candidates:
-                raise ValueError('not enough prompt positions for two banks')
-            t = clock()
-            if args.pack:
-                suffix = 'anep' if target == 'H18G' else 'hwx'
-                program = args.pack / str(device) / 'compiled' / f'program-0.{suffix}'
-            else:
-                program = emit(root / str(device), bank, target, args.compiler)
-            if args.emit:
-                print(program)
-                continue
-            projection = (mac_projection(program, args.dylib) if target == 'macos'
-                          else linux_projection(program, device))
-            project = stack.enter_context(projection)
-            setup_ms = (clock() - t) / 1e6
+        backend = AppleConductorBackend(target, root, args.compiler, args.dylib, dual=args.dual, pack=args.pack)
+        if args.coda:
+            from coda_bench import benchmark
+
+            benchmark(model, prompt, backend, args)
+            return
+        banks = [Bank(prompt, engine) for engine in range(backend.engines)]
+        if any(not b.candidates for b in banks):
+            raise ValueError('not enough prompt positions for two banks')
+        if args.emit:
+            for device, bank in enumerate(banks):
+                print(emit(root / str(device), bank.weights, target, args.compiler))
+            return
+        t = clock()
+        engines = stack.enter_context(bind_banks(backend, banks))
+        setup_ms = (clock() - t) / 1e6
+        for device, (bank, project) in enumerate(engines):
             print(json.dumps(dict(backend=target, device=device, setup_ms=setup_ms,
                                   **projection_bench(bank, project))), flush=True)
-            engines.append((bank, project))
         if args.model:
             compare(model, prompt, eos, engines, args)
 
@@ -268,7 +266,8 @@ if __name__ == '__main__':
     mode.add_argument('--backend', choices=['macos', 'H17', 'H18G'])
     parser.add_argument('--width', type=int, choices=range(1, 8), default=3)
     parser.add_argument('--tokens', type=int, default=64)
-    parser.add_argument('--probe-batch', action='store_true', help='test wider target rows; reject any ID or cache drift')
+    parser.add_argument('--pairs', type=int, default=1, help='counterbalanced pairs after the parity gate')
+    parser.add_argument('--coda', type=int, nargs='+', choices=[4096, 32768, 65536, 131072])
     parser.add_argument('--model', type=Path)
     parser.add_argument('--text')
     parser.add_argument('--ids', type=Path)
@@ -278,6 +277,10 @@ if __name__ == '__main__':
     parser.add_argument('--pack', type=Path)
     parser.add_argument('--dual', action='store_true')
     args = parser.parse_args()
+    if args.coda and (not args.model or args.pack):
+        parser.error('--coda requires live model keys, not a prompt pack')
+    if args.pairs < 1:
+        parser.error('pairs must be positive')
     if args.dual and (args.emit or args.backend) != 'H18G':
         parser.error('dual requires H18G')
     if args.emit and (not args.out or not args.ids):

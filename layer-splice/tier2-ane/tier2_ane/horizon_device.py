@@ -6,13 +6,16 @@ import ctypes as ct
 import os
 import struct
 import subprocess
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from .ane_compiler import make_blobfile
 from .ane_runtime import _LibANEBinding, _PreparedStage, find_libane_python
+from .backend import ProjectFn, _check_weights
 from .horizon import WIDTH
 
 MIL = '''program(1.3)
@@ -27,20 +30,25 @@ MIL = '''program(1.3)
 }
 '''
 
+_LINUX_SUFFIX = {'H17': 'hwx', 'H18G': 'anep'}
 
-def emit(root: Path, bank, target: str, compiler: Path) -> Path:
+
+def emit(root: Path, weights: np.ndarray, target: str, compiler: Path) -> Path:
     """Emit only the two chip-native Linux formats or the source for Apple's compiler."""
+    _check_weights(weights)
+    if target not in ('macos', 'H17', 'H18G'):
+        raise ValueError(f'unsupported emit target {target!r}')
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     mil = root / 'model.mil'
     mil.write_text(MIL)
-    blob = bytearray(make_blobfile(bank.weights))
+    blob = bytearray(make_blobfile(weights))
     struct.pack_into('<II', blob, 0, 1, 2)
     (root / 'weights.bin').write_bytes(blob)
     if target == 'macos':
         return mil
-    suffix = {'H17': 'hwx', 'H18G': 'anep'}[target]
+    suffix = _LINUX_SUFFIX[target]
     out = root / 'compiled'
-    args = [compiler, '--target', target, '--mil', mil, '--model-root', root, '--output', out]
+    args = [os.fspath(compiler), '--target', target, '--mil', mil, '--model-root', root, '--output', out]
     if target == 'H18G':
         # libane_h18res converts the compiler's embedded vector into a writable input at retain.
         seed = root / 'seed.fp16'
@@ -51,6 +59,88 @@ def emit(root: Path, bank, target: str, compiler: Path) -> Path:
     if not program.is_file():
         raise RuntimeError(f'compiler did not produce {program}')
     return program
+
+
+def _check_query(x: np.ndarray) -> None:
+    if x.shape != (WIDTH,):
+        raise ValueError(f'query must be ({WIDTH},), got {x.shape}')
+    if x.dtype != np.float16:
+        raise ValueError(f'query must be float16, got {x.dtype}')
+    if not np.isfinite(x).all():
+        raise ValueError('query must be finite')
+
+
+class AppleConductorBackend:
+    """H17, dual/single H18G, and macOS single-stream conductor backends."""
+
+    def __init__(
+        self,
+        target: str,
+        root: Path,
+        compiler: Path,
+        dylib: Path,
+        *,
+        dual: bool = False,
+        pack: Path | None = None,
+    ) -> None:
+        if target not in ('macos', 'H17', 'H18G'):
+            raise ValueError(f'unsupported apple target {target!r}')
+        if target != 'H18G' and dual:
+            raise ValueError('--dual applies only to H18G')
+        if pack is not None and target == 'macos':
+            raise ValueError('precompiled packs require a Linux backend')
+        self.engines = 2 if dual else 1
+        self.target = target
+        self.root = root
+        self.compiler = compiler
+        self.dylib = dylib
+        self.pack = pack
+        self._active: set[tuple[int, int]] = set()
+
+    @contextmanager
+    def _program(self, weights, engine, slot):
+        if self.pack is None:
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=self.root) as work:
+                yield emit(Path(work) / 'tile', weights, self.target, self.compiler)
+            return
+        tile = self.pack / str(engine)
+        if slot:
+            tile /= str(slot)
+        _check_weights(weights)
+        packed = np.fromfile(tile / 'weights.bin', dtype='<f2', offset=128)
+        if not np.array_equal(packed, weights.ravel()):
+            raise ValueError(f'weights do not match pack at {tile}')
+        program = tile / 'compiled' / f'program-0.{_LINUX_SUFFIX[self.target]}'
+        if not program.is_file():
+            raise FileNotFoundError(program)
+        yield program
+
+    @contextmanager
+    def resident(self, weights: np.ndarray, engine: int, slot: int) -> Iterator[ProjectFn]:
+        if not 0 <= engine < self.engines or slot < 0:
+            raise ValueError('engine or slot out of range')
+        key = (engine, slot)
+        if key in self._active:
+            raise RuntimeError(f'engine {engine} slot {slot} is already resident')
+        self._active.add(key)
+        try:
+            with self._program(weights, engine, slot) as program:
+                projection = (mac_projection(program, self.dylib) if self.target == 'macos'
+                              else linux_projection(program, engine))
+                with projection as inner:
+                    alive = True
+
+                    def project(x):
+                        if not alive:
+                            raise RuntimeError('projection used after close')
+                        _check_query(x)
+                        return inner(x)
+
+                    yield project
+        finally:
+            alive = False
+            self._active.remove(key)
 
 
 @contextmanager
