@@ -538,6 +538,9 @@ def test_up_model_with_a_draft_spec_asks_the_supervisor_for_managed_decode(nativ
     assert main(["up", str(model), "--draft-spec", "draft-dflash2", "--draft-model", str(draft), "--dry-run"]) == 0
     assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "18092",
                                  "--draft-spec", "draft-dflash2", "--draft-model", str(draft), "--dry-run"]
+    assert main(["up", str(model), "--draft-model", str(draft), "--chonk-cache-mib", "4096"]) == 0
+    assert native_door.pop() == [str(door), "serve", "--model", str(model), "--port", "18092",
+                                 "--draft-model", str(draft), "--chonk-cache-mib", "4096"]
     for clash in (["--meta-weights", "policy"], ["--tier2-shm", "advice"]):
         with pytest.raises(SystemExit):
             main(["up", str(model), "--draft-spec", "draft-mtp", *clash])

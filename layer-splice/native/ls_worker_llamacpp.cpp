@@ -23,6 +23,7 @@
 #include "cuda_verify.h"
 #include "draft_pick.h"
 #include "ls_managed.h"
+#include "chonk.h"
 #include "econ_gate.h"
 #include <sys/mman.h>
 #include <unistd.h>
@@ -288,6 +289,10 @@ int main(int argc, char ** argv) {
     std::string chan_tok, chan_out2, chan_kv, chan_kv_in, loaded_file;
     std::string draft_spec, draft_model;
     int draft_n_max = 4;
+    size_t chonk_cache = 0;
+#if defined(HAVE_LLAMA_COMMON) || defined(HAVE_LLAMA_CHONK)
+    ggml_backend_dev_t chonk_gpu = nullptr;
+#endif
     bool draft_chain = false;
     int n_ctx = 16384, n_threads = 0, n_gpu_layers = -1, main_gpu = 0;
     bool expert_heat = false;
@@ -336,6 +341,10 @@ int main(int argc, char ** argv) {
         else if (a == "--draft-model") draft_model = need("--draft-model");
         else if (a == "--draft-n-max") draft_n_max = atoi(need("--draft-n-max"));
         else if (a == "--draft-chain") draft_chain = true;
+        else if (a == "--chonk-cache-mib") {
+            chonk_cache = chonk_cache_bytes(need("--chonk-cache-mib"));
+            if (!chonk_cache) die("invalid --chonk-cache-mib");
+        }
         else die("unknown arg");
     }
     if (model_path.empty() || session.empty() || lo < 0)
@@ -346,8 +355,37 @@ int main(int argc, char ** argv) {
     (void) draft_n_max;
 #endif
 
+    const bool chonk_mtp = chonk_cache && !draft_model.empty();
+    if (chonk_cache) {
+#if defined(HAVE_LLAMA_CHONK) && defined(HAVE_LLAMA_COMMON) && defined(HAVE_LLAMA_STATE_SEQ) && \
+    defined(HAVE_LLAMA_RS_SEQ) && defined(HAVE_LLAMA_TOP2)
+        if (!first || !last || hop_mode || parts || lo || main_gpu || n_gpu_layers <= 0 || n_ctx < 259 ||
+            expert_heat || !chan_kv.empty() || !chan_kv_in.empty() || draft_chain ||
+            (getenv("LS_SNAP_STATE") && !atoi(getenv("LS_SNAP_STATE"))))
+            die("--chonk-cache-mib needs one whole GPU target, history replay and n_ctx >= 259");
+        if (draft_spec != (chonk_mtp ? "draft-mtp" : ""))
+            die("Chonk requires --draft-spec draft-mtp and --draft-model, or neither for the serial control");
+        draft_n_max = CHONK_K;
+        if (!chonk_configure(chonk_mtp)) die("Chonk setup failed; unset LLAMA_MOE_CACHE_TRACE");
+#else
+        die("--chonk-cache-mib requires a Chonk build with llama-common and recurrent rollback");
+#endif
+    }
     llama_backend_init();
     auto mparams = llama_model_default_params();
+#if defined(HAVE_LLAMA_CHONK) && defined(HAVE_LLAMA_COMMON)
+    ggml_backend_dev_t devices[2] = {};
+    llama_model_tensor_buft_override overrides[2] = {};
+    if (chonk_cache) {
+        chonk_gpu = ggml_backend_dev_by_name("CUDA0");
+        if (!chonk_gpu) chonk_gpu = ggml_backend_dev_by_name("Vulkan0");
+        if (!chonk_gpu) die("Chonk requires CUDA0 or Vulkan0");
+        devices[0] = chonk_gpu;
+        mparams.devices = devices;
+        overrides[0] = llm_ffn_exps_cpu_override();
+        mparams.tensor_buft_overrides = overrides;
+    }
+#endif
     if (n_gpu_layers >= 0)
         mparams.n_gpu_layers = n_gpu_layers;
     mparams.main_gpu = main_gpu;
@@ -385,10 +423,28 @@ int main(int argc, char ** argv) {
     cparams.n_ctx = (uint32_t) n_ctx;
     cparams.n_batch = (uint32_t) n_ctx;
     cparams.n_ubatch = 512;
+#ifdef HAVE_LLAMA_CHONK
+    if (chonk_cache) {
+        char family[64] = {}, experts[32] = {};
+        llama_model_meta_val_str(model, "general.architecture", family, sizeof(family));
+        llama_model_meta_val_str(model, "nemochonk.expert_count", experts, sizeof(experts));
+        const int layers = llama_model_n_layer(model);
+        if (strcmp(family, "nemochonk") || !llama_model_is_hybrid(model) || atoi(experts) <= 0 ||
+            llama_model_n_layer_nextn(model) || n_gpu_layers <= layers || (hi >= 0 && hi != layers))
+            die("Chonk requires a full NemoChonk MoE trunk with host experts");
+        size_t available, total;
+        ggml_backend_dev_memory(chonk_gpu, &available, &total);
+        if (total && chonk_cache >= available) die("Chonk expert cache exceeds free device memory");
+        cparams.moe_cache_size = chonk_cache;
+        cparams.moe_cache_cpu_share = 0.0f;
+        // Bound the all-row hidden tap and logits by the physical prefill batch, not context length.
+        cparams.n_batch = std::min(cparams.n_batch, cparams.n_ubatch);
+    }
+#endif
 #ifdef HAVE_LLAMA_TOP2
     // sampler rows, not the raw prefill batch - except draft-mtp, whose hidden tap needs every prompt row
     // output, so the sampler's per-row buffers must cover a whole prefill submit (n_ubatch rows).
-    cparams.n_outputs_max_per_seq = mparams.load_mtp ? cparams.n_ubatch : CUDA_VERIFY_ROWS;
+    cparams.n_outputs_max_per_seq = (chonk_cache || mparams.load_mtp) ? cparams.n_ubatch : CUDA_VERIFY_ROWS;
 #endif
     // Qwen4 split VERIFY (llama-cuda-verify.patch; measured sm_86, sm_120, sm_121, Vulkan on the M1 Max): batched rows are bit-exact, and a COMMIT inside
     // the last VERIFY rolls back through a 3-row ring instead of snapshot replay. Default with an in-worker
@@ -419,6 +475,7 @@ int main(int argc, char ** argv) {
     // rs_replay) and the ring costs (1+n_rs_seq)x recurrent-state memory.
     // q4_ring keeps the snapshot path as the fallback for deeper trims.
     cparams.n_rs_seq = (llama_model_is_recurrent(model) || llama_model_is_hybrid(model)) ? 0 : (uint32_t) n_rs_seq;
+    if (chonk_mtp) cparams.n_rs_seq = CHONK_K;
 #endif
     if (!last || hop_mode) cparams.embeddings = true;   // hidden-emitting stages
     if (n_threads <= 0) {
@@ -556,7 +613,7 @@ int main(int argc, char ** argv) {
     {
         const bool model_recurrent =
             llama_model_is_recurrent(model) || llama_model_is_hybrid(model);
-        const bool lcp_base = first && last && !hop_mode && !component &&
+        const bool lcp_base = first && last && !hop_mode && !component && !chonk_cache &&
                               parts == 0 && chan_kv_in.empty();
         lcp_ok = lcp_base && !(getenv("LS_LCP") && atoi(getenv("LS_LCP")) == 0) &&
                  (snap_state || !model_recurrent);
@@ -571,7 +628,8 @@ int main(int argc, char ** argv) {
     // take a Vulkan prompt's 4-row checkpoint tail for a Qwen4 VERIFY and run it in the split mode.
     // draft-mtp taps the final hidden row of EVERY prompt token, so llama refuses a prefill that
     // outputs only its last row ("pooled embedding requires all tokens output").
-    const bool prompt_all_rows = mparams.load_mtp || (!cuda && (cpu_only || !ggml_backend_dev_by_name("Vulkan0")));
+    const bool prompt_all_rows = chonk_cache || mparams.load_mtp ||
+                                 (!cuda && (cpu_only || !ggml_backend_dev_by_name("Vulkan0")));
     int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
     // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
     if (snap_state) verify_limit = 1;
@@ -580,6 +638,25 @@ int main(int argc, char ** argv) {
         n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && chan_kv_in.empty() && !component && n_ctx >= 259 && n_ctx <= 2048) {
         verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab, n_ctx);
     }
+#ifdef HAVE_LLAMA_CHONK
+    if (chonk_cache) {
+        if (llama_n_rs_seq(ctx) != (chonk_mtp ? CHONK_K : 0)) die("Chonk rollback depth refused");
+        if (chonk_mtp) {
+            // Probe both possible draft lengths, including all rejection positions, before readiness.
+            verify_limit = CHONK_K + 1;
+            if (cuda_verify_failures(ctx, batch, n_vocab, {1, 48, 254}, verify_limit, true))
+                die("Chonk VERIFY differs from serial logits");
+            for (int width = 2; width <= verify_limit; ++width)
+                if (cuda_rollback_failures(ctx, batch, n_vocab, {48, 256 - width}, width))
+                    die("Chonk rollback differs from serial logits");
+            if (!llama_moe_prefetch_active(ctx)) die("Chonk probe saw no cache reuse or early uploads");
+            llama_memory_clear(llama_get_memory(ctx), true);
+            llama_batch_ext_clear(batch);
+        }
+        fprintf(stderr, "Chonk device=%s cache_mib=%zu n_rs_seq=%u\n",
+                ggml_backend_dev_name(chonk_gpu), chonk_cache / CHONK_MIB, llama_n_rs_seq(ctx));
+    }
+#endif
     fprintf(stderr, "ls-worker-llamacpp: verify_limit=%d\n", verify_limit);
 
     std::unique_ptr<LsDrafter> drafter;
@@ -592,7 +669,8 @@ int main(int argc, char ** argv) {
         const int width = verify_limit ? verify_limit : draft_n_max + 1;
         const auto before = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, nullptr);
         try {
-            drafter = std::make_unique<LsSpecDrafter>(model, ctx, draft_spec, draft_model, draft_n_max, n_gpu_layers);
+            drafter = std::make_unique<LsSpecDrafter>(model, ctx, draft_spec, draft_model, draft_n_max,
+                                                      n_gpu_layers, chonk_gpu);
         } catch (const std::exception & e) {
             die(e.what());
         }
@@ -919,15 +997,18 @@ int main(int argc, char ** argv) {
 
     // (the drafter is built and admitted before readiness, above)
     // One COMMIT for the wire op and for a managed round: drop the last n_trim rows.
-    auto commit_trim = [&](uint32_t n_trim) {
+    auto commit_trim = [&](uint32_t n_trim, bool managed_round = false) {
         bool trimmed = false;
 #ifdef HAVE_LLAMA_STATE_SEQ
         // The ring holds the rows of the last submit only; it refuses deeper trims without mutating.
-        if (q4_ring && n_trim && n_trim < CUDA_VERIFY_ROWS && n_trim <= history.size() &&
+        const bool compact_trim = chonk_mtp && managed_round;
+        if ((q4_ring || compact_trim) && n_trim && n_trim < (uint32_t) verify_limit && n_trim <= history.size() &&
             llama_memory_seq_rm(llama_get_memory(ctx), 0, pos - (llama_pos) n_trim, -1)) {
             pos -= (llama_pos) n_trim;
             history.resize(history.size() - n_trim);
             trimmed = true;
+        } else if (compact_trim && n_trim) {
+            die("Chonk refused a calibrated recurrent trim");
         } else if (q4_ring && n_trim) {
             fprintf(stderr, "ls-worker-llamacpp: ring trim %u refused at pos %d, replaying history\n",
                     n_trim, (int) pos);
@@ -943,6 +1024,7 @@ int main(int argc, char ** argv) {
                 if (history.size() != (size_t) pos) die("cannot replay imported prefix");
                 auto mem = llama_get_memory(ctx);
                 if (!llama_memory_seq_rm(mem, 0, 0, -1)) llama_memory_clear(mem, true);
+                if (chonk_mtp) drafter->rewind(0);
                 pos = 0;
             }
             while (pos < goal) {
@@ -957,6 +1039,7 @@ int main(int argc, char ** argv) {
                     if (idx < 0) die("batch add failed");
                     llama_pos p_i = pos + (llama_pos) i;
                     llama_batch_ext_set_pos(batch, idx, &p_i);
+                    if (chonk_mtp) llama_batch_ext_set_output_logits(batch, idx, true);
                 }
                 if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
                     die("commit replay failed");
@@ -1001,7 +1084,7 @@ int main(int argc, char ** argv) {
     bool compact = verify_limit == CUDA_VERIFY_DENSE_ROWS && !q4_ring;
     // Dense CUDA VERIFY was calibrated one KV pad block at a time; the Qwen4 ring needs its whole last batch,
     // so on Vulkan a managed round stops its draft at the pad block instead.
-    const bool kv_blocks = (cuda && !q4_ring) || (q4_ring && q4_vulkan);
+    const bool kv_blocks = chonk_mtp || (cuda && !q4_ring) || (q4_ring && q4_vulkan);
     // A managed round may verify more proposals than one ring block holds, in chained blocks.
     const bool chain = q4_ring && draft_chain;
     llama_sampler * sampler = nullptr;
@@ -1224,7 +1307,7 @@ int main(int argc, char ** argv) {
             if (nb != 8 || lsp1_channel_dtype_size(chan_now) != 4) die("bad managed payload");
             const uint32_t anchor = ((const uint32_t *) buf.data())[0];
             const uint32_t K = ((const uint32_t *) buf.data())[1];
-            if (K > 512 || anchor >= (uint32_t) n_vocab || pos + (llama_pos) K + 1 > n_ctx)
+            if (!managed_request_ok(anchor, K, n_vocab, pos, n_ctx, chonk_cache ? (chonk_mtp ? CHONK_K : 0) : 512))
                 die("invalid managed token or position");
             const auto t0 = std::chrono::steady_clock::now();
             // One target submit per round, or a chain of them that stops after the first rejection
@@ -1500,7 +1583,7 @@ int main(int argc, char ** argv) {
                                     prompt_rows && history.size() > prompt_rows;
             if (!pos && !verify) prompt_rows = S;
             // Ring mode trims inside the last VERIFY without a snapshot; deeper trims replay history.
-            else if (snap_pos < 0 && !replayable && !q4_ring) take_snap();
+            else if (snap_pos < 0 && !replayable && !q4_ring && !chonk_mtp) take_snap();
         }
 #endif
         if (!is_last) h_out.resize((size_t) S * n_resid);
@@ -1624,7 +1707,7 @@ int main(int argc, char ** argv) {
                                                prefix ? 1u : chain ? (uint32_t) width : 0u);
                 if (!r.ok) die("managed verify left no correction row");
                 if (drafter) drafter->accept((int) r.accepted);
-                commit_trim(r.trim);
+                commit_trim(r.trim, true);
                 const auto us = [](auto d) {
                     return (uint32_t) std::chrono::duration_cast<std::chrono::microseconds>(d).count();
                 };
@@ -1645,12 +1728,8 @@ int main(int argc, char ** argv) {
                                 (unsigned long long) econ.rounds);
                     }
                 }
-                // Only the emitted prefix can end the generation.
-                if ((eog >> LSP1_EOG_SHIFT) > r.emit) eog = 0;
-                send_argmax(out_now, vocab, vtoks.data(), r.emit,
-                            eog | (flags & LSP1_WANT_PIECES) | LSP1_MANAGED_DONE, pending_end);
-                const uint32_t sshape[3] = { 1, LSP1_MANAGED_STATS, 1 };
-                if (!lsp1_produce(out_now, stats, sizeof(stats), sshape, 0, false))
+                send_argmax(out_now, vocab, vtoks.data(), r.emit, managed_reply_flags(flags, eog, r.emit), pending_end);
+                if (!managed_send_stats(out_now, stats))
                     die("managed stats record does not fit the output channel");
             } else if (verify) {
                 if (heat.collect) flags |= LSP1_HAS_EXPERTS;
@@ -1779,6 +1858,7 @@ int main(int argc, char ** argv) {
             fclose(f);
         }
     }
+    drafter.reset(); // The MTP context borrows the target's buffers.
     llama_batch_ext_free(batch);
     lsp1_channel_close(in);
     lsp1_channel_close(out);

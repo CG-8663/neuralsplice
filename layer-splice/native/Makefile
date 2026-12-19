@@ -17,7 +17,8 @@ llama_flags = $(shell grep -q llama_ls_set_layer_range $(1)/include/llama.h && e
                       grep -q n_rs_seq $(1)/include/llama.h && echo -DHAVE_LLAMA_RS_SEQ; \
                       grep -q n_outputs_max_per_seq $(1)/include/llama.h && \
                       grep -q llama_get_sampled_candidates_count_ith $(1)/include/llama.h && echo -DHAVE_LLAMA_TOP2; \
-                      grep -q ple_prewarm $(1)/include/llama.h && echo -DHAVE_LLAMA_PLE_PREWARM)
+                      grep -q ple_prewarm $(1)/include/llama.h && echo -DHAVE_LLAMA_PLE_PREWARM; \
+                      grep -q llama_moe_prefetch_active $(1)/include/llama.h && echo -DHAVE_LLAMA_CHONK)
 
 all: liblsp1.a liblsp1.so lsp1_echo
 
@@ -45,7 +46,7 @@ LLAMA_COMMON := $(if $(wildcard $(LLAMA_SRC)/common/speculative.h),$(wildcard $(
 LLAMA_COMMON_FLAGS := $(if $(LLAMA_COMMON),-DHAVE_LLAMA_COMMON -I$(LLAMA_SRC)/common)
 LLAMA_COMMON_LIBS := $(if $(LLAMA_COMMON),-lllama-common)
 
-ls-worker-llamacpp: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h ls_managed.h lsp1.o lsp1.h $(LLAMA_SRC)/include/llama.h
+ls-worker-llamacpp: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h ls_managed.h chonk.h lsp1.o lsp1.h $(LLAMA_SRC)/include/llama.h
 	$(CXX) $(CXXFLAGS) $(call llama_flags,$(LLAMA_SRC)) $(LLAMA_COMMON_FLAGS) -I$(LLAMA_SRC)/include -I$(LLAMA_SRC)/ggml/include -o $@ \
 	    ls_worker_llamacpp.cpp lsp1.o \
 	    -L$(LLAMA_BUILD)/bin $(LLAMA_COMMON_LIBS) -lllama -lggml -lggml-base \
@@ -221,7 +222,7 @@ ls-worker-ane: ls_worker_generic.o ls_ane.o lsp1.o ls_engine.h
 # symlinks them next to the worker so ggml_backend_load_all finds them.
 OLLAMA_BUILD ?= $(HOME)/src/ollama-ls/build/llama-server-cpu
 OLLAMA_SRC = $(OLLAMA_BUILD)/_deps/llama_cpp-src
-ls-worker-ollama: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h ls_managed.h lsp1.o lsp1.h $(OLLAMA_SRC)/include/llama.h
+ls-worker-ollama: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h ls_managed.h chonk.h lsp1.o lsp1.h $(OLLAMA_SRC)/include/llama.h
 	$(CXX) $(CXXFLAGS) $(call llama_flags,$(OLLAMA_SRC)) -I$(OLLAMA_SRC)/include \
 	    -I$(OLLAMA_SRC)/ggml/include -o $@ \
 	    ls_worker_llamacpp.cpp lsp1.o -L$(OLLAMA_BUILD)/bin -lllama -lggml -lggml-base \
@@ -283,8 +284,28 @@ test_draft_pick: test_draft_pick.cpp draft_pick.h
 test_reflex_price: test_reflex_price.cpp reflex_price.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-test_managed: test_managed.cpp ls_managed.h
-	$(CXX) $(CXXFLAGS) -o $@ $<
+# Exercise the actual Chonk host cache and Vulkan split planner without a model or GPU.
+.PHONY: test-chonk-cache
+test-chonk-cache:
+	@set -e; bin=$$(mktemp); trap 'rm -f "$$bin"' EXIT; \
+	$(CXX) $(CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	    -I$(LLAMA_SRC)/include -isystem $(LLAMA_SRC)/src -I$(LLAMA_SRC)/ggml/include \
+	    test_chonk_cache.cpp -o "$$bin"; "$$bin"
+
+# These two private CPU functions have no shared-library ABI. Compile their pinned definitions
+# with the test, so the rollback oracle runs without a configured backend or model weights.
+.PHONY: test-chonk-gdp
+test-chonk-gdp:
+	@set -e; bin=$$(mktemp); trap 'rm -f "$$bin"' EXIT; cpu=$(LLAMA_SRC)/ggml/src/ggml-cpu; \
+	{ cat test_chonk_gdp.cpp; \
+	  sed -n '/^void ggml_vec_dot_f32(/,/^}/p' "$$cpu/vec.cpp"; \
+	  sed -n '/^\/\/ ggml_compute_forward_gated_delta_product$$/,/^\/\/ ggml_compute_forward_dsv4_hc_comb/p' \
+	      "$$cpu/ops.cpp"; } | \
+	$(CXX) $(CXXFLAGS) -I$(LLAMA_SRC)/ggml/include -isystem $(LLAMA_SRC)/ggml/src \
+	    -x c++ - -o "$$bin"; "$$bin"
+
+test_managed: test_managed.cpp ls_managed.h chonk.h lsp1.o lsp1.h
+	$(CXX) $(CXXFLAGS) -o $@ $< lsp1.o
 
 test_econ_gate: test_econ_gate.cpp econ_gate.h
 	$(CXX) $(CXXFLAGS) -o $@ $<

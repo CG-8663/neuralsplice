@@ -659,6 +659,7 @@ def _up_model(argv: Sequence[str]) -> int:
         help="managed decode: speculator types the target worker hosts in-process (draft-mtp, draft-dflash2, ...)",
     )
     parser.add_argument("--draft-model", help="managed decode: draft GGUF for --draft-spec types that need one")
+    parser.add_argument("--chonk-cache-mib", type=int, help="NemoChonk expert cache in MiB; requires an MTP draft")
     parser.add_argument(
         "--n-ctx",
         type=_context,
@@ -693,6 +694,8 @@ def _up_model(argv: Sequence[str]) -> int:
         managed += ["--draft-spec", args.draft_spec]
     if args.draft_model:
         managed += ["--draft-model", args.draft_model]
+    if args.chonk_cache_mib is not None:
+        managed += ["--chonk-cache-mib", str(args.chonk_cache_mib)]
     if managed:
         if args.meta_weights or args.tier2_shm:
             parser.error("--draft-spec/--draft-model start managed decode, which replaces Neural Reflex and Conductor")
