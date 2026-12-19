@@ -1,8 +1,9 @@
 # NeuralSplice as a standing service
 
-`splice up` discovers engines. When one local llama.cpp serves one GGUF on this
-host, the supervisor below is built and a second copy of the model fits in free
-memory, it starts managed decode on that model. Otherwise it prints the reason
+Use `splice up MODEL.gguf` or `splice up MODEL.strata` to select a model.
+Without a model, `splice up` discovers engines. It can select an eligible
+local llama.cpp GGUF if the supervisor is built and another copy fits in
+memory. Otherwise it prints the reason
 and starts the native Zig OpenAI endpoint, which forwards requests by model ID,
 not by split plan. `splice up --dry-run` reports which under `managed_decode`.
 `splice serve` always starts the endpoint, from a saved route. Use the model ID
@@ -10,18 +11,28 @@ shown at startup.
 
 ## Serve your own model
 
-`splice up MODEL.gguf` runs the single-model supervisor in the foreground.
-Use a separate llama.cpp source tree at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`
-and set `LLAMA_SRC` to its absolute path. From this checkout with Zig 0.17.1:
+From the NeuralSplice checkout root, use a Python 3.11+ virtual environment,
+C/C++ compilers, CMake, make and Zig 0.17.1. Build the shared server once,
+then choose **one** worker below. The launch command stays in the foreground.
 
 ```sh
 python -m pip install -e ./composer -e ./layer-splice
+(cd layer-splice/native/splice-core && test "$(zig version)" = 0.17.1 && zig build -Doptimize=ReleaseFast)
+```
+
+### GGUF with llama.cpp
+
+Set `LLAMA_SRC` to the absolute path of a separate clean llama.cpp checkout
+at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`. Apply the patch once.
+This builds the default backend; for the Blackwell results see the
+[CUDA verification build](../AGENTS.md#blackwell-verification).
+
+```sh
 git -C "$LLAMA_SRC" apply "$PWD/layer-splice/native/llama-ls-partial.patch"
 export LLAMA_BUILD="$LLAMA_SRC/build-ls"
 cmake -S "$LLAMA_SRC" -B "$LLAMA_BUILD" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$LLAMA_BUILD" --target llama-common -j4
 make -C layer-splice/native LLAMA_SRC="$LLAMA_SRC" ls-worker-llamacpp ls-tokenizer
-(cd layer-splice/native/splice-core && zig build -Doptimize=ReleaseFast)
 splice up MODEL.gguf
 ```
 
@@ -32,6 +43,47 @@ policy or `--tier2-shm PATH` for a fresh advisory page. Start the optional
 [Neural Conductor worker](../layer-splice/tier2-ane/README.md) separately on
 that page. Missing or stale advice never blocks decoding. On the managed
 path, check `splice doctor` and `GET /v1/splice/stats` on port 18092.
+
+### Strata Q4Lite on RTX 3090
+
+For the [measured CUDA build](../receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md),
+use CMake 3.24+, a CUDA toolkit (`nvcc` on PATH, `CUDA_HOME` pointing at the
+toolkit) and a fresh [Strata](https://github.com/Niko1221/Strata) checkout
+at `5a08db6123e230a898198923ce5bdb55b9fc3b84`. Set `STRATA_ROOT` to its
+absolute path. Apply the receipt's defaults patch once, from the NeuralSplice
+root. The worker links the bundled zstd decoder; rebuild it even if a
+protocol-only binary already exists.
+
+```sh
+git -C "$STRATA_ROOT" apply "$PWD/receipts/2026-12-19-rtx3090-strata-e2e-managed/strata-rtx3090-e2e-defaults.diff"
+export STRATA_SRC="$STRATA_ROOT/engine"
+export STRATA_Q4_BUILD="$STRATA_SRC/build-q4"
+cmake -S "$STRATA_SRC/src/q4lite" -B "$STRATA_Q4_BUILD" -DCMAKE_BUILD_TYPE=Release \
+  -DQ4LITE_CUDA_ARCH=86 -DQ4LITE_BW_Q4=ON -DQ4LITE_VENDORED_ZSTD=ON
+cmake --build "$STRATA_Q4_BUILD" --target q4lite_gpu -j4
+make -B -C layer-splice/native ls-worker-strata-q4
+layer-splice/native/ls-worker-strata-q4 --capabilities
+```
+
+Require `engine_bind=linked (q4lite)` and `cap=verify supported`. If the
+worker reports `engine_bind=none`, check the SDK paths and rebuild; that
+binary cannot serve. The Strata path uses the Python tokenizer, not
+`ls-tokenizer`. Place the matching `tokenizer.json`,
+`Qwen4-35B-A3B-PLE-Q8_0.gguf` and `qwen4-dflash2-q8-clean.pack` beside
+the Compact pack. For the warm result allow at least 32 GiB free host RAM
+and a locked-memory limit sufficient for the 20.3 GiB PLE table.
+
+```sh
+ulimit -l
+splice up /path/to/Qwen4-35B-A3B-Compact.strata
+```
+
+Check for `PLE table locked+faulted in RAM` rather than mmap fallback.
+The worker runs DFlash2 with `--spec-k 7 --metacontroller off` on the
+server. [Send a greedy request and check stats](quickstart.md#repoint-the-client):
+expect `engine: strata`, `mode: managed-decode` and nonzero offers and
+acceptances on the measured panel. Positive temperatures use target-only
+`SEND_LOGITS` sampling and do not increment offers.
 
 ## What a host runs
 

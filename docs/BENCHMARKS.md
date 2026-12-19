@@ -7,6 +7,10 @@ Measurements below belong to the revision, hardware, prompts and controls in eac
 [Full end-to-end receipt, 60-leg raw token IDs, and live managed + positive-temperature verification](../receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md).
 `Qwen4-35B-A3B-Compact.strata` (`100.0%` of 10,240 experts resident in 8.00 GiB VRAM, 0 drive reads) + warm RAM-locked `Qwen4-35B-A3B-PLE-Q8_0.gguf` (`20.27 GiB` locked and pre-faulted in RAM) + in-worker Q8_0 DFlash2 drafter (`tree_n=8`, `draft_conf=0.95`) on one RTX 3090 24 GB (`sm_86`). Launched with zero opt-in environment variables via `splice up Qwen4-35B-A3B-Compact.strata` (`splice-core serve --managed-decode --engine strata --spec-k 7 --metacontroller off` + `ls-worker-strata-q4` over LSP1 SHM + `strata_tokenizer_srv`).
 
+Strata supplies DFlash2 and CUDA Graphs. The [standalone CLI](../receipts/2026-12-19-rtx3090-qwen4-300tps-r5/README.md)
+reached 309.89 tok/s in a separate run, so the managed rate is about 2% lower.
+The 2.20x comparison below is **against the no-draft worker**, not the CLI.
+
 Matched interleaved ABBA (`S0` warmup discarded, then `A1, B1, B2, A2`) over all 12 prompts in `prompts12.txt` × 192 greedy tokens (`temperature: 0.0`, persistent HTTP/1.1 `/v1/completions`):
 
 | Arm | Decode (tok/s) | Pure post-prefill (tok/s) | Pooled HTTP client-wall (tok/s) | Speedup | Parity |
@@ -311,10 +315,15 @@ a zero-regret or composition speedup result:
 - Real H13 ANE sidecar: 128/128 and 192/192 IDs matched the same CPU door
   without a sidecar. The longer run recorded two veto decisions. These
   tests measured actuation and parity, not prediction accuracy.
-- The [shipped 64-step Neural Conductor](../layer-splice/receipts/2026-12-13-conductor-v2.json)
+- The paper's [experimental ANE prototype](../layer-splice/receipts/tier2-ane-prototype-verify.json)
+  took 385.7 µs median over 300 runs and matched CPU decisions on 120 simulated
+  and replayed windows. This is isolated inference, not a serving speedup.
+- A [separate 64-step replay](../layer-splice/receipts/2026-12-13-conductor-v2.json)
   ran **2.63× faster** on the M1 Max ANE than the fastest tested CPU
   configuration (326.50 vs 859.24 µs median, 2,681 paired windows).
   This compares the same model, not the smaller CPU-only alternative.
+  The replay uses an augmented motif-continuation proxy and evaluation-informed
+  features, not a held-out production workload.
   Two repetition alerts led the watchdog by two and three emitted tokens.
   In a [separate H13 comparison](../layer-splice/receipts/2026-12-13-conductor-controls.json)
   Neural Conductor caught 5/7 events early versus 2/7 for a period rule,

@@ -2,26 +2,25 @@
 
 [Documentation home](README.md) · Next: [Architecture and three-tier control](architecture.md)
 
-NeuralSplice only helps when it runs in front of an engine. Installing an engine is step two of three, not the finish line. This page gets a client talking to `http://127.0.0.1:18092/v1` and shows how to confirm what the door is doing.
+Use an explicit model path to start managed decode, then check the live counters. A working HTTP endpoint alone does not show that the model is speculating.
 
 ## What you need
 
-- Linux or macOS, Python 3.11 or newer, `make` and a C compiler.
-- One GPU or one laptop is enough: NVIDIA, AMD or Intel on Linux, or Apple Silicon. No cluster is required.
-- A model you already use, and an engine that serves it: llama.cpp, Strata, oMLX or mlx-serve.
+- Linux or macOS, Python 3.11+, `make`, C/C++ compilers, CMake and Zig 0.17.1. This is a source build.
+- A compatible GGUF for llama.cpp, or a [Strata Compact pack and its companion files](standing-service.md#strata-q4lite-on-rtx-3090) for the CUDA path.
 
 Use local endpoints and a model you chose. NeuralSplice never installs a driver, downloads weights or replaces a running service without being asked.
 
-## Three steps
+## Four steps
 
 **1. Install.** From the checkout root:
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-python -m pip install -e ./composer
+python -m pip install -e ./composer -e ./layer-splice
 ```
 
-**2. Pick your engine pair and start the engines.** If you do not know what fits this hardware, or you have no engine yet:
+**2. Inspect the hardware and engines.** Set `TARGET` to the absolute path of your `.gguf` or `.strata` file.
 
 ```sh
 splice init                       # hardware, engines found, the pair for this machine, what is missing
@@ -29,25 +28,21 @@ splice init --model "$TARGET"     # the pair that can serve this model
 splice init --install             # run the automated installs, asking first
 ```
 
-`splice init` changes nothing without `--install`. It exits 0 when both engines are present and 1 when the pair is incomplete, and it always ends with a runnable command or numbered steps. Run it again after you finish the steps. `splice engines recommend` answers a different question: what would beat the engine you already run.
+`splice init` changes nothing without `--install`. Exit 1 means the pair is incomplete. You only need one supported worker for the path below.
 
-Then start the engine and wait for its `/health` or `/v1/models` to answer. For example, with llama.cpp:
+**3. Build the managed path.** Follow [Serve your own model](standing-service.md#serve-your-own-model) for `splice-core` and the worker and tokenizer for your format. Stop before the launch command if you continue here.
 
-```sh
-llama-server -m "$TARGET" -a local --host 127.0.0.1 --port 8080
-```
-
-**3. Put NeuralSplice in front of it.**
+**4. Serve a model with managed decode.**
 
 ```sh
-splice up
+splice up "$TARGET"
 ```
 
-`splice up` discovers the engines running on this machine, measures them, and binds the front door on `127.0.0.1:18092`.
+Leave the supervisor running. For GGUF, a faster standalone server can win the startup trial and take over the port. Strata Q4Lite uses its own in-worker DFlash2 drafter. Omitting the model runs discovery and can select a forwarding proxy instead. [Repoint the client](#repoint-the-client) in a second terminal.
 
 ## Two engines on your hardware
 
-The pair is the managed-decode engine (llama.cpp, the engine every NeuralSplice speed receipt is on) plus one more engine for your hardware:
+The suggested pair is llama.cpp plus another engine for your hardware. This is a compatibility recommendation, not a speed ranking.
 
 | Hardware | Second engine for a model you did not name | Other engines it lists |
 |---|---|---|
@@ -60,7 +55,7 @@ The pair is the managed-decode engine (llama.cpp, the engine every NeuralSplice 
 
 `splice init --partner ENGINE` pairs llama.cpp with any engine the table lists for your hardware (TensorFold is `--partner tensorfold`), and refuses with the list of engines it does have when you name one it does not.
 
-The table ranks by evidence strength, not by speed. Among rows of equal evidence, the one whose upstream docs name a checked card of your class comes first. `splice init` prints each pair's pinned receipts, including the losses, and says "not measured" for any engine with no receipt on that hardware. Only the managed-decode path has speed receipts today, all on llama.cpp, so a second engine's speed under NeuralSplice is unmeasured until a receipt says otherwise. On your machine, `splice up` benches every engine it finds, and `splice up MODEL.gguf` keeps managed decode only when its text is identical to the standalone server's and its median is lower.
+`splice init` reports pinned results, including losses, and marks unmeasured combinations. [Managed measurements](../README.md#measured-speedups) include llama.cpp, Strata Q4Lite and PrismML. They do not guarantee a gain on another machine.
 
 Each engine reads its own weight format: GGUF for llama.cpp, MLX directories for oMLX and omarchy-mlx, `.strata` packs for Strata. Keep one copy of the model per engine. NeuralSplice never downloads weights for you.
 
@@ -69,15 +64,16 @@ Each engine reads its own weight format: GGUF for llama.cpp, MLX directories for
 Set the client's base URL to `http://127.0.0.1:18092/v1` and use the exact model ID that `GET /v1/models` returns.
 
 ```sh
+. .venv/bin/activate
 curl -fsS http://127.0.0.1:18092/v1/models
 ```
 
-Send one streaming completion and confirm you get streamed deltas and one terminal `[DONE]`:
+Replace `MODEL_ID` with the returned ID. Send a greedy completion and check for streamed text and a terminal `[DONE]`:
 
 ```sh
 curl -fsSN http://127.0.0.1:18092/v1/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"local","prompt":"List five primes:","temperature":0,"max_tokens":16,"stream":true}'
+  -d '{"model":"MODEL_ID","prompt":"List five primes:","temperature":0,"max_tokens":16,"stream":true}'
 ```
 
 ## Confirm it is working
@@ -87,32 +83,7 @@ splice doctor
 curl -fsS http://127.0.0.1:18092/v1/splice/stats
 ```
 
-`splice doctor` probes the door's readiness endpoint and exits 1 when it is not ready. The stats endpoint is the live counter page. `requests` counts calls the door served. `spec.offered` counts draft tokens offered to the target model for verification; it is above zero once speculation is active.
-
-Then compare the same greedy prompt directly and through the door. The text must be identical:
-
-```sh
-for port in 8080 18092; do
-  curl -fsS "http://127.0.0.1:$port/v1/completions" \
-    -H 'Content-Type: application/json' \
-    -d '{"model":"local","prompt":"List five primes:","temperature":0,"max_tokens":16}'
-  echo
-done
-```
-
-This checks text. [Benchmarking and parity](benchmarking-and-parity.md) covers token-ID parity and timing.
-
-## Serve a model with managed decode
-
-Fronting a running engine gives you one port and measured routing. To have NeuralSplice run the decode loop itself, with Neural Reflex choosing how much to draft on every round, hand it the model:
-
-```sh
-splice up MODEL.gguf
-```
-
-This runs the single-model supervisor in the foreground. At startup it trials the managed path against the standalone servers installed on the machine. If a standalone server is faster on the trial, that server takes over the port directly, with no proxy left in the way. If the managed path wins, it keeps the port and keeps checking itself against the measured floor.
-
-Managed decode on llama.cpp needs a patched build in a separate checkout. [Standing service](standing-service.md#serve-your-own-model) has the build commands and the pinned revision.
+`splice doctor` checks readiness. Look for `mode: managed-decode`, `requests > 0` and `spec.offered > 0`. `spec.accepted` counts drafts the target kept. A 404, `http-proxy` or a `[splice] direct:` startup message is not evidence of acceleration. Zero offers means this request did not demonstrate speculation. Counters alone do not establish a speedup; [compare time and greedy token IDs](benchmarking-and-parity.md) against the same model running plain.
 
 ## Run it as a service
 
@@ -120,7 +91,7 @@ Managed decode on llama.cpp needs a patched build in a separate checkout. [Stand
 splice install
 ```
 
-This prepares the same route and installs the platform service: a systemd user unit on Linux, a launchd agent on macOS. [Standing service](standing-service.md) covers the files it writes, LiteLLM, and OpenAI client settings.
+This installs a discovery-based routing service, not the explicit foreground model command above. [Standing service](standing-service.md) covers systemd, launchd, LiteLLM and OpenAI client settings.
 
 ## Add a second GPU or machine
 
