@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>NeuralSplice — a two-tier AI inside your AI</title>
-<meta name="description" content="NeuralSplice sits in front of the inference engines you already run — llama.cpp, Strata, mlx-serve — on one OpenAI port, and speeds up calls losslessly when speculation pays." />
+<title>NeuralSplice | Local inference across engines</title>
+<meta name="description" content="Share a prompt across compatible inference engines or check several tokens at once on one GPU. Compare worker speed, HTTP time and output tokens." />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=Mona+Sans:ital,wdth,wght@0,75..125,300..900;1,75..125,300..900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -64,7 +64,7 @@ code, pre { font-family: var(--font-mono); font-size: 12px; }
 .hero { padding: 72px 0 56px; border-bottom: 1.5px solid var(--iron); }
 .nameplate {
   font-family: var(--font-display); font-weight: 700; font-stretch: 75%;
-  font-size: clamp(56px, 11vw, 132px); line-height: .88; letter-spacing: .08em;
+  font-size: min(10vw, 110px); line-height: .88; letter-spacing: .08em;
   text-transform: uppercase; color: var(--iron); margin: 14px 0 20px;
 }
 .hero__lede { font-size: 19px; max-width: 46em; color: var(--iron-2); }
@@ -181,6 +181,15 @@ footer { padding: 40px 0 56px; }
 footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: baseline; }
 
 @media (max-width: 800px) {
+  .mast, .mast__nav { flex-wrap: wrap; }
+  .sec-head h2 { max-width: 100%; }
+  .step { grid-template-columns: 44px minmax(0, 1fr); }
+  .step code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  table { display: block; overflow-x: auto; }
+  td:last-child { min-width: 9rem; }
+  .stat { min-width: 0; overflow-wrap: anywhere; }
+  .stat__num { font-size: clamp(28px, 6vw, 46px); }
+  .stat__num em { font-size: 16px; }
   .stats { grid-template-columns: 1fr 1fr; }
   .stat:nth-child(2n) { border-right: 0; }
   .tiers, .grid-2, .grid-3 { grid-template-columns: 1fr; }
@@ -205,47 +214,48 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
 
   <div class="hero">
     <span class="label label--ember">v1.0 · Apache-2.0 · OpenAI-compatible :18092</span>
-    <h1 class="nameplate">Neural&shy;Splice</h1>
+    <h1 class="nameplate">NeuralSplice</h1>
     <p class="hero__lede">
-      <strong>A two-tier AI inside your AI.</strong> Neural Reflex reacts in
-      microseconds on host CPU to hardware drift and bad drafts. Neural Conductor
-      runs on an idle NPU to steer the run. On <code>:18092</code>,
-      <code>splice up MODEL.gguf</code> (or <code>MODEL.strata</code>) runs managed decode — drafts plus
-      verification — while bare <code>splice up</code> routes to the engines you
-      already run (llama.cpp, Strata, oMLX, mlx-serve). Managed decode speeds
-      up calls <strong>losslessly</strong>: the real model checks every draft,
-      so responses are identical, not approximated.
+      <strong>Let one engine read the prompt and another write the answer.</strong>
+      NeuralSplice translates working memory between compatible engines during a request.
+      On one GPU, a worker can also check several guesses at once.
+      The RTX 3090 numbers below come from that single-worker path with
+      Qwen4-35B-A3B Compact, Strata Q4Lite and DFlash2.
     </p>
     <div class="hero__actions">
-      <a class="btn btn-ember" href="#quickstart">30-second quickstart</a>
-      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/blob/main/layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json">Raw held-out receipt</a>
+      <a class="btn btn-ember" href="#quickstart">Quickstart</a>
+      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/tree/main/receipts/2026-12-19-rtx3090-strata-e2e-managed">RTX 3090 run data</a>
+      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/blob/main/paper/neuralsplice.pdf">Read the paper</a>
     </div>
   </div>
 
   <div class="stats">
     <div class="stat">
       <div class="stat__num">304<em> tok/s</em></div>
-      <div class="stat__cap label">2.19× warm lossless managed decode · RTX 3090 Strata + DFlash2</div>
+      <div class="stat__cap label">Warm decode vs 138 plain · 2.20×</div>
+    </div>
+    <div class="stat">
+      <div class="stat__num">280<em> tok/s</em></div>
+      <div class="stat__cap label">Buffered HTTP vs 133 plain · 2.10×</div>
+    </div>
+    <div class="stat">
+      <div class="stat__num">272<em> tok/s</em></div>
+      <div class="stat__cap label">Streaming HTTP · separate 12 requests</div>
     </div>
     <div class="stat">
       <div class="stat__num">48<em>/48</em></div>
-      <div class="stat__cap label">ABBA legs bit-identical · 12/12 cross-binary FNV-64 exact</div>
-    </div>
-    <div class="stat">
-      <div class="stat__num">0.4<em>µs</em></div>
-      <div class="stat__cap label">avg Neural Reflex decision on host CPU</div>
-    </div>
-    <div class="stat">
-      <div class="stat__num">12</div>
-      <div class="stat__cap label">engines with committed parity receipts</div>
+      <div class="stat__cap label">Greedy sequences matched · 12 prompts, four passes</div>
     </div>
   </div>
 
   <section id="how">
     <div class="sec-head">
-      <h2>Not another inference engine</h2>
+      <h2>How requests run</h2>
       <span class="label">route · draft · verify</span>
     </div>
+    <p><a href="https://github.com/infinigence/EvoInf-EvoEngine">EvoEngine</a> builds an optimized engine
+    offline for a workload. NeuralSplice coordinates engines at request time.
+    Bare <code>splice up</code> only forwards requests.</p>
     <pre class="route">splice up MODEL.{gguf,strata}  your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──drafts + checks──▶ llama.cpp / Strata worker
 splice up                      your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──forwards as is──▶ llama.cpp / Strata / oMLX / mlx-serve
                                 │
@@ -255,22 +265,17 @@ splice up                      your app ──OpenAI API──▶ <span class="h
         <span class="label">Tier 1 · shipped</span>
         <h3>Neural Reflex</h3>
         <div class="spec">CPU · under 5 µs · averaged 0.3–0.5 µs</div>
-        <p>The spinal reflex arc: it senses latency drift, contention and bad
-        drafts in microseconds and steers around them — on any single GPU or
-        laptop, zero clustering. It proposes tokens from the prompt's own
-        history; the target model checks every guess in batch and discards the
-        first wrong one and everything after it.</p>
+        <p>Reflex can reduce the number of guesses when checking them gets expensive.
+        In the RTX 5090 test it reused phrases from the prompt. The target model
+        kept the matching prefix and discarded the rest.</p>
       </div>
       <div class="plate tier tier--conductor">
         <span class="label label--beacon">Tier 2 · optional · experimental</span>
         <h3>Neural Conductor</h3>
-        <div class="spec">NPU/ANE sidecar · under 1 ms async · 0% GPU/VRAM</div>
-        <p>The conductor watching the orchestra: an idle NPU reads serving
-        telemetry and entropy trajectories off the GPU to advise on reasoning
-        loops, active experts and phase handoffs. On first <code>splice serve</code>
-        it also measures the host — chip, accelerators, RAM bandwidth, storage
-        speed, live power mode — to set where KV spills from RAM to SSD. It can
-        tell Reflex to stop speculating without making the model wait.</p>
+        <div class="spec">Optional neural processor</div>
+        <p>Conductor reads timing and model signals and can advise Reflex to
+        stop drafting. The RTX 3090 test used a fixed draft policy with
+        adaptive control off.</p>
       </div>
     </div>
     <div class="plate">
@@ -313,7 +318,7 @@ splice up                      your app ──OpenAI API──▶ <span class="h
     </p>
     <div class="grid-3" style="margin-top:24px">
       <div class="plate">
-        <span class="label label--beacon">Tier 2 proof</span>
+        <span class="label label--beacon">Controller latency only</span>
         <p style="margin-top:10px"><strong>2.63×</strong> — shipped 64-step Neural
         Conductor on M1 Max ANE vs the fastest tested CPU configuration
         (327 vs 859 µs median, 2,681 paired windows). Caught 5/7 events early;
@@ -323,16 +328,14 @@ splice up                      your app ──OpenAI API──▶ <span class="h
         <span class="label label--ember">Where it doesn't win yet</span>
         <p style="margin-top:10px">On an M2 Max CPU-only run the online route
         lost to plain overall (25 vs 26 tok/s) — it only won the edit task. A
-        two-host KV split beat Apple alone but lost to CUDA alone. The honest
-        table stays in <a href="BENCHMARKS.md">BENCHMARKS.md</a>; promotion gates
-        refuse, not fudge.</p>
+        two-host KV split beat Apple alone but lost to CUDA alone.
+        <a href="BENCHMARKS.md">Compare the runs</a>.</p>
       </div>
       <div class="plate">
-        <span class="label">Fail-closed design</span>
-        <p style="margin-top:10px">If speculation stops paying, Reflex drops to
-        K=0 and the door hands the port to the standalone server that won the
-        startup bake-off. No proxy stays in the way; worst case is the engine
-        you already had.</p>
+        <span class="label">Check the serving path</span>
+        <p style="margin-top:10px">A standalone server can win the GGUF startup trial.
+        On a managed route, compare <code>spec.offered</code> before and after a
+        greedy request to see if the worker tried any drafts.</p>
       </div>
     </div>
   </section>
@@ -342,10 +345,10 @@ splice up                      your app ──OpenAI API──▶ <span class="h
       <h2>Measured speedups</h2>
       <span class="label">decode tok/s unless noted · losses count the same</span>
     </div>
-    <p class="callout" style="margin-top:0;margin-bottom:16px">Every row is a run
-    where a NeuralSplice worker executed the decode loop. Engine-native numbers
-    are quarantined in the reference table below — they are context for what
-    each engine does unaided, not NeuralSplice speedups.</p>
+    <p class="callout" style="margin-top:0;margin-bottom:16px">The first row compares
+    elapsed time with the receiving engine reading the entire prompt on its own.
+    It does not compare against the fastest GPU. The remaining rows compare
+    decode rates with drafting off and on. Below 1× means drafting lost.</p>
     <table>
       <thead>
         <tr><th>Path</th><th>Hardware</th><th>Model</th><th class="num">Speedup</th><th>Parity</th></tr>
@@ -362,7 +365,7 @@ splice up                      your app ──OpenAI API──▶ <span class="h
         <tr><td>Managed decode, PrismML + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">0.89x</td><td>84/84 legs</td></tr>
       </tbody>
     </table>
-    <p class="callout"><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/README.md#measured-speedups">Receipt for every row</a> ·
+    <p class="callout"><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/README.md#measured-speedups">Run data for every row</a> ·
     <a href="BENCHMARKS.md">methodology and limits</a></p>
 
     <h3 style="margin-top:36px">Engine-native reference runs <span class="label" style="margin-left:8px">no NeuralSplice worker took part</span></h3>
@@ -384,12 +387,12 @@ splice up                      your app ──OpenAI API──▶ <span class="h
 
   <section id="engines">
     <div class="sec-head">
-      <h2>Engines with committed parity receipts</h2>
+      <h2>Engine compatibility tests</h2>
       <span class="label"><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/layer-splice/ENGINE-MATRIX.md">full matrix →</a></span>
     </div>
     <table>
       <thead>
-        <tr><th>Engine</th><th>Platforms</th><th>Tier</th><th>Receipt</th></tr>
+        <tr><th>Engine</th><th>Platforms</th><th>Tier</th><th>Test result</th></tr>
       </thead>
       <tbody>
         <tr><td><strong>llama.cpp</strong></td><td>CUDA · Vulkan · CPU</td><td>Tier-1 · live CI required</td><td>RTX 5060 Ti ABBA, 128/128 IDs</td></tr>
@@ -408,14 +411,14 @@ splice up                      your app ──OpenAI API──▶ <span class="h
     </table>
     <p class="callout">Live CI requires llama.cpp and omarchy-mlx; mlx-serve,
     vLLM and SGLang must pass if configured — absent endpoints skip.
-    Experimental means a committed, named-hardware parity receipt, never a
-    production-readiness claim.</p>
+    Experimental entries report individual hardware tests. They do not
+    establish production readiness.</p>
   </section>
 
   <section id="quickstart">
     <div class="sec-head">
-      <h2>30 seconds in</h2>
-      <span class="label label--ember">the one rule: managed decode or nothing</span>
+      <h2>Quickstart</h2>
+      <span class="label label--ember">From the repository root</span>
     </div>
     <div class="steps">
       <div class="step">
@@ -440,7 +443,8 @@ splice up                      your app ──OpenAI API──▶ <span class="h
         <div class="step__n">3</div>
         <div>
           <span class="label">Build the managed path</span>
-          <code># worker · tokenizer · door — see docs/standing-service.md#serve-your-own-model</code>
+          <p><a href="standing-service.md#serve-your-own-model">Build the worker, tokenizer and server</a>
+          for your model and hardware.</p>
         </div>
       </div>
       <div class="step">
@@ -469,7 +473,7 @@ splice up                      your app ──OpenAI API──▶ <span class="h
         <a class="tag tag-beacon" href="https://github.com/joshuaswarren/neuralsplice/blob/main/LICENSE">Apache-2.0</a>
       </div>
     </div>
-    <p class="label" style="margin-top:24px">Built by <a href="https://joshuawarren.com">Joshua Warren</a> · every number above links to a committed, replayable receipt · experimental results are not guarantees</p>
+    <p class="label" style="margin-top:24px">Built by <a href="https://joshuawarren.com">Joshua Warren</a> · experimental results depend on hardware and prompts</p>
   </footer>
 </div>
 

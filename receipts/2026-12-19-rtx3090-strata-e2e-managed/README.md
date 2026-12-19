@@ -1,4 +1,10 @@
-# RTX 3090: NeuralSplice Managed Decode End-to-End with Strata Q4Lite + DFlash2 (`303.79 tok/s` Decode / `280.35 tok/s` Pooled HTTP Wall, Lossless)
+# RTX 3090: Strata Q4Lite + DFlash2, 303.79 tok/s decode and 280.35 tok/s over buffered HTTP
+
+The [12 input prompts](../2026-12-17-gb10-strata-mtp-panel/strata-prompts.txt)
+match `panel_sha256` in [receipt.json](receipt.json). The capture used the name `prompts12.txt`.
+Both arms used the managed worker. "Plain" means drafting disabled.
+The streaming summary calls the upper middle observation the median (68.5 ms).
+The midpoint of the two middle observations is 67.67 ms.
 
 Date: 2026-12-19. GPU: NVIDIA GeForce RTX 3090 24 GB (`sm_86`, 82 SMs, 6 MiB L2, driver `595.112.07`, CUDA 13.2, 350 W TDP; see `card.txt`).
 

@@ -5,12 +5,17 @@
 \usepackage{amsmath,amssymb,booktabs,microtype,tabularx,graphicx,array}
 \DisableLigatures[-]{encoding = T1, family = tt*} % layout
 \usepackage{tikz}
+\usepackage{placeins}
 \usetikzlibrary{arrows.meta,positioning,fit,patterns}
 \usepackage[numbers,sort&compress]{natbib}
 \usepackage[hidelinks]{hyperref}
 \setlength{\columnsep}{0.25in} % layout
 \setlength{\emergencystretch}{2em}
 \raggedbottom
+\clubpenalty=10000
+\widowpenalty=10000
+\hypersetup{pdftitle={NeuralSplice: Parity-Gated Composition of Heterogeneous Local LLM Engines},
+  pdfauthor={Joshua Warren}}
 % Keep floats beside the text that cites them.
 \renewcommand{\topfraction}{0.9} % layout
 \renewcommand{\dbltopfraction}{0.9} % layout
@@ -55,23 +60,22 @@ joshuawarren.com}
 \maketitle
 
 \begin{abstract}
-Local LLM engines are built and tuned in isolation. \sys{} composes them
-on one machine. A request door admits execution plans under OECP-1, the
-Open Engine Composition Protocol, at typed activation, state and
-speculation boundaries between specialized local engines. Engine
-composition moves tensors over a shared-memory bus; the xkv-bridge
-translates KV state across an engine boundary and lets an MLX decoder
-inherit a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster
-than its own. Neural Reflex sets speculative depth each round from live
-symptoms; Neural Conductor, an advisory that can run on a neural
-accelerator (CPU backend in the serving runs here), vetoes
-speculation without holding token authority. On a held-out greedy panel
-the online policy reaches \rv{heldout.lookup} tok/s on Qwen3-14B against
-\rv{heldout.native} for plain serving (\rv{heldout.lookup.vs-plain}\%),
-with all \rv{heldout.managed.ids} audited IDs identical, and batched
-verification is bit-identical to serial decode on \rv{exact.archs} GPU
-architectures, under Lean~4 and bounded TLA+ proofs of the rollback and
-advisory protocols.
+A local language model can read a prompt fastest in one engine and
+generate its answer in another. Can the engines share a request without
+changing that answer? \sys{} tests engine composition on one machine
+against a reference engine's greedy token sequence. OECP-1, the Open
+Engine Composition Protocol, defines the data exchanged at each cut.
+The xkv-bridge translates cached state between engines. On a 64K prompt
+plus 24 tokens, the split takes \rv{xkv.64k.remote} seconds versus
+\rv{xkv.64k.local} for the receiving engine alone. Within a decode loop,
+Neural Reflex adjusts draft depth and Neural Conductor can veto speculation.
+The target selects every token. In a separate fixed-depth test on one
+RTX 3090, Strata with DFlash2 reaches \rv{engines.strata3090.managed}
+versus \rv{engines.strata3090.plain} tokens per second during decode and
+\rv{engines.strata3090.wall} versus \rv{engines.strata3090.wall-plain}
+over buffered HTTP including prefill. All \rv{engines.strata3090.parity}
+greedy outputs match. Lean~4 proofs and a bounded TLA+ model check
+protocol invariants; measured comparisons test numerical agreement.
 \end{abstract}
 
 \section{Introduction}
@@ -81,31 +85,27 @@ pairs its GPU with a CPU and a neural accelerator that sits idle during
 decode; a desktop adds specialized engines tuned to each device. Prompt
 ingestion favors the unit with fast matrix multiplication; sequential
 generation favors a different memory system; a CPU makes per-round
-decisions cheaply. Each engine is built to run alone, and none is built
-to hand work to another. Whether a handoff pays is an empirical
-question, because cache conversion, a synchronous round trip, or a
-changed reduction order can cost more than the compute it saves, and can
-change the output.
+decisions cheaply. Engines can represent the same model's state in
+different layouts. Whether a handoff pays is an empirical
+question. Cache conversion and a synchronous round trip cost time.
+A different reduction order can change the answer.
 
 \sys{} treats engine composition on that one machine as a contract
 problem. The specification is the complete greedy token sequence of a
 pinned native engine. A plan that splits a request across engines, moves
 state between them over the xkv-bridge, or speculates ahead is admitted
-only if it returns that sequence, and it is kept only if it beats the
-strongest native route. A faster reply with different tokens is a
-different result. Two named policies do the choosing: Neural Reflex
-sets speculative depth round by round, and Neural Conductor, a small
-advisory that can run on the machine's neural accelerator — verified
-there on replayed telemetry, with the serving runs here on its CPU
-backend — can veto a round before it runs. Composition across machines
-is a future extension; the headline cells run on a single machine, and
-the cross-machine bridge cells — Table~\ref{tab:xkvlan} and its row in
-the routing ablation — are declined.
+by the automatic selector only after matching the reference and beating
+the native control on its probes. A fixed-route experiment instead tests
+a named pairing; it cannot establish the fastest route on a machine.
+On adaptive routes Neural Reflex sets speculative depth round by round.
+Neural Conductor can veto a round. Its serving tests used the CPU;
+accelerator tests used recorded or simulated telemetry. The main results
+use one machine; Table~\ref{tab:xkvlan} separately tests a network cut.
 
 The paper makes four contributions.
 \begin{itemize}
   \item \textbf{A typed composition boundary and open contract (OECP-1)}
-    above unmodified engines: activation handoffs over a shared-memory
+    between engine adapters: activation handoffs over a shared-memory
     bus, KV and recurrent state translated across an engine boundary,
     speculative draft and verify with rollback, and a four-tier
     vendor-neutral protocol for upstream engine adoption
@@ -124,10 +124,9 @@ The paper makes four contributions.
     accepted drafts accounts for the wins and the losses across four
     verifier platforms (Sections~\ref{sec:cost} and~\ref{sec:eval}).
 \end{itemize}
-Table~\ref{tab:summary} lists the winning composition per measured
-hardware tier, each cell exact against its pinned control. The
-compositions the router declines are measured separately in the routing
-ablation (Section~\ref{sec:routing-ablation}).
+Table~\ref{tab:summary} lists selected wins against their named
+controls. Section~\ref{sec:routing-ablation} examines when those
+choices stop paying for themselves.
 
 \rtab{summary}
 
@@ -243,11 +242,10 @@ composed route cannot implement and gives every plan a fallback. One
 configuration predicate selects the pipeline a door runs, and the stats
 label, the speculation flag and the startup banner read that same
 expression, so a proxy door never claims acceleration it does not own.
-A managed arm is also never served unmeasured: when the serve path
-discovers a DFlash2 drafter beside a supported target, it races the arm
-against the native winner on a holdout and serves it only when it is
-token-identical and faster; with no native baseline there is no managed
-arm.
+The automatic startup comparison tests candidate routes against a
+native control. The Strata Q4Lite path instead starts with its own
+in-worker drafter by default. Its measured comparison with drafting
+disabled appears in Section~\ref{sec:engines}.
 
 \paragraph{Mechanism 1: state movement (XKV).}
 At a prefill and decode boundary a descriptor identifies the model and
@@ -274,8 +272,8 @@ the last committed token and the drafts as one $W=K+1$ row VERIFY batch
 and returns its own argmax for every row. The \emph{core} keeps the
 longest draft prefix that equals the target's choices, commits it with
 the target's next token, and trims the rest. Token authority never
-leaves the target: a proposer changes how many forward passes a reply
-costs and has no way to change the reply.
+leaves the target. This preserves greedy output if batched verification
+and rollback reproduce the target's serial decisions.
 
 Two properties make the round exact in practice. First, the VERIFY
 kernel must return the logits serial decode would return. Batched
@@ -592,20 +590,18 @@ algebra of the XKV rotation; its floating-point error stays empirical.
 \section{Evaluation}
 \label{sec:eval}
 \paragraph{Method.}
-Every comparison holds hardware, model bytes, prompt token IDs,
-generation budget and stop policy fixed across arms, warms each arm
-before timing, and alternates arms in forward then reverse order within
-one operating regime; a table says so where a row is a single run. Rates
-are emitted tokens over summed wall time
-unless a table says median. Controls are the strongest native routes
-available on the same build: plain serving, the engine's own speculative
-modes, and fixed depths. Calibration inputs select controls and tuned
-parameters; held-out prompts were written before the run. Parity follows
-Section~\ref{sec:problem}. Every table and every number in this section
-is generated from a hash-pinned run artifact
-(Appendix~\ref{app:artifact}); the synchronizer recomputes rates and
-parity from raw rows where the artifact carries them and refuses to
-build the paper when a recomputation drifts. Qwen3 and Qwen4 model
+Within a matched comparison we fix hardware, model bytes, prompt IDs,
+generation budget and stop policy. We warm the engines and reverse the
+order of the arms, except for the single trials identified below.
+Decode rates exclude prefill; client rates use full request time.
+Pooled rates divide total output tokens by the corresponding total
+time. Neither is the median latency objective in
+Equation~\ref{eq:placement}. A worker comparison isolates a change
+within one build; only a native comparison tests the cost of the full
+serving path against a standalone engine. The held-out panels use
+prompts distinct from calibration. Parity follows Section~\ref{sec:problem}.
+The tables use hash-pinned artifacts (Appendix~\ref{app:artifact}).
+Some contain individual calls; others record summaries. Qwen3 and Qwen4 model
 families are measured; the pre-registered \qwen{} and \inkling{}
 headline quartets are listed with their status in
 Appendix~\ref{app:cells}.
@@ -716,7 +712,7 @@ weight bytes.
 
 \rtab{stratawin}
 \rtab{strataspec}
-The same card under another engine. Strata serves the Compact build of
+Strata serves the Compact build of
 \qwen{} on the same RTX 5060 Ti with every routed expert
 (\rv{strata.resident}\,\% of them) on the card. Its plain step is
 \rv{strata.step}\,ms, and a four-row VERIFY window costs \rv{strata.c4}
@@ -741,13 +737,12 @@ the all-resident case above. Its plain step is \rv{strata3090.step}\,ms,
 and the same \texttt{--bench-window} gives \rv{strata3090.c4} plain steps at
 four rows and \rv{strata3090.c8} at eight: the line is
 $\rv{strata3090.a} + \rv{strata3090.b}\,r$ with a largest residual of
-\rv{strata3090.resid}\,\%. We did not measure native MTP speculation on this
-card. The first panel run was stopped because its plain-decode baseline
-did not match the plain step of the window run, and a ratio against it
-would not mean anything.
+\rv{strata3090.resid}\,\%. We exclude the first Balanced panel because
+its plain step did not reproduce the window baseline. The managed
+RTX 3090 test below uses Compact, a different pack and memory placement.
 
-Strata's own MTP speculation, on the twelve prompts of the llama.cpp
-ngram panel, reaches \rv{sp.k1.x}$\times$ at depth one,
+On the RTX 5060 Ti, Strata's own MTP speculation on the twelve prompts of the llama.cpp
+ngram panel reaches \rv{sp.k1.x}$\times$ at depth one,
 \rv{sp.k2.x}$\times$ at two and \rv{sp.k3.x}$\times$ at three
 (Table~\ref{tab:strataspec}). All \rv{sp.k1.n} prompts are identical to
 Strata's plain decode at every depth, and the first draft is accepted
@@ -922,7 +917,7 @@ veto trails static speculation on both dense targets
 not yet been in a serving loop.
 
 The Conductor also keeps what admission and \texttt{splice tune} learn.
-Before it serves, the serve path measures every arm it can start (each
+In automatic selection the supervisor measures the eligible arms (each
 native server, the door, and a managed drafter when one is on disk) and
 serves the fastest one whose token IDs equal the native greedy reference.
 When every arm was measured, that decision is recorded per machine and
@@ -931,11 +926,10 @@ only the recorded native reference and the recorded arm, and replays the
 arm only when both reproduce the recorded IDs exactly, a door or managed
 arm beats native as measured in the same start, and it is no more than
 \const{10}\% slower than recorded; any other outcome retires the decision
-and every arm is measured again. The record is bound to a hardware
-signature read on every start (CPU, RAM size, and each accelerator's
-memory, CUDA compute capability or core count) and to the size and
-modification time of the model and every binary, so it is never replayed
-on other hardware or software. Running \texttt{splice tune} refreshes the
+and every arm is measured again. The record includes the hardware
+signature and the sizes and modification times of the model and
+binaries. These detect common changes but do not identify file contents.
+Running \texttt{splice tune} refreshes the
 host profile in place and flags records measured on different hardware.
 A replay measures at most two arms where admission measures all of them;
 it changes no token and claims no speedup of its own.
@@ -950,22 +944,26 @@ it changes no token and claims no speedup of its own.
 decode (\qsmall{}, prompt plus 24 greedy tokens).}
 \label{fig:xkv}
 \end{figure}
-Table~\ref{tab:xkv} and Figure~\ref{fig:xkv} measure the phase cut on
-two devices in one machine with the same pipeline. On an Apple M1 Max running Linux with
-an RTX 5060 Ti in an external enclosure, llama.cpp prefills on the CUDA
-card, exports the state over loopback, and an MLX decoder on the Apple
-GPU imports it and generates. Against that decoder prefilling alone, the
-bridge is \rv{xkv.16k.speedup}$\times$ faster at 16K tokens,
-\rv{xkv.48k.speedup}$\times$ at 48K and \rv{xkv.64k.speedup}$\times$ at
-64K (\rv{xkv.64k.local} to \rv{xkv.64k.remote}\,s). The 64K prefill
-holds \rv{xkv.64k.vram-mib}\,MiB on the 16\,GB card and ships about
-\rv{xkv.64k.payload-gb}\,GB of state. The mechanism is the prefill gap:
-local MLX prefill on this GPU grows faster than linearly
-(\rv{xkv.16k.local-prefill}\,s at 16K, \rv{xkv.48k.local-prefill}\,s at
-48K), while the bridge's largest cost is state export
-(\rv{xkv.48k.export}\,s at 48K, against \rv{xkv.48k.wire}\,s on the
-wire). The 16K and 48K rows are single runs from the qualification
-session; the 64K row is counterbalanced.
+Table~\ref{tab:xkv} and Figure~\ref{fig:xkv} compare two ways to
+process a prompt on one laptop with an external RTX 5060 Ti.
+In the split path, llama.cpp reads the prompt on the NVIDIA card and
+sends the cache over loopback to MLX. In the control, MLX reads the
+prompt itself. Both paths generate 24 tokens on the same receiver
+within each pair.
+
+At 16K and 48K, MLX runs on the RTX 5060 Ti using CUDA. These single
+trials give receiver-relative time ratios of \rv{xkv.16k.speedup}
+and \rv{xkv.48k.speedup}. Local prefill takes
+\rv{xkv.16k.local-prefill}\,s and \rv{xkv.48k.local-prefill}\,s,
+respectively. At 48K, export takes \rv{xkv.48k.export}\,s and
+transport takes \rv{xkv.48k.wire}\,s.
+
+At 64K, MLX runs on the M1 Max integrated GPU using Vulkan.
+The counterbalanced run takes \rv{xkv.64k.remote}\,s with the bridge
+versus \rv{xkv.64k.local}\,s locally. Prefill holds
+\rv{xkv.64k.vram-mib}\,MiB on the external card and transfers about
+\rv{xkv.64k.payload-gb}\,GB of state. The change of receiver rules out a
+scaling curve across all three lengths.
 
 The comparison is against the receiving engine, which is the weaker
 control under Section~\ref{sec:problem}. No standalone run of the CUDA
@@ -989,32 +987,39 @@ The RTX 3090 rows in Table~\ref{tab:xkv} and the same bridge across
 machines are the declined side of the cut; they are measured in the
 routing ablation (Section~\ref{sec:routing-ablation}).
 
-\subsection{Token-exact decode across worker engines}
+\subsection{Decode rates and parity by engine}
 \label{sec:engines}
 \rtab{engines}
-Table~\ref{tab:engines} compares managed and engine-native decode.
-Each row reports the parity unit the run actually recorded.
-Managed decode with a draft-and-verify round has
-run through the llama.cpp, Strata, MLX-family and PrismML workers;
-Strata's own MTP speculation is also measured outside the door on its
-engine for comparison (Section~\ref{sec:rowcost}). A speed claim exists only
-where the VERIFY economics of that engine and host allow one. On the RTX
-3090 the llama.cpp DFlash2 arm returns \rv{engines.llama3090.parity} legs identical
-to stock at \rv{engines.llama3090.speedup}$\times$ plain
-(\rv{engines.llama3090.managed} against \rv{engines.llama3090.plain}
-tok/s, $K=\rv{engines.llama3090.spec-k}$). On the same RTX 3090 card,
-managed decode through the Strata Q4Lite worker with an in-worker
-DFlash2 drafter and warm RAM-locked PLE-Q8 tables reaches
-\rv{engines.strata3090.speedup}$\times$ plain decode
-(\rv{engines.strata3090.managed} against \rv{engines.strata3090.plain}
-tok/s, $K=\rv{engines.strata3090.spec-k}$;
-\rv{engines.strata3090.wall} against \rv{engines.strata3090.wall-plain}
-tok/s over full HTTP wall time including prefill,
-\rv{engines.strata3090.wall-speedup}$\times$; peak prompt
-\rv{engines.strata3090.peak} tok/s), with
-\rv{engines.strata3090.parity} ABBA legs bit-identical and
-\rv{engines.strata3090.fnv} cross-binary FNV-64 prompt hashes matching
-the standalone engine. The adaptive draft-depth
+\paragraph{What the RTX 3090 measures.}
+Both arms use the same HTTP server and Strata Q4Lite worker with
+\qwen{} Compact and a warm, RAM-locked PLE-Q8 table. Arm A disables
+drafting. Arm B uses DFlash2 inside that worker at
+$K=\rv{engines.strata3090.spec-k}$ with the metacontroller off.
+This tests speculation in one engine. It does not time a state transfer
+or isolate an adaptive policy.
+
+After warmup, each of the four passes (A, B, B, A) generates 192 greedy
+tokens per prompt on the same twelve prompts. All
+\rv{engines.strata3090.parity} sequences agree with the first A pass.
+Separately, \rv{engines.strata3090.fnv} per-prompt FNV-64 hashes match
+the standalone binary. Hash agreement is weaker evidence than comparing
+the full ID arrays in the timed runs.
+
+Dividing all 192 outputs by decode time gives
+\rv{engines.strata3090.managed} versus \rv{engines.strata3090.plain}
+tok/s (\rv{engines.strata3090.speedup}$\times$). Counting only the 191
+tokens after the first gives \rv{engines.strata3090.pure} versus
+\rv{engines.strata3090.pure-plain}. Over buffered HTTP, including prompt
+processing, the rates are \rv{engines.strata3090.wall} versus
+\rv{engines.strata3090.wall-plain} tok/s
+(\rv{engines.strata3090.wall-speedup}$\times$). A separate streaming pass
+measures \rv{engines.strata3090.stream} tok/s at the client.
+
+\paragraph{Other workers.}
+Table~\ref{tab:engines} reports a different RTX 3090 pairing:
+llama.cpp with DFlash2 returns \rv{engines.llama3090.parity} exact legs
+at \rv{engines.llama3090.speedup}$\times$ plain
+($K=\rv{engines.llama3090.spec-k}$). The adaptive draft-depth
 policy on the RTX 5060 Ti reaches \rv{engines.adapt5060.speedup}$\times$
 plain pooled (\rv{engines.adapt5060.pooled} against
 \rv{engines.adapt5060.plain} tok/s), \rv{engines.adapt5060.vs-static}$\times$
@@ -1027,53 +1032,45 @@ the target's own token history and so needs no draft-model memory,
 measures \rv{engines.ngramm1.speedup}$\times$ plain on the M1 Max and
 \rv{engines.ngram5060.speedup}$\times$ on the RTX 5060 Ti, each at
 \rv{engines.ngramm1.parity} managed-leg parity against the stock
-reference. Strata contributes a \rv{engines.strata.parity}-step
-greedy token-parity anchor across its layer split and, outside the door,
-\rv{engines.stratamtp.speedup}$\times$ plain from its own MTP
-speculation on the RTX 5060 Ti at \rv{engines.stratamtp.parity}
-prompts identical to its plain decode; the MLX family proves
-\rv{engines.mlx.parity} identical IDs through each of
-\rv{engines.mlx.engines} workers on CPU, and, also outside the door,
-the same engine's own MTP speculation on the Qwen4-35B-A3B
-oQ4e-mtp checkpoint on an M1 Max measures
-\rv{engines.mlxmtp.speedup}$\times$ plain
-(\rv{engines.mlxmtp.managed} against \rv{engines.mlxmtp.plain}
-tok/s, $K=\rv{engines.mlxmtp.spec-k}$) at
-\rv{engines.mlxmtp.parity} prompt parity, with no NeuralSplice
-worker taking part. The
-PrismML PTQ1\_0 arm proves \rv{engines.prismml.parity} token-identical IDs
+reference.
+
+\paragraph{What the parity column counts.}
+The Strata layer split matches \rv{engines.strata.parity} greedy steps.
+The MLX workers each match \rv{engines.mlx.parity} IDs on CPU. On the
+M1 Max, native MLX multi-token prediction (MTP) reaches
+\rv{engines.mlxmtp.speedup}$\times$ plain but matches only
+\rv{engines.mlxmtp.parity} prompts. That rate does not qualify as a
+lossless gain. On the RTX 5060 Ti, native Strata MTP reaches
+\rv{engines.stratamtp.speedup}$\times$ at
+\rv{engines.stratamtp.parity} exact prompts. Neither MTP run uses a
+\sys{} worker.
+
+The PrismML PTQ1\_0 arm matches \rv{engines.prismml.parity} IDs
 across three prompts on the RTX 3090, with draft offers on
 \rv{engines.prismml.drafting} of them
 (\rv{engines.prismml.offered} offered, \rv{engines.prismml.accepted}
 accepted); its verify runs single-row per round on this tree, so it
-carries parity without a speed claim yet. The DGX Spark GB10 panel holds
-host, model and prompt set fixed across three engines: llama.cpp managed
-decode with the DFlash2 drafter measures
+carries parity without a speed claim.
+
+\paragraph{Same prompts, different packs.}
+The DGX Spark GB10 panel fixes the host and prompt set.
+On the same UD-Q4\_K\_M checkpoint, llama.cpp managed
+decode with DFlash2 measures
 \rv{engines.gb10llama.speedup}$\times$ plain at
 \rv{engines.gb10llama.parity} legs, PrismML measures
 \rv{engines.gb10prism.speedup}$\times$ at
-\rv{engines.gb10prism.parity}, and Strata's own MTP sweep peaks at
+\rv{engines.gb10prism.parity}. On Compact, Strata's own MTP sweep peaks at
 \rv{engines.stratamtp.gb10.best}$\times$ for
 $K=\rv{engines.stratamtp.gb10.best-k}$ with
 \rv{engines.stratamtp.gb10.parity} prompt-legs identical to plain decode
-on every $K$. An earlier Betelgeuse DFlash2 headline on the RTX 3090 was
-withdrawn during review: its plain-decode arm ran cold, which inflated
-the ratio, and a warmed rerun shows no gain, so no Betelgeuse row
-appears in Table~\ref{tab:engines}. Equation
-\ref{eq:round} predicts the shape of this table: an engine pays for
-managed decode only when its batched VERIFY is cheap enough relative to
-a plain step, and the verified runs now show which side of that line each
-engine sits on.
+on every $K$. These ratios use separate plain controls. They do not
+isolate an engine effect across quantizations.
 
-\subsection{Ablation: why Neural Reflex and Neural Conductor routing
-matters}
+\subsection{Routing tradeoffs}
 \label{sec:routing-ablation}
-The cells above run the composition the router picks. This subsection
-measures the paths it declines: a fixed proposal source where Neural
-Reflex would change depth, an unvetoed round where Neural Conductor
-would cut it off, and forced cuts that admission leaves on the native
-route. Every cell below is exact against its control, and every one is
-the losing side of its pairing, which is why the routing layers exist.
+Table~\ref{tab:routing} collects exact paths that cost more than their
+controls. These comparisons explain why a selector needs a fallback.
+They do not show that a live controller identified every loss.
 
 \begin{table}[t]
 \centering\footnotesize
@@ -1092,7 +1089,7 @@ Learned veto vs.\ static & GB10 & \rv{gb10veto.32b.veto-vs-static}$\times$ \\
 VERIFY bound to one row & RTX 5090 & \rv{ctx8k.t1.vs-native}\% \\
 \bottomrule
 \end{tabular}
-\caption{Compositions the router declines. Each cell passed its parity
+\caption{Slower compositions. Each cell passed its parity
 audit; each is the slower side of its pairing against the control named
 in its own table. The cross-machine row gives bridged then source wall
 seconds.}
@@ -1106,16 +1103,16 @@ measures it: where the DFlash2 neural drafter gains
 the same pairing gives \rv{frozen3.ngram8.vs-ref}\%. On GB10 the lookup
 proposer supplies accepted drafts for \rv{gb10.yield}\% of tokens and
 the adaptive panel pools at \rv{gb10.pooled}$\times$
-(Table~\ref{tab:panels}). Neural Reflex's per-round depth choice is what
-separates the \rv{heldout.lookup.vs-plain}\% online-policy cell from
-these arms. Managed DFlash2 decode on the 16\,GB card measures
+(Table~\ref{tab:panels}). The held-out policy panel uses a different
+target, so a comparison across panels cannot isolate the effect of
+depth control. Managed DFlash2 decode on the 16\,GB card measures
 \rv{df5060.pooled}$\times$ plain, and Vulkan split VERIFY on the M1 Max
 measures \rv{engines.vulkanm1.speedup}$\times$ plain at
 \rv{engines.vulkanm1.parity} independent-leg parity
 (\rv{engines.vulkanm1.reflegs} stock-reference legs excluded); both
 cells are exact.
 
-\paragraph{Unvetoed rounds, Conductor off.}
+\paragraph{Learned veto versus fixed depth.}
 The learned margin veto on the GB10 dense pair clears plain on both
 targets (\rv{gb10veto.32b.veto-vs-plain}$\times$,
 \rv{gb10veto.14b.veto-vs-plain}$\times$) and trails static in every
@@ -1177,17 +1174,12 @@ abstract transitions and one bounded instance; numerics, weak memory and
 process recovery sit outside them. Sampled decoding, model quality and
 fleet capacity are outside this paper.
 
-Reproduction is one command per checkout:
-\texttt{scripts/run\_ablations.py} hash-verifies every pinned run
-artifact, re-runs the host-runnable recompute suites (the held-out
-RTX~5090 verdict among them), and regenerates every table and inline
-value in this paper from those bytes. Table~\ref{tab:ablations} records,
-per engine, whether the suite re-executes on any checkout or needs the
-measured host named by its environment; the harness and the artifact
-registry are hash-pinned inside it, so a number in this paper traces
-to the exact bytes that produced it.
-
-\rtab{ablations}
+From the repository root, run
+\texttt{python3 scripts/sync\_paper\_tables.py -{}-check} to check the
+pinned data, table generation and manuscript references. This offline
+check does not execute inference. Table~\ref{tab:ablations} lists
+additional checks and their host requirements. In particular the Strata
+entry there is not a replay of the RTX 3090 HTTP experiment.
 
 \section{Related work}
 \label{sec:related}
@@ -1274,6 +1266,18 @@ a typed cut and return the same tokens, and whether the cut is faster
 than either engine alone. KVCC compiles KV optimizations into serving
 backends~\cite{huang2026kvcc}; that layer can feed a translation path.
 
+\paragraph{Optimizing one engine versus composing a live request.}
+EvoEngine, published as EngineTailor~\cite{qin2026enginetailor},
+gives an agent a complete engine for one model, device and workload.
+An independent verifier checks candidate changes against a reference
+and times the request. The output of that offline search is an
+optimized engine. \sys{} instead acts while a request runs: a proposer
+can lose the next round, or a decoder can inherit another engine's
+cache. The two decisions are complementary. An optimized engine can
+participate if its adapter exposes the required state and operations.
+The single-worker Strata result alone does not demonstrate that handoff;
+Table~\ref{tab:xkv} tests it directly.
+
 \paragraph{Generating an engine versus bridging two.}
 InferGen removes the need for per-model engine
 work~\cite{sun2026infergen}. It compiles a model's training forward
@@ -1305,31 +1309,19 @@ sides, so a BCA model would need both engines to carry the extra
 dimensions, and a bridge would have to preserve whatever refresh rule
 BCA applies to those dimensions as tokens arrive.
 
+\FloatBarrier
 \section{Conclusion}
-\sys{} separates the decisions that change placement and work from the
-authority that changes output. With the target's greedy sequence as the
-contract and OECP-1 as the vendor-neutral engine interface, composition
-across engines becomes checkable: the round protocol is machine-checked,
-the verify kernel is bit-exact on \rv{exact.archs} architectures,
-\texttt{splice tune} binds host profiles and launch decisions to the
-machine, and every cell reports parity beside its rate. The cost model
-then says where composition pays. It pays where the verifier amortizes
-and the proposer yields (\rv{heldout.lookup.vs-plain}\% with an online
-policy, \rv{engines.adapt5060.speedup}$\times$ plain and
-\rv{engines.adapt5060.vs-static}$\times$ static with adaptive draft
-depth, \rv{frozen3.dflash.vs-ref}\% on RTX 5090 and
-\rv{engines.gb10llama.speedup}$\times$ on GB10 with a DFlash2 drafter)
-and where a receiver's prefill is slow (\rv{xkv.64k.speedup}$\times$ at
-64K on a 16\,GB GPU). Outside managed decode, engine-native speculation
-reaches \rv{engines.stratamtp.speedup}$\times$ (RTX 5060 Ti) and
-\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP. The
-declined compositions, exact and slower, are measured together in the
-routing ablation (Section~\ref{sec:routing-ablation}). Where the
-verifier is cheap and the drafter yields, the cell closes: a draft model
-behind the same verify is a lossless
-\rv{gb10veto.32b.static-vs-plain}$\times$ on Qwen3-32B and
-\rv{gb10veto.14b.static-vs-plain}$\times$ on Qwen3-14B. The
-pre-registered \qwen{} and \inkling{} quartets remain open.
+The target decides which tokens to emit. The composition layer decides
+where to compute them and how many guesses to check together. In the
+Strata worker, batching raises decode rate by a factor of
+\rv{engines.strata3090.speedup}; the client sees a factor of
+\rv{engines.strata3090.wall-speedup} with prefill included. In the
+cross-engine experiment, moving a 64K cache pays because the receiver
+would otherwise spend much longer reading the prompt. A fast receiver
+reverses that choice. Both comparisons require the same test: keep the
+reference tokens fixed and charge the proposed route for all the work
+the client waits for. The pre-registered \qwen{} and \inkling{}
+quartets in Appendix~\ref{app:cells} remain open.
 
 \paragraph{AI use and responsible release.}
 AI assistance drafted and checked parts of the manuscript and tooling;
@@ -1346,12 +1338,12 @@ prompts, topology and credentials from logs and traces.
 
 \appendix
 \section{Reproduction checklist}
+\rtab{ablations}
 \label{app:artifact}
 \paragraph{Run registry and paper build.}
 \path{paper/verified_receipts.json} pins every run artifact by path and
 SHA-256. \path{scripts/sync_paper_tables.py} verifies each pin, checks
-counterbalanced order, elapsed times and full ID arrays where the
-artifact carries them, recomputes every rate and ratio, and writes
+order, times and ID arrays for the matched RTX 3090 panel, and writes
 \path{paper/receipts.tex}, which defines each table and each number the
 manuscript quotes. A number transcribed from a prose log must occur
 inside a quoted excerpt of the pinned bytes. The manuscript is linted:
@@ -1365,8 +1357,12 @@ python3 scripts/make_paper_figs.py
 latexmk -cd -pdf -halt-on-error \
   paper/neuralsplice.tex
 \end{verbatim}
-The build uses \path{paper/references.bib}, standard TeX Live packages,
-and no shell escape.
+The build uses Python with Matplotlib, \path{paper/references.bib},
+standard TeX Live packages and no shell escape. For the RTX 3090
+experiment, look up \texttt{ENGSTRATA3090} and
+\texttt{ENGSTRATA3090ROWS} in the registry. The accompanying README
+links the exact input IDs, worker logs and engine patch. The model
+packs and compiled workers are separate inputs.
 
 \paragraph{Build and proof pins.}
 The native door is built from \path{layer-splice/native/splice-core}
