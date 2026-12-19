@@ -660,10 +660,6 @@ def _up_model(argv: Sequence[str]) -> int:
         parser.error(f"model not found: {args.weights}")
     binary = shutil.which("splice-door")
     if not binary:
-        sibling = Path(sys.executable).parent / "splice-door"
-        if sibling.is_file():
-            binary = str(sibling)
-    if not binary:
         print(
             "Install the model supervisor with `python -m pip install -e ./layer-splice` "
             "and build the native workers (see AGENTS.md).",
@@ -754,10 +750,6 @@ def _managed_model(route: Any, bind: str) -> tuple[Path | None, str, list[str]]:
     if bind != "127.0.0.1":
         return None, "managed decode listens on 127.0.0.1 only", []
     door = shutil.which("splice-door")
-    if not door:
-        sibling = Path(sys.executable).parent / "splice-door"
-        if sibling.is_file():
-            door = str(sibling)
     if not door:
         return None, "splice-door is not installed (python -m pip install -e ./layer-splice)", []
     free = hardware.free_model_memory()
