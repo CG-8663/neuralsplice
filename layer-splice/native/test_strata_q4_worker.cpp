@@ -60,14 +60,34 @@ struct FakeQ4Engine {
     int saved_pos = 0;
     int restored = 0;
     std::atomic<int> processed{0};
+    std::vector<int32_t> history;
+    LsQ4Images<LsQ4HostImage> images;
 
     int chunk_size() const { return 4; }
-    bool save_prefix() { saved_pos = cur_pos; return true; }
-    bool restore_prefix(const int32_t *, int n) {
-        if (n != saved_pos || n > cur_pos) return false;
+    bool save_prefix(const int32_t* ids, int n, int first, bool boundary) {
+        saved_pos = n;
+        return images.save(ids, n, first, boundary, [&](LsQ4HostImage& image, size_t cap) {
+            const size_t bytes = history.size() * sizeof(int32_t);
+            if (history.size() != static_cast<size_t>(n) || bytes > cap ||
+                !std::equal(history.begin(), history.end(), ids)) return false;
+            image.bytes.resize(bytes);
+            std::memcpy(image.bytes.data(), history.data(), bytes);
+            return true;
+        });
+    }
+    bool restore_prefix(const int32_t* ids, int n, const LsQ4HostImage& image) {
+        if (!ids || image.bytes.size() != static_cast<size_t>(n) * sizeof(int32_t)) return false;
+        history.resize(static_cast<size_t>(n));
+        std::memcpy(history.data(), image.bytes.data(), image.bytes.size());
+        if (!std::equal(history.begin(), history.end(), ids)) return false;
         cur_pos = n;
         restored++;
         return true;
+    }
+    bool restore_prefix_exact(const int32_t* ids, int n, int& first) {
+        return images.restore_exact(ids, n, first, [&](const LsQ4HostImage& image, int saved_n) {
+            return restore_prefix(ids, saved_n, image);
+        });
     }
     void start_greedy(int) { round_idx = 0; }
     void reset_suffix(const int32_t *, int) {}
@@ -101,6 +121,7 @@ struct FakeQ4Engine {
     void reset() {
         resets += 1;
         cur_pos = 0;
+        history.clear();
         round_idx = 0;
     }
 
@@ -108,6 +129,7 @@ struct FakeQ4Engine {
 
     bool prefill(const int32_t * ids, int S, std::vector<float> * logits, int & out_tok, std::string &) {
         processed += S;
+        history.insert(history.end(), ids, ids + S);
         cur_pos += S;
         if (logits) fill_logits(ids[S - 1], *logits, out_tok);
         else out_tok = next_tok(ids[S - 1], active_vocab);
@@ -116,10 +138,32 @@ struct FakeQ4Engine {
 
     bool decode_plain(const int32_t * ids, int S,
                       std::vector<float> * logits, int & out_tok, std::string &) {
+        history.insert(history.end(), ids, ids + S);
         cur_pos += S;
         if (logits) fill_logits(ids[S - 1], *logits, out_tok);
         else out_tok = next_tok(ids[S - 1], active_vocab);
         return true;
+    }
+
+    bool step_sampled(int anchor, int k, const LsQ4Sampling & params, int * out, int & n, int & offered,
+                      int & rows, uint32_t &, uint32_t &, std::string &) {
+        std::mt19937_64 rng(params.seed);
+        std::vector<float> logits;
+        std::vector<uint16_t> bits(params.vocab);
+        ls_q4::Distribution target;
+        offered = k;
+        rows = k + 1;
+        int proposals[7];
+        for (int j = 0; j < k; ++j)
+            proposals[j] = next_tok(j ? proposals[j - 1] : anchor, active_vocab);
+        n = ls_q4::sample_rows(proposals, k, out, rng, target, [&](int j) {
+            int argmax;
+            fill_logits(j ? proposals[j - 1] : anchor, logits, argmax);
+            std::transform(logits.begin(), logits.begin() + params.vocab, bits.begin(), ls_q4_f32_to_f16);
+            return ls_q4::distribution(bits.data(), params, target);
+        });
+        cur_pos += n;
+        return n > 0;
     }
 
     bool step_managed(int32_t anchor, int K, int * out_toks, int & out_n, int & out_off,
@@ -133,6 +177,7 @@ struct FakeQ4Engine {
             cur = next_tok(cur, active_vocab);
             out_toks[i] = cur;
         }
+        history.insert(history.end(), out_toks, out_toks + out_n);
         cur_pos += out_n;
         out_off = df2_enabled ? k : 0;
         out_rows = out_off + 1;
@@ -265,8 +310,8 @@ static void t_managed_and_send_logits() {
     CHECK(died.empty(), "worker died: %s", died.c_str());
     CHECK(st.total_reqs == 3 && st.total_rounds == 2, "reqs=%llu rounds=%llu",
           (unsigned long long) st.total_reqs, (unsigned long long) st.total_rounds);
-    // Two RESETs between 3 requests, zero redundant resets inside prefill
-    CHECK(eng.resets == 2, "expected 2 resets (no double reset), got %d", eng.resets);
+    // Cached prompt replay avoids the second cold engine reset.
+    CHECK(eng.resets == 1, "expected one cold reset, got %d", eng.resets);
 }
 
 static void t_prefix() {

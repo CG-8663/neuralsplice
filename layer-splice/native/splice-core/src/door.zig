@@ -408,7 +408,7 @@ const Door = struct {
     telem_arm_switches: u64 = 0,
     telem_parity_probes: u64 = 0,
     telem_parity_fails: u64 = 0,
-    /// Requests served by sampled plain decode (temperature > 0): no drafts offered.
+    /// Requests drawn from the target distribution (temperature > 0).
     telem_sampled: u64 = 0,
     telem_managed: driver.ManagedTotals = .{},
     /// Guards the telem_* counters, the latency window and `meta`; recordRequest
@@ -943,7 +943,7 @@ fn runPipelineHooked(
     if (session.disconnected.load(.acquire)) return error.NoHealthyEngine;
     var suffix: ?*component_router.ComponentRouter = null;
     var draft_arm: ?usize = null;
-    // A sampled request decodes on the target alone: no draft arm is picked for it.
+    const q4_managed = cfg.managed and std.mem.eql(u8, cfg.engine_name, "strata");
     const router = if (sampled == null) session.comp_router else null;
     if (router) |r| {
         r.beginRequest();
@@ -1014,12 +1014,15 @@ fn runPipelineHooked(
         }
         if (!hit) {
             if (session.root_digest != null) {
-                // Root mutated or epoch moved: release the stale image.
-                _ = driver.rootOp(session.drv_in, session.stage_out, mailbox.lsp1.LSP1_ROOT_DROP, &hooks) catch {};
+                if (!q4_managed)
+                    _ = driver.rootOp(session.drv_in, session.stage_out, mailbox.lsp1.LSP1_ROOT_DROP, &hooks) catch {};
                 session.root_digest = null;
                 session.root_owner = null;
             }
-            try driver.resetWorkerKv(session.drv_in);
+            if (q4_managed)
+                try driver.resetOwnedWorkerKv(session.drv_in, r.owner, r.epoch)
+            else
+                try driver.resetWorkerKv(session.drv_in);
             const ack = try driver.rootSeed(alloc, &scratch, session.drv_in, session.stage_out, ids[0..r.n], null, &hooks);
             if (ev) |e| {
                 e.status = ack.status;
@@ -1051,7 +1054,11 @@ fn runPipelineHooked(
         if (session.alt_target) |at| try driver.resetWorkerKv(at.in_ch);
     }
     chunks[0] = feed_ids;
-    if (sampled) |s| return driver.runSampledPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, s, hooks);
+    if (sampled) |s| {
+        var request = s;
+        if (q4_managed) request.managed_k = spec_k;
+        return driver.runSampledPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, request, hooks);
+    }
     switch (pipePath(cfg, session)) {
         .managed => return driver.runManagedPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, spec_k, false, hooks),
         .steered => {
@@ -1504,10 +1511,12 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
             return writeJson(req, .bad_request, "{\"error\":\"root_prefix required with session\"}");
         if (s.len == 0 or rn == 0 or rn >= ids.len)
             return writeJson(req, .bad_request, "{\"error\":\"bad session or root_prefix\"}");
+        if (cfg.managed and std.mem.eql(u8, cfg.engine_name, "strata") and n_ctx < 11)
+            return writeJson(req, .bad_request, "{\"error\":\"session reset needs an 11-word channel\"}");
         root = .{ .n = rn, .digest = rootDigest(ids[0..rn]), .epoch = parsed.root_epoch orelse 0, .owner = rootOwner(s) };
     }
     // Temperature 0 is the greedy, exactness-gated path whatever top_p says: the
-    // argmax is in every nucleus. Above it the door samples on the target alone.
+    // argmax is in every nucleus. Above it the target defines the distribution.
     var sampler: sampling.Sampler = undefined;
     var sampled: ?sampling.Request = null;
     if (parsed.temperature > 0) {

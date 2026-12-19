@@ -138,7 +138,7 @@ pub const Stats = struct {
     ingest_ms: f64 = 0,
     stopped_early: bool = false,
     stopped: bool = false, // model EOG or matched user stop
-    sampled: bool = false, // drawn from the target's logits, no drafts offered
+    sampled: bool = false,
     terminal_id: ?u32 = null, // verified model EOG, never sent to the text sink
     spec_disabled: bool = false,
     watch_events: usize = 0,
@@ -250,6 +250,11 @@ fn fitsLogits(ch: *const Channel) bool {
 pub fn resetWorkerKv(ch: *Channel) !void {
     const rst = [_]u32{0xFFFFFFFF};
     try feed(ch, &rst, FLAG.FLAG_RESET | FLAG.FLAG_COMMIT, false);
+}
+
+pub fn resetOwnedWorkerKv(ch: *Channel, owner: [32]u8, epoch: u64) !void {
+    const words = [_]u32{0xFFFFFFFF} ++ @as([8]u32, @bitCast(owner)) ++ @as([2]u32, @bitCast(epoch));
+    try feed(ch, &words, FLAG.FLAG_RESET | FLAG.FLAG_COMMIT | mailbox.lsp1.LSP1_RESET_OWNER, false);
 }
 
 const Step = struct {
@@ -1020,45 +1025,65 @@ fn runChunkPipe(alloc: std.mem.Allocator, pipe: *ChunkPipe, chunks: []const []co
     return .{ .tokens = exact, .stats = stats };
 }
 
-/// Plain target decode for a sampled (temperature > 0) request. Every step asks
-/// the target for its full logits row and the sampler draws the next token, so
-/// the worker's argmax and any pieces it sends are not the answer. No drafts:
-/// a draft is verified against the argmax, which a sampled step does not follow.
+/// Only a worker that advertises rejection sampling on the prefill reply
+/// can replace the subsequent SEND_LOGITS steps with managed windows.
 pub fn runSampledPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *Channel, chunks: []const []const u32, n_decode: usize, req: sampling.Request, hooks: Hooks) !PipeResult {
     if (hooks.chunk_pipe != null or hooks.suffix != null) return error.ProtocolViolation;
     if (n_decode == 0) return error.InvalidLimit;
     var tokens = std.ArrayList(u32).empty;
     errdefer tokens.deinit(alloc);
     var stats = Stats{ .sampled = true };
+    var scratch = std.ArrayList(u32).empty;
+    defer scratch.deinit(alloc);
     const t0 = nowUs();
     var tok: u32 = 0;
+    var can_sample = false;
     for (chunks, 0..) |chunk, i| {
         const last = i + 1 == chunks.len;
         try feed(drv_in, chunk, if (last) FLAG.FLAG_SEND_LOGITS else 0, false);
-        if (last) tok = try sampleStep(stage_out, req.sampler, &hooks) else {
+        if (last) tok = try sampleStep(stage_out, req.sampler, &hooks, &can_sample) else {
             try waitFor(stage_out, &hooks);
             stage_out.ack();
         }
     }
     const t1 = nowUs();
-    while (true) {
-        if (req.isEog(tok)) {
-            stats.stopped = true;
-            stats.terminal_id = tok;
-            break;
-        }
-        try tokens.append(alloc, tok);
-        if (hooks.sink) |sink| {
-            if (!try sink.emit(sink.ctx, tok, null)) {
+    const managed = can_sample and req.managed_k > 0 and drv_in.capacity >= 9 * 4;
+    var batch: []const u32 = (&tok)[0..1];
+    decode: while (true) {
+        for (batch, 0..) |id, i| {
+            if (id >= req.sampler.weights.len) return error.ProtocolViolation;
+            if (req.isEog(id)) {
                 stats.stopped = true;
-                break;
+                stats.terminal_id = id;
+                break :decode;
+            }
+            try tokens.append(alloc, id);
+            if (i + 1 < batch.len) stats.accepted += 1;
+            if (hooks.sink) |sink| {
+                if (!try sink.emit(sink.ctx, id, null)) {
+                    stats.stopped = true;
+                    break :decode;
+                }
             }
         }
         if (tokens.items.len >= n_decode) break;
         if (deadlineHit(&hooks)) return error.Deadline;
         try checkCancel(&hooks);
-        try feed(drv_in, &.{tok}, FLAG.FLAG_SEND_LOGITS, false);
-        tok = try sampleStep(stage_out, req.sampler, &hooks);
+        if (managed) {
+            const k = @min(req.managed_k, 7, n_decode - tokens.items.len - 1);
+            const p = req.sampler.params;
+            const seed = req.sampler.prng.random().int(u64);
+            const words = [_]u32{ tokens.items[tokens.items.len - 1], @intCast(k) } ++
+                @as([2]u32, @bitCast(p.temperature)) ++ @as([2]u32, @bitCast(p.top_p)) ++
+                @as([2]u32, @bitCast(seed)) ++ [_]u32{@intCast(req.sampler.weights.len)};
+            try feed(drv_in, &words, mailbox.lsp1.LSP1_MANAGED | mailbox.lsp1.LSP1_SAMPLE_MANAGED, false);
+            const got = try consumeManaged(alloc, &scratch, stage_out, k, &hooks);
+            recordManaged(&stats, got.stats);
+            batch = got.step.toks;
+        } else {
+            try feed(drv_in, &.{tok}, FLAG.FLAG_SEND_LOGITS, false);
+            tok = try sampleStep(stage_out, req.sampler, &hooks, &can_sample);
+        }
     }
     stats.t_prefill_s = @as(f64, @floatFromInt(t1 - t0)) / 1e6;
     stats.t_decode_s = @as(f64, @floatFromInt(nowUs() - t1)) / 1e6;
@@ -1068,10 +1093,11 @@ pub fn runSampledPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
 }
 
 /// Drain one SEND_LOGITS step: the argmax record, then the [1,1,V] fp16 row.
-fn sampleStep(ch: *Channel, sampler: *sampling.Sampler, hooks: *const Hooks) !u32 {
+fn sampleStep(ch: *Channel, sampler: *sampling.Sampler, hooks: *const Hooks, can_sample: *bool) !u32 {
     try waitFor(ch, hooks);
     const head = ch.peek();
     const asked = head.flags & FLAG.FLAG_SEND_LOGITS != 0 and head.flags & FLAG.FLAG_VERIFY == 0;
+    can_sample.* = head.flags & mailbox.lsp1.LSP1_CAN_SAMPLE_MANAGED != 0;
     ch.ack();
     if (!asked) return error.ProtocolViolation;
     try waitFor(ch, hooks);
@@ -1389,6 +1415,19 @@ fn consumeManaged(alloc: std.mem.Allocator, scratch: *std.ArrayList(u32), out: *
     return .{ .step = step, .stats = stats };
 }
 
+fn recordManaged(stats: *Stats, round: ManagedStats) void {
+    observeSpecRound(stats, round.offered, round.accepted);
+    stats.offered += round.offered;
+    stats.managed.add(.{
+        .rounds = 1,
+        .drafted = @intFromBool(round.offered > 0),
+        .rows = round.rows,
+        .draft_us = round.draft_us,
+        .verify_us = round.verify_us,
+        .commit_us = round.commit_us,
+    });
+}
+
 /// One MANAGED record per round: the worker drafts in process, verifies and
 /// commits. Emitted tokens are target argmaxes, as in runSpecPipeline; the
 /// draft RTT, the VERIFY RTT and the COMMIT collapse into one round trip.
@@ -1419,9 +1458,7 @@ pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
         try feed(drv_in, &.{ tokens.items[tokens.items.len - 1], @intCast(k) }, hooks.pieceFlag() | mailbox.lsp1.LSP1_MANAGED, false);
         const got = try consumeManaged(alloc, &scratch, stage_out, k, &hooks);
         reflex.observe(got.stats);
-        observeSpecRound(&stats, got.stats.offered, got.stats.accepted);
-        stats.offered += got.stats.offered;
-        stats.managed.add(.{ .rounds = 1, .drafted = @intFromBool(got.stats.offered > 0), .rows = got.stats.rows, .draft_us = got.stats.draft_us, .verify_us = got.stats.verify_us, .commit_us = got.stats.commit_us });
+        recordManaged(&stats, got.stats);
         try trimKv(drv_in, try emitBatch(alloc, &hooks, &stats, &tokens, n_decode, got.step, got.step.toks.len, got.stats.offered));
     }
     // The last round is not known in advance: END rides an empty COMMIT.

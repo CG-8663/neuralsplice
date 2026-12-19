@@ -1,0 +1,210 @@
+#include "ls_q4_prefix.h"
+
+#include <cassert>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <vector>
+
+struct CpuQ4Engine {
+    LsQ4Images<LsQ4HostImage> images;
+    std::vector<int32_t> state;
+    int calls = 0;
+    int restored = 0;
+    int fail_restores = 0;
+    int chunk = 4;
+
+    int pos() const { return static_cast<int>(state.size()); }
+    int chunk_size() const { return chunk; }
+    void reset() { state.clear(); }
+    void reset_suffix(const int32_t*, int) {}
+    bool prefill(const int32_t* ids, int n, std::vector<float>*, int& next, std::string&) {
+        ++calls;
+        state.insert(state.end(), ids, ids + n);
+        next = state.back() * 17 + 3;
+        return true;
+    }
+    bool save_prefix(const int32_t* ids, int n, int first, bool boundary) {
+        return images.save(ids, n, first, boundary, [&](LsQ4HostImage& image, size_t cap) {
+            const size_t bytes = state.size() * sizeof(int32_t);
+            if (state.size() != static_cast<size_t>(n) || bytes > cap ||
+                !std::equal(state.begin(), state.end(), ids)) return false;
+            image.bytes.resize(bytes);
+            std::memcpy(image.bytes.data(), state.data(), bytes);
+            return true;
+        });
+    }
+    bool restore_prefix(const int32_t* ids, int n, const LsQ4HostImage& image) {
+        if (fail_restores > 0) { --fail_restores; return false; }
+        if (!ids || image.bytes.size() != static_cast<size_t>(n) * sizeof(int32_t)) return false;
+        state.resize(static_cast<size_t>(n));
+        std::memcpy(state.data(), image.bytes.data(), image.bytes.size());
+        if (!std::equal(state.begin(), state.end(), ids)) return false;
+        ++restored;
+        return true;
+    }
+    bool restore_prefix_exact(const int32_t* ids, int n, int& first) {
+        return images.restore_exact(ids, n, first, [&](const LsQ4HostImage& image, int saved_n) {
+            return restore_prefix(ids, saved_n, image);
+        });
+    }
+};
+
+static void run_prefix(LsQ4Prefix& prefix, CpuQ4Engine& engine,
+                       const std::vector<int32_t>& ids, int& next, int& reused) {
+    std::string err;
+    assert(prefix.prefill(engine, ids.data(), static_cast<int>(ids.size()), nullptr,
+                          next, reused, err));
+    assert(err.empty());
+    assert(engine.state == ids);
+    assert(engine.pos() == static_cast<int>(ids.size()));
+}
+
+static void test_short_and_chunk_replay() {
+    CpuQ4Engine e;
+    LsQ4Prefix p;
+    int next = 0, reused = 0;
+    const std::vector<int32_t> short_ids{2, 3};
+    run_prefix(p, e, short_ids, next, reused);
+    assert(reused == 0 && e.calls == 1);
+    const int short_first = next;
+    e.reset();
+    run_prefix(p, e, short_ids, next, reused);
+    assert(reused == 2 && next == short_first && e.calls == 1); // short prompts cache at n
+
+    e.reset();
+    const std::vector<int32_t> seed{1, 2, 3, 4};
+    run_prefix(p, e, seed, next, reused);
+    e.reset();
+    const std::vector<int32_t> long_ids{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    run_prefix(p, e, long_ids, next, reused);
+    assert(reused == 4);
+    e.reset();
+    const std::vector<int32_t> branch{1, 2, 3, 4, 5, 6, 70, 71, 72};
+    run_prefix(p, e, branch, next, reused);
+    assert(reused == 4 && e.calls == 6); // only a proven chunk boundary is replayed
+}
+
+static void test_owner_epoch_and_root_aba() {
+    CpuQ4Engine e;
+    LsQ4Prefix p;
+    int next = 0, reused = 0;
+    std::array<uint8_t, 32> a{}, b{};
+    a[0] = 0xA1; b[0] = 0xB2;
+    const std::vector<int32_t> root{4, 5, 6, 7, 8}; // unaligned, longer than one chunk
+    p.set_owner(a, 7);
+    run_prefix(p, e, root, next, reused);
+    const int root_first = next;
+    assert(p.root(e, LSP1_ROOT_SNAP) == 0);
+    const int calls_after_a = e.calls;
+    const int32_t suffix_a[] = {90};
+    std::string err;
+    assert(p.prefill(e, suffix_a, 1, nullptr, next, reused, err));
+    assert(e.state == std::vector<int32_t>({4,5,6,7,8,90}));
+    assert(p.root(e, LSP1_ROOT_RESTORE) == 0);
+    assert(e.pos() == 5 && e.state == root && p.first == root_first);
+
+    p.set_owner(b, 3);
+    e.reset();
+    run_prefix(p, e, root, next, reused);
+    assert(e.calls == calls_after_a + 3); // suffix append plus B cold prefill
+    p.set_owner(a, 7);
+    e.reset();
+    const int before_aba = e.calls;
+    run_prefix(p, e, root, next, reused);
+    assert(reused == 5 && next == root_first && e.pos() == 5 && e.calls == before_aba);
+
+    p.set_owner(a, 8); // same owner bytes, different epoch is a different namespace
+    e.reset();
+    const int before_epoch = e.calls;
+    run_prefix(p, e, root, next, reused);
+    assert(e.calls == before_epoch + 2);
+    p.set_owner(a, 7);
+    e.reset();
+    const int before_old_epoch = e.calls;
+    run_prefix(p, e, root, next, reused);
+    assert(reused == 5 && next == root_first && e.calls == before_old_epoch);
+
+    p.clear_owner();
+    e.reset();
+    const int before_anonymous = e.calls;
+    run_prefix(p, e, root, next, reused);
+    assert(e.calls == before_anonymous + 2); // anonymous cannot reuse tagged A
+    assert(p.root(e, LSP1_ROOT_DROP | LSP1_ROOT_RESTORE) == 2);
+    assert(p.root(e, LSP1_ROOT_DROP) == 0);
+    assert(p.root(e, LSP1_ROOT_RESTORE) == 1); // DROP releases lease, preserves images
+}
+
+static void test_restore_failure_and_budget() {
+    CpuQ4Engine e;
+    LsQ4Prefix p;
+    int next = 0, reused = 0;
+    const std::vector<int32_t> seed{10, 11, 12, 13};
+    run_prefix(p, e, seed, next, reused);
+    e.reset();
+    const std::vector<int32_t> ids{10, 11, 12, 13, 14, 15, 16, 17};
+    run_prefix(p, e, ids, next, reused);
+    e.images.set_byte_limit(0);
+    e.reset();
+    e.fail_restores = 2; // reject exact and shorter aligned candidates
+    const int calls_before = e.calls;
+    run_prefix(p, e, ids, next, reused);
+    assert(e.calls == calls_before + 1 && e.state == ids && e.images.size() == 0);
+
+    e.images.set_byte_limit(4 * sizeof(int32_t));
+    const std::vector<int32_t> tiny{1};
+    e.reset();
+    run_prefix(p, e, tiny, next, reused);
+    const size_t retained = e.images.byte_count();
+    const std::vector<int32_t> too_big{20,21,22,23,24};
+    e.state = too_big; // a live, exact-size engine state; only the cache budget rejects it
+    assert(!e.save_prefix(too_big.data(), static_cast<int>(too_big.size()), 1, false));
+    assert(e.images.byte_count() == retained && e.images.has_exact(tiny.data(), 1));
+}
+
+static void test_lru_slots_and_byte_budget() {
+    LsQ4Images<LsQ4HostImage> cache;
+    cache.set_byte_limit(1024);
+    auto save = [&](int32_t id, size_t bytes) {
+        return cache.save(&id, 1, id + 100, true, [&](LsQ4HostImage& image, size_t limit) {
+            if (bytes > limit) return false;
+            image.bytes.assign(bytes, static_cast<uint8_t>(id));
+            return true;
+        });
+    };
+    for (int32_t i = 0; i < 16; ++i) assert(save(i, 4));
+    int first = 0;
+    const int32_t oldest = 0;
+    assert(cache.restore_exact(&oldest, 1, first, [](const LsQ4HostImage& image, int) {
+        return image.bytes.size() == 4;
+    })); // touch oldest
+    assert(save(16, 4));
+    const int32_t second = 1, third = 2;
+    assert(cache.size() == 16 && cache.has_exact(&oldest, 1));
+    assert(!cache.has_exact(&second, 1) && cache.has_exact(&third, 1));
+
+    LsQ4Images<LsQ4HostImage> bytes;
+    bytes.set_byte_limit(8);
+    auto save_bytes = [&](int32_t id, size_t count) {
+        return bytes.save(&id, 1, 0, true, [&](LsQ4HostImage& image, size_t limit) {
+            if (count > limit) return false;
+            image.bytes.assign(count, 0x5a);
+            return true;
+        });
+    };
+    const int32_t id1 = 1, id2 = 2, id3 = 3;
+    assert(save_bytes(id1, 4) && save_bytes(id2, 4));
+    assert(bytes.restore_exact(&id1, 1, first, [](const LsQ4HostImage&, int) { return true; }));
+    assert(save_bytes(id3, 4));
+    assert(bytes.byte_count() == 8 && bytes.has_exact(&id1, 1) && !bytes.has_exact(&id2, 1) && bytes.has_exact(&id3, 1));
+    assert(!save_bytes(4, 12));
+    assert(bytes.byte_count() == 8 && bytes.has_exact(&id1, 1) && bytes.has_exact(&id3, 1));
+}
+
+int main() {
+    test_short_and_chunk_replay();
+    test_owner_epoch_and_root_aba();
+    test_restore_failure_and_budget();
+    test_lru_slots_and_byte_budget();
+    std::cout << "Q4 prefix cache behavior: ok\n";
+}

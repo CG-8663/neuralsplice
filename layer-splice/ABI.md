@@ -274,6 +274,21 @@ produce(buf):                        consume():
   COMMIT, and `/v1/splice/stats` adds `managed` round, row and
   microsecond totals to the `spec` counters.
 
+- On a `SEND_LOGITS` prefill reply only, bit 15 advertises managed sampling.
+  Without that bit the door continues to sample each target row itself.
+  With it the door may send `MANAGED | SAMPLE_MANAGED` (bit 21) in `[1,9,0]`
+  u32 records: anchor, K, temperature (f64), top_p (f64), seed (u64),
+  and the unpadded vocabulary width. Each two-word value uses native order.
+  The reply uses the same token and stats records as greedy `MANAGED`.
+  The Strata worker uses a deterministic DFlash2 proposal `d` and accepts
+  with target probability `p(d)`. Otherwise it draws from the target with
+  `d` excluded. Each other token `i` thus has probability
+  `(1-p(d)) * p(i)/(1-p(d)) = p(i)`. All accepted rows earn one target draw.
+
+- `RESET_OWNER` (bit 22) extends `COMMIT | RESET` to `[1,11,0]`:
+  `0xffffffff`, the 32-byte session digest, and the u64 root epoch.
+  Plain resets select the anonymous cache. A hit also requires exact token IDs.
+
 - `WANT_PIECES` (bit 8) requests inline target vocabulary bytes. Only
   `HAS_PIECES` (bit 9) signals success. The u32 `[1,S,18]` payload is
   S contiguous argmax IDs followed by S slots of one u32 byte length and
