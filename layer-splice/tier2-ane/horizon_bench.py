@@ -7,6 +7,8 @@
 Build horizon.dylib per horizon_macos.m. Linux takes --backend H17 or H18G and --compiler,
 or --pack pointing to the output of --emit for the same prompt. Use --dual on dual H18G only.
 For sparse layer replay add --coda 32768 65536 131072 --tokens 16 (see coda_bench.py).
+On macOS add --mlp for prompt-trained branch MLP vs batched and late CPU, lookup and plain.
+Rebuild horizon.dylib first. Training and compilation are reported separately from warm decode.
 """
 
 from __future__ import annotations
@@ -16,17 +18,17 @@ import fcntl
 import json
 import os
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from time import perf_counter_ns as clock
 
 import numpy as np
-
 from tier2_ane.ane_compiler import DEFAULT_MIL_HWXC
 from tier2_ane.ane_runtime import DEFAULT_LOCK_PATH, _held_lock_fd
 from tier2_ane.backend import bind_banks
+from tier2_ane.branch_mlp import BranchMLP, BranchWorker, emit_mlp
 from tier2_ane.horizon import BANDS, Bank, Horizon, verified
-from tier2_ane.horizon_device import AppleConductorBackend, emit
+from tier2_ane.horizon_device import AppleConductorBackend, emit, mac_mlp
 from tier2_ane.parity import cache_digest, check_rows, restore
 
 
@@ -95,7 +97,6 @@ def cpu_lookup(bank, history, limit):
 def decode(model, prompt, eos, count, width, banks, arm, worker, audit=False):
     import mlx.core as mx
     from mlx_lm.models.cache import ArraysCache, KVCache, make_prompt_cache
-
     from tier2_ane.exact_rows import exact_rows
 
     cache = make_prompt_cache(model)
@@ -103,6 +104,7 @@ def decode(model, prompt, eos, count, width, banks, arm, worker, audit=False):
         raise ValueError('this benchmark requires append-only KVCache or single-stream ArraysCache')
     recurrent = [c for c in cache if isinstance(c, ArraysCache)]
     use_device = arm in ('ane', 'shadow', 'serial')
+    neural = isinstance(worker, BranchWorker)
     # Keep the last prompt ID as the first verify anchor. Exclude prefill equally in all arms.
     prefill = clock()
     model(mx.array([prompt[:-1]], dtype=mx.uint32), cache=cache)
@@ -118,10 +120,7 @@ def decode(model, prompt, eos, count, width, banks, arm, worker, audit=False):
         if use_device:
             ticket = worker.start(history)
         inputs = (history[-1], *draft)
-        if not draft:
-            logits = model(mx.array([inputs], dtype=mx.uint32), cache=cache)
-            rows = mx.argmax(logits[0], axis=-1).tolist()
-        elif arm == 'serial':
+        if draft and arm == 'serial':
             queued, checkpoints = [], []
             for token in inputs:
                 prediction = mx.argmax(model(mx.array([[token]], dtype=mx.uint32), cache=cache))
@@ -130,13 +129,22 @@ def decode(model, prompt, eos, count, width, banks, arm, worker, audit=False):
                 checkpoints.append([c.cache.copy() for c in recurrent])
             rows = [int(row.item()) for row in queued]
         else:
-            logits, checkpoints = exact_rows(model, inputs, cache)
-            rows = mx.argmax(logits[0], axis=-1).tolist()
+            if draft:
+                logits, checkpoints = exact_rows(model, inputs, cache)
+            else:
+                logits = model(mx.array([inputs], dtype=mx.uint32), cache=cache)
+            predictions = mx.argmax(logits[0], axis=-1)
+            if neural:
+                mx.async_eval(predictions)
+                ticket = worker.start(history)
+            rows = predictions.tolist()
+            if neural:
+                ready = clock()
         if not rounds:
             first = clock()
         committed = verified(draft, rows, eos)
         offered += len(draft)
-        accepted += sum(a == b for a, b in zip(draft, committed))
+        accepted += sum(a == b for a, b in zip(draft, committed, strict=False))
         rounds += 1
         ended = committed[-1] in eos
         keep = len(committed)
@@ -160,7 +168,10 @@ def decode(model, prompt, eos, count, width, banks, arm, worker, audit=False):
         history.extend(committed)
         limit = min(width, count - (len(history) - len(prompt)) - 1)
         draft = ()
-        if use_device:
+        if neural:
+            draft = worker.finish(ticket, committed, limit, ready)
+            worker.spans.append(draft)
+        elif use_device:
             t = clock()
             span = worker.finish(ticket, committed, limit)
             polls.append((clock() - t) / 1000)
@@ -177,27 +188,54 @@ def decode(model, prompt, eos, count, width, banks, arm, worker, audit=False):
                   ttft_ms=(first - prefill) / 1e6, request_ms=(start - prefill + elapsed) / 1e6)
     if audit:
         print(json.dumps(dict(arm=arm, raw_rows_checked=checked, cache_cuts_checked=rounds, max_ulp=0)), flush=True)
+    if neural:
+        result['scored_rounds'] = len(worker.times)
+        if worker.times:
+            result['score_us'] = percentiles(worker.times)
+        if worker.intersections:
+            result['score_inside_host_verify_window_us'] = percentiles(worker.intersections)
     if polls:
         result.update(poll_us=percentiles(polls), submitted=worker.submitted, missed=worker.missed)
     result['cache_sha256'] = cache_digest(mx, cache)
     return ids, result
 
 
-def compare(model, prompt, eos, engines, args):
-    banks = [b for b, _ in engines]
-    arms = ('plain', 'shadow', 'serial', 'cpu', 'ane')
+def schedule(arms, pairs):
+    """Five-arm Williams design: balance positions and preceding workloads across five mirrors."""
+    yield from arms
+    for i in range(pairs):
+        order = [arms[(i + j) % 5] for j in (0, 1, 4, 2, 3)]
+        yield from order
+        yield from reversed(order)
+
+
+def compare(model, prompt, eos, engines, args, mlp=None):
+    banks = [Bank(prompt)] if mlp else [b for b, _ in engines]
+    arms = ('plain', 'cpu', 'mlp_late', 'mlp_cpu', 'mlp_ane') if mlp else ('plain', 'shadow', 'serial', 'cpu', 'ane')
     reference = None
     results = []
     print(json.dumps({'verifier': 'affine-rows', 'width': args.width, 'warmup': list(arms),
                       'gate': check_rows(model, prompt, args.width)}), flush=True)
-    for i, arm in enumerate(arms + (*arms, *reversed(arms)) * args.pairs):
-        with Horizon(engines) as worker:
-            audit = i < len(arms) and arm in ('cpu', 'ane')
+    proposals = None
+    order = schedule(arms, args.pairs) if mlp else arms + (*arms, *reversed(arms)) * args.pairs
+    for i, arm in enumerate(order):
+        audit = i < len(arms) and (arm in ('cpu', 'ane') or arm.startswith('mlp_'))
+        if arm.startswith('mlp_'):
+            net, project = mlp
+            context = BranchWorker(net, arm, project, audit)
+        else:
+            context = nullcontext() if mlp else Horizon(engines)
+        with context as worker:
             ids, result = decode(model, prompt, eos, args.tokens, args.width, banks, arm, worker, audit)
+        if isinstance(worker, BranchWorker):
+            if proposals is None:
+                proposals = worker.spans
+            elif worker.spans != proposals:
+                raise RuntimeError(f'{arm}: neural drafts differ from late CPU')
         if reference is None:
             reference, state = ids, result['cache_sha256']
         if ids != reference:
-            mismatch = next((i for i, pair in enumerate(zip(ids, reference)) if pair[0] != pair[1]),
+            mismatch = next((i for i, pair in enumerate(zip(ids, reference, strict=False)) if pair[0] != pair[1]),
                             min(len(ids), len(reference)))
             raise RuntimeError(f'{arm}: greedy divergence at {mismatch}: {ids[mismatch:mismatch+1]} '
                                f'vs {reference[mismatch:mismatch+1]}; reject this verifier')
@@ -208,6 +246,10 @@ def compare(model, prompt, eos, engines, args):
             print(json.dumps(result), flush=True)
     medians = {arm: float(np.median([r['tok_s'] for r in results if r['arm'] == arm]))
                for arm in arms}
+    if mlp:
+        ratios = {arm: medians['mlp_ane'] / medians[arm] for arm in arms[:-1]}
+        print(json.dumps(dict(greedy_ids=reference, median_tok_s=medians, mlp_ane_vs=ratios)))
+        return
     print(json.dumps(dict(greedy_ids=reference, median_tok_s=medians, ane_vs_plain=medians['ane']/medians['plain'],
                           ane_vs_serial=medians['ane']/medians['serial'], ane_vs_cpu=medians['ane']/medians['cpu'])))
 
@@ -234,6 +276,16 @@ def run(args):
             prompt = json.loads(args.ids.read_text())
         if not isinstance(prompt, list) or len(prompt) < 3 or not all(type(i) is int and i >= 0 for i in prompt):
             raise ValueError('expected a JSON array of at least three nonnegative token IDs')
+        if args.mlp:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            start = clock()
+            net = BranchMLP(prompt, args.width)
+            trained = clock()
+            project = stack.enter_context(mac_mlp(emit_mlp(root, net), args.dylib, net))
+            print(json.dumps(dict(branches=len(net.ids), input=net.shape, weights=[w.shape for w in net.weights],
+                                  train_ms=(trained - start) / 1e6, load_ms=(clock() - trained) / 1e6)), flush=True)
+            compare(model, prompt, eos, (), args, (net, project))
+            return
         root = args.out or Path(stack.enter_context(tempfile.TemporaryDirectory()))
         backend = AppleConductorBackend(target, root, args.compiler, args.dylib, dual=args.dual, pack=args.pack)
         if args.coda:
@@ -276,7 +328,10 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path)
     parser.add_argument('--pack', type=Path)
     parser.add_argument('--dual', action='store_true')
+    parser.add_argument('--mlp', action='store_true')
     args = parser.parse_args()
+    if args.mlp and (args.backend != 'macos' or not args.model or args.coda or args.out):
+        parser.error('--mlp requires macos and a live local model, without --coda or --out')
     if args.coda and (not args.model or args.pack):
         parser.error('--coda requires live model keys, not a prompt pack')
     if args.pairs < 1:
