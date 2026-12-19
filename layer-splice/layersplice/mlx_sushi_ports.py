@@ -25,7 +25,15 @@ def is_contiguous_range(indices: Sequence[int]) -> bool:
     return True
 
 
-def mtp_draft_batch_hidden(hidden, source: Sequence[int], *, step: int, reuse_hidden: bool, row_factory):
+def mtp_draft_batch_hidden(
+    hidden,
+    source: Sequence[int],
+    *,
+    step: int,
+    reuse_hidden: bool,
+    row_factory,
+    concat_rows,
+):
     n = len(source)
     if reuse_hidden and int(getattr(hidden, "shape", [0])[0]) == n:
         return hidden, True
@@ -35,7 +43,7 @@ def mtp_draft_batch_hidden(hidden, source: Sequence[int], *, step: int, reuse_hi
     if n == 1:
         return row_factory(hidden, source[0], source[0] + 1), False
     rows = [row_factory(hidden, i, i + 1) for i in source]
-    return row_factory.concat(rows, axis=0), False
+    return concat_rows(rows, axis=0), False
 
 
 def nax_min_m_for_bits(bits: int = 4) -> int:
@@ -118,18 +126,18 @@ def bench_draft_compaction(n_slots: int = 8, hidden: int = 2560, iters: int = 20
     def row(hid, a, b):
         return hid[a:b]
 
-    row.concat = mx.concatenate
-
     t0 = time.perf_counter()
     for _ in range(iters):
-        out, _ = mtp_draft_batch_hidden(h, src, step=1, reuse_hidden=False, row_factory=row)
+        out, _ = mtp_draft_batch_hidden(
+            h, src, step=1, reuse_hidden=False, row_factory=row, concat_rows=mx.concatenate)
         mx.eval(out)
     cont_ms = (time.perf_counter() - t0) * 1e3 / iters
 
     scattered = [i * 2 for i in range(n_slots)]
     t0 = time.perf_counter()
     for _ in range(iters):
-        out, _ = mtp_draft_batch_hidden(h, scattered, step=1, reuse_hidden=False, row_factory=row)
+        out, _ = mtp_draft_batch_hidden(
+            h, scattered, step=1, reuse_hidden=False, row_factory=row, concat_rows=mx.concatenate)
         mx.eval(out)
     scat_ms = (time.perf_counter() - t0) * 1e3 / iters
 

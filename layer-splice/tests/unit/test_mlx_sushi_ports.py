@@ -32,11 +32,11 @@ def test_mtp_hidden_compaction_numpy():
     def row(hid, a, b):
         return hid[a:b]
 
-    row.concat = np.concatenate
-
-    out, fast = sp.mtp_draft_batch_hidden(h, list(range(4)), step=1, reuse_hidden=False, row_factory=row)
+    out, fast = sp.mtp_draft_batch_hidden(
+        h, list(range(4)), step=1, reuse_hidden=False, row_factory=row, concat_rows=np.concatenate)
     assert fast and out.shape[0] == 4
-    out2, fast2 = sp.mtp_draft_batch_hidden(h, [0, 2, 4], step=1, reuse_hidden=False, row_factory=row)
+    out2, fast2 = sp.mtp_draft_batch_hidden(
+        h, [0, 2, 4], step=1, reuse_hidden=False, row_factory=row, concat_rows=np.concatenate)
     assert not fast2 and out2.shape[0] == 3
 
 
