@@ -210,7 +210,7 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
       <strong>A two-tier AI inside your AI.</strong> Neural Reflex reacts in
       microseconds on host CPU to hardware drift and bad drafts. Neural Conductor
       runs on an idle NPU to steer the run. On <code>:18092</code>,
-      <code>splice up MODEL.gguf</code> runs managed decode — drafts plus
+      <code>splice up MODEL.gguf</code> (or <code>MODEL.strata</code>) runs managed decode — drafts plus
       verification — while bare <code>splice up</code> routes to the engines you
       already run (llama.cpp, Strata, oMLX, mlx-serve). Managed decode speeds
       up calls <strong>losslessly</strong>: the real model checks every draft,
@@ -224,12 +224,12 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
 
   <div class="stats">
     <div class="stat">
-      <div class="stat__num">+22<em>%</em></div>
-      <div class="stat__cap label">tokens/s vs plain server · RTX 5090 held-out</div>
+      <div class="stat__num">304<em> tok/s</em></div>
+      <div class="stat__cap label">2.19× warm lossless managed decode · RTX 3090 Strata + DFlash2</div>
     </div>
     <div class="stat">
-      <div class="stat__num">2,560<em>/2,560</em></div>
-      <div class="stat__cap label">greedy token IDs identical · 20/20 calls</div>
+      <div class="stat__num">48<em>/48</em></div>
+      <div class="stat__cap label">ABBA legs bit-identical · 12/12 cross-binary FNV-64 exact</div>
     </div>
     <div class="stat">
       <div class="stat__num">0.4<em>µs</em></div>
@@ -246,10 +246,10 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
       <h2>Not another inference engine</h2>
       <span class="label">route · draft · verify</span>
     </div>
-    <pre class="route">splice up MODEL.gguf   your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──drafts + checks──▶ llama.cpp worker
-splice up              your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──forwards as is──▶ llama.cpp / Strata / oMLX / mlx-serve
-                        │
-                        └── live counters: GET /v1/splice/stats</pre>
+    <pre class="route">splice up MODEL.{gguf,strata}  your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──drafts + checks──▶ llama.cpp / Strata worker
+splice up                      your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──forwards as is──▶ llama.cpp / Strata / oMLX / mlx-serve
+                                │
+                                └── live counters: GET /v1/splice/stats</pre>
     <div class="tiers" style="margin-top:24px">
       <div class="plate tier">
         <span class="label">Tier 1 · shipped</span>
@@ -352,6 +352,7 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
       </thead>
       <tbody>
         <tr class="win"><td><strong>xkv-bridge 64K KV streaming</strong>, wall-clock (not speculation)</td><td>M1 Max iGPU (Vulkan) + RTX 5060 Ti</td><td>Qwen3-0.6B bf16</td><td class="num"><strong>7.16x</strong></td><td>exact, 4/4 ABBA pairs</td></tr>
+        <tr class="win"><td><strong>Managed decode, Strata Q4Lite + DFlash2</strong> (303.79 vs 138.27 tok/s decode; 280.35 pooled HTTP wall)</td><td>RTX 3090</td><td>Qwen4-35B-A3B Compact</td><td class="num"><strong>2.20x</strong></td><td>48/48 legs + 12/12 cross-binary FNV-64</td></tr>
         <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-32B Q4_K_M</td><td class="num">1.84x</td><td>48/48 runs token-identical</td></tr>
         <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-14B Q4_K_M fine-tune</td><td class="num">1.43x</td><td>48/48 runs token-identical</td></tr>
         <tr><td>Managed decode, llama.cpp + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">1.37x</td><td>132/132 legs</td></tr>
@@ -396,7 +397,7 @@ splice up              your app ──OpenAI API──▶ <span class="hot">Neur
         <tr><td><strong>mlx-serve</strong></td><td>macOS Metal</td><td>Tier-1 · CI if configured</td><td>R10 monolith + split seams</td></tr>
         <tr><td><strong>vLLM</strong></td><td>Linux CUDA</td><td>Tier-1 · CI if configured</td><td>R5 layer-range, 12/12 greedy</td></tr>
         <tr><td><strong>SGLang</strong></td><td>Linux CUDA</td><td>Tier-1 · CI if configured</td><td>R6 bitwise-equal hidden records</td></tr>
-        <tr><td>Strata</td><td>CUDA</td><td>experimental</td><td>16/16 token-identical 2-way split, GB10</td></tr>
+        <tr><td><strong>Strata</strong></td><td>CUDA</td><td>experimental</td><td>RTX 3090 managed decode 303.79 tok/s (2.20x; 280.35 pooled HTTP wall, 48/48 legs); GB10 16/16 split</td></tr>
         <tr><td>ik_llama.cpp</td><td>CUDA · CPU</td><td>experimental</td><td>token-identical 3-stage split</td></tr>
         <tr><td>sandrune</td><td>Apple-Silicon Linux/Vulkan</td><td>experimental</td><td>R8, 8/8 greedy on 3 arms</td></tr>
         <tr><td>Ollama</td><td>all</td><td>experimental</td><td>token-identical 2-stage split</td></tr>

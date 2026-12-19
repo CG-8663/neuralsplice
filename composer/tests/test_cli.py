@@ -590,3 +590,14 @@ def test_a_port_outside_1_to_65535_stops_before_anything_starts(argv, tmp_path, 
         main(argv)
     assert stop.value.code == 2
     assert "to 65535" in capsys.readouterr().err
+
+
+def test_is_model_detects_strata_magic(tmp_path):
+    from hccomposer.cli import _is_model
+
+    pack = tmp_path / "Qwen4-35B-A3B-Compact.strata"
+    pack.write_bytes(b"STRATA\x00\x01" + b"\x00" * 16)
+    assert _is_model(pack) is True
+    bad = tmp_path / "not-a-model.bin"
+    bad.write_bytes(b"NOTAMODEL")
+    assert _is_model(bad) is False

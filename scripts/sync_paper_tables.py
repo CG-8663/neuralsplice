@@ -52,7 +52,7 @@ FAMILIES = (
 # ENGVULKANM1 so the table can count only the independent decode legs.
 ENGINE_KEYS = (
     "ENGLLAMA3090", "ENGADAPT5060", "ENGVULKANM1", "ENGVULKANM1ROWS",
-    "ENGMLXCPU", "ENGSTRATA", "ENGPRISMML",
+    "ENGMLXCPU", "ENGSTRATA", "ENGSTRATA3090", "ENGSTRATA3090ROWS", "ENGPRISMML",
     "ENGNGM1MAX", "ENGNGM1ROWS", "ENGNG5060", "ENGNG5060ROWS",
     "ENGLLAMAGB10", "ENGPRISMGB10", "STRATABGB10",
 )
@@ -1323,6 +1323,33 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.llama3090.parity", f"{r['token_parity']['legs']}/{r['token_parity']['legs']}")
     out.put("engines.llama3090.spec-k", r["spec_k"])
 
+    # Strata Q4Lite managed decode on RTX 3090: re-verify all 48 ABBA legs
+    # leg-by-leg from ENGSTRATA3090ROWS against A1 before rendering the row.
+    st_rows = verified(root, pins["ENGSTRATA3090ROWS"])
+    st_abba = [row for row in st_rows if row.get("arm") in ("A", "B")]
+    st_ref = {row["prompt"]: row["ids"] for row in st_abba if row.get("label") == "A1"}
+    if len(st_abba) != 48 or len(st_ref) != 12:
+        raise ValueError("ENGSTRATA3090ROWS: expected 48 ABBA legs across 12 prompts")
+    for row in st_abba:
+        if row["ids"] != st_ref.get(row["prompt"]):
+            raise ValueError(f"ENGSTRATA3090ROWS: {row.get('label')} {row.get('prompt')} differs from A1")
+    rs = managed_row("ENGSTRATA3090", r"Strata, DFlash2", "RTX 3090",
+                     r"Qwen4-35B-A3B Compact", parity=f"{len(st_abba)}/{len(st_abba)} legs")
+    if rs.get("mode") != "managed-decode" or rs.get("engine") != "strata":
+        raise ValueError("ENGSTRATA3090: expected managed-decode Strata worker receipt")
+    if rs.get("offered", 0) <= 0 or rs.get("accepted", 0) <= 0:
+        raise ValueError("ENGSTRATA3090: expected nonzero spec offered/accepted counters")
+    out.put("engines.strata3090.speedup", r2(rs["speedup"]))
+    out.put("engines.strata3090.managed", r2(rs["managed_tok_s"]))
+    out.put("engines.strata3090.plain", r2(rs["plain_tok_s"]))
+    out.put("engines.strata3090.wall", r2(rs["managed_wall_tok_s"]))
+    out.put("engines.strata3090.wall-plain", r2(rs["plain_wall_tok_s"]))
+    out.put("engines.strata3090.wall-speedup", r2(rs["wall_speedup"]))
+    out.put("engines.strata3090.peak", r2(rs["peak_prompt_decode_tok_s"]))
+    out.put("engines.strata3090.parity", f"{len(st_abba)}/{len(st_abba)}")
+    out.put("engines.strata3090.fnv", rs["token_parity"]["cross_binary_fnv64_vs_strata_cli"])
+    out.put("engines.strata3090.spec-k", rs["spec_k"])
+
     # Prose receipt: the adaptive-K README's pooled table and parity audit.
     v = verified(root, pins["ENGADAPT5060"])
     pooled, plain = float(v["adaptive-pooled"]), float(v["plain-pooled"])
@@ -1647,10 +1674,12 @@ def engines_table(root, pins, out, df5060):
         r"adaptive-depth row. ``--'' marks cells with no measured speed claim, and "
         r"losses carry the same weight as wins. Each Parity cell names its unit: "
         r"legs, calls, steps, prompts or IDs equal to the plain or stock reference. The "
-        r"first Strata row is a greedy layer-split parity check with no draft round. "
-        r"The second is the engine's own MTP speculation at $K=1$, identical to "
-        r"Strata's plain decode on every prompt: no NeuralSplice worker took part, so "
-        r"it is not managed decode. The PrismML row's draft offers covered one of "
+        r"RTX 3090 Strata, DFlash2 row is full managed decode through the Strata Q4Lite "
+        r"worker over LSP1 shared memory with warm RAM-locked PLE-Q8 tables. The "
+        r"Strata (greedy parity) row is a GB10 layer-split parity check with no draft round. "
+        r"The Strata (own MTP, no worker) rows are the engine's own MTP speculation, "
+        r"identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so "
+        r"they are not managed decode. The PrismML row's draft offers covered one of "
         r"its three prompts, with single-row verify per round. The MLX row is "
         r"the same kind of engine-native speculation on the Qwen4-35B-A3B "
         r"oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, "
@@ -1678,6 +1707,8 @@ def summary_table(out):
         rf"DFlash2 drafter & RTX 5090 & \qwen{{}} & verify-off build & "
         rf"{v['frozen3.dflash.vs-ref']}\% & {v['frozen3.per-arm']} replies",
         RULE,
+        rf"Strata managed, DFlash2 & RTX 3090 & \qwen{{}} Compact & plain worker & "
+        rf"{v['engines.strata3090.speedup']}$\times$ & {v['engines.strata3090.parity']} legs",
         rf"Split VERIFY, tuned & RTX 5060 Ti & \qwen{{}} & plain worker & "
         rf"{v['tuned.pooled']}$\times$ & {v['tuned.legs']} legs",
         rf"Split VERIFY, held-out & RTX 5060 Ti & \qwen{{}} & plain worker & "

@@ -756,10 +756,11 @@ per drafted token the difference is \rv{strata.over.k1},
 \rv{strata.over.k2} and \rv{strata.over.k3}\,ms at the three depths.
 That cost, with acceptance falling at later steps
 (Table~\ref{tab:strataspec}), is why the speedup falls as the depth
-grows. Two limits apply. Identical here means identical to
-Strata's own greedy decode, not to the llama.cpp stock reference, and no
-NeuralSplice worker took part: this is the engine's speculation, and
-managed decode through a Strata worker is not measured.
+grows. Two limits apply to those MTP rows: identical here means
+identical to Strata's own greedy decode, not to the llama.cpp stock
+reference, and no NeuralSplice worker took part. Managed decode through
+a Strata worker is measured separately on the RTX 3090 in
+Section~\ref{sec:engines}.
 
 \subsection{Policy and depth}
 \label{sec:policy}
@@ -994,14 +995,26 @@ routing ablation (Section~\ref{sec:routing-ablation}).
 Table~\ref{tab:engines} compares managed and engine-native decode.
 Each row reports the parity unit the run actually recorded.
 Managed decode with a draft-and-verify round has
-run through the llama.cpp, MLX-family and PrismML workers; it has not run
-through a Strata worker, whose own MTP speculation is measured on its
-engine instead (Section~\ref{sec:rowcost}). A speed claim exists only
+run through the llama.cpp, Strata, MLX-family and PrismML workers;
+Strata's own MTP speculation is also measured outside the door on its
+engine for comparison (Section~\ref{sec:rowcost}). A speed claim exists only
 where the VERIFY economics of that engine and host allow one. On the RTX
-3090 the DFlash2 arm returns \rv{engines.llama3090.parity} legs identical
+3090 the llama.cpp DFlash2 arm returns \rv{engines.llama3090.parity} legs identical
 to stock at \rv{engines.llama3090.speedup}$\times$ plain
 (\rv{engines.llama3090.managed} against \rv{engines.llama3090.plain}
-tok/s, $K=\rv{engines.llama3090.spec-k}$). The adaptive draft-depth
+tok/s, $K=\rv{engines.llama3090.spec-k}$). On the same RTX 3090 card,
+managed decode through the Strata Q4Lite worker with an in-worker
+DFlash2 drafter and warm RAM-locked PLE-Q8 tables reaches
+\rv{engines.strata3090.speedup}$\times$ plain decode
+(\rv{engines.strata3090.managed} against \rv{engines.strata3090.plain}
+tok/s, $K=\rv{engines.strata3090.spec-k}$;
+\rv{engines.strata3090.wall} against \rv{engines.strata3090.wall-plain}
+tok/s over full HTTP wall time including prefill,
+\rv{engines.strata3090.wall-speedup}$\times$; peak prompt
+\rv{engines.strata3090.peak} tok/s), with
+\rv{engines.strata3090.parity} ABBA legs bit-identical and
+\rv{engines.strata3090.fnv} cross-binary FNV-64 prompt hashes matching
+the standalone engine. The adaptive draft-depth
 policy on the RTX 5060 Ti reaches \rv{engines.adapt5060.speedup}$\times$
 plain pooled (\rv{engines.adapt5060.pooled} against
 \rv{engines.adapt5060.plain} tok/s), \rv{engines.adapt5060.vs-static}$\times$
@@ -1442,7 +1455,7 @@ Registry keys & Measures \\
 \texttt{GB10DENSEVERIFY} & dense Qwen3 VERIFY exactness on GB10 (Table~\ref{tab:exact}) \\
 \texttt{GB10VETO32}, \texttt{GB10VETO14} & static speculation and the margin veto on dense Qwen3, GB10 (Table~\ref{tab:gb10veto}) \\
 \texttt{DFLASH25060}, \texttt{DFLASH25060ROWS} & managed DFlash2 decode on a 16\,GB card (Tables~\ref{tab:verifyrows}, \ref{tab:engines}) \\
-\texttt{ENGLLAMA3090}, \texttt{ENGADAPT5060}, \texttt{ENGVULKANM1}, \texttt{ENGVULKANM1ROWS}, \texttt{ENGNGM1MAX}, \texttt{ENGNGM1ROWS}, \texttt{ENGNG5060}, \texttt{ENGNG5060ROWS}, \texttt{ENGSTRATA}, \texttt{ENGMLXCPU}, \texttt{ENGPRISMML}, \texttt{ENGLLAMAGB10}, \texttt{ENGPRISMGB10}, \texttt{STRATABGB10}, \texttt{MLXQ4MTP}, & multi-engine rates and parity by unit (Table~\ref{tab:engines}) \\
+\texttt{ENGLLAMA3090}, \texttt{ENGSTRATA3090}, \texttt{ENGSTRATA3090ROWS}, \texttt{ENGADAPT5060}, \texttt{ENGVULKANM1}, \texttt{ENGVULKANM1ROWS}, \texttt{ENGNGM1MAX}, \texttt{ENGNGM1ROWS}, \texttt{ENGNG5060}, \texttt{ENGNG5060ROWS}, \texttt{ENGSTRATA}, \texttt{ENGMLXCPU}, \texttt{ENGPRISMML}, \texttt{ENGLLAMAGB10}, \texttt{ENGPRISMGB10}, \texttt{STRATABGB10}, \texttt{MLXQ4MTP}, & multi-engine rates and parity by unit (Table~\ref{tab:engines}) \\
 \bottomrule
 \end{tabularx}
 \caption{Registry keys and the tables they generate.}

@@ -1,0 +1,24 @@
+model Qwen4-35B-A3B-Compact tier compact format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table Q8_0: 160003086 rows
+q4lite: mixers state arena 424.7 MiB for 1 slot(s)
+q4lite tier: slab size classes (bytes: on the card / all): 720896: 6560 / 6560; 868352: 2576 / 2576; 1392640: 784 / 784; 1654784: 320 / 320;
+q4lite tier: every expert is in VRAM or pinned RAM, nothing is read from the drive (RAM budget 62180 MiB)
+q4lite tier: 8189 of 8189 MiB of experts on the card (100.0 % of the experts), the rest in pinned RAM; floor 4000 MiB, 24.1 s
+experts: 10240 in VRAM (8.00 GiB), 0 in pinned host memory (0.00 GiB), ranked by STRP profile; card free before 18.76 GiB (elastic)
+kv: 0.18 of 5.33 GiB mapped under 30 pools (virtual, grows with the context)
+tier: 4095 of 4095 chunks of experts on the card (100.0 % of the experts), 0 chunks given to the KV, 0 taken back
+q4lite: trunk 2.59 GiB, experts 8.00 GiB, 40 layers, load 2.9 s, packed S8 copies 1.52 GiB
+PLE table: locked in RAM (20.3 GiB; RAM budget 60.7 GiB, experts pinned 5.2 GiB)
+bench: plain decode step 7.008 ms
+bench: window N=1 not available
+bench: window N=2: 9.024 ms per window over 20 windows (20 fully accepted)
+bench: window N=3: 11.054 ms per window over 20 windows (20 fully accepted)
+bench: window N=4: 9.617 ms per window over 20 windows (20 fully accepted)
+bench: window N=5: 10.183 ms per window over 20 windows (20 fully accepted)
+bench: window N=6: 10.890 ms per window over 20 windows (20 fully accepted)
+bench: window N=7: 11.486 ms per window over 20 windows (20 fully accepted)
+bench: window N=8: 11.800 ms per window over 20 windows (20 fully accepted)
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+
+q4lite nv: STRATA_NV_Q4/STRATA_BW_Q4=1 active (EXACT mode) on device 0: GeForce RTX 3090 / A5000 (NVIDIA GeForce RTX 3090, sm_86, 82 SMs, 23.6 GiB, L2 6 MiB, pin 0 MiB, tc80=1, wave=164 CTAs)
+q4lite bw: lossless kBlocks=64 bit-plane lm_head built (242.5 MiB, V=248320, qp=yes)

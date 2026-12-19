@@ -19,8 +19,24 @@ PR lands and CI is green.
 - [x] `paper/ablations.json` regenerated (`pins_sha256` refreshed).
 - [x] `tools/test_launch_hygiene.py` — private IPs, personal paths,
     `From:` headers, internal-ID tokens, and receipt link integrity.
-- [x] `scripts/reproduce_paper.sh --no-pdf` — all receipt pins ok,
-    engine ratios ok, Lean source pins, paper stage ok.
+- [x] `scripts/reproduce_paper.sh` — all receipt pins ok, engine ratios ok
+    (including `ENGSTRATA3090ROWS`), Lean source pins, paper tables and PDF
+    clean (0 overfull boxes).
+- [x] Warm end-to-end RTX 3090 Strata Q4Lite + DFlash2 managed decode receipt
+    (`receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md`, pinned as
+    `ENGSTRATA3090` / `ENGSTRATA3090ROWS`): zero opt-in env vars
+    (`splice up Qwen4-35B-A3B-Compact.strata`), warm RAM-locked PLE-Q8
+    (20.27 GiB, 0 expert drive reads), zero serial fallback on widths 7–8,
+    **pooled decode milestone `>= 300 tok/s` met** at `303.79 tok/s` decode
+    (`302.21` pure post-prefill) vs `138.27` plain (`2.197x`; peak prompt
+    `446.97 tok/s`), `48/48` ABBA legs bit-identical and `12/12` cross-binary
+    FNV-64 exact, `splice doctor` rc=0, live unbuffered streaming `[DONE]`
+    (`68.5 ms` median TTFT), `/v1/splice/stats`, and live positive-temperature
+    `SEND_LOGITS` fallback verified. **Pooled 12-prompt HTTP client-wall
+    (incl. prefill) remains below 300 tok/s** (`280.35 tok/s` buffered vs
+    `133.22` plain, `2.104x`; `272.08 tok/s` live unbuffered streaming wall;
+    single chat sample `387.94 tok/s` wall) and is tracked separately from the
+    decode milestone.
 
 ## Verified clean
 

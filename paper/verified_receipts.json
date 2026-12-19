@@ -138,6 +138,11 @@
     "path": "receipts/2026-12-16-rtx3090-qwen4-dflash2-managed/heldout-k2/receipt.json",
     "sha256": "8a5d12b512bfc1a0a8044ce659145d768e9775c963fff2179add7b0121160624"
   },
+  "ENGLLAMAGB10": {
+    "note": "DFlash2 managed decode on DGX Spark GB10, matched 12x192 panel: 1.369x plain (72.46 vs 52.93 tok/s), 132/132 legs token-exact, spec_k=3 accept_len 1.399, commit f9c6fb5",
+    "path": "receipts/2026-12-17-gb10-llamacpp-dflash2-managed/panel-3190633/receipt.json",
+    "sha256": "8c043c891d4c640d60f645a3fa06f5456a1c48a41668ffa6346002669aa19c47"
+  },
   "ENGMLXCPU": {
     "note": "Managed decode through mlx-lm and oMLX workers on CPU: 144/144 ids token-exact each; speed deliberately unmeasured",
     "path": "receipts/2026-12-16-mlx-family-managed-door-cpu/summary.json",
@@ -162,6 +167,11 @@
     "note": "Per-leg token IDs behind the M1 Max ngram receipt; the table counts only the A/B managed drive legs, S1/S2 are stock repeatability legs",
     "path": "receipts/2026-12-16-m1-max-ngram-managed/rows.json",
     "sha256": "bd6d9f2811f4e6e048d97ffd4881f6e12504206c7d5219a0366ffe8dbb7bb8ad"
+  },
+  "ENGPRISMGB10": {
+    "note": "PrismML managed decode on GB10, matched 12x192 panel: 0.892x plain (46.80 vs 52.48 tok/s) \u2014 honest falsification, lossless; 84/84 legs token-exact, verify_limit=1 single-row (no verify patch on prism tree), commit 751851bf",
+    "path": "receipts/2026-12-17-gb10-prismml-dflash2-managed/panel-3286775/receipt.json",
+    "sha256": "518d64eac3e2db67b260206f4f6ffde4697a5bca3ff93b3cf9bb708d7c32810d"
   },
   "ENGPRISMML": {
     "note": "PrismML PTQ1_0 managed decode on RTX 3090: 3 prompts x 64 IDs token-identical through LSP1_MANAGED rounds; draft offers on 1 of 3 prompts, single-row verify, no speedup claim yet (#125)",
@@ -202,6 +212,16 @@
     "note": "Strata layer-split greedy parity on GB10: 16/16 decode steps identical across full and 2-stage split",
     "path": "layer-splice/receipts/strata-parity.json",
     "sha256": "77e66a05195b4d4c43520c19eb6b0e3d130a497a009df23cdfa7ab6ab290fb0e"
+  },
+  "ENGSTRATA3090": {
+    "note": "NeuralSplice managed decode through Strata Q4Lite worker + DFlash2 on RTX 3090 (zero opt-in env vars, warm RAM-locked PLE-Q8): 2.197x plain decode (303.79 vs 138.27 tok/s decode; 280.35 vs 133.22 tok/s pooled HTTP wall, 2.104x), 48/48 ABBA legs bit-identical, 12/12 cross-binary FNV-64 exact, live positive-temperature SEND_LOGITS fallback verified",
+    "path": "receipts/2026-12-19-rtx3090-strata-e2e-managed/receipt.json",
+    "sha256": "ebb568ebee090f37c60956d54cfda644b0a9893b10d1222e1ced61dff9e6d2cf"
+  },
+  "ENGSTRATA3090ROWS": {
+    "note": "Per-leg raw token IDs and timing behind ENGSTRATA3090 (S0 warmup + 48 ABBA legs A1/B1/B2/A2)",
+    "path": "receipts/2026-12-19-rtx3090-strata-e2e-managed/rows.json",
+    "sha256": "39937ddf6312f496aa01443ad397c8292b21fc2a1d2eebf07244f48bc252c9d1"
   },
   "ENGVULKANM1": {
     "note": "Vulkan split-VERIFY on Apple M1 Max: 0.84x plain measured loss, 84/84 legs token-exact of which 72 are independent decode legs and 12 are the stock-reference S0 legs (#124)",
@@ -380,6 +400,11 @@
     "note": "PR #31: Qwen4-35B-A3B split VERIFY width 4 + ring, RTX 5060 Ti sm_120, 1.117x pooled, 64/64 parity, default-on",
     "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json",
     "sha256": "a591c6f81c13fcbc5aa88f074561220416a59142f766fc55da655d29e398b58d"
+  },
+  "STRATABGB10": {
+    "note": "Strata own-MTP K sweep on GB10, matched ABBA panel: K=1/2/3, 12 prompts x 192 tokens, P1 M1 M2 P2 legs per K, every spec prompt-leg IDENTICAL to plain; pool.py --check recomputes panel-summary.json from raw legs",
+    "path": "receipts/2026-12-17-gb10-strata-mtp-panel/panel-summary.json",
+    "sha256": "b87070ce579554314876fdc6f12de82a350fd43ec29bfd653ca9cf1e955c1a75"
   },
   "STRATAK1": {
     "note": "Strata native MTP speculation, K=1, RTX 5060 Ti, 12 held-out prompts x 192 tokens, each identical to Strata plain decode",
@@ -636,20 +661,5 @@
     "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from an ABBA run (7.16x, exact, zero ties); its device field says 'CUDA decode' while its 64K row and the 64K setup receipt (XKV64KNOTE) place the MLX decoder on the Apple GPU. The paper follows the latter; the label needs a correction or a counter-receipt",
     "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
     "sha256": "4970c9b7199dad4c5aa87c317510320de9ab9842d582e5b0d948f35018d9ebdf"
-  },
-  "STRATABGB10": {
-    "note": "Strata own-MTP K sweep on GB10, matched ABBA panel: K=1/2/3, 12 prompts x 192 tokens, P1 M1 M2 P2 legs per K, every spec prompt-leg IDENTICAL to plain; pool.py --check recomputes panel-summary.json from raw legs",
-    "path": "receipts/2026-12-17-gb10-strata-mtp-panel/panel-summary.json",
-    "sha256": "b87070ce579554314876fdc6f12de82a350fd43ec29bfd653ca9cf1e955c1a75"
-  },
-  "ENGLLAMAGB10": {
-    "note": "DFlash2 managed decode on DGX Spark GB10, matched 12x192 panel: 1.369x plain (72.46 vs 52.93 tok/s), 132/132 legs token-exact, spec_k=3 accept_len 1.399, commit f9c6fb5",
-    "path": "receipts/2026-12-17-gb10-llamacpp-dflash2-managed/panel-3190633/receipt.json",
-    "sha256": "8c043c891d4c640d60f645a3fa06f5456a1c48a41668ffa6346002669aa19c47"
-  },
-  "ENGPRISMGB10": {
-    "note": "PrismML managed decode on GB10, matched 12x192 panel: 0.892x plain (46.80 vs 52.48 tok/s) — honest falsification, lossless; 84/84 legs token-exact, verify_limit=1 single-row (no verify patch on prism tree), commit 751851bf",
-    "path": "receipts/2026-12-17-gb10-prismml-dflash2-managed/panel-3286775/receipt.json",
-    "sha256": "518d64eac3e2db67b260206f4f6ffde4697a5bca3ff93b3cf9bb708d7c32810d"
   }
 }

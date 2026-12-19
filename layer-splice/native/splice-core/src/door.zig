@@ -665,6 +665,11 @@ fn handleConn(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *D
     inline for (.{ std.posix.SO.RCVTIMEO, std.posix.SO.SNDTIMEO }) |option| {
         std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, option, std.mem.asBytes(&idle)) catch return;
     }
+    const nodelay: c_int = 1;
+    std.posix.setsockopt(stream.socket.handle, std.posix.IPPROTO.TCP, std.posix.TCP.NODELAY, std.mem.asBytes(&nodelay)) catch {};
+    // Reuse tokenizer connections across keep-alive requests on this client connection.
+    var client: std.http.Client = .{ .io = io, .allocator = alloc };
+    defer client.deinit();
     var hs = std.http.Server.init(&reader.interface, &writer.interface);
     while (true) {
         const req = hs.receiveHead() catch return;
@@ -676,9 +681,6 @@ fn handleConn(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *D
             writeJson(@constCast(&req), .service_unavailable, "{\"error\":\"switching to native; retry\"}") catch {};
             return;
         }
-        // Reuse tokenizer connections during this generation, not across idle clients.
-        var client: std.http.Client = .{ .io = io, .allocator = alloc };
-        defer client.deinit();
         route(a, io, cfg, door, &client, @constCast(&req), stream.socket.handle) catch return;
         _ = arena.reset(.free_all);
         if (!req.head.keep_alive) return;
@@ -791,6 +793,11 @@ const TextSink = struct {
     hold: bool = false,
     /// The client's connection: a reply nobody waits for stops decoding.
     peer: ?std.posix.socket_t = null,
+    /// Sampled requests read full logits and ignore worker pieces.
+    sampled: bool = false,
+    /// Buffered non-stop fallback: a worker that omitted a piece falls back to
+    /// one batch /detokenize call at the end instead of per-token HTTP calls.
+    batch_detok: bool = false,
 
     fn gone(ctx: *anyopaque) bool {
         const self: *TextSink = @ptrCast(@alignCast(ctx));
@@ -798,11 +805,12 @@ const TextSink = struct {
     }
 
     fn needsPieces(self: *const TextSink) bool {
-        return self.bw != null or self.stops.len != 0 or self.cfg.detokenize_url == null;
+        return !self.sampled or self.bw != null or self.stops.len != 0 or self.cfg.detokenize_url == null;
     }
 
     fn emit(ctx: *anyopaque, tok: u32, piece: ?[]const u8) anyerror!bool {
         const self: *TextSink = @ptrCast(@alignCast(ctx));
+        if (self.batch_detok) return true;
         if (self.pending_len == 0) {
             self.piece_start = self.text.items.len;
             self.from_worker = true;
@@ -821,6 +829,12 @@ const TextSink = struct {
             self.text.shrinkRetainingCapacity(self.piece_start);
             if (self.cfg.detokenize_url == null) {
                 if (self.stops.len != 0) return error.Detokenize;
+                self.pending_len = 0;
+                return true;
+            }
+            if (self.bw == null and self.stops.len == 0) {
+                // Buffered call without stops: defer to one batch /detokenize at the end.
+                self.batch_detok = true;
                 self.pending_len = 0;
                 return true;
             }
@@ -895,6 +909,7 @@ const TextSink = struct {
         try w.print(",\"finish_reason\":{f}}}]", .{std.json.fmt(reason, .{})});
         if (usage) |u| try w.print(",\"usage\":{f}", .{std.json.fmt(u, .{})});
         try w.writeAll("}\n\n");
+        try bw.writer.flush();
         try bw.flush();
     }
 };
@@ -1093,7 +1108,7 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
             }
             // The worker is about to be killed: its own log will not say why.
             std.debug.print("door: request failed ({s}); restarting the worker\n", .{@errorName(e)});
-            if (retryable) text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat, .hold = text.hold, .peer = text.peer };
+            if (retryable) text.* = .{ .alloc = alloc, .io = io, .client = text.client, .cfg = cfg, .stops = text.stops, .id = text.id, .bw = text.bw, .is_chat = text.is_chat, .hold = text.hold, .peer = text.peer, .sampled = text.sampled };
             while (attempt < cfg.respawn_max) {
                 attempt += 1;
                 const backoff_ns = @min(
@@ -1509,7 +1524,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     }
     var rev: RootEvidence = .{};
     const root_ev: ?*RootEvidence = if (root != null) &rev else null;
-    var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat, .peer = peer };
+    var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat, .peer = peer, .sampled = sampled != null };
     const tools: ?ChatReq = if (is_chat and parsed.messages != null and offersTools(parsed)) parsed else null;
     if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root, tools, sampled);
 
@@ -1523,8 +1538,9 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     };
     door.recordRequest(ids.len, res, @intCast(nowUs() - started));
 
-    if (sink.needsPieces()) try sink.finish();
-    const text = if (sink.needsPieces()) sink.text.items else if (res.tokens.len > 0)
+    const use_inline = sink.needsPieces() and !sink.batch_detok;
+    if (use_inline) try sink.finish();
+    const text = if (use_inline) sink.text.items else if (res.tokens.len > 0)
         detokenize(alloc, io, client, cfg, res.tokens) catch return writeJson(req, .bad_gateway, "{\"error\":\"detokenize\"}")
     else
         "";
@@ -1739,6 +1755,21 @@ test "buffered native pieces need no HTTP; legacy IDs cannot silently bypass a s
     try std.testing.expectEqualStrings("hello world", sink.text.items);
     sink.stops = &.{"!"};
     try std.testing.expectError(error.Detokenize, TextSink.emit(&sink, 3, null));
+}
+
+test "buffered inline pieces skip detokenize_url; missing piece defers to batch detokenize" {
+    const alloc = std.testing.allocator;
+    var client: std.http.Client = .{ .allocator = alloc, .io = std.testing.io };
+    defer client.deinit();
+    const cfg = Config{ .detokenize_url = "http://127.0.0.1:1/detokenize" };
+    var sink = TextSink{ .alloc = alloc, .io = std.testing.io, .client = &client, .cfg = &cfg, .id = 0, .stops = &.{} };
+    defer sink.text.deinit(alloc);
+    defer sink.ends.deinit(alloc);
+    try std.testing.expect(sink.needsPieces());
+    try std.testing.expect(try TextSink.emit(&sink, 1, "hi"));
+    try std.testing.expect(!sink.batch_detok);
+    try std.testing.expect(try TextSink.emit(&sink, 2, null));
+    try std.testing.expect(sink.batch_detok);
 }
 
 test "native pieces join split UTF-8 before matching a stop, without HTTP" {

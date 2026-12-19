@@ -1,0 +1,288 @@
+"""Lightweight HTTP tokenizer daemon for .strata models (Qwen4-35B-A3B).
+
+Speaks the exact same endpoints as native/ls-tokenizer so splice-core's
+--tokenize-url / --detokenize-url / --template-url contract works for .strata
+packs without a GGUF llama-server sidecar:
+
+  GET  /health          -> {"status": "ok"}
+  GET  /vocab           -> {"n_vocab": N, "eog": [...]}
+  POST /tokenize        {"content": str} -> {"tokens": [...]}
+  POST /detokenize      {"tokens": [...]} -> {"content": str}
+  POST /apply-template  {"messages": [...], ...} -> {"prompt": str}
+
+Prefers HuggingFace `tokenizers` (Rust-backed) when installed, and otherwise
+runs a full pure-Python ByteLevel BPE encoder/decoder directly from
+`tokenizer.json` (zero external dependencies).
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.server
+import json
+import re
+import socketserver
+import sys
+import unicodedata
+from pathlib import Path
+
+
+def _build_byte_tables() -> tuple[dict[int, str], dict[str, int]]:
+    bs = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
+    cs = bs[:]
+    n = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    enc = {b: chr(c) for b, c in zip(bs, cs)}
+    dec = {chr(c): b for b, c in zip(bs, cs)}
+    return enc, dec
+
+
+# Pure-Python approximation of Qwen2/Qwen4 GPT-2 pre-tokenizer regex
+# (standard `re` lacks \p{L}/\p{N}, so we use Unicode-aware word/digit classes).
+_PRETOK_RE = re.compile(
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)"
+    r"|(?:_|[^\r\n\w])?[^\W\d_]+"
+    r"|\d"
+    r"| ?(?:_|[^\s\w])+[\r\n]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+
+
+class StrataTokenizer:
+    def __init__(self, tok_json: Path):
+        self.path = tok_json
+        self._hf = None
+        try:
+            from tokenizers import Tokenizer  # type: ignore
+
+            self._hf = Tokenizer.from_file(str(tok_json))
+        except Exception:
+            self._hf = None
+
+        data = json.loads(tok_json.read_text(encoding="utf-8"))
+        model = data.get("model", {})
+        vocab = model.get("vocab", {})
+        added = data.get("added_tokens", [])
+        max_id = max((max(vocab.values(), default=-1), max((t["id"] for t in added), default=-1)))
+        self.n_vocab = max_id + 1
+        self.byte_enc, byte_dec = _build_byte_tables()
+        self.id_to_bytes: list[bytes] = [b""] * self.n_vocab
+        self.tok_to_id: dict[str, int] = {}
+        for tok, tid in vocab.items():
+            self.tok_to_id[tok] = tid
+            if self._hf is None:
+                raw = bytearray()
+                for ch in tok:
+                    b = byte_dec.get(ch)
+                    if b is not None:
+                        raw.append(b)
+                    else:
+                        raw.extend(ch.encode("utf-8"))
+                self.id_to_bytes[tid] = bytes(raw)
+
+        self.bpe_ranks: dict[tuple[str, str], int] = {}
+        if self._hf is None:
+            for rank, pair in enumerate(model.get("merges", [])):
+                if isinstance(pair, list) and len(pair) == 2:
+                    self.bpe_ranks[(pair[0], pair[1])] = rank
+                elif isinstance(pair, str):
+                    parts = pair.split(" ", 1)
+                    if len(parts) == 2:
+                        self.bpe_ranks[(parts[0], parts[1])] = rank
+        self._bpe_cache: dict[str, tuple[str, ...]] = {}
+
+        self.eog: list[int] = []
+        self.special_map: dict[str, int] = {}
+        for t in added:
+            tid = int(t["id"])
+            content = str(t["content"])
+            self.id_to_bytes[tid] = content.encode("utf-8")
+            self.special_map[content] = tid
+            if content in ("<|endoftext|>", "<|im_end|>", "<|eot_id|>"):
+                self.eog.append(tid)
+        self.eog = sorted(set(self.eog)) or [248044, 248046]
+        if self.special_map:
+            self._special_re = re.compile(
+                "(" + "|".join(re.escape(k) for k in sorted(self.special_map, key=len, reverse=True)) + ")"
+            )
+        else:
+            self._special_re = None
+
+    def _bpe(self, token: str) -> tuple[str, ...]:
+        cached = self._bpe_cache.get(token)
+        if cached is not None:
+            return cached
+        word = tuple(token)
+        if len(word) < 2:
+            self._bpe_cache[token] = word
+            return word
+        ranks = self.bpe_ranks
+        while len(word) >= 2:
+            best_rank = None
+            best_pair = None
+            for i in range(len(word) - 1):
+                pair = (word[i], word[i + 1])
+                r = ranks.get(pair)
+                if r is not None and (best_rank is None or r < best_rank):
+                    best_rank = r
+                    best_pair = pair
+            if best_pair is None:
+                break
+            a, b = best_pair
+            merged: list[str] = []
+            i = 0
+            n = len(word)
+            while i < n:
+                if i + 1 < n and word[i] == a and word[i + 1] == b:
+                    merged.append(a + b)
+                    i += 2
+                else:
+                    merged.append(word[i])
+                    i += 1
+            word = tuple(merged)
+        if len(self._bpe_cache) < 65536:
+            self._bpe_cache[token] = word
+        return word
+
+    def tokenize(self, text: str) -> list[int]:
+        if self._hf is not None:
+            return list(self._hf.encode(text, add_special_tokens=False).ids)
+        if not text:
+            return []
+        ids: list[int] = []
+        segments = self._special_re.split(text) if self._special_re is not None else [text]
+        byte_enc = self.byte_enc
+        tok_to_id = self.tok_to_id
+        for seg in segments:
+            if not seg:
+                continue
+            sp_id = self.special_map.get(seg)
+            if sp_id is not None:
+                ids.append(sp_id)
+                continue
+            seg_nfc = unicodedata.normalize("NFC", seg)
+            for piece in _PRETOK_RE.findall(seg_nfc):
+                encoded = "".join(byte_enc[b] for b in piece.encode("utf-8"))
+                for sub in self._bpe(encoded):
+                    tid = tok_to_id.get(sub)
+                    if tid is not None:
+                        ids.append(tid)
+        return ids
+
+    def detokenize(self, tokens: list[int]) -> str:
+        if self._hf is not None:
+            return self._hf.decode(tokens, skip_special_tokens=False)
+        out = bytearray()
+        for tid in tokens:
+            if 0 <= tid < len(self.id_to_bytes):
+                out.extend(self.id_to_bytes[tid])
+        return out.decode("utf-8", errors="replace")
+
+    @staticmethod
+    def apply_template(messages: list[dict], add_generation_prompt: bool = True,
+                       enable_thinking: bool = True) -> str:
+        parts: list[str] = []
+        for m in messages:
+            role = str(m.get("role", "user"))
+            content = m.get("content", "")
+            if isinstance(content, list):
+                content = "".join(
+                    str(c.get("text", "")) for c in content if isinstance(c, dict) and c.get("type") == "text"
+                )
+            parts.append(f"<|im_start|>{role}\n{content}<|im_end|>\n")
+        if add_generation_prompt:
+            parts.append("<|im_start|>assistant\n")
+            if enable_thinking:
+                parts.append("<think>\n")
+        return "".join(parts)
+
+
+class _ThreadingServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def make_handler(tok: StrataTokenizer):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
+        def log_message(self, fmt, *args):
+            return
+
+        def _send_json(self, code: int, obj: dict):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.path == "/health":
+                self._send_json(200, {"status": "ok"})
+            elif self.path == "/vocab":
+                self._send_json(200, {"n_vocab": tok.n_vocab, "eog": tok.eog})
+            else:
+                self._send_json(404, {"error": "not found"})
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+            if self.path == "/tokenize":
+                content = body.get("content", "")
+                if isinstance(content, list):
+                    ids: list[int] = []
+                    for item in content:
+                        if isinstance(item, str):
+                            ids.extend(tok.tokenize(item))
+                        else:
+                            ids.append(int(item))
+                else:
+                    ids = tok.tokenize(str(content))
+                self._send_json(200, {"tokens": ids})
+            elif self.path == "/detokenize":
+                tokens = [int(t) for t in body.get("tokens", [])]
+                self._send_json(200, {"content": tok.detokenize(tokens)})
+            elif self.path == "/apply-template":
+                msgs = body.get("messages", [])
+                prompt = tok.apply_template(
+                    msgs,
+                    add_generation_prompt=bool(body.get("add_generation_prompt", True)),
+                    enable_thinking=bool(body.get("enable_thinking", True)),
+                )
+                self._send_json(200, {"prompt": prompt})
+            else:
+                self._send_json(404, {"error": "not found"})
+
+    return Handler
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="strata-tokenizer-srv")
+    ap.add_argument("--tokenizer", required=True, help="Path to HuggingFace tokenizer.json")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, required=True)
+    args = ap.parse_args(argv)
+    tok = StrataTokenizer(Path(args.tokenizer))
+    srv = _ThreadingServer((args.host, args.port), make_handler(tok))
+    print(f"strata-tokenizer-srv: tokenizer={args.tokenizer} n_vocab={tok.n_vocab} listen={args.host}:{args.port}",
+          file=sys.stderr, flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

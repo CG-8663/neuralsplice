@@ -562,12 +562,13 @@ def _splice_needs_router(route: Any) -> bool:
 
 
 def _is_model(path: Path) -> bool:
-    """A model directory or a GGUF file, told by its magic and not its name."""
+    """A model directory, GGUF file, or .strata pack, told by its magic and not its name."""
     try:
         if path.is_dir():
             return True
         with path.open("rb") as file:
-            return file.read(4) == b"GGUF"
+            head = file.read(7)
+            return head[:4] == b"GGUF" or head == b"STRATA\x00"
     except OSError:
         return False
 

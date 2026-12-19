@@ -1,0 +1,9 @@
+# Coreglass cuda-xray sm_86 (RTX 3090) BEFORE vs AFTER spill & kernel audit
+q4_verify_bw    : BEFORE 201 kernels (spills=0) -> AFTER 201 kernels (spills=0, max_regs=128)
+q4_router       : BEFORE  25 kernels (spills=0) -> AFTER  25 kernels (spills=0, max_regs=126)
+q4_gdn          : BEFORE  25 kernels (spills=0) -> AFTER  25 kernels (spills=0, max_regs=126)
+q4_vhead_bw     : BEFORE  19 kernels (spills=0) -> AFTER  19 kernels (spills=0, max_regs=96)
+q4_dflash2_bw   : BEFORE  14 kernels (spills=2) -> AFTER  14 kernels (spills=2, max_regs=154)
+q4_moe          : BEFORE 455 kernels (spills=220) -> AFTER 460 kernels (spills=220, max_regs=177)
+q4_engine       : BEFORE  11 kernels (spills=1) -> AFTER  11 kernels (spills=1, max_regs=128)
+TOTAL           : 755 sm_86 kernels audited, 223 spills
