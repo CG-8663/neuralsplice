@@ -594,7 +594,12 @@ class Children:
             if p.poll() is None:
                 with suppress(ProcessLookupError):
                     os.killpg(p.pid, signal.SIGTERM)
-        deadline = time.monotonic() + 5
+        grace = 5.0
+        with suppress(ValueError):
+            seconds = float(os.environ.get("LS_STOP_GRACE_S", "5"))
+            if 0 <= seconds < float("inf"):
+                grace = seconds
+        deadline = time.monotonic() + grace
         for p in self.procs.values():
             try:
                 p.wait(timeout=max(0, deadline - time.monotonic()))

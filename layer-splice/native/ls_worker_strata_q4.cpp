@@ -21,8 +21,18 @@
 
 #include "ls_strata_q4_loop.h"
 
+#include <csignal>
+
 #include <filesystem>
 #include <memory>
+
+/* SIGTERM/SIGINT are the supervisor's stop order: remember it and let the
+ * serve loop (1 s poll ticks) unwind between frames — the default action
+ * would kill the process mid-DMA and strand the GPU state on VFIO hosts. */
+static_assert(std::atomic_bool::is_always_lock_free);
+static std::atomic_bool g_stop{false};
+static void on_stop_signal(int) { g_stop.store(true, std::memory_order_relaxed); }
+
 
 #if defined(__has_include)
 #  if __has_include("q4_engine.hpp") && __has_include("q4_dflash2_bw.hpp") && __has_include(<cuda_runtime.h>)
@@ -513,7 +523,7 @@ static bool parse_opts_and_run(int argc, char ** argv) {
             session.c_str(), chan_in.c_str(), chan_out.c_str());
 
     Q4LiteWorkerAdapter adapter{ eng, df2, df2_runner, use_df2, tree_n, eff_draft_conf };
-    const LsStrataQ4Stats st = ls_strata_q4_serve(adapter, in, out, pt, eog_ids);
+    const LsStrataQ4Stats st = ls_strata_q4_serve(adapter, in, out, pt, eog_ids, &g_stop);
 
     if (!report_path.empty()) {
         FILE * rf = fopen(report_path.c_str(), "w");
@@ -526,11 +536,20 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     }
     lsp1_channel_close(in);
     lsp1_channel_close(out);
+    cudaDeviceSynchronize();
+    if (has_ple) ple.close();
     return true;
 }
 #endif
 
 int main(int argc, char ** argv) {
+    {
+        struct sigaction sa;
+        std::memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_stop_signal;
+        sigaction(SIGTERM, &sa, nullptr);
+        sigaction(SIGINT, &sa, nullptr);
+    }
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--capabilities") == 0) {
             print_capabilities();
@@ -538,7 +557,10 @@ int main(int argc, char ** argv) {
         }
     }
 #if LS_STRATA_Q4_ENGINE
-    return parse_opts_and_run(argc, argv) ? 0 : 1;
+    const bool ok = parse_opts_and_run(argc, argv);
+    // Release the device only after the engine and its CUDA buffers leave scope.
+    cudaDeviceReset();
+    return ok ? 0 : 1;
 #else
     die("built without Strata Q4Lite SDK (set STRATA_SRC and STRATA_Q4_BUILD)");
     return 1;
