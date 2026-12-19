@@ -8,13 +8,24 @@ import numpy as np
 def cache_digest(mx, cache):
     """Hash logical state, not spare KV capacity."""
     digest = hashlib.sha256()
+
+    def walk(node):
+        if node is None:
+            digest.update(b'None')
+            return
+        if isinstance(node, (list, tuple)):
+            digest.update(str(len(node)).encode())
+            for item in node:
+                walk(item)
+            return
+        if isinstance(node, (int, float)):
+            digest.update(repr(node).encode())
+            return
+        digest.update(str((node.shape, node.dtype)).encode())
+        digest.update(np.asarray(mx.contiguous(node).view(mx.uint8)))
+
     for layer in cache:
-        for tensor in layer.state:
-            if tensor is None:
-                digest.update(b'None')
-                continue
-            digest.update(str((tensor.shape, tensor.dtype)).encode())
-            digest.update(np.asarray(mx.contiguous(tensor).view(mx.uint8)))
+        walk(layer.state)
     return digest.hexdigest()
 
 
