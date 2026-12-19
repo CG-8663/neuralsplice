@@ -7,9 +7,14 @@ Measurements below belong to the revision, hardware, prompts and controls in eac
 [Run configuration and raw token IDs](../receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md) ·
 [12 prompts](../receipts/2026-12-17-gb10-strata-mtp-panel/strata-prompts.txt)
 
+Strata supplies DFlash2 and CUDA Graphs. The [standalone CLI](../receipts/2026-12-19-rtx3090-qwen4-300tps-r5/README.md)
+reached 309.89 tok/s in a separate run, so the managed rate is about 2% lower.
+The 2.20x comparison below is **against the no-draft worker**, not the CLI.
 Both paths used the same managed Strata Q4Lite worker on one 24 GB RTX 3090.
 The 8 GiB expert weights stayed on the GPU. A 20.27 GiB per-layer embedding
 table stayed locked in host memory. The test excluded model load and warmup.
+
+Matched interleaved ABBA (`S0` warmup discarded, then `A1, B1, B2, A2`) over all 12 prompts in `prompts12.txt` × 192 greedy tokens (`temperature: 0.0`, persistent HTTP/1.1 `/v1/completions`):
 
 After the warmup, each pass ran all 12 prompts at temperature zero, 192 output
 tokens per request, over persistent HTTP/1.1 `/v1/completions`. A ran with
@@ -329,10 +334,15 @@ a zero-regret or composition speedup result:
 - Real H13 ANE sidecar: 128/128 and 192/192 IDs matched the same CPU door
   without a sidecar. The longer run recorded two veto decisions. These
   tests measured actuation and parity, not prediction accuracy.
-- The [shipped 64-step Neural Conductor](../layer-splice/receipts/2026-12-13-conductor-v2.json)
+- The paper's [experimental ANE prototype](../layer-splice/receipts/tier2-ane-prototype-verify.json)
+  took 385.7 µs median over 300 runs and matched CPU decisions on 120 simulated
+  and replayed windows. This is isolated inference, not a serving speedup.
+- A [separate 64-step replay](../layer-splice/receipts/2026-12-13-conductor-v2.json)
   ran **2.63× faster** on the M1 Max ANE than the fastest tested CPU
   configuration (326.50 vs 859.24 µs median, 2,681 paired windows).
   This compares the same model, not the smaller CPU-only alternative.
+  The replay uses an augmented motif-continuation proxy and evaluation-informed
+  features, not a held-out production workload.
   Two repetition alerts led the watchdog by two and three emitted tokens.
   In a [separate H13 comparison](../layer-splice/receipts/2026-12-13-conductor-controls.json)
   Neural Conductor caught 5/7 events early versus 2/7 for a period rule,

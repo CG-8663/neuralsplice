@@ -53,7 +53,11 @@ def test_table_stage_pins_harness_bytes(tmp_path):
     assert data["harness_sha256"] == hashlib.sha256(HARNESS.read_bytes()).hexdigest()
     assert data["pins_sha256"] == hashlib.sha256(PINS.read_bytes()).hexdigest()
     engines = {r["engine"] for r in data["rows"]}
-    assert {"llama.cpp CUDA", "Strata", "PrismML", "MLX/oMLX", "host-recompute"} <= engines
+    assert {"llama.cpp", "Strata", "PrismML", "MLX/oMLX", "host-recompute"} <= engines
+    runs = {x["pin"]: x for row in data["rows"] for x in row.get("receipts", [])}
+    assert {"ENGLLAMAGB10", "ENGPRISMGB10", "ENGNGM1MAX", "ENGNG5060"} <= runs.keys()
+    assert runs["ENGSTRATA3090"]["speedup"] == 2.20
+    assert runs["ENGSTRATA3090"]["parity"] == "48/48"
 
 
 def test_verify_stage_detects_hashdiff(monkeypatch):

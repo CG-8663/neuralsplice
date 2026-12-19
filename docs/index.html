@@ -53,7 +53,7 @@ code, pre { font-family: var(--font-mono); font-size: 12px; }
   font-family: var(--font-display); font-weight: 700; font-stretch: 75%;
   font-size: 24px; letter-spacing: .08em; text-transform: uppercase; color: var(--iron);
 }
-.mast__nav { display: flex; gap: 18px; }
+.mast__nav { display: flex; gap: 18px; flex-wrap: wrap; }
 .mast__nav a {
   font-family: var(--font-mono); font-size: 11px; letter-spacing: .14em;
   text-transform: uppercase; color: var(--iron-2); text-decoration: none;
@@ -64,7 +64,7 @@ code, pre { font-family: var(--font-mono); font-size: 12px; }
 .hero { padding: 72px 0 56px; border-bottom: 1.5px solid var(--iron); }
 .nameplate {
   font-family: var(--font-display); font-weight: 700; font-stretch: 75%;
-  font-size: min(10vw, 110px); line-height: .88; letter-spacing: .08em;
+  font-size: clamp(42px, 9vw, 108px); line-height: .88; letter-spacing: .055em;
   text-transform: uppercase; color: var(--iron); margin: 14px 0 20px;
 }
 .hero__lede { font-size: 19px; max-width: 46em; color: var(--iron-2); }
@@ -153,7 +153,7 @@ tr.win td:first-child { border-left: 3px solid var(--ember); padding-left: 11px;
 
 /* quickstart */
 .steps { counter-reset: step; display: grid; gap: 16px; }
-.step { display: grid; grid-template-columns: 44px 1fr; gap: 16px; align-items: start; }
+.step { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 16px; align-items: start; }
 .step__n {
   font-family: var(--font-display); font-weight: 700; font-size: 24px;
   width: 44px; height: 44px; border: 1.5px solid var(--iron); border-radius: 2px;
@@ -166,6 +166,8 @@ tr.win td:first-child { border-left: 3px solid var(--ember); padding-left: 11px;
   padding: 10px 12px; border-radius: 2px; margin-top: 8px; overflow-x: auto;
   white-space: pre;
 }
+
+.step p code { display: inline; padding: 2px 6px; margin: 0; white-space: normal; }
 
 /* tags */
 .tag {
@@ -191,6 +193,11 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
   .stat__num { font-size: clamp(28px, 6vw, 46px); }
   .stat__num em { font-size: 16px; }
   .stats { grid-template-columns: 1fr 1fr; }
+  .stat { padding: 14px 10px; }
+  .stat__num { font-size: clamp(26px, 6vw, 36px); }
+  .stat__num em { font-size: 16px; }
+  table { display: block; overflow-x: auto; }
+  .sec-head h2 { flex-shrink: 1; }
   .stat:nth-child(2n) { border-right: 0; }
   .tiers, .grid-2, .grid-3 { grid-template-columns: 1fr; }
   section { padding: 44px 0; }
@@ -217,17 +224,16 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
     <span class="label label--ember">v1.0 · Apache-2.0 · OpenAI-compatible :18092</span>
     <h1 class="nameplate">NeuralSplice</h1>
     <p class="hero__lede">
-      <strong>Let one engine read the prompt and another write the answer — greedy parity held in every recorded single-worker qualification run (12/12 managed-vs-plain and 18/18 cached-vs-fresh on one RTX 3090). Cross-engine, the honest record includes one tie-flipped greedy token at 48K that resynchronized on the next step (<a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/xkv-bridge-long-context.md">receipt</a>).</strong>
-      NeuralSplice translates live working memory across compatible engines and runs parity-gated
-      speculative decode on a single GPU. On one RTX 3090, wrapping Strata Q4Lite and DFlash2
-      hits <strong>303.79 tok/s</strong> warm decode (within ~2% of 309.89 tok/s bare CLI)
-      and <strong>256.7 tok/s</strong> warm code decode at occupied 240K context in an independent zero-flag retest.
+      <strong>Serve local models without changing their greedy tokens. Greedy parity held in every recorded single-worker qualification run (12/12 managed-vs-plain and 18/18 cached-vs-fresh on one RTX 3090). Cross-engine, the honest record includes one tie-flipped greedy token at 48K that resynchronized on the next step (<a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/xkv-bridge-long-context.md">receipt</a>).</strong>
+      NeuralSplice checks speculative drafts against the target model, translates live KV state across compatible engines, and lets Neural Reflex choose draft depth on the CPU. On one RTX 3090, Strata Q4Lite with DFlash2 reached <strong>303.79 tok/s</strong> warm decode (within ~2% of 309.89 tok/s bare CLI) and <strong>256.7 tok/s</strong> warm code decode at occupied 240K context in an independent zero-flag retest.
     </p>
     <div class="hero__actions">
       <a class="btn btn-ember" href="#quickstart">Quickstart</a>
       <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/blob/main/paper/neuralsplice.pdf">Read the paper (PDF)</a>
+      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/raw/main/paper/neuralsplice.pdf">Download the paper (PDF)</a>
       <a class="btn btn-ghost" href="https://gist.github.com/wjarka/2b59912554fb0513dc6a6a2a01677413">240K RTX 3090 retest</a>
       <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/tree/main/receipts/2026-12-19-rtx3090-strata-e2e-managed">Short-prompt ABBA data</a>
+      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/blob/main/receipts/2026-12-19-rtx3090-qwen4-300tps-r5/README.md">Standalone CLI data</a>
     </div>
   </div>
 
@@ -259,9 +265,8 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
     offline for a workload. NeuralSplice coordinates engines at request time.
     Bare <code>splice up</code> only forwards requests.</p>
     <pre class="route">splice up MODEL.{gguf,strata}  your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──drafts + checks──▶ llama.cpp / Strata worker
-splice up                      your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──forwards as is──▶ llama.cpp / Strata / oMLX / mlx-serve
-                                │
-                                └── live counters: GET /v1/splice/stats</pre>
+                                └── live counters: GET /v1/splice/stats
+http-proxy                     your app ──OpenAI API──▶ <span class="hot">NeuralSplice :18092</span> ──forwards as is──▶ existing server</pre>
     <div class="tiers" style="margin-top:24px">
       <div class="plate tier">
         <span class="label label--ember">Tier 1 · shipped · CPU L1 bandit</span>
@@ -280,10 +285,12 @@ splice up                      your app ──OpenAI API──▶ <span class="h
       <span class="label">Shared memory across engines</span>
       <p style="margin-top:12px"><strong><code>xkv-bridge</code></strong> converts the
       live KV cache between layouts and precisions on compatible parity-gated
-      split routes, so a second GPU or machine can join mid-run.
-      <a href="https://github.com/joshuaswarren/neuralsplice/tree/main/formal/lean">Lean 4 proofs</a> and a
-      <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/formal/SpecFabricRollback.tla">TLA+ model</a> check the rollback
-      and seqlock protocol invariants (SHA-256-pinned to 8 production sources), paired with runtime bit-exact calibration.</p>
+      split routes, so a second GPU or machine can join mid-run.</p>
+      <p><a href="https://github.com/joshuaswarren/neuralsplice/tree/main/formal/lean">Lean 4 proofs</a>
+      cover rollback, the linear llama.cpp recurrent ring (width ≤ 4) and seqlock publication. A
+      <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/formal/SpecFabricRollback.tla">bounded TLA+ model</a>
+      checks rollback and seqlock protocol invariants, SHA-256-pinned to 8 production sources.
+      Neither proves CUDA kernels or Strata’s eight-node tree; GPU numerics use calibration and runtime bit-exact token comparisons.</p>
     </div>
   </section>
 
@@ -337,7 +344,7 @@ splice up                      your app ──OpenAI API──▶ <span class="h
     <p class="callout">
       Native speculative controls ran unmodified and <strong>diverged</strong> —
       faster numbers that answer differently. Every NeuralSplice arm matched all
-      2,560 reference token IDs. The Reflex decision loop averaged
+      2,560 reference token IDs. Lookup gained 22.4% over llama-server and 18.1% over the same server path with K=0. The Reflex decision loop averaged
       0.3–0.5&nbsp;µs on host CPU, excluding history search.
       <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/BENCHMARKS.md">Full methodology, controls and limits</a> ·
       <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json">raw calls + token IDs</a>
@@ -350,14 +357,11 @@ splice up                      your app ──OpenAI API──▶ <span class="h
       <div class="plate">
         <span class="label label--ember">Where it doesn't win yet</span>
         <p style="margin-top:10px">On an M2 Max CPU-only run the online route
-        lost to plain overall (25 vs 26 tok/s) — it only won the edit task. Cold 240K prefill on RTX 3090 trails production (93.80 vs 59.20 s) while <a href="https://github.com/joshuaswarren/neuralsplice/pull/212">#212</a> lands.
-        <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/BENCHMARKS.md">Compare the runs</a>.</p>
+        lost to plain overall (25 vs 26 tok/s) — it only won the edit task. Cold 240K prefill on RTX 3090 trails production (93.80 vs 59.20 s) while <a href="https://github.com/joshuaswarren/neuralsplice/pull/212">PR #212</a> lands. <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/BENCHMARKS.md">Compare the runs</a>.</p>
       </div>
       <div class="plate">
-        <span class="label">Check the serving path</span>
-        <p style="margin-top:10px">A standalone server can win the GGUF startup trial.
-        On a managed route, compare <code>spec.offered</code> before and after a
-        greedy request to see if the worker tried any drafts.</p>
+        <span class="label">Fail-closed design and serving path</span>
+        <p style="margin-top:10px">On GGUF, Reflex can stop drafting by setting K=0. A faster standalone server can take the port after the startup trial. Neither proxying nor disabling drafts counts as speculative acceleration. On a managed route, compare <code>spec.offered</code> before and after a greedy request to see if the worker tried any drafts.</p>
       </div>
     </div>
   </section>
@@ -370,20 +374,24 @@ splice up                      your app ──OpenAI API──▶ <span class="h
     <p class="callout" style="margin-top:0;margin-bottom:16px">The first row compares
     elapsed time with the receiving engine reading the entire prompt on its own.
     It does not compare against the fastest GPU. The remaining rows compare
-    decode rates with drafting off and on. Below 1× means drafting lost.</p>
+    decode rates with drafting off and on. Below 1× means drafting lost.
+    The 64K XKV qualification moves 7.5 GB of KV over loopback after CUDA
+    prefill; the M1 Max decodes 24 tokens. Its 7.16× compares buffered request
+    time with MLX alone (47.48 vs 339.90 s), not with standalone CUDA, which
+    was not timed.</p>
     <table>
       <thead>
         <tr><th>Path</th><th>Hardware</th><th>Model</th><th class="num">Speedup</th><th>Parity</th></tr>
       </thead>
       <tbody>
-        <tr class="win"><td><strong>xkv-bridge 64K KV streaming</strong>, wall-clock (not speculation)</td><td>M1 Max iGPU (Vulkan) + RTX 5060 Ti</td><td>Qwen3-0.6B bf16</td><td class="num"><strong>7.16x</strong></td><td>exact, 4/4 ABBA pairs</td></tr>
+        <tr class="win"><td><strong>xkv-bridge 64K qualification</strong>, wall time vs MLX alone</td><td>M1 Max iGPU (Vulkan) + RTX 5060 Ti</td><td>Qwen3-0.6B bf16</td><td class="num"><strong>7.16x</strong></td><td>exact, 4/4 ABBA pairs</td></tr>
         <tr class="win"><td><strong>Managed decode, Strata Q4Lite + DFlash2</strong> (303.79 vs 138.27 tok/s decode; 280.35 pooled HTTP wall)</td><td>RTX 3090</td><td>Qwen4-35B-A3B Compact</td><td class="num"><strong>2.20x</strong></td><td>48/48 legs + 12/12 cross-binary FNV-64</td></tr>
         <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-32B Q4_K_M</td><td class="num">1.84x</td><td>48/48 runs token-identical</td></tr>
         <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-14B Q4_K_M fine-tune</td><td class="num">1.43x</td><td>48/48 runs token-identical</td></tr>
         <tr><td>Managed decode, llama.cpp + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">1.37x</td><td>132/132 legs</td></tr>
-        <tr><td>Managed decode, ngram-simple drafter</td><td>Apple M1 Max (Vulkan)</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.14x</td><td>48/48 managed legs (84/84 total)</td></tr>
+        <tr><td>Managed decode, ngram-simple drafter</td><td>Apple M1 Max (Vulkan)</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.14x</td><td>48/48 managed legs (84/84 total incl. stock reference and repeats)</td></tr>
         <tr><td>Managed decode, DFlash2 at manual K=2 (K=3 break-even)</td><td>RTX 3090</td><td>Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS</td><td class="num">1.06x</td><td>88/88 legs</td></tr>
-        <tr><td>Managed decode, ngram-simple drafter</td><td>RTX 5060 Ti</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.06x</td><td>48/48 managed legs (84/84 total)</td></tr>
+        <tr><td>Managed decode, ngram-simple drafter</td><td>RTX 5060 Ti</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.06x</td><td>48/48 managed legs (84/84 total incl. stock reference and repeats)</td></tr>
         <tr><td>Managed decode, PrismML + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">0.89x</td><td>84/84 legs</td></tr>
       </tbody>
     </table>
@@ -440,7 +448,7 @@ splice up                      your app ──OpenAI API──▶ <span class="h
   <section id="quickstart">
     <div class="sec-head">
       <h2>Quickstart</h2>
-      <span class="label label--ember">From the repository root</span>
+      <span class="label label--ember">Source build · Python 3.11+ · C/C++ · CMake · make · Zig 0.17.1</span>
     </div>
     <div class="steps">
       <div class="step">
@@ -455,9 +463,8 @@ splice up                      your app ──OpenAI API──▶ <span class="h
         <div>
           <span class="label">Pick your engine pair</span>
           <code>splice init   # reads this machine, names the engine pair, prints install steps</code>
-          <p><code style="display:inline;padding:2px 6px;margin:0">--model MODEL</code>
-          picks the pair that can serve your model;
-          <code style="display:inline;padding:2px 6px;margin:0">--install</code>
+          <p><code>--model MODEL</code> picks the pair that can serve your model;
+          <code>--install</code>
           runs the installs after asking, and states which speeds are measured.</p>
         </div>
       </div>
@@ -465,20 +472,22 @@ splice up                      your app ──OpenAI API──▶ <span class="h
         <div class="step__n">3</div>
         <div>
           <span class="label">Build the managed path (~3 min from source: CMake + Zig 0.17.1)</span>
-          <p><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/standing-service.md#serve-your-own-model">Build the GGUF worker, tokenizer and door</a>
-          or follow <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/standing-service.md#serve-qwen4-compact-on-an-rtx-3090">Serve Qwen4 Compact on an RTX 3090</a> for <code>.strata</code> packs.</p>
+          <p><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/standing-service.md#serve-your-own-model">Build the worker, tokenizer and door</a>
+          for GGUF or follow <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/standing-service.md#serve-qwen4-compact-on-an-rtx-3090">Serve Qwen4 Compact on an RTX 3090</a> for Strata Q4Lite with CUDA.</p>
         </div>
       </div>
       <div class="step">
         <div class="step__n">4</div>
         <div>
           <span class="label">Start managed decode with your model</span>
-          <code>splice up MODEL.gguf                     # or: splice up Qwen4-35B-A3B-Compact.strata</code>
+          <code>splice up MODEL.gguf   # or: splice up Qwen4-35B-A3B-Compact.strata</code>
           <p>Binds <code style="display:inline;padding:2px 6px;margin:0">http://127.0.0.1:18092/v1</code>. Bare <code style="display:inline;padding:2px 6px;margin:0">splice up</code>
-          only proxies — an engine not under managed decode gives you zero speedup.
-          Confirm with <code style="display:inline;padding:2px 6px;margin:0">curl http://127.0.0.1:18092/v1/splice/stats</code>:
+          runs discovery and may only proxy; an engine not under managed decode gives you zero speculative speedup.
+          For Strata, use <code>splice up MODEL.strata</code>. Repoint the client and send a greedy request, then confirm with
+          <code style="display:inline;padding:2px 6px;margin:0">curl http://127.0.0.1:18092/v1/splice/stats</code>:
           <code style="display:inline;padding:2px 6px;margin:0">requests &gt; 0</code> and
           <code style="display:inline;padding:2px 6px;margin:0">spec.offered &gt; 0</code>.</p>
+          <p><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/quickstart.md#repoint-the-client">Send a greedy request</a> after startup.</p>
         </div>
       </div>
     </div>

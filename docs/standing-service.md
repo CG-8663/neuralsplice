@@ -1,8 +1,9 @@
 # NeuralSplice as a standing service
 
-`splice up` discovers engines. When one local llama.cpp serves one GGUF on this
-host, the supervisor below is built and a second copy of the model fits in free
-memory, it starts managed decode on that model. Otherwise it prints the reason
+Use `splice up MODEL.gguf` or `splice up MODEL.strata` to select a model.
+Without a model, `splice up` discovers engines. It can select an eligible
+local llama.cpp GGUF if the supervisor is built and another copy fits in
+memory. Otherwise it prints the reason
 and starts the native Zig OpenAI endpoint, which forwards requests by model ID,
 not by split plan. `splice up --dry-run` reports which under `managed_decode`.
 `splice serve` always starts the endpoint, from a saved route. Use the model ID
@@ -10,18 +11,28 @@ shown at startup.
 
 ## Serve your own model
 
-`splice up MODEL.gguf` runs the single-model supervisor in the foreground.
-Use a separate llama.cpp source tree at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`
-and set `LLAMA_SRC` to its absolute path. From this checkout with Zig 0.17.1:
+From the NeuralSplice checkout root, use a Python 3.11+ virtual environment,
+C/C++ compilers, CMake, make and Zig 0.17.1. Build the shared server once,
+then choose **one** worker below. The launch command stays in the foreground.
 
 ```sh
 python -m pip install -e ./composer -e ./layer-splice
+(cd layer-splice/native/splice-core && test "$(zig version)" = 0.17.1 && zig build -Doptimize=ReleaseFast)
+```
+
+### GGUF with llama.cpp
+
+Set `LLAMA_SRC` to the absolute path of a separate clean llama.cpp checkout
+at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`. Apply the patch once.
+This builds the default backend; for the Blackwell results see the
+[CUDA verification build](../AGENTS.md#blackwell-verification).
+
+```sh
 git -C "$LLAMA_SRC" apply "$PWD/layer-splice/native/llama-ls-partial.patch"
 export LLAMA_BUILD="$LLAMA_SRC/build-ls"
 cmake -S "$LLAMA_SRC" -B "$LLAMA_BUILD" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$LLAMA_BUILD" --target llama-common -j4
 make -C layer-splice/native LLAMA_SRC="$LLAMA_SRC" ls-worker-llamacpp ls-tokenizer
-(cd layer-splice/native/splice-core && zig build -Doptimize=ReleaseFast)
 splice up MODEL.gguf
 ```
 

@@ -72,12 +72,14 @@ class PaperSyncTest(unittest.TestCase):
         self.assertIn("Native draft-simple & -- & 4/6", generated)
         self.assertIn("X32 & 18.50 & 89.89 & 29.51 & 6/6", generated)
         self.assertIn("X14 & 31.66 & 29.44 & 36.71 & 6/6", generated)
-        for gap in ("1", "2", "3A", "3B"):
-            self.assertIn(
-                f"Gap {gap} & \\multicolumn{{3}}{{l}}{{\\emph{{open}}}}",
-                generated,
-            )
-        self.assertEqual(generated.count(r"\emph{open}"), 8)
+        self.assertNotIn(r"\label{tab:gaps}", generated)
+        self.assertNotIn("Split VERIFY, tuned", generated)
+        self.assertIn(r"\@namedef{rv@strata3090.cli}{309.89}", generated)
+        self.assertIn(r"\@namedef{rv@strata3090.compact.c8}{1.68}", generated)
+        self.assertIn(r"\@namedef{rv@heldout.lookup.vs-k0}{+18.1}", generated)
+        self.assertEqual(generated.count("48/48 managed, 84/84 total"), 2)
+        self.assertIn("16K and 48K: RTX 5060 Ti (CUDA)", generated)
+        self.assertIn("64K: M1 Max GPU (Vulkan)", generated)
         self.assertIn("16K & 10.26 & 45.23 & 4.41$\\times$ & 24/24 IDs", generated)
         self.assertIn("48K & 41.61 & 251.13 & 6.04$\\times$ & 23/24 IDs", generated)
         self.assertIn("64K & 47.48 & 339.90 & 7.16$\\times$ & 4/4 pairs", generated)
@@ -223,7 +225,7 @@ class PaperSyncTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         generated = self.generated.read_text()
         self.assertIn(r"\shortstack[l]{Gap 1\\Qwen4-35B-A3B} & 6.92 & 4.34 & 4/4", generated)
-        self.assertIn("Gap 2 & \\multicolumn", generated)
+        self.assertNotIn("Gap 2 &", generated)
 
     def test_inkling_has_an_independent_headline_slot(self):
         self.register_gap(self.matched_quartet(), model="Inkling-2-Mini", key="GAP1_INKLING")
@@ -231,11 +233,8 @@ class PaperSyncTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         generated = self.generated.read_text()
         self.assertIn(r"\shortstack[l]{Gap 1\\Inkling-2-Mini} & 6.92 & 4.34 & 4/4", generated)
-        self.assertIn(r"Gap 1 & \multicolumn{3}{l}{\emph{open}}", generated)
-        self.assertLess(
-            generated.index(r"\textit{Qwen4 family}"),
-            generated.index(r"\textit{Inkling-2-Mini}"),
-        )
+        self.assertNotIn("Qwen4 family", generated)
+        self.assertNotIn(r"\emph{open}", generated)
 
     def test_review_pin_cannot_bypass_abba_or_full_sequence_checks(self):
         rows = self.matched_quartet()

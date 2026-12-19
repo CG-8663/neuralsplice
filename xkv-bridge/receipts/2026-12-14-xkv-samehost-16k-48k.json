@@ -14,9 +14,9 @@
       "m1-max:RESULT-64k-remote.json",
       "xkv-bridge/receipts/2026-12-14-agent-64k-abba-samehost/RESULT-64k-abba.json (in-tree)"
     ],
-    "note": "raw logit dumps live on the measurement host scratch, not in this repository; this JSON distills the reviewed md receipt verbatim"
+    "note": "Raw logit dumps remain on the measurement host. Metadata correction 2026-12-19: distinguish the CUDA receiver reported in the original 16K/48K qualification from the Vulkan receiver in the 64K ABBA setup README. No measurements changed."
   },
-  "device": "RTX 5060 Ti 16GB (single card, llama.cpp CUDA sm120 prefill -> loopback XKV -> mlx-omarchy CUDA decode)",
+  "device": "RTX 5060 Ti 16GB (llama.cpp CUDA sm120 prefill) -> loopback XKV -> mlx-omarchy (16K/48K: RTX 5060 Ti CUDA; 64K: Apple M1 Max GPU Vulkan)",
   "model": "Qwen3-0.6B bf16 (matched pair, content_hash 6d04e0dd8a34af813c0c3e461f3cfce6d34e5919c40fad771356ac6227a6543c)",
   "protocol": "prompt + 24 greedy tokens; buffered total wall seconds; parity over returned token IDs",
   "rows": [
@@ -75,8 +75,8 @@
     }
   ],
   "caveats": [
-    "single measurements per row on one card, one model, one prompt family; a qualification receipt, not a paired ABBA headline claim",
-    "the win regime is the remote CUDA prefill vs a ~quadratic local MLX prefill on this card (41.1 s @16K -> 241.1 s @48K); it does not generalize to the two-machine 0.6B pairing, which honestly refuses (transport exceeds local prefill)",
+    "one host, one model, one prompt family; this qualifies translation, not a win over standalone CUDA",
+    "the comparison is against local MLX prefill on the receiver (41.1 s @16K -> 241.1 s @48K); it does not generalize to the two-machine 0.6B pairing (transport exceeds local prefill)",
     "KV payload 5.5 GB at 48K loopback; export (14.3 s) dominates wire (1.4 s) same-host",
     "16K/48K rows are single measurements; the 64K row is a 2x2 ABBA (R,L,L,R) and is the stronger of the three cells"
   ]

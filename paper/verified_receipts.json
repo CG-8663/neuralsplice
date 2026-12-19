@@ -406,6 +406,40 @@
     "path": "receipts/2026-12-17-gb10-strata-mtp-panel/panel-summary.json",
     "sha256": "b87070ce579554314876fdc6f12de82a350fd43ec29bfd653ca9cf1e955c1a75"
   },
+  "STRATACLI3090": {
+    "note": "Standalone Strata Q4Lite DFlash2, warm Round 5 pooled B1+B2, separate from the managed ABBA.",
+    "path": "receipts/2026-12-19-rtx3090-qwen4-300tps-r5/README.md",
+    "sha256": "ffc3d895092b12bd2e7843d94e1a679398c339096d54d4f75ebe46ea3afa78a1",
+    "values": {
+      "strata3090.cli": [
+        "309.89",
+        "**Pooled `B` (Round 5, `B1+B2`):** **309.89 tok/s**"
+      ]
+    }
+  },
+  "STRATACOMPACT": {
+    "note": "Compact on RTX 3090: isolated VERIFY timings, not full managed rounds.",
+    "path": "receipts/2026-12-19-rtx3090-strata-e2e-managed/bench-window.log",
+    "sha256": "ac71ffc3c5b2d33c8cb3bc3f55673e769682f0dfc8f2ce96b1b0aa640c45c3b0",
+    "values": {
+      "strata3090.compact.step": [
+        "7.008",
+        "bench: plain decode step 7.008 ms"
+      ],
+      "strata3090.compact.w8": [
+        "11.800",
+        "bench: window N=8: 11.800 ms per window"
+      ],
+      "strata3090.compact.ple": [
+        "20.3",
+        "PLE table: locked in RAM (20.3 GiB"
+      ],
+      "strata3090.compact.resident": [
+        "100.0",
+        "8189 of 8189 MiB of experts on the card (100.0 % of the experts)"
+      ]
+    }
+  },
   "STRATAK1": {
     "note": "Strata native MTP speculation, K=1, RTX 5060 Ti, 12 held-out prompts x 192 tokens, each identical to Strata plain decode",
     "path": "receipts/2026-12-17-strata-qwen4-compact-5060ti/panel-k1.log",
@@ -658,8 +692,8 @@
     }
   },
   "XKVSAMEHOST": {
-    "note": "XKV same-host cross-engine qualification 16K/48K/64K, RTX 5060 Ti, Qwen3-0.6B bf16; 64K row from an ABBA run (7.16x, exact, zero ties); its device field says 'CUDA decode' while its 64K row and the 64K setup receipt (XKV64KNOTE) place the MLX decoder on the Apple GPU. The paper follows the latter; the label needs a correction or a counter-receipt",
+    "note": "RTX 5060 Ti CUDA prefill. Decode metadata corrected by run: 16K/48K on RTX 5060 Ti per the original qualification, 64K on M1 Max Vulkan per XKV64KNOTE. Original times and parity unchanged.",
     "path": "xkv-bridge/receipts/2026-12-14-xkv-samehost-16k-48k.json",
-    "sha256": "4970c9b7199dad4c5aa87c317510320de9ab9842d582e5b0d948f35018d9ebdf"
+    "sha256": "e5ef797d2b2bd61815015c0db222e1c3a2c1bfbff54458537517b07769c7e4f7"
   }
 }

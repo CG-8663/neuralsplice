@@ -71,6 +71,26 @@ def test_launch_hygiene():
     assert not hits, '\n' + '\n'.join(hits)
 
 
+def test_launch_links_and_managed_decode_figures():
+    import json
+
+    site = (ROOT / "docs/index.html").read_text()
+    links = re.findall(r'href="([^"]+)"', site)
+    assert any(link.endswith("/paper/neuralsplice.pdf") for link in links)
+    assert not [link for link in links if ".md" in link and not link.startswith("https://")]
+    pins = json.loads((ROOT / "paper/verified_receipts.json").read_text())
+    run = json.loads((ROOT / pins["ENGSTRATA3090"]["path"]).read_text())
+    stats = site.partition('<div class="stats">')[2].partition("<section")[0]
+    assert f"{run['speedup']:.2f}×" in stats
+    for text in (site, (ROOT / "README.md").read_text()):
+        assert f"{run['managed_tok_s']:.2f}" in text
+        assert f"{run['managed_wall_tok_s']:.2f}" in text
+        assert f"{run['speedup']:.2f}x" in text.replace("×", "x")
+        lookup = [line for line in text.splitlines() if "ngram-simple drafter" in line]
+        assert len(lookup) == 2
+        assert all("48/48 managed" in line and "84/84 total" in line for line in lookup)
+
+
 def test_documented_installs_keep_layer_splice_editable():
     # splice-door looks for splice-core and the workers beside its own package
     # (splice_cli.py REPO_SPLICE_CORE, adapters.py NATIVE). A copied install
