@@ -34,16 +34,16 @@ without a restart or a dropped request. To tune policy configs for one model
 against real tok/s, TTFT and lossless parity, see `splice engines tune`.
 
 **Not another inference engine.** NeuralSplice serves one OpenAI port,
-`:18092`, in two modes. `splice up MODEL.gguf` runs the decode loop itself
+`:18092`, in two modes. `splice up MODEL.gguf` (or `MODEL.strata`) runs the decode loop itself
 (managed decode): it drafts tokens and the real model checks every draft, so
 responses are identical, not approximated. `splice up` with no model only
 routes each request by model ID to an engine you already run (llama.cpp,
 Strata, oMLX, mlx-serve): no drafts, no speedup.
 
 ```
-splice up MODEL.gguf   your app ──> NeuralSplice :18092 ──drafts + checks──> llama.cpp worker
-                                    └── live counters: GET /v1/splice/stats
-splice up              your app ──> NeuralSplice :18092 ──forwards as is──> llama.cpp / Strata / oMLX / mlx-serve
+splice up MODEL.{gguf,strata}   your app ──> NeuralSplice :18092 ──drafts + checks──> llama.cpp / Strata worker
+                                           └── live counters: GET /v1/splice/stats
+splice up                       your app ──> NeuralSplice :18092 ──forwards as is──> llama.cpp / Strata / oMLX / mlx-serve
 ```
 
 ## Measured speedups
@@ -55,6 +55,7 @@ the same as wins. Decode tok/s unless noted.
 | Path | Hardware | Model | Speedup | Parity |
 |---|---|---|---:|---|
 | xkv-bridge 64K KV streaming, wall-clock (not speculation) | M1 Max iGPU (Vulkan) + RTX 5060 Ti | Qwen3-0.6B bf16 | 7.16x | exact, 4/4 ABBA pairs |
+| NeuralSplice managed decode, Strata Q4Lite + DFlash2 (`304.11` vs `138.73` tok/s; `276.64` HTTP wall) | RTX 3090 | Qwen4-35B-A3B Compact | 2.19x | 48/48 legs + 12/12 cross-binary FNV-64 |
 | NeuralSplice managed decode, static K=3 + 1.7B draft | DGX Spark GB10 | Qwen3-32B Q4_K_M | 1.84x | 48/48 runs token-identical |
 | NeuralSplice managed decode, static K=3 + 1.7B draft | DGX Spark GB10 | Qwen3-14B Q4_K_M fine-tune | 1.43x | 48/48 runs token-identical |
 | NeuralSplice managed decode, llama.cpp + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B-UD-Q4_K_M | 1.37x | 132/132 legs |
@@ -64,10 +65,11 @@ the same as wins. Decode tok/s unless noted.
 | NeuralSplice managed decode, PrismML + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B-UD-Q4_K_M | 0.89x | 84/84 legs |
 
 Receipts: [xkv-bridge long context](docs/benchmarking-and-parity.md) ·
+[RTX 3090 Strata managed (>=300 tok/s)](receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md) ·
 [GB10 margin veto](receipts/2026-12-16-gb10-margin-veto/README.md) ·
 [GB10 llama.cpp](receipts/2026-12-17-gb10-llamacpp-dflash2-managed/README.md) ·
 [M1 Max Vulkan managed](receipts/2026-12-16-m1-max-ngram-managed/README.md) ·
-[RTX 3090 managed](receipts/2026-12-16-rtx3090-qwen4-dflash2-managed/README.md) ·
+[RTX 3090 llama.cpp managed](receipts/2026-12-16-rtx3090-qwen4-dflash2-managed/README.md) ·
 [5060 Ti ngram managed](receipts/2026-12-16-5060ti-ngram-managed/README.md) ·
 [GB10 PrismML](receipts/2026-12-17-gb10-prismml-dflash2-managed/README.md) ·
 [full paper table](paper/neuralsplice.pdf)

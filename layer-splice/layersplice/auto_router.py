@@ -310,12 +310,40 @@ def profile_gguf(path: str) -> ModelProfile:
     return p
 
 
+def profile_strata(path: str) -> ModelProfile:
+    """Profile a .strata v1.x container (Qwen4-35B-A3B Q4Lite pack)."""
+    with open(path, "rb") as f:
+        magic = f.read(7)
+    if magic != b"STRATA\x00":
+        raise ValueError(f"{path}: not a .strata file")
+    size = os.path.getsize(path)
+    return ModelProfile(
+        path=path, fmt="strata", arch="qwen4exp", model_type="qwen4_moe",
+        n_layers=40, hidden=2048, vocab=248320, n_kv=2, head_dim=128,
+        intermediate=512, is_moe=True, num_experts=256, top_k=8,
+        moe_intermediate=512, shared_intermediate=512,
+        params_total=35.0, params_active=3.0, quant_bits=2.5,
+        size_bytes=size,
+    )
+
+
 def profile_model(path: str) -> ModelProfile:
     if os.path.isdir(path):
         return profile_hf(path)
     if path.endswith(".gguf"):
         return profile_gguf(path)
-    raise ValueError(f"{path}: not an HF dir or .gguf")
+    if path.endswith(".strata"):
+        return profile_strata(path)
+    try:
+        with open(path, "rb") as f:
+            head = f.read(7)
+        if head[:4] == b"GGUF":
+            return profile_gguf(path)
+        if head == b"STRATA\x00":
+            return profile_strata(path)
+    except OSError:
+        pass
+    raise ValueError(f"{path}: not an HF dir, .gguf or .strata")
 
 
 # ---------------------------------------------------------- draft probe ----
@@ -513,6 +541,12 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
             continue
         if p.fmt != "gguf" and spec.get("gguf"):
             r.reasons.append(f"{e} skipped: its worker loads GGUF only, this pack is {p.fmt}")
+            continue
+        if p.fmt == "strata" and not spec.get("strata"):
+            r.reasons.append(f"{e} skipped: .strata packs need a strata-q4 worker")
+            continue
+        if p.fmt != "strata" and spec.get("strata"):
+            r.reasons.append(f"{e} skipped: its worker loads .strata only, this pack is {p.fmt}")
             continue
         keep.append(e)
     spawn = keep

@@ -1,0 +1,249 @@
+{
+  "completions_12p": [
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 212.81,
+      "wall_s": 0.555062,
+      "post_ttft_decode_s": 0.342247,
+      "wall_tok_s": 345.91,
+      "post_ttft_decode_tok_s": 558.08,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "We need to write a Rust function that merges overlapping closed intervals. Input is Vec<(i32, i32)> of intervals (start, end). Sort by start, then merge overlapping ones.\n\nLet me write it carefully.\n\n",
+      "usage": {
+        "prompt_tokens": 74,
+        "completion_tokens": 192,
+        "total_tokens": 266
+      },
+      "prompt": "p00",
+      "prompt_tokens": 74
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 259.57,
+      "wall_s": 0.654518,
+      "post_ttft_decode_s": 0.394949,
+      "wall_tok_s": 293.35,
+      "post_ttft_decode_tok_s": 483.61,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "The bug: sorting only by count descending, so ties are not broken alphabetically \u2014 Python's sort is stable, so ties preserve insertion order (order of first appearance in `words`), not alphabetical or",
+      "usage": {
+        "prompt_tokens": 116,
+        "completion_tokens": 192,
+        "total_tokens": 308
+      },
+      "prompt": "p01",
+      "prompt_tokens": 116
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 178.78,
+      "wall_s": 0.802113,
+      "post_ttft_decode_s": 0.62333,
+      "wall_tok_s": 239.37,
+      "post_ttft_decode_tok_s": 306.42,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "The user wants a Bash script that:\n- Takes a directory as its only argument\n- Prints the five largest regular files under it with human-readable sizes\n- Handles file names with spaces\n- Exits with an ",
+      "usage": {
+        "prompt_tokens": 67,
+        "completion_tokens": 192,
+        "total_tokens": 259
+      },
+      "prompt": "p02",
+      "prompt_tokens": 67
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 191,
+      "ttft_ms": 146.2,
+      "wall_s": 0.493889,
+      "post_ttft_decode_s": 0.347689,
+      "wall_tok_s": 388.75,
+      "post_ttft_decode_tok_s": 549.34,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "First leg: 150 km at 75 km/h = 2 hours.\nSecond leg: 90 km at 60 km/h = 1.5 hours = 1 hour 30 minutes.\nWait: 25 minutes.\nTotal travel time: 2h + 1h30m + 25m = 3h55m.\n\nDeparture 9:40 + 3h55m = 13:35.\n\n9",
+      "usage": {
+        "prompt_tokens": 79,
+        "completion_tokens": 192,
+        "total_tokens": 271
+      },
+      "prompt": "p03",
+      "prompt_tokens": 79
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 231.1,
+      "wall_s": 0.747676,
+      "post_ttft_decode_s": 0.516578,
+      "wall_tok_s": 256.8,
+      "post_ttft_decode_tok_s": 369.74,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "Classic puzzle. All labels are wrong. Draw one fruit from the \"Mixed\" box \u2014 since the Mixed label is wrong, the box is not mixed, so it contains only one type of fruit. Draw a fruit; say it's an apple",
+      "usage": {
+        "prompt_tokens": 71,
+        "completion_tokens": 192,
+        "total_tokens": 263
+      },
+      "prompt": "p04",
+      "prompt_tokens": 71
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 148.76,
+      "wall_s": 0.49723,
+      "post_ttft_decode_s": 0.34847,
+      "wall_tok_s": 386.14,
+      "post_ttft_decode_tok_s": 548.11,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "Rates: A = 1/6, B = 1/9, drain = -1/18.\n\nSum: 1/6 + 1/9 - 1/18. LCD 18: 3/18 + 2/18 - 1/18 = 4/18 = 2/9.\n\nTime = 9/2 = 4.5 hours.\n\nShow arithmetic.</think>## Setting up the rates\n\nEach pipe/drain's ra",
+      "usage": {
+        "prompt_tokens": 77,
+        "completion_tokens": 192,
+        "total_tokens": 269
+      },
+      "prompt": "p05",
+      "prompt_tokens": 77
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 202.37,
+      "wall_s": 0.4949,
+      "post_ttft_decode_s": 0.292531,
+      "wall_tok_s": 387.96,
+      "post_ttft_decode_tok_s": 652.92,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "The user wants the paragraph rewritten in active voice, keeping every fact. Let me identify the actors: finance team, auditors, director, communications office, board.\n\nOriginal passive sentences:\n1. ",
+      "usage": {
+        "prompt_tokens": 94,
+        "completion_tokens": 192,
+        "total_tokens": 286
+      },
+      "prompt": "p06",
+      "prompt_tokens": 94
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 251.46,
+      "wall_s": 0.650424,
+      "post_ttft_decode_s": 0.398961,
+      "wall_tok_s": 295.19,
+      "post_ttft_decode_tok_s": 478.74,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "The user wants grammar and spelling fixes without changing meaning or tone. Let me fix:\n\n- \"hey team\" \u2192 \"Hey team\" (capitalization) \u2014 hmm, should I capitalize? The tone is casual. Fixing spelling/gram",
+      "usage": {
+        "prompt_tokens": 96,
+        "completion_tokens": 192,
+        "total_tokens": 288
+      },
+      "prompt": "p07",
+      "prompt_tokens": 96
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 197.79,
+      "wall_s": 0.693235,
+      "post_ttft_decode_s": 0.495445,
+      "wall_tok_s": 276.96,
+      "post_ttft_decode_tok_s": 385.51,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "The user wants three bullet points, each an action item with owner and due date. Let me extract.\n\n1. Landing page copy \u2014 another pass \u2014 Marcus \u2014 due March 3.\n2. Privacy wording check with legal \u2014 Lena",
+      "usage": {
+        "prompt_tokens": 111,
+        "completion_tokens": 192,
+        "total_tokens": 303
+      },
+      "prompt": "p08",
+      "prompt_tokens": 111
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 189.54,
+      "wall_s": 0.982541,
+      "post_ttft_decode_s": 0.793001,
+      "wall_tok_s": 195.41,
+      "post_ttft_decode_tok_s": 240.86,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "The user wants a single paragraph of about 120 words describing a lighthouse keeper's morning routine in winter. Let me write something evocative, with sensory detail, and hit roughly 120 words.\n\nLet ",
+      "usage": {
+        "prompt_tokens": 43,
+        "completion_tokens": 192,
+        "total_tokens": 235
+      },
+      "prompt": "p09",
+      "prompt_tokens": 43
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 231.93,
+      "wall_s": 0.914744,
+      "post_ttft_decode_s": 0.682811,
+      "wall_tok_s": 209.89,
+      "post_ttft_decode_tok_s": 279.73,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "The user wants a plain-language explanation for a first-time homeowner about furnace filters: why they need changing and how often. This is a straightforward informational request. I should write clea",
+      "usage": {
+        "prompt_tokens": 49,
+        "completion_tokens": 192,
+        "total_tokens": 241
+      },
+      "prompt": "p10",
+      "prompt_tokens": 49
+    },
+    {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 211.31,
+      "wall_s": 0.740084,
+      "post_ttft_decode_s": 0.528772,
+      "wall_tok_s": 259.43,
+      "post_ttft_decode_tok_s": 361.21,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "The user wants a brief, warm thank-you note to a colleague who covered an on-call shift during a family emergency. Simple, sincere, short. I'll write it in a way that's ready to send, maybe with a pla",
+      "usage": {
+        "prompt_tokens": 44,
+        "completion_tokens": 192,
+        "total_tokens": 236
+      },
+      "prompt": "p11",
+      "prompt_tokens": 44
+    }
+  ],
+  "chat_sample": {
+    "completion_tokens": 192,
+    "chunks": 192,
+    "ttft_ms": 211.0,
+    "wall_s": 0.529789,
+    "post_ttft_decode_s": 0.318785,
+    "wall_tok_s": 362.41,
+    "post_ttft_decode_tok_s": 599.15,
+    "done": true,
+    "finish_reason": "length",
+    "text_preview": "The user wants a concise Python function to merge overlapping closed intervals, plus time complexity.\n\nStandard approach: sort by start, then sweep.\n\nLet me write it.\n\n```python\ndef merge_intervals(in",
+    "usage": {
+      "prompt_tokens": 26,
+      "completion_tokens": 192,
+      "total_tokens": 218
+    }
+  }
+}

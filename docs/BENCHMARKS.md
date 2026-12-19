@@ -2,6 +2,20 @@
 
 Measurements below belong to the revision, hardware, prompts and controls in each linked receipt. Experimental results are not defaults or guarantees. Build commands run from the repository root.
 
+## RTX 3090 Strata Q4Lite + DFlash2 managed decode (`>= 300 tok/s`)
+
+[Full end-to-end receipt, 60-leg raw token IDs, and 5-step live verification](../receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md).
+`Qwen4-35B-A3B-Compact.strata` (`100.0%` of 10,240 experts resident in 8.00 GiB VRAM, 0 drive reads) + warm RAM-locked `Qwen4-35B-A3B-PLE-Q8_0.gguf` (`20.27 GiB` locked and pre-faulted in RAM) + in-worker Q8_0 DFlash2 drafter (`tree_n=8`, `draft_conf=0.95`) on one RTX 3090 24 GB (`sm_86`). Launched with zero opt-in environment variables via `splice up Qwen4-35B-A3B-Compact.strata` (`splice-core serve --managed-decode --engine strata --spec-k 7 --metacontroller off` + `ls-worker-strata-q4` over LSP1 SHM + `strata_tokenizer_srv`).
+
+Matched interleaved ABBA (`S0` warmup discarded, then `A1, B1, B2, A2`) over all 12 prompts in `prompts12.txt` × 192 greedy tokens (`temperature: 0.0`, live HTTP `/v1/completions`):
+
+| Arm | Decode (tok/s) | Pure post-prefill (tok/s) | Total HTTP client-wall (tok/s) | Speedup | Parity |
+|---|---:|---:|---:|---:|---|
+| Plain direct (`A1+A2`, `ls-worker-strata-q4 --no-draft`) | 138.73 | 138.01 | 132.89 | 1.00x | 24/24 legs |
+| **NeuralSplice managed decode (`B1+B2`, DFlash2 N=8)** | **304.11** | **302.52** | **276.64** | **2.192x** (`2.082x` wall) | **48/48 ABBA legs + 12/12 cross-binary FNV-64** |
+
+Peak prompt (`p03`) reached **448.69 tok/s** decode (**393.76 tok/s** total HTTP client-wall, `3.249x` plain). Live streaming `/v1/completions` across the 12 prompts averaged `280.07 tok/s` total client-wall with `12/12` terminal `[DONE]`; live streaming `/v1/chat/completions` reached `362.41 tok/s` client-wall. Zero-env `--bench-window 1,2,3,4,5,6,7,8 --reps 20` confirmed zero serial fallback on widths 7–8 (`7.082 ms` plain, `11.806 ms` at `N=7`, `11.740 ms` at `N=8`, 20/20 accepted at every width). Live `GET /v1/splice/stats` recorded `mode: "managed-decode"`, `spec_decode_active: true`, `decode_tok_s: 309.19`, `spec.offered: 8226`, `spec.accepted: 3574`, `managed.rounds: 1208`, `respawn_fails: 0`, and `splice doctor` exited `0` (`ready: true`).
+
 ## Held-out RTX 5090
 
 [320 calls, full token streams and nine gate results](../layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json).

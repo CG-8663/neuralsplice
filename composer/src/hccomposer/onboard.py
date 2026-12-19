@@ -51,6 +51,10 @@ M_5060_NGRAM = Measured(
 M_5060_ADAPTIVE = Measured(
     "llamacpp", "RTX 5060 Ti", "adaptive draft depth, Qwen3-4B Q4_K_M", 1.446, "ENGADAPT5060",
     "receipts/2026-12-16-5060ti-adaptive-k-mixed/README.md")
+M_3090_STRATA_MANAGED = Measured(
+    "strata", "RTX 3090", "Strata Q4Lite + DFlash2 managed decode, Qwen4-35B-A3B Compact (304.11 tok/s)",
+    2.19, "ENGSTRATA3090",
+    "receipts/2026-12-19-rtx3090-strata-e2e-managed/receipt.json")
 M_STRATA_OWN = Measured(
     "strata", "RTX 5060 Ti", "Strata's own MTP, Qwen4-35B-A3B Compact", 1.42, "STRATAK1",
     "receipts/2026-12-17-strata-qwen4-compact-5060ti/README.md", managed=False)
@@ -98,7 +102,7 @@ _TENSORFOLD_NOTE = (
 PAIRS: dict[str, tuple[Pair, ...]] = {
     "nvidia-cuda": (
         Pair("strata", "Strata runs the Qwen4 MoE packs on its own CUDA engine with built-in MTP speculation",
-             "receipt", families=("qwen4exp",), measured=(M_3090_DFLASH, M_5060_NGRAM, M_STRATA_OWN),
+             "receipt", families=("qwen4exp",), measured=(M_3090_STRATA_MANAGED, M_3090_DFLASH, M_5060_NGRAM, M_STRATA_OWN),
              model_note="Strata reads its own .strata packs (Qwen4-35B-A3B on the strata-engine Hugging Face "
                         "repository, with published SHA256SUMS); it cannot load a GGUF. Keep the GGUF for llama.cpp."),
         Pair("tqllm", "tqLLM is the second engine that decodes PTQ1_0 ternary weights on CUDA", "upstream",

@@ -131,6 +131,19 @@ ls-worker-strata: ls_worker_strata.cpp ls_strata_worker.h lsp1.o lsp1.h
 	    -L$(STRATA_BUILD) $(STRATA_CUDA_LIB) $(STRATA_LIBS) \
 	    -Wl,-rpath,$(abspath $(STRATA_BUILD))
 
+# Strata Q4Lite (.strata packs + PLE-Q8/Q4 + DFlash2 Tree8 CUDA Graph worker).
+# Point STRATA_Q4_BUILD at a CMake build dir containing libq4lite_gpu.a + libq4lite_core.a
+# (built with -DQ4LITE_BW_Q4=ON); without it, compiles protocol-only (--capabilities).
+STRATA_Q4_BUILD ?= $(STRATA_SRC)/build-q4
+STRATA_Q4_INC := $(if $(wildcard $(STRATA_SRC)/src/q4lite/q4_engine.hpp),-I$(STRATA_SRC)/include -I$(STRATA_SRC)/src/q4lite -I$(STRATA_SRC)/src/ling32)
+STRATA_Q4_HAS_SDK := $(if $(and $(wildcard $(STRATA_Q4_BUILD)/libq4lite_gpu.a),$(wildcard $(STRATA_SRC)/src/q4lite/q4_engine.hpp)),1,)
+STRATA_Q4_DEFINES := $(if $(STRATA_Q4_HAS_SDK),-DQ4LITE_BW_Q4_ENABLED=1)
+STRATA_Q4_LIBS := $(if $(STRATA_Q4_HAS_SDK),-L$(STRATA_Q4_BUILD) -lq4lite_gpu -lq4lite_core -lstrata_zstd_dec $(STRATA_CUDA_LIB) -lcudart -lcublas -lcublasLt -lcuda -lpthread -ldl -Xlinker -rpath -Xlinker $(abspath $(STRATA_Q4_BUILD)))
+
+ls-worker-strata-q4: ls_worker_strata_q4.cpp lsp1.o lsp1.h
+	$(CXX) $(CXXFLAGS) $(STRATA_Q4_DEFINES) $(if $(STRATA_Q4_HAS_SDK),$(STRATA_CUDA_INC) $(STRATA_Q4_INC)) -o $@ \
+	    ls_worker_strata_q4.cpp lsp1.o $(STRATA_Q4_LIBS)
+
 # Engine backends implement ls_engine.h; LS_BACKEND picks the object.
 # splash:  make ls-worker-splash LS_BACKEND=ls_splash.o SPLASH_SRC=/path/to/splash
 # nanoattention: make ls-worker-nanoattention LS_BACKEND=ls_nano.o NANO_SRC=/path/to/nanoattention

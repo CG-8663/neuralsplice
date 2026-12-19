@@ -1,0 +1,182 @@
+{
+  "step1_launch_zero_env": {
+    "command": "splice up Qwen4-35B-A3B-Compact.strata --port 18192",
+    "opt_in_env_vars": {},
+    "ready_s": {
+      "B1": 37.2,
+      "B2": 24.11
+    },
+    "ple_locked_ram_gib": 20.3,
+    "experts_in_vram_pct": 100.0,
+    "expert_drive_reads": 0
+  },
+  "step2_doctor_and_health": {
+    "doctor": {
+      "returncode": 0,
+      "body": {
+        "ready": true,
+        "model": "Qwen4-35B-A3B-Compact"
+      }
+    },
+    "health": {
+      "status": "ok",
+      "mode": "managed-decode",
+      "engine": "strata",
+      "respawn_fails": 0
+    },
+    "models": {
+      "object": "list",
+      "data": [
+        {
+          "id": "Qwen4-35B-A3B-Compact",
+          "object": "model",
+          "created": 1797668821,
+          "owned_by": "splice-core"
+        }
+      ]
+    }
+  },
+  "step3_streaming_chat_and_completions": {
+    "chat_sample": {
+      "completion_tokens": 192,
+      "chunks": 192,
+      "ttft_ms": 211.0,
+      "wall_s": 0.529789,
+      "post_ttft_decode_s": 0.318785,
+      "wall_tok_s": 362.41,
+      "post_ttft_decode_tok_s": 599.15,
+      "done": true,
+      "finish_reason": "length",
+      "text_preview": "The user wants a concise Python function to merge overlapping closed intervals, plus time complexity.\n\nStandard approach: sort by start, then sweep.\n\nLet me write it.\n\n```python\ndef merge_intervals(in",
+      "usage": {
+        "prompt_tokens": 26,
+        "completion_tokens": 192,
+        "total_tokens": 218
+      }
+    },
+    "completions_12p": {
+      "pooled_wall_tok_s": 280.07,
+      "pooled_post_ttft_decode_tok_s": 397.59,
+      "ttft_ms_median": 211.31,
+      "ttft_ms_min": 146.2,
+      "ttft_ms_max": 259.57,
+      "all_done": true,
+      "streams": 12
+    }
+  },
+  "step4_matched_abba_and_parity": {
+    "order": [
+      "S0",
+      "A1",
+      "B1",
+      "B2",
+      "A2"
+    ],
+    "plain_decode_tok_s": 138.73,
+    "managed_decode_tok_s": 304.11,
+    "decode_speedup": 2.192,
+    "plain_pure_decode_tok_s": 138.01,
+    "managed_pure_decode_tok_s": 302.52,
+    "plain_wall_tok_s": 132.89,
+    "managed_wall_tok_s": 276.64,
+    "wall_speedup": 2.082,
+    "peak_prompt_decode_tok_s": 448.69,
+    "peak_prompt_wall_tok_s": 393.76,
+    "abba_legs_parity": "48/48",
+    "cross_binary_fnv64": "12/12"
+  },
+  "step5_splice_stats": {
+    "mode": "managed-decode",
+    "engine": "strata",
+    "spec_decode_active": true,
+    "acceleration": true,
+    "uptime_s": 39.5,
+    "requests": 26,
+    "prompt_tokens": 1942,
+    "completion_tokens": 4808,
+    "decode_tok_s": 309.19,
+    "spec": {
+      "offered": 8226,
+      "accepted": 3574,
+      "accept_rate": 0.4345
+    },
+    "engines": [
+      {
+        "arm": 0,
+        "role": "primary",
+        "requests": 26,
+        "prompt_tokens": 1942,
+        "completion_tokens": 0,
+        "decode_tok_s": 0.0,
+        "accept_rate": 0.0,
+        "native_equiv_us": 0,
+        "saved_us": 0
+      },
+      {
+        "arm": 1,
+        "role": "alternate",
+        "requests": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "decode_tok_s": 0.0,
+        "accept_rate": 0.0,
+        "native_equiv_us": 0,
+        "saved_us": 0
+      },
+      {
+        "arm": 2,
+        "role": "alternate",
+        "requests": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "decode_tok_s": 0.0,
+        "accept_rate": 0.0,
+        "native_equiv_us": 0,
+        "saved_us": 0
+      },
+      {
+        "arm": 3,
+        "role": "alternate",
+        "requests": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "decode_tok_s": 0.0,
+        "accept_rate": 0.0,
+        "native_equiv_us": 0,
+        "saved_us": 0
+      }
+    ],
+    "active_engine": {
+      "arm": 0,
+      "role": "primary"
+    },
+    "engine_switches": 0,
+    "parity": {
+      "probes": 0,
+      "fails": 0
+    },
+    "sampled": {
+      "requests": 0
+    },
+    "latency": {
+      "samples": 26,
+      "p50_ms": 653.27,
+      "p95_ms": 981.75
+    },
+    "managed": {
+      "rounds": 1208,
+      "drafted": 1200,
+      "verify_rows": 9434,
+      "draft_us": 86876,
+      "verify_us": 15110784,
+      "commit_us": 0
+    },
+    "savings": {
+      "native_equiv_us": 0,
+      "splice_decode_us": 15550185,
+      "saved_us": 0,
+      "savings_pct": 0.0
+    },
+    "respawn_fails": 0
+  }
+}

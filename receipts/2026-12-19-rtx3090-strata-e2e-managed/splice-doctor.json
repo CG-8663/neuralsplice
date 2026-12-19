@@ -1,0 +1,7 @@
+{
+  "returncode": 0,
+  "body": {
+    "ready": true,
+    "model": "Qwen4-35B-A3B-Compact"
+  }
+}

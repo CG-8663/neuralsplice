@@ -19,8 +19,18 @@ PR lands and CI is green.
 - [x] `paper/ablations.json` regenerated (`pins_sha256` refreshed).
 - [x] `tools/test_launch_hygiene.py` — private IPs, personal paths,
     `From:` headers, internal-ID tokens, and receipt link integrity.
-- [x] `scripts/reproduce_paper.sh --no-pdf` — all receipt pins ok,
-    engine ratios ok, Lean source pins, paper stage ok.
+- [x] `scripts/reproduce_paper.sh` — all receipt pins ok, engine ratios ok
+    (including `ENGSTRATA3090ROWS`), Lean source pins, paper tables and PDF
+    clean (0 overfull boxes).
+- [x] Warm end-to-end RTX 3090 managed decode `>= 300 tok/s` lossless
+    receipt (`receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md`,
+    pinned as `ENGSTRATA3090` / `ENGSTRATA3090ROWS`): zero opt-in env vars
+    (`splice up Qwen4-35B-A3B-Compact.strata`), warm RAM-locked PLE-Q8
+    (20.27 GiB, 0 expert drive reads), zero serial fallback on widths 7–8,
+    304.11 tok/s decode vs 138.73 plain (2.192x; 276.64 tok/s total HTTP
+    client-wall; peak prompt 448.69 tok/s), 48/48 ABBA legs bit-identical
+    and 12/12 cross-binary FNV-64 exact, `splice doctor` rc=0, live
+    streaming `[DONE]`, and `/v1/splice/stats` verified.
 
 ## Verified clean
 

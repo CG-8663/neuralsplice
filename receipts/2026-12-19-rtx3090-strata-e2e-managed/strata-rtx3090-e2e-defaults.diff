@@ -1,0 +1,804 @@
+diff --git a/engine/src/q4lite/q4_bw.hpp b/engine/src/q4lite/q4_bw.hpp
+index 4b537d838..6d4faa7bb 100644
+--- a/engine/src/q4lite/q4_bw.hpp
++++ b/engine/src/q4lite/q4_bw.hpp
+@@ -141,11 +141,18 @@ inline const BwDeviceProfile& device_profile(int dev) {
+         if (!inited[dev]) {
+             BwDeviceProfile p{};
+             p.device = dev;
+-            const bool req = env_flag_set("STRATA_BW_Q4", false) || env_flag_set("STRATA_NV_Q4", false);
+-            const bool exact = env_flag_set("STRATA_BW_Q4_EXACT", false) || env_flag_set("STRATA_NV_Q4_EXACT", false);
+-            p.exact = exact;
+-
+-            if (req) {
++            const char* e_bw = std::getenv("STRATA_BW_Q4");
++            const char* e_nv = std::getenv("STRATA_NV_Q4");
++            const bool explicit_off = (e_bw && e_bw[0] && !env_flag_set("STRATA_BW_Q4", true)) ||
++                                      (e_nv && e_nv[0] && !env_flag_set("STRATA_NV_Q4", true));
++            const bool explicit_on  = env_flag_set("STRATA_BW_Q4", false) || env_flag_set("STRATA_NV_Q4", false);
++            const char* e_ex_bw = std::getenv("STRATA_BW_Q4_EXACT");
++            const char* e_ex_nv = std::getenv("STRATA_NV_Q4_EXACT");
++            const bool exact_set = (e_ex_bw && e_ex_bw[0]) || (e_ex_nv && e_ex_nv[0]);
++            const bool exact_req = env_flag_set("STRATA_BW_Q4_EXACT", false) || env_flag_set("STRATA_NV_Q4_EXACT", false);
++            const bool fast_req  = env_flag_set("STRATA_BW_Q4_FAST", false) || env_flag_set("STRATA_NV_Q4_FAST", false);
++
++            if (!explicit_off) {
+                 cudaDeviceProp dp{};
+                 if (cudaGetDeviceProperties(&dp, dev) == cudaSuccess) {
+                     const int maj = dp.major;
+@@ -227,7 +234,13 @@ inline const BwDeviceProfile& device_profile(int dev) {
+                         }
+                     }
+ 
+-                    if (matched != BwSku::None) {
++                    // Ampere sm_86 RTX 3090 / A5000: verified 12/12 bit-exact lossless (NS=3, 0 spills), default-ON & default-EXACT without opt-in flags.
++                    const bool auto_default_on = (matched == BwSku::Rtx3090Class);
++                    const bool req = explicit_on || auto_default_on;
++                    const bool exact = exact_set ? exact_req : (auto_default_on && !fast_req);
++                    p.exact = exact;
++
++                    if (req && matched != BwSku::None) {
+                         p.enabled = true;
+                         p.sku = matched;
+                         p.cc_major = maj;
+@@ -344,6 +357,7 @@ inline const BwDeviceProfile& device_profile(int dev) {
+                                 p.gdn_wy_tiles_per_head = (sms >= 80) ? 3 : 2;
+                                 p.gdn_tc_ntl = 2;              // 64 CTAs (64-84 SMs)
+                                 p.prefill_chunk_tokens = 1024;
++                                p.verify_tree_width = 8;
+                                 p.allow_qp_full = false;
+                                 break;
+                             case BwSku::Rtx3080_3060Class:
+@@ -400,12 +414,12 @@ inline const BwDeviceProfile& device_profile(int dev) {
+                             static_cast<double>(p.l2_persist_pin_bytes) / static_cast<double>(kMiB),
+                             p.has_tc_sm80 ? 1 : 0,
+                             p.persistent_gemm_ctas);
+-                    } else {
++                    } else if (explicit_on) {
+                         std::fprintf(stderr,
+                             "q4lite nv: STRATA_NV_Q4/STRATA_BW_Q4=1 refused on device %d (%s, sm_%d%d, %d SMs, %.1f GiB): unsupported card, running stock path\n",
+                             dev, dp.name, maj, minr, sms, static_cast<double>(vram) / static_cast<double>(kGiB));
+                     }
+-                } else {
++                } else if (explicit_on) {
+                     (void)cudaGetLastError();
+                     std::fprintf(stderr, "q4lite nv: STRATA_NV_Q4/STRATA_BW_Q4=1 refused on device %d (cudaGetDeviceProperties failed): running stock path\n", dev);
+                 }
+@@ -488,20 +502,25 @@ inline bool df2_on(int dev = -1) {
+ }
+ inline bool tree16_on(int dev = -1)     { return sub_lossless_on(dev, "STRATA_BW_Q4_TREE16", false); }    // Opt-in m=16 Hybrid Tree (default off, matching Engine A; --tree 16 or STRATA_BW_Q4_TREE16=1 enables)
+ inline bool adapt_tree_on(int dev = -1) { return sub_lossless_on(dev, "STRATA_BW_Q4_ADAPT_TREE", true); } // Adaptive Tree width (N=8 uncertain prose vs N=16 chained/suffix)
++inline bool win_tc_exact_probe(int dev = -1) {
++    const auto& p = device_profile(dev);
++    // Verified 12/12 bit-exact lossless on Ampere sm_86 with NS=3 (23-bit exact mantissa); opt-out via STRATA_BW_Q4_WIN_TC_EXACT=0.
++    const bool dflt = (p.cc_major == 8 && p.cc_minor == 6);
++    return p.enabled && p.exact && env_flag_set("STRATA_BW_Q4_WIN_TC_EXACT", dflt);
++}
+ inline bool win_tc_on(int dev = -1)     {
+     const auto& p = device_profile(dev);
+     if (!p.has_tc_sm80) return false;
+     // On Blackwell sm_120 (Ultra.strata), NS=3 m16n8k32 verify stays ON in both EXACT and FAST.
+-    // On pre-Blackwell sm_80/86/89/90, keep m16n8k32 verify in FAST mode only so EXACT stays
+-    // 0.0-ULP bit-identical to Plain N=1 across Compact (S1.5/S2_E8P), Balanced, and Ultra!
+-    return (p.cc_major >= 12) ? sub_lossless_on(dev, "STRATA_BW_Q4_WIN_TC", true)
+-                              : sub_fast_on(dev, "STRATA_BW_Q4_WIN_TC", true);
++    // On pre-Blackwell sm_80/86/89/90, opt-in STRATA_BW_Q4_WIN_TC_EXACT=1 enables NS=3 exact-mantissa verify in EXACT mode.
++    if (p.cc_major >= 12) return sub_lossless_on(dev, "STRATA_BW_Q4_WIN_TC", true);
++    if (p.exact) return win_tc_exact_probe(dev);
++    return sub_fast_on(dev, "STRATA_BW_Q4_WIN_TC", true);
+ }
+ inline int  win_tc_min_n(int dev = -1)  {
+     (void)dev;
+-    // Across sm_80..sm_120, N=2..3 (MTP K=2) is faster and 0-ULP bit-exact on 1-launch gemv_sk + k_fused
+-    // than 16-col m16n8k32 TC verify; N >= 4 (DFlash2 N=8, Tree16, Wide-32/64) uses m16n8k32 verify.
+-    return 4;
++    const int ov = env_int_val("STRATA_BW_Q4_WIN_TC_MIN_N", 0);
++    return (ov >= 1 && ov <= 16) ? ov : 4;
+ }
+ inline bool cond_loop_on(int dev = -1)  { return sub_lossless_on(dev, "STRATA_BW_Q4_COND_LOOP", false); } // Opt-in fixed-N Zero-Doorbell WHILE loop (default off to allow adaptive N=8/16!)
+ inline bool df2_chain_on(int dev = -1)  { return sub_lossless_on(dev, "STRATA_BW_Q4_DF2_CHAIN", false); } // Opt-in 2-block chained DFlash2 (default off: avoids unconditional 2nd block cost)
+diff --git a/engine/src/q4lite/q4_dflash2_bw.cu b/engine/src/q4lite/q4_dflash2_bw.cu
+index a43ad0a99..a28cfacee 100644
+--- a/engine/src/q4lite/q4_dflash2_bw.cu
++++ b/engine/src/q4lite/q4_dflash2_bw.cu
+@@ -75,7 +75,8 @@ k_q4_df2_attn_part_gqa(const float* __restrict__ q,
+     const int lo    = (s - (window - 1) > 0) ? (s - (window - 1)) : 0;
+     const int nctx  = s - lo;
+     const int nkeys = nctx + 8;
+-    const int k_begin = chunk * K::kDf2Chunk;
++    const int eff_chunk = (nkeys <= 512) ? 32 : (nkeys <= 1024) ? 64 : K::kDf2Chunk;
++    const int k_begin = chunk * eff_chunk;
+     const int64_t ep = tag ? ((int64_t) (*epoch_ptr) << 32) : 0;
+     float* const pbase = part + ((((size_t) chunk * n_kv + kvh) * (gqa / 4) + qgrp) * 32) * 130;
+ 
+@@ -115,45 +116,37 @@ k_q4_df2_attn_part_gqa(const float* __restrict__ q,
+ #pragma unroll
+     for (int nd = 0; nd < 8; ++nd) O[nd][0] = O[nd][1] = O[nd][2] = O[nd][3] = 0.0f;
+ 
+-    const int k_end = min(k_begin + K::kDf2Chunk, nkeys);
+-    auto fetch = [&](int k0, float4 (&reg)[8], const float* ring, const float* blk) {
++    const int k_end = min(k_begin + eff_chunk, nkeys);
++    auto fetch = [&](int k0, uint2 (&reg)[8], const float* ring, const float* blk) {
+ #pragma unroll
+         for (int u = 0; u < 8; ++u) {
+             const int i = tid + u * 128, t = i / (kHd / 4), d4 = i % (kHd / 4), k = k0 + t;
+             float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+             if (k < nctx) v = *reinterpret_cast<const float4*>(ring + ((size_t) kvh * ring_slots + (lo + k) % ring_slots) * kHd + d4 * 4);
+             else if (k < nkeys) v = *reinterpret_cast<const float4*>(blk + ((size_t) (k - nctx) * n_kv + kvh) * kHd + d4 * 4);
+-            reg[u] = v;
++            reg[u] = make_uint2(df2_f2bf16x2(v.x, v.y), df2_f2bf16x2(v.z, v.w));
+         }
+     };
+-    auto put_k = [&](const float4 (&reg)[8]) {
++    auto put_k = [&](const uint2 (&reg)[8]) {
+ #pragma unroll
+         for (int u = 0; u < 8; ++u) {
+             const int i = tid + u * 128, t = i / (kHd / 4), d4 = i % (kHd / 4);
+-            const uint32_t p0 = df2_f2bf16x2(reg[u].x, reg[u].y);
+-            const uint32_t p1 = df2_f2bf16x2(reg[u].z, reg[u].w);
+-            *reinterpret_cast<uint2*>(&kv_s.K[t * AS16 + d4 * 4]) = make_uint2(p0, p1);
++            *reinterpret_cast<uint2*>(&kv_s.K[t * AS16 + d4 * 4]) = reg[u];
+         }
+     };
+-    auto put_vt = [&](const float4 (&reg)[8]) {
++    auto put_vt = [&](const uint2 (&reg)[8]) {
+ #pragma unroll
+         for (int u = 0; u < 8; ++u) {
+             const int i = tid + u * 128, t = i / (kHd / 4), d4 = i % (kHd / 4);
+             const int d0 = d4 * 4;
+-            const __nv_bfloat16 b0 = __float2bfloat16_rn(reg[u].x);
+-            const __nv_bfloat16 b1 = __float2bfloat16_rn(reg[u].y);
+-            const __nv_bfloat16 b2 = __float2bfloat16_rn(reg[u].z);
+-            const __nv_bfloat16 b3 = __float2bfloat16_rn(reg[u].w);
+-            uint16_t u0, u1, u2, u3;
+-            memcpy(&u0, &b0, 2); memcpy(&u1, &b1, 2); memcpy(&u2, &b2, 2); memcpy(&u3, &b3, 2);
+-            kv_s.VT[(d0 + 0) * VS16 + t] = u0;
+-            kv_s.VT[(d0 + 1) * VS16 + t] = u1;
+-            kv_s.VT[(d0 + 2) * VS16 + t] = u2;
+-            kv_s.VT[(d0 + 3) * VS16 + t] = u3;
++            kv_s.VT[(d0 + 0) * VS16 + t] = static_cast<uint16_t>(reg[u].x & 0xFFFFu);
++            kv_s.VT[(d0 + 1) * VS16 + t] = static_cast<uint16_t>(reg[u].x >> 16);
++            kv_s.VT[(d0 + 2) * VS16 + t] = static_cast<uint16_t>(reg[u].y & 0xFFFFu);
++            kv_s.VT[(d0 + 3) * VS16 + t] = static_cast<uint16_t>(reg[u].y >> 16);
+         }
+     };
+ 
+-    float4 kreg[8], vreg[8];
++    uint2 kreg[8], vreg[8];
+     fetch(k_begin, kreg, kring, kblk);
+ 
+     for (int k0 = k_begin; k0 < k_end; k0 += 32) {
+@@ -266,7 +259,7 @@ k_q4_df2_attn_part_gqa(const float* __restrict__ q,
+     // Pre-sm_80 clean FP32 fallback (1 thread per (qi, d_slice))
+     __shared__ float s_dot[32][4];
+     const float scale = rsqrtf((float) kHd);
+-    const int k_end = min(k_begin + K::kDf2Chunk, nkeys);
++    const int k_end = min(k_begin + eff_chunk, nkeys);
+     for (int qi = 0; qi < 32; ++qi) {
+         const int row = qi >> 2, h = kvh * gqa + qgrp * 4 + (qi & 3);
+         const float qv = q[((size_t) row * n_head + h) * kHd + tid] * scale;
+@@ -994,6 +987,10 @@ bool Q4Dflash2::load(const std::string& pack_path, int device, std::string& err)
+         if (std::strcmp(ts, "output") == 0 || std::strcmp(ts, "0") == 0) tap_block_input_ = false;
+         else if (std::strcmp(ts, "block-input") == 0 || std::strcmp(ts, "block_input") == 0 || std::strcmp(ts, "1") == 0) tap_block_input_ = true;
+     }
++    if (const char* ml = std::getenv("STRATA_DF2_MAX_LAYERS"); ml && ml[0]) {
++        const int v = std::atoi(ml);
++        if (v >= 1 && v < L_) L_ = v;
++    }
+     return true;
+ }
+ 
+@@ -1696,6 +1693,139 @@ bool Q4Dflash2Runner::decode_greedy(Q4Engine& eng, Q4Dflash2& df2, int first_tok
+     return true;
+ }
+ 
++void Q4Dflash2Runner::reset_greedy() {
++    gs_ = GreedyState{};
++}
++
++void Q4Dflash2Runner::begin_greedy(Q4Engine& eng, int first_tok, int tree_n, float draft_conf) {
++    gs_ = GreedyState{};
++    gs_.active = true;
++    gs_.N_max = std::max(2, std::min(16, tree_n));
++    gs_.draft_conf = draft_conf;
++    gs_.adaptive = (gs_.N_max > 8) && bw::adapt_tree_on(eng.opt.device);
++    gs_.tree_ready = false;
++    gs_.cur_N = gs_.N_max;
++    gs_.prev_anchor = first_tok;
++    if (ready_) {
++        cudaStream_t st = eng.stream();
++        const int32_t ft32 = first_tok;
++        suffix_.ingest_host_dyn(&ft32, 1, st);
++        suffix_.propose_dev_dyn(gpu::BwGpuSuffixIndex::kMaxDraft, st);
++    }
++}
++
++bool Q4Dflash2Runner::step_greedy(Q4Engine& eng, Q4Dflash2& df2, int anchor, int k,
++                                  int* out_toks, int& out_n, int& out_offered, int& out_rows,
++                                  uint32_t& out_draft_us, uint32_t& out_verify_us, std::string& err) {
++    out_n = 0;
++    out_offered = 0;
++    out_rows = 1;
++    out_draft_us = 0;
++    out_verify_us = 0;
++    if (!ready_) { err = "q4_dflash2_runner: not initialized"; return false; }
++    cudaStream_t st = eng.stream();
++    const auto t0 = std::chrono::steady_clock::now();
++
++    if (k <= 0 || eng.pos() + 2 > eng.opt.max_ctx || !eng.window_ok(std::min(gs_.N_max, std::max(2, k + 1)))) {
++        const int pos0 = eng.pos();
++        int next_tok = 0;
++        if (!eng.forward(&anchor, 1, 1, nullptr, err, &next_tok)) return false;
++        if (!df2.ingest_taps(eng.taps_dev(), 1, pos0, st, err)) return false;
++        const int32_t nt32 = next_tok;
++        suffix_.ingest_host_dyn(&nt32, 1, st);
++        suffix_.propose_dev_dyn(gpu::BwGpuSuffixIndex::kMaxDraft, st);
++        if (cudaStreamSynchronize(st) != cudaSuccess) { err = "q4_dflash2_runner: plain step sync failed"; return false; }
++        const auto t1 = std::chrono::steady_clock::now();
++        out_toks[0] = next_tok;
++        out_n = 1;
++        out_offered = 0;
++        out_rows = 1;
++        out_draft_us = 0;
++        out_verify_us = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
++        gs_.tree_ready = false;
++        gs_.prev_anchor = next_tok;
++        return true;
++    }
++
++    int want_N = std::min(gs_.N_max, k + 1);
++    if (eng.pos() + want_N > eng.opt.max_ctx) {
++        want_N = std::max(2, eng.opt.max_ctx - eng.pos());
++    }
++    const bool full_mode = (want_N == gs_.N_max);
++    const int build_N = full_mode ? gs_.N_max : want_N;
++
++    if (!gs_.tree_ready || gs_.prev_anchor != anchor || gs_.cur_N > want_N) {
++        if (!df2.draft_initial(anchor, eng.pos(), st, err)) return false;
++        gpu::bw_tree16_build_df2_dev(
++            tree_, build_N, df2.d_anchor1_tok(),
++            df2.d_b1_tok(), df2.d_b1_prob(), df2.d_b1_alt(), df2.d_b1_alt_prob(), df2.d_b1_alt2_0(),
++            df2.chain_enabled() ? df2.d_b2_tok() : nullptr,
++            df2.chain_enabled() ? df2.d_chain_active() : nullptr,
++            suffix_.d_out_toks, suffix_.d_out_len, st, full_mode && gs_.adaptive, gs_.draft_conf, suffix_.d_out_ctx_len);
++        int32_t h_cur_n = build_N;
++        cudaMemcpyAsync(gs_.h_ids, tree_.d_tokens, static_cast<size_t>(build_N) * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
++        cudaMemcpyAsync(gs_.h_par, tree_.d_parent, static_cast<size_t>(build_N) * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
++        if (full_mode && tree_.d_next_n) cudaMemcpyAsync(&h_cur_n, tree_.d_next_n, sizeof(int32_t), cudaMemcpyDeviceToHost, st);
++        if (cudaStreamSynchronize(st) != cudaSuccess) { err = "q4_dflash2_runner: step init tree D2H failed"; return false; }
++        gs_.cur_N = std::max(2, std::min(build_N, static_cast<int>(h_cur_n)));
++        gs_.prev_anchor = anchor;
++        gs_.tree_ready = true;
++    }
++    const auto t1 = std::chrono::steady_clock::now();
++
++    const int cur_N = gs_.cur_N;
++    const int next_build_N = gs_.N_max;
++    const bool next_adaptive = gs_.adaptive;
++    const float next_conf = gs_.draft_conf;
++    auto post_commit = [&, cur_N, next_build_N, next_adaptive, next_conf](cudaStream_t s, std::string& perr) -> bool {
++        suffix_.ingest_dev_keep(tree_.d_accepted_toks, tree_.d_keep, cur_N, s);
++        suffix_.propose_dev_dyn(gpu::BwGpuSuffixIndex::kMaxDraft, s);
++        if (!df2.record_round_dev(eng.taps_win_dev(), tree_.d_keep, eng.spec_dev().p0, tree_.d_next_anchor, cur_N, s, perr)) {
++            return false;
++        }
++        gpu::bw_tree16_build_df2_dev(
++            tree_, next_build_N, tree_.d_next_anchor,
++            df2.d_b1_tok(), df2.d_b1_prob(), df2.d_b1_alt(), df2.d_b1_alt_prob(), df2.d_b1_alt2_0(),
++            df2.chain_enabled() ? df2.d_b2_tok() : nullptr,
++            df2.chain_enabled() ? df2.d_chain_active() : nullptr,
++            suffix_.d_out_toks, suffix_.d_out_len, s, next_adaptive, next_conf, suffix_.d_out_ctx_len);
++        k_q4_df2_pack_rb<<<1, 64, 0, s>>>(tree_.d_keep, tree_.d_next_anchor, tree_.d_accepted_toks,
++                                          tree_.d_tokens, tree_.d_parent, tree_.d_next_n,
++                                          suffix_.d_out_len, suffix_.d_out_ctx_len, d_rb_);
++        return true;
++    };
++
++    if (!eng.spec_launch_tree(tree_, cur_N, gs_.h_ids, gs_.h_par, post_commit, err, 0)) return false;
++    if (cudaMemcpyAsync(h_rb_, d_rb_, 53 * sizeof(int32_t), cudaMemcpyDeviceToHost, st) != cudaSuccess ||
++        cudaStreamSynchronize(st) != cudaSuccess) {
++        err = "q4_dflash2_runner: step round D2H failed";
++        return false;
++    }
++    const auto t2 = std::chrono::steady_clock::now();
++
++    const int keep     = std::max(1, std::min(cur_N, static_cast<int>(h_rb_[0])));
++    const int next_anc = h_rb_[1];
++    const int32_t* acc = h_rb_ + 2;
++    int32_t fed[16];
++    fed[0] = anchor;
++    for (int i = 1; i < keep; ++i) fed[i] = acc[i - 1];
++    eng.spec_tree_finish(keep, fed);
++
++    for (int i = 0; i < keep; ++i) out_toks[i] = acc[i];
++    out_n = keep;
++    out_offered = cur_N - 1;
++    out_rows = cur_N;
++    out_draft_us = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
++    out_verify_us = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count());
++
++    gs_.prev_anchor = next_anc;
++    gs_.cur_N = std::max(2, std::min(gs_.N_max, static_cast<int>(h_rb_[50])));
++    std::memcpy(gs_.h_ids, h_rb_ + 18, static_cast<size_t>(gs_.cur_N) * sizeof(int32_t));
++    std::memcpy(gs_.h_par, h_rb_ + 34, static_cast<size_t>(gs_.cur_N) * sizeof(int32_t));
++    gs_.tree_ready = true;
++    return true;
++}
++
+ bool Q4Dflash2Runner::decode_sampled(Q4Engine& eng, Q4Dflash2& df2, std::vector<int>& seq, int& made, int limit,
+                                      const SpecSampling& sp, std::mt19937_64& rng, int tree_n, float draft_conf,
+                                      const std::function<bool(int)>& on_token,
+@@ -1844,6 +1974,12 @@ bool Q4Dflash2Runner::decode_greedy(Q4Engine&, Q4Dflash2&, int, int, const std::
+     err = kDf2HipMsg;
+     return false;
+ }
++void Q4Dflash2Runner::reset_greedy() {}
++void Q4Dflash2Runner::begin_greedy(Q4Engine&, int, int, float) {}
++bool Q4Dflash2Runner::step_greedy(Q4Engine&, Q4Dflash2&, int, int, int*, int&, int&, int&, uint32_t&, uint32_t&, std::string& err) {
++    err = kDf2HipMsg;
++    return false;
++}
+ bool Q4Dflash2Runner::decode_sampled(Q4Engine&, Q4Dflash2&, std::vector<int>&, int&, int, const SpecSampling&, std::mt19937_64&, int, float,
+                                      const std::function<bool(int)>&, const std::function<bool()>&, Stats&, bool& out_need_plain, std::string& err) {
+     out_need_plain = false;
+diff --git a/engine/src/q4lite/q4_dflash2_bw.hpp b/engine/src/q4lite/q4_dflash2_bw.hpp
+index 966dc9635..caf57a035 100644
+--- a/engine/src/q4lite/q4_dflash2_bw.hpp
++++ b/engine/src/q4lite/q4_dflash2_bw.hpp
+@@ -256,6 +256,14 @@ public:
+                        const std::function<bool()>& should_stop = nullptr,
+                        bool* out_need_plain = nullptr);
+ 
++    // Per-round greedy speculative session for managed-decode LSP1 workers:
++    // Executes the identical single-graph CUDA Graph verify+commit+DFlash2-draft round per LSP1_MANAGED op.
++    void begin_greedy(Q4Engine& eng, int first_tok, int tree_n, float draft_conf);
++    void reset_greedy();
++    bool step_greedy(Q4Engine& eng, Q4Dflash2& df2, int anchor, int k,
++                     int* out_toks, int& out_n, int& out_offered, int& out_rows,
++                     uint32_t& out_draft_us, uint32_t& out_verify_us, std::string& err);
++
+     // Lossless speculative sampling (temperature > 0 or repetition/presence/frequency penalties) over DFlash2 drafts.
+     bool decode_sampled(Q4Engine& eng, Q4Dflash2& df2, std::vector<int>& seq, int& made, int limit,
+                         const SpecSampling& sp, std::mt19937_64& rng, int tree_n, float draft_conf,
+@@ -269,6 +277,17 @@ private:
+     int32_t* d_rb_ = nullptr;   // [64] packed device readback: {keep, next_anchor, accepted[16], next_toks[16], next_par[16]}
+     int32_t* h_rb_ = nullptr;   // [64] pinned host readback
+     bool ready_ = false;
++    struct GreedyState {
++        bool active = false;
++        int N_max = 8;
++        float draft_conf = 0.95f;
++        bool adaptive = false;
++        bool tree_ready = false;
++        int cur_N = 8;
++        int prev_anchor = 0;
++        int32_t h_ids[16] = {};
++        int32_t h_par[16] = {};
++    } gs_;
+ };
+ 
+ }  // namespace strata::q4lite
+diff --git a/engine/src/q4lite/q4_engine.cu b/engine/src/q4lite/q4_engine.cu
+index f89aeb336..5b227cb52 100644
+--- a/engine/src/q4lite/q4_engine.cu
++++ b/engine/src/q4lite/q4_engine.cu
+@@ -1139,7 +1139,9 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+     };
+     // hyper-connection read: h -> x (the mixed input of the sub-layer) and raw (the inject weights); optionally xr = fwht128(x)
+     static const bool no_fuse = std::getenv("STRATA_Q4_NOFUSE") != nullptr;
+-    auto f_hc_read = [&](const HcWeights& hw, bool want_xr, cudaStream_t st) {
++    auto f_hc_read = [&](const HcWeights& hw, bool want_xr, cudaStream_t st, int prequant_mode = 0, bool* out_xr_prequant = nullptr) {
++        if (out_xr_prequant) *out_xr_prequant = false;
++        bool xr_done = false;
+         const bool use_win_tc = I.win_mode && N >= bw::win_tc_min_n(opt.device) && N <= 16 && bw::win_tc_on(opt.device) && c.hc == 4 && D == 2048 && c.hc_rank == 256;
+         static const bool halo_hc_pf = halo_q4_env_sub("STRATA_HALO_Q4_HC_PF", true);
+         static const bool halo_hc_q8 = halo_q4_env_sub("STRATA_HALO_Q4_HC_Q8", true);
+@@ -1185,23 +1187,67 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+ #endif
+             if (!fast_hc_done) {
+                 if (!no_fuse && (N >= 16 || use_win_tc) && (bw::hc_prefill_on(opt.device) || use_win_tc) && D == 2048 && c.hc_rank == 256) {
+-                    gpu::hc_norm_rot_prefill(I.h, hw.norm, c.hc, D, c.eps, N, I.hn, I.rot, st);
+                     bool rot_q = false;
+ #if !defined(STRATA_USE_HIP)
+-                    if (use_win_tc && gpu::bw_verify_dense_prequant(I.rot, N, HD, opt.device, st)) {
++                    const bool can_skip_rot = use_win_tc && hw.down.code == 8 && hw.down.qp && hw.down.ep &&
++                                              (!has_data(hw.inject) || (hw.inject.code == 8 && hw.inject.qp && hw.inject.ep));
++                    if (use_win_tc && gpu::bw_verify_hc_norm_rot_quant(I.h, hw.norm, c.hc, D, c.eps, N, I.hn, can_skip_rot ? nullptr : I.rot, opt.device, st)) {
+                         rot_q = true;
+-                        if (!gpu::bw_verify_dense_use_x(hw.down.p, hw.down.code, hw.down.rows, hw.down.cols, hw.down.qp, hw.down.ep, N, I.t, c.hc_rank, opt.device, st)) {
+-                            gemv_dense(hw.down, I.rot, N, I.t, c.hc_rank, st);
+-                        }
+-                        if (has_data(hw.inject) && !gpu::bw_verify_dense_use_x(hw.inject.p, hw.inject.code, hw.inject.rows, hw.inject.cols, hw.inject.qp, hw.inject.ep, N, I.raw, c.hc, opt.device, st)) {
+-                            gemv_dense(hw.inject, I.rot, N, I.raw, c.hc, st);
++                    } else
++#endif
++                    {
++                        gpu::hc_norm_rot_prefill(I.h, hw.norm, c.hc, D, c.eps, N, I.hn, I.rot, st);
++#if !defined(STRATA_USE_HIP)
++                        if (use_win_tc && gpu::bw_verify_dense_prequant(I.rot, N, HD, opt.device, st)) rot_q = true;
++#endif
++                    }
++#if !defined(STRATA_USE_HIP)
++                    if (rot_q) {
++                        const bool paired_hc = has_data(hw.inject) &&
++                            gpu::bw_verify_dense_use_x_pair(
++                                hw.down.p, hw.down.code, hw.down.rows, hw.down.qp, hw.down.ep, I.t, c.hc_rank,
++                                hw.inject.p, hw.inject.code, hw.inject.rows, hw.inject.qp, hw.inject.ep, I.raw, c.hc,
++                                hw.down.cols, N, opt.device, st);
++                        if (!paired_hc) {
++                            if (!gpu::bw_verify_dense_use_x(hw.down.p, hw.down.code, hw.down.rows, hw.down.cols, hw.down.qp, hw.down.ep, N, I.t, c.hc_rank, opt.device, st)) {
++                                gemv_dense(hw.down, I.rot, N, I.t, c.hc_rank, st);
++                            }
++                            if (has_data(hw.inject) && !gpu::bw_verify_dense_use_x(hw.inject.p, hw.inject.code, hw.inject.rows, hw.inject.cols, hw.inject.qp, hw.inject.ep, N, I.raw, c.hc, opt.device, st)) {
++                                gemv_dense(hw.inject, I.rot, N, I.raw, c.hc, st);
++                            }
+                         }
+                     }
+ #endif
+                     if (!rot_q) gemv_dense(hw.down, I.rot, N, I.t, c.hc_rank, st);
+-                    gpu::hc_down_act_rot_prefill(I.t, N, c.hc_rank, c.hc, I.trot, nullptr, st);
+-                    gemv_dense(hw.up, I.trot, N, I.u, HD, st);
+-                    gpu::hc_mix(I.u, I.hn, N, c.hc, D, I.x, st);
++                    static const bool hc_upmix_fuse = [] { const char* e = std::getenv("STRATA_BW_Q4_HC_UPMIX_FUSE"); return e && e[0] == '1'; }();
++                    bool up_done = false;
++#if !defined(STRATA_USE_HIP)
++                    if (use_win_tc && !hc_upmix_fuse && hw.up.code == 8 && hw.up.qp && hw.up.ep &&
++                        gpu::bw_verify_hc_down_act_rot_quant(I.t, N, c.hc_rank, c.hc, nullptr, opt.device, st) &&
++                        gpu::bw_verify_dense_use_x(hw.up.p, hw.up.code, hw.up.rows, hw.up.cols, hw.up.qp, hw.up.ep, N, I.u, HD, opt.device, st)) {
++                        up_done = true;
++                    }
++#endif
++                    if (!up_done) {
++                        gpu::hc_down_act_rot_prefill(I.t, N, c.hc_rank, c.hc, I.trot, nullptr, st);
++                        if (hc_upmix_fuse && N >= 1 && N <= 8 && c.hc == 4 && hw.up.code == 8 && hw.up.qp && hw.up.ep) {
++                            gpu::hc_up_mix_trot_n(I.trot, hw.up.qp, hw.up.ep, I.hn, c.hc, D, N, I.x, st);
++                            up_done = true;  // x already produced
++                            if (!rot_q && has_data(hw.inject)) gemv_dense(hw.inject, I.rot, N, I.raw, c.hc, st);
++                            goto hc_read_after_mix;
++                        }
++                        gemv_dense(hw.up, I.trot, N, I.u, HD, st);
++                    }
++#if !defined(STRATA_USE_HIP)
++                    if (use_win_tc && prequant_mode > 0 &&
++                        gpu::bw_verify_hc_mix_rot_quant(I.u, I.hn, N, c.hc, D, I.x, I.xr, prequant_mode == 2, opt.device, st)) {
++                        xr_done = true;
++                        if (out_xr_prequant) *out_xr_prequant = true;
++                    } else
++#endif
++                    {
++                        gpu::hc_mix(I.u, I.hn, N, c.hc, D, I.x, st);
++                    }
+                     if (!rot_q && has_data(hw.inject)) gemv_dense(hw.inject, I.rot, N, I.raw, c.hc, st);
+                 } else {
+                     gpu::hc_norm(I.h, hw.norm, N, c.hc, D, c.eps, I.hn, st);
+@@ -1215,7 +1261,8 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+                 }
+             }
+         }
+-        if (want_xr) L::fwht128(I.x, I.xr, N, D, st);
++    hc_read_after_mix:
++        if (want_xr && !xr_done) L::fwht128(I.x, I.xr, N, D, st);
+     };
+     auto f_inject = [&](cudaStream_t st) { gpu::hc_inject(I.h, I.y, I.raw, N, c.hc, D, st); };
+     std::string stage_err;   // the SSD tier's failure (f_moe cannot return one)
+@@ -1302,10 +1349,10 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+             idx0 = idx1;
+         }
+     };
+-    auto f_moe = [&](int il, cudaStream_t st, bool fuse_inject = false) {
++    auto f_moe = [&](int il, cudaStream_t st, bool fuse_inject = false, bool xr_prequant = false) {
+         const MoeLayer& e = m_->layers[il].moe;
+         const bool is_verify = I.win_mode || I.spec_verify;
+-        L::fwht128(I.x, I.xr, N, D, st);   // x in the FWHT-128 domain: the shared expert's dense weights and the routed experts read it
++        if (!xr_prequant) L::fwht128(I.x, I.xr, N, D, st);   // x in the FWHT-128 domain: the shared expert's dense weights and the routed experts read it
+         // Phase 2 PR 2.2: MonoMoE + Mirage Weight-Major SwapAB MoE (M = 1..8, folded shared expert id=256, W2_TABLE, LAST-32 L2 prefetch).
+         // Off by default (STRATA_Q4_MONOMOE=1); STRATA_Q4_MONOMOE_EXACT=1 / STRATA_Q4_ARCH_EXACT=1 selects FP32 reference tier.
+         if (arch::monomoe_on(opt.device) && N >= 1 && N <= 8 && !m_->stager && m_->experts_host == 0 && !opt.profile &&
+@@ -1355,28 +1402,42 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+             sh_win_tc = true;
+             for (int off = 0; off < N && sh_win_tc; off += 16) {
+                 const int nb = std::min(16, N - off);
+-                sh_win_tc = gpu::bw_verify_dense_prequant(I.xr + static_cast<size_t>(off) * D, nb, D, opt.device, s2) &&
+-                            gpu::bw_verify_dense_use_x(e.sh_gate.p, e.sh_gate.code, e.sh_gate.rows, e.sh_gate.cols, e.sh_gate.qp, e.sh_gate.ep, nb, I.sh_a + static_cast<size_t>(off) * c.I_shared, c.I_shared, opt.device, s2) &&
+-                            gpu::bw_verify_dense_use_x(e.sh_up.p, e.sh_up.code, e.sh_up.rows, e.sh_up.cols, e.sh_up.qp, e.sh_up.ep, nb, I.shr + static_cast<size_t>(off) * c.I_shared, c.I_shared, opt.device, s2);
++                sh_win_tc = ((xr_prequant && N <= 16 && off == 0) || gpu::bw_verify_dense_prequant(I.xr + static_cast<size_t>(off) * D, nb, D, opt.device, s2)) &&
++                            (gpu::bw_verify_dense_use_x_pair(
++                                 e.sh_gate.p, e.sh_gate.code, e.sh_gate.rows, e.sh_gate.qp, e.sh_gate.ep, I.sh_a + static_cast<size_t>(off) * c.I_shared, c.I_shared,
++                                 e.sh_up.p,   e.sh_up.code,   e.sh_up.rows,   e.sh_up.qp,   e.sh_up.ep,   I.shr  + static_cast<size_t>(off) * c.I_shared, c.I_shared,
++                                 D, nb, opt.device, s2) ||
++                             (gpu::bw_verify_dense_use_x(e.sh_gate.p, e.sh_gate.code, e.sh_gate.rows, e.sh_gate.cols, e.sh_gate.qp, e.sh_gate.ep, nb, I.sh_a + static_cast<size_t>(off) * c.I_shared, c.I_shared, opt.device, s2) &&
++                              gpu::bw_verify_dense_use_x(e.sh_up.p, e.sh_up.code, e.sh_up.rows, e.sh_up.cols, e.sh_up.qp, e.sh_up.ep, nb, I.shr + static_cast<size_t>(off) * c.I_shared, c.I_shared, opt.device, s2)));
+             }
+         }
+ #endif
+         const bool sh_tc = !sh_win_tc && N > 1 && sh_min && gpu::dense_gemm(e.sh_gate.p, e.sh_gate.code, e.sh_gate.rows, e.sh_gate.cols, e.sh_gate.qp, e.sh_gate.ep, I.xr, N, I.sh_a, c.I_shared, s2) &&
+                            gpu::dense_gemm(e.sh_up.p, e.sh_up.code, e.sh_up.rows, e.sh_up.cols, e.sh_up.qp, e.sh_up.ep, I.xr, N, I.shr, c.I_shared, s2);
+         bool xr_q8_ready = false;
+-        if (sh_win_tc || sh_tc) {
+-            gpu::swiglu_mul(I.sh_a, I.shr, I.sh_a, static_cast<size_t>(N) * c.I_shared, s2);   // verify & prefill batches: tensor-core GEMMs + SwiGLU
+-        } else if (I.halo == 2 && !two && g_halo_dense_q8 && I.moe.q8_max > 0 && N <= I.moe.q8_max && e.sh_gate.code == 8 && e.sh_up.code == 8 && e.sh_gate.p && e.sh_up.p) {
+-            gpu::quant_q8(I.xr, I.moe.q8x, N, D, false, st);
+-            xr_q8_ready = true;
+-            gpu::gemv2_swiglu_s8_q8_halo(e.sh_gate.p, e.sh_up.p, c.I_shared, D, I.moe.q8x, N, I.sh_a, c.I_shared, st);
+-        } else if (e.sh_gate.qp && e.sh_gate.ep && e.sh_up.qp && e.sh_up.ep) {
+-            gpu::gemv2_swiglu_s8_split(e.sh_gate.qp, e.sh_gate.ep, e.sh_up.qp, e.sh_up.ep, c.I_shared, D, I.xr, N, I.sh_a, c.I_shared, s2);
+-        } else {
+-            L::gemv2_swiglu_s8(e.sh_gate.p, e.sh_up.p, c.I_shared, D, I.xr, N, 0.0f, false, I.sh_a, c.I_shared, s2);
++        bool sh_down_done = false;
++#if !defined(STRATA_USE_HIP)
++        if (sh_win_tc && N <= 16 &&
++            gpu::bw_verify_swiglu_rot_quant(I.sh_a, I.shr, N, c.I_shared, nullptr, opt.device, s2) &&
++            gpu::bw_verify_dense_use_x(e.sh_down.p, e.sh_down.code, e.sh_down.rows, e.sh_down.cols, e.sh_down.qp, e.sh_down.ep, N, I.sh_y, D, opt.device, s2)) {
++            sh_down_done = true;
++        }
++#endif
++        if (!sh_down_done) {
++            if (sh_win_tc || sh_tc) {
++                gpu::swiglu_mul(I.sh_a, I.shr, I.sh_a, static_cast<size_t>(N) * c.I_shared, s2);   // verify & prefill batches: tensor-core GEMMs + SwiGLU
++            } else if (I.halo == 2 && !two && g_halo_dense_q8 && I.moe.q8_max > 0 && N <= I.moe.q8_max && e.sh_gate.code == 8 && e.sh_up.code == 8 && e.sh_gate.p && e.sh_up.p) {
++                gpu::quant_q8(I.xr, I.moe.q8x, N, D, false, st);
++                xr_q8_ready = true;
++                gpu::gemv2_swiglu_s8_q8_halo(e.sh_gate.p, e.sh_up.p, c.I_shared, D, I.moe.q8x, N, I.sh_a, c.I_shared, st);
++            } else if (N > 1 && e.sh_gate.qp && e.sh_gate.ep && e.sh_up.qp && e.sh_up.ep) {
++                gpu::gemv2_swiglu_s8_split(e.sh_gate.qp, e.sh_gate.ep, e.sh_up.qp, e.sh_up.ep, c.I_shared, D, I.xr, N, I.sh_a, c.I_shared, s2);
++            } else {
++                L::gemv2_swiglu_s8(e.sh_gate.p, e.sh_up.p, c.I_shared, D, I.xr, N, 0.0f, false, I.sh_a, c.I_shared, s2);
++            }
++            L::fwht128(I.sh_a, I.shr, N, c.I_shared, s2);
++            gemv_dense(e.sh_down, I.shr, N, I.sh_y, D, s2);
+         }
+-        L::fwht128(I.sh_a, I.shr, N, c.I_shared, s2);
+-        gemv_dense(e.sh_down, I.shr, N, I.sh_y, D, s2);
+         const bool fused_router_wide = I.win_mode && N > 16 && N <= 64 && bw::exact_mode(opt.device) && !std::getenv("STRATA_Q4_NOFUSE") && gpu::router_fused_ok(c.n_exp, D, c.top_k, 16);
+         const bool fused_router = fused_router_wide || (!std::getenv("STRATA_Q4_NOFUSE") &&
+                                   ((gpu::router_fused_ok(c.n_exp, D, c.top_k, N) && (N <= 4 || (I.win_mode && N <= 16) || I.spec_verify)) ||
+@@ -1637,7 +1698,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+                 const uint8_t* const* sp = eff_slabs ? eff_slabs : m_->d_slab_ptrs;
+                 moe_win_tc_done = gpu::bw_verify_moe(m_->d_sec4, m_->d_experts, il * c.n_exp, sp, I.ridx,
+                                                      N, c.top_k, c.n_exp, D, c.I_moe, gu_mask,
+-                                                     I.xr, I.gu, I.act, I.ye, opt.device, st, dn_mask);
++                                                     I.xr, I.gu, I.act, I.ye, opt.device, st, dn_mask, xr_prequant && N <= 16);
+             }
+ #endif
+             if (!spec_off_done && !moe_win_tc_done) {
+@@ -1858,24 +1919,26 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+                 const Layer& Ly = m_->layers[il];
+                 if (Ly.ple.present && I.ple) f_ple(il, st);
+                 if (opt.profile) sec("ple");
+-                f_hc_read(Ly.hc_attn, true, st);
++                bool mix_xr_q = false;
++                f_hc_read(Ly.hc_attn, true, st, 1, &mix_xr_q);
+                 if (I.d_taps && il < 64 && I.tap_slot[il] >= 0) {
+                     gpu::df2_capture_tap(I.x, I.d_taps, N, D, I.n_taps, I.tap_slot[il], st);
+                 }
+                 if (opt.profile) sec("hc_pre");
+                 const bool okm = Ly.is_full
+-                    ? I.mix->attn_window_tree(il, I.x, I.xr, N, tr.d_anc, I.y, st, err)
+-                    : I.mix->gdn_window_tree(il, I.x, I.xr, N, tr.d_parent, tr.d_gdn_save, tr.d_gdn_load, I.y, st, err);
++                    ? I.mix->attn_window_tree(il, I.x, I.xr, N, tr.d_anc, I.y, st, err, mix_xr_q)
++                    : I.mix->gdn_window_tree(il, I.x, I.xr, N, tr.d_parent, tr.d_gdn_save, tr.d_gdn_load, I.y, st, err, mix_xr_q);
+                 if (!okm) return false;
+                 if (opt.profile) sec(Ly.is_full ? "attn" : "gdn");
+                 f_inject(st);
+-                f_hc_read(Ly.hc_mlp, false, st);
++                bool moe_xr_q = false;
++                f_hc_read(Ly.hc_mlp, false, st, 2, &moe_xr_q);
+                 if (opt.profile) sec("hc_pre");
+                 if (bw::enabled(opt.device) && has_data(Ly.hc_mlp.inject)) {
+-                    f_moe(il, st, true);
++                    f_moe(il, st, true, moe_xr_q);
+                     if (!stage_err.empty()) { err = stage_err; return false; }
+                 } else {
+-                    f_moe(il, st);
++                    f_moe(il, st, false, moe_xr_q);
+                     if (!stage_err.empty()) { err = stage_err; return false; }
+                     f_inject(st);
+                 }
+@@ -1884,11 +1947,24 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+             if (!use_vhead_bp) gpu::argmax_rows_q4(I.lg, N, c.V, I.d_argmax, 0, st);
+             if (opt.profile) sec("final_head");
+             gpu::bw_tree16_accept_dev(tr, I.d_argmax, N, st);
+-            if (!I.mix->commit_window_tree(N, tr.d_win_slots, tr.d_keep, st, err)) return false;
+-            if (I.ple && I.has_ple) gpu::ple_hist_commit_tree(I.ple_gvn, I.ple_hist, I.ple_tmp, tr.d_win_slots, tr.d_keep, HD, c.ple_conv_k, c.ngram, st);
+-            if (I.d_taps && I.d_taps_win) gpu::bw_tree16_gather_taps_dev(I.d_taps, tr.d_win_slots, tr.d_keep, N, I.n_taps * D, I.d_taps_win, st);
+-            if (opt.profile) sec("tree_commit");
+-            if (I.tree_post && !I.tree_post(st, err)) return false;
++            static const bool commit_overlap = [] { const char* e = std::getenv("STRATA_BW_Q4_COMMIT_OVERLAP"); return !(e && e[0] == '0'); }();
++            const bool overlap_now = commit_overlap && !opt.profile && I.s2 && I.ev_fork && I.ev_join && I.tree_post && !std::getenv("STRATA_Q4_ONE_STREAM");
++            if (overlap_now) {
++                cudaEventRecord(I.ev_fork, st);
++                cudaStreamWaitEvent(I.s2, I.ev_fork, 0);
++                if (!I.mix->commit_window_tree(N, tr.d_win_slots, tr.d_keep, I.s2, err)) return false;
++                if (I.ple && I.has_ple) gpu::ple_hist_commit_tree(I.ple_gvn, I.ple_hist, I.ple_tmp, tr.d_win_slots, tr.d_keep, HD, c.ple_conv_k, c.ngram, I.s2);
++                cudaEventRecord(I.ev_join, I.s2);
++                if (I.d_taps && I.d_taps_win) gpu::bw_tree16_gather_taps_dev(I.d_taps, tr.d_win_slots, tr.d_keep, N, I.n_taps * D, I.d_taps_win, st);
++                if (!I.tree_post(st, err)) return false;
++                cudaStreamWaitEvent(st, I.ev_join, 0);
++            } else {
++                if (!I.mix->commit_window_tree(N, tr.d_win_slots, tr.d_keep, st, err)) return false;
++                if (I.ple && I.has_ple) gpu::ple_hist_commit_tree(I.ple_gvn, I.ple_hist, I.ple_tmp, tr.d_win_slots, tr.d_keep, HD, c.ple_conv_k, c.ngram, st);
++                if (I.d_taps && I.d_taps_win) gpu::bw_tree16_gather_taps_dev(I.d_taps, tr.d_win_slots, tr.d_keep, N, I.n_taps * D, I.d_taps_win, st);
++                if (opt.profile) sec("tree_commit");
++                if (I.tree_post && !I.tree_post(st, err)) return false;
++            }
+             if (opt.profile) sec("tree_draft");
+             return true;
+         };
+@@ -2250,6 +2326,9 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+                     const Layer& Ly = m_->layers[l];
+                     if (!(k == 0 && carry)) {
+                         f_hc_read(Ly.hc_attn, true, st);
++                        if (I.d_taps && l < 64 && I.tap_slot[l] >= 0) {
++                            gpu::df2_capture_tap(I.x, I.d_taps, 1, D, I.n_taps, I.tap_slot[l], st);
++                        }
+                         if (Ly.is_full) {
+                             if (!attn_in_graph) break;   // the segment ends before the attention mixer
+                             if (!I.mix->attn_decode(l, I.x, I.xr, I.y, st, err)) return false;
+diff --git a/engine/src/q4lite/q4_main.cpp b/engine/src/q4lite/q4_main.cpp
+index cd9573ec0..a6770ac8c 100644
+--- a/engine/src/q4lite/q4_main.cpp
++++ b/engine/src/q4lite/q4_main.cpp
+@@ -778,7 +778,8 @@ int main(int argc, char** argv) {
+     bool use_df2 = want_df2;
+     int eff_df2_tree_n = (o.df2_tree_n > 0) ? o.df2_tree_n : (bw::tree16_on(o.device) ? 16 : (o.spec_set ? std::max(2, std::min(16, o.spec)) : 8));
+     if (o.draft_cap_set && o.draft_cap > 0) eff_df2_tree_n = std::max(2, std::min(eff_df2_tree_n, o.draft_cap));
+-    const float eff_draft_conf = (o.draft_conf >= 0.0f) ? o.draft_conf : 0.35f;
++    const float dflt_draft_conf = (bw::device_profile(o.device).sku == bw::BwSku::Rtx3090Class && eff_df2_tree_n <= 8) ? 0.95f : 0.35f;
++    const float eff_draft_conf = (o.draft_conf >= 0.0f) ? o.draft_conf : dflt_draft_conf;
+     if (use_df2) {
+         bool df2_ok = df2.load(o.dflash2, o.device, err);
+         if (df2_ok && !o.draft_tap.empty()) df2.set_tap_style(o.draft_tap);
+@@ -1014,6 +1015,10 @@ int main(int argc, char** argv) {
+                             dst.used_cond_loop ? 1 : 0, df2_pf_ms / 1000.0, same ? "IDENTICAL" : "DIFFERENT");
+                 if (!same) std::printf(" (first difference at token %zu: plain %d, df2 %d)", first_diff, first_diff < out.size() ? out[first_diff] : -1, first_diff < sout.size() ? sout[first_diff] : -1);
+                 std::printf("\n");
++                if (std::getenv("STRATA_Q4_PANEL_HASH")) {
++                    auto fnv = [](const std::vector<int>& v) { uint64_t hsh = 1469598103934665603ULL; for (int t : v) { hsh ^= static_cast<uint32_t>(t); hsh *= 1099511628211ULL; } return hsh; };
++                    std::printf("  ids fnv64: plain %016llx spec %016llx\n", static_cast<unsigned long long>(fnv(out)), static_cast<unsigned long long>(fnv(sout)));
++                }
+                 if (eo.profile) std::printf("dflash2 profile:\n%s", eng.profile_report(true).c_str());
+                 if (plist.size() == 1) {
+                     std::printf("ids:");
+@@ -1056,6 +1061,10 @@ int main(int argc, char** argv) {
+             std::printf("\n  acceptance per step:");
+             for (int j = 0; j < show_k; ++j) std::printf(" step%d %.3f (%ld/%ld)", j + 1, st.tried[j] ? double(st.accepted[j]) / st.tried[j] : 0.0, st.accepted[j], st.tried[j]);
+             std::printf("\n");
++            if (std::getenv("STRATA_Q4_PANEL_HASH")) {   // cross-binary / cross-switch bit-exactness: FNV-1a 64 over the plain and spec token ids of this prompt
++                auto fnv = [](const std::vector<int>& v) { uint64_t hsh = 1469598103934665603ULL; for (int t : v) { hsh ^= static_cast<uint32_t>(t); hsh *= 1099511628211ULL; } return hsh; };
++                std::printf("  ids fnv64: plain %016llx spec %016llx\n", static_cast<unsigned long long>(fnv(out)), static_cast<unsigned long long>(fnv(sout)));
++            }
+             if (plist.size() == 1) {
+                 std::printf("ids:");
+                 for (int t : sout) std::printf(" %d", t);
+diff --git a/engine/src/q4lite/q4_mixers_fn.cu b/engine/src/q4lite/q4_mixers_fn.cu
+index 195ec7638..97f1b2136 100644
+--- a/engine/src/q4lite/q4_mixers_fn.cu
++++ b/engine/src/q4lite/q4_mixers_fn.cu
+@@ -351,7 +351,7 @@ public:
+                 // or when DFlash2 was explicitly selected (`opt.warm_df2_windows`).  A failure above 4 turns off only the windows above 4.
+                 std::vector<int> warm_ns = {2, 3, 4};
+                 if (bw::enabled(device_) || opt.warm_df2_windows) {
+-                    for (int n : {8, 12, 16}) warm_ns.push_back(n);
++                    for (int n : {5, 6, 7, 8, 12, 16}) warm_ns.push_back(n);
+                     if (bw::enabled(device_)) {
+                         if (max_ver_n_ >= 32) warm_ns.push_back(32);
+                         if (max_ver_n_ >= 64) warm_ns.push_back(64);
+@@ -875,10 +875,15 @@ public:
+                 if (gpu::bw_verify_dense_prequant(xr_sub, nb, D_, device_, s)) {
+                     if (!gpu::bw_verify_dense_use_x(W.q.p, W.q.code, W.q.rows, W.q.cols, W.q.qp, W.q.ep, nb, q_sub, 2 * c.q_dim(), device_, s))
+                         gemv_dense(W.q, xr_sub, nb, q_sub, 2 * c.q_dim(), s);
+-                    if (!gpu::bw_verify_dense_use_x(W.k.p, W.k.code, W.k.rows, W.k.cols, W.k.qp, W.k.ep, nb, k_sub, c.kv_dim(), device_, s))
+-                        gemv_dense(W.k, xr_sub, nb, k_sub, c.kv_dim(), s);
+-                    if (!gpu::bw_verify_dense_use_x(W.v.p, W.v.code, W.v.rows, W.v.cols, W.v.qp, W.v.ep, nb, v_sub, c.kv_dim(), device_, s))
+-                        gemv_dense(W.v, xr_sub, nb, v_sub, c.kv_dim(), s);
++                    if (!gpu::bw_verify_dense_use_x_pair(
++                            W.k.p, W.k.code, W.k.rows, W.k.qp, W.k.ep, k_sub, c.kv_dim(),
++                            W.v.p, W.v.code, W.v.rows, W.v.qp, W.v.ep, v_sub, c.kv_dim(),
++                            D_, nb, device_, s)) {
++                        if (!gpu::bw_verify_dense_use_x(W.k.p, W.k.code, W.k.rows, W.k.cols, W.k.qp, W.k.ep, nb, k_sub, c.kv_dim(), device_, s))
++                            gemv_dense(W.k, xr_sub, nb, k_sub, c.kv_dim(), s);
++                        if (!gpu::bw_verify_dense_use_x(W.v.p, W.v.code, W.v.rows, W.v.cols, W.v.qp, W.v.ep, nb, v_sub, c.kv_dim(), device_, s))
++                            gemv_dense(W.v, xr_sub, nb, v_sub, c.kv_dim(), s);
++                    }
+                     if (!gpu::bw_verify_dense_use_x(W.ix_qk.p, W.ix_qk.code, W.ix_qk.rows, W.ix_qk.cols, W.ix_qk.qp, W.ix_qk.ep, nb, ix_sub, as_.ix_width(), device_, s))
+                         gemv_dense(W.ix_qk, xr_sub, nb, ix_sub, as_.ix_width(), s);
+                 } else {
+@@ -925,34 +930,51 @@ public:
+         return true;
+     }
+ 
+-    bool gdn_window_tree(int il, const float* x, const float* xr, int n, const int32_t* d_parent, const int32_t* d_gdn_save, const int32_t* d_gdn_load, float* y, cudaStream_t s, std::string& err) override {
++    bool gdn_window_tree(int il, const float* x, const float* xr, int n, const int32_t* d_parent, const int32_t* d_gdn_save, const int32_t* d_gdn_load, float* y, cudaStream_t s, std::string& err, bool xr_prequant = false) override {
+         namespace L = strata::ling32::gpu;
+         G& g = gdn_[il];
+         if (!g.st.S) { err = "gdn_window_tree: layer " + std::to_string(il) + " is not a GDN layer"; return false; }
+         const GdnLayer& W = m_->layers[il].gdn;
+         const Q4Cfg& c = m_->cfg;
++        // Write W.qkv directly into g.vb.qkv to eliminate 30x cudaMemcpyAsync (8.5 MB/round) in gdn_verify_tree!
++        float* const qkv_dst = g.vb.qkv;
+ #if !defined(STRATA_USE_HIP)
+-        if (n >= bw::win_tc_min_n(device_) && n <= 16 && bw::win_tc_on(device_) && gpu::bw_verify_dense_prequant(xr, n, D_, device_, s)) {
+-            if (!gpu::bw_verify_dense_use_x(W.qkv.p, W.qkv.code, W.qkv.rows, W.qkv.cols, W.qkv.qp, W.qkv.ep, n, pj_qkv_, c.conv_dim(), device_, s))
+-                gemv_dense(W.qkv, xr, n, pj_qkv_, c.conv_dim(), s);
+-            if (!gpu::bw_verify_dense_use_x(W.z.p, W.z.code, W.z.rows, W.z.cols, W.z.qp, W.z.ep, n, pj_z_, c.val_dim(), device_, s))
+-                gemv_dense(W.z, xr, n, pj_z_, c.val_dim(), s);
++        if (n >= bw::win_tc_min_n(device_) && n <= 16 && bw::win_tc_on(device_) &&
++            (xr_prequant || gpu::bw_verify_dense_prequant(xr, n, D_, device_, s))) {
++            if (!gpu::bw_verify_dense_use_x_pair(
++                    W.qkv.p, W.qkv.code, W.qkv.rows, W.qkv.qp, W.qkv.ep, qkv_dst, c.conv_dim(),
++                    W.z.p,   W.z.code,   W.z.rows,   W.z.qp,   W.z.ep,   pj_z_,   c.val_dim(),
++                    D_, n, device_, s)) {
++                if (!gpu::bw_verify_dense_use_x(W.qkv.p, W.qkv.code, W.qkv.rows, W.qkv.cols, W.qkv.qp, W.qkv.ep, n, qkv_dst, c.conv_dim(), device_, s))
++                    gemv_dense(W.qkv, xr, n, qkv_dst, c.conv_dim(), s);
++                if (!gpu::bw_verify_dense_use_x(W.z.p, W.z.code, W.z.rows, W.z.cols, W.z.qp, W.z.ep, n, pj_z_, c.val_dim(), device_, s))
++                    gemv_dense(W.z, xr, n, pj_z_, c.val_dim(), s);
++            }
+         } else
+ #endif
+         {
+-            gemv_dense(W.qkv, xr, n, pj_qkv_, c.conv_dim(), s);
++            (void) xr_prequant;
++            gemv_dense(W.qkv, xr, n, qkv_dst, c.conv_dim(), s);
+             gemv_dense(W.z, xr, n, pj_z_, c.val_dim(), s);
+         }
+         if (W.a_bf16 && W.b_bf16) gpu::gemv_bf16_pair(W.a_bf16, W.b_bf16, gs_.hv, D_, x, n, pj_a_, pj_b_, s);
+         else if (n <= 16) gpu::gemv_f32_pair(W.a, W.b, gs_.hv, D_, x, n, pj_a_, pj_b_, s);
+         else { L::gemv_f32(W.a, gs_.hv, D_, x, n, pj_a_, s); L::gemv_f32(W.b, gs_.hv, D_, x, n, pj_b_, s); }
+-        if (!gdn_verify_tree(gs_, g.w, g.st, gsc_, g.vb, pj_qkv_, pj_z_, pj_a_, pj_b_, n, d_parent, d_gdn_save, d_gdn_load, pj_y_, s, err)) return false;
++        bool out_q = false;
++        const bool can_out_q = (W.out.code == 8 || W.out.code == 6 || W.out.code == 5 || W.out.code == 4 || W.out.code == 3);
++        if (!gdn_verify_tree(gs_, g.w, g.st, gsc_, g.vb, qkv_dst, pj_z_, pj_a_, pj_b_, n, d_parent, d_gdn_save, d_gdn_load, pj_y_, s, err,
++                             can_out_q ? &out_q : nullptr, device_)) return false;
++#if !defined(STRATA_USE_HIP)
++        if (out_q && gpu::bw_verify_dense_use_x(W.out.p, W.out.code, W.out.rows, W.out.cols, W.out.qp, W.out.ep, n, y, D_, device_, s)) {
++            return true;
++        }
++#endif
+         L::fwht128(pj_y_, pj_r_, n, c.val_dim(), s);
+         gemv_dense(W.out, pj_r_, n, y, D_, s);
+         return true;
+     }
+ 
+-    bool attn_window_tree(int il, const float* x, const float* xr, int n, const int32_t* d_anc, float* y, cudaStream_t s, std::string& err) override {
++    bool attn_window_tree(int il, const float* x, const float* xr, int n, const int32_t* d_anc, float* y, cudaStream_t s, std::string& err, bool xr_prequant = false) override {
+         namespace L = strata::ling32::gpu;
+         A& a = attn_[il];
+         if (!attn_state_present(a.st)) { err = "attn_window_tree: layer " + std::to_string(il) + " is not an attention layer"; return false; }
+@@ -968,13 +990,18 @@ public:
+                 float* k_sub  = pj_k_  + static_cast<size_t>(off) * c.kv_dim();
+                 float* v_sub  = pj_v_  + static_cast<size_t>(off) * c.kv_dim();
+                 float* ix_sub = pj_ix_ + static_cast<size_t>(off) * as_.ix_width();
+-                if (gpu::bw_verify_dense_prequant(xr_sub, nb, D_, device_, s)) {
++                if ((xr_prequant && n <= 16 && off == 0) || gpu::bw_verify_dense_prequant(xr_sub, nb, D_, device_, s)) {
+                     if (!gpu::bw_verify_dense_use_x(W.q.p, W.q.code, W.q.rows, W.q.cols, W.q.qp, W.q.ep, nb, q_sub, 2 * c.q_dim(), device_, s))
+                         gemv_dense(W.q, xr_sub, nb, q_sub, 2 * c.q_dim(), s);
+-                    if (!gpu::bw_verify_dense_use_x(W.k.p, W.k.code, W.k.rows, W.k.cols, W.k.qp, W.k.ep, nb, k_sub, c.kv_dim(), device_, s))
+-                        gemv_dense(W.k, xr_sub, nb, k_sub, c.kv_dim(), s);
+-                    if (!gpu::bw_verify_dense_use_x(W.v.p, W.v.code, W.v.rows, W.v.cols, W.v.qp, W.v.ep, nb, v_sub, c.kv_dim(), device_, s))
+-                        gemv_dense(W.v, xr_sub, nb, v_sub, c.kv_dim(), s);
++                    if (!gpu::bw_verify_dense_use_x_pair(
++                            W.k.p, W.k.code, W.k.rows, W.k.qp, W.k.ep, k_sub, c.kv_dim(),
++                            W.v.p, W.v.code, W.v.rows, W.v.qp, W.v.ep, v_sub, c.kv_dim(),
++                            D_, nb, device_, s)) {
++                        if (!gpu::bw_verify_dense_use_x(W.k.p, W.k.code, W.k.rows, W.k.cols, W.k.qp, W.k.ep, nb, k_sub, c.kv_dim(), device_, s))
++                            gemv_dense(W.k, xr_sub, nb, k_sub, c.kv_dim(), s);
++                        if (!gpu::bw_verify_dense_use_x(W.v.p, W.v.code, W.v.rows, W.v.cols, W.v.qp, W.v.ep, nb, v_sub, c.kv_dim(), device_, s))
++                            gemv_dense(W.v, xr_sub, nb, v_sub, c.kv_dim(), s);
++                    }
+                     if (!gpu::bw_verify_dense_use_x(W.ix_qk.p, W.ix_qk.code, W.ix_qk.rows, W.ix_qk.cols, W.ix_qk.qp, W.ix_qk.ep, nb, ix_sub, as_.ix_width(), device_, s))
+                         gemv_dense(W.ix_qk, xr_sub, nb, ix_sub, as_.ix_width(), s);
+                 } else {
+@@ -993,6 +1020,13 @@ public:
+             gemv_dense(W.ix_qk, xr, n, pj_ix_, as_.ix_width(), s);
+         }
+         if (!attn_window_tree_dev(as_, a.w, a.st, asc_, win_, a.vb, n, d_anc, pj_q_, pj_k_, pj_v_, pj_ix_, pj_o_, s, err)) return false;
++#if !defined(STRATA_USE_HIP)
++        if (n >= bw::win_tc_min_n(device_) && n <= 16 && bw::win_tc_on(device_) &&
++            gpu::bw_verify_fwht128_quant(pj_o_, nullptr, n, c.q_dim(), device_, s) &&
++            gpu::bw_verify_dense_use_x(W.o.p, W.o.code, W.o.rows, W.o.cols, W.o.qp, W.o.ep, n, y, D_, device_, s)) {
++            return true;
++        }
++#endif
+         L::fwht128(pj_o_, pj_r_, n, c.q_dim(), s);
+         gemv_dense(W.o, pj_r_, n, y, D_, s);
+         return true;

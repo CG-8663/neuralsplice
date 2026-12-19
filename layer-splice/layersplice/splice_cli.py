@@ -350,8 +350,23 @@ def tokenizer_argv(kind: str, tok_bin: str, model: str,
                    tok_port: int) -> list:
     if kind == "ls-tokenizer":
         return [tok_bin, "--model", model, "--port", str(tok_port)]
+    if kind == "strata-tokenizer":
+        return [sys.executable, "-m", "layersplice.strata_tokenizer_srv",
+                "--tokenizer", tok_bin, "--port", str(tok_port)]
     return [tok_bin, "-m", model, "--port", str(tok_port),
             "--ctx-size", "2048", "--n-gpu-layers", "0"]
+
+
+def find_strata_tokenizer(model: str) -> str | None:
+    env = os.environ.get("LS_STRATA_TOKENIZER")
+    if env and os.path.isfile(env):
+        return env
+    mp = Path(model)
+    for d in (mp.parent, mp.parent.parent):
+        cand = d / "tokenizer.json"
+        if cand.is_file():
+            return str(cand)
+    return None
 
 
 def chans_spec(plan: dict) -> str:
@@ -708,19 +723,22 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
                    args, tok_port: int | None, params_b: float = 0.0) -> list:
     sv = r.serve
     target_argv = plan["stages"][0]["argv"] if plan["stages"] else []
+    strata_managed = r.engine == "strata-q4"
+    engine_label = "strata" if strata_managed else r.engine
+    mc_mode = "off" if strata_managed else args.metacontroller
     cmd = [core, "serve",
            "--session", plan["session"],
            "--in", sv["in"], "--out", sv["out"],
            "--chans", chans_spec(plan),
            "--listen", f"127.0.0.1:{args.port}",
            "--model", Path(args.model).stem,
-           "--engine", r.engine,
+           "--engine", engine_label,
            "--watchdog", "--intervene",
-           "--metacontroller", args.metacontroller,
+           "--metacontroller", mc_mode,
            "--timeout", str(args.timeout),
            "--respawn-wait", str(args.respawn_wait)]
     meta_weights = resolve_meta_weights(args, params_b) \
-        if args.metacontroller != "off" else ""
+        if mc_mode != "off" else ""
     if meta_weights:
         cmd += ["--meta-weights", meta_weights]
     # Like --mc-state and --router-state, the host profile is written state: it
@@ -733,26 +751,28 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
                             ("--host-profile", host_profile)):
         if persisted and Path(persisted).resolve() in input_paths:
             raise ValueError(f"{flag} must not overwrite a model, profile, weights, trace or router state")
-    if args.mc_state:
-        cmd += ["--mc-state", args.mc_state]
-    if args.meta_trace:
-        cmd += ["--meta-trace", args.meta_trace]
-    if getattr(args, "meta_max_k", None) is not None:
-        cmd += ["--meta-max-k", str(args.meta_max_k)]
-    if getattr(args, "tier2_shm", ""):
-        cmd += ["--tier2-shm", args.tier2_shm]
-    if args.component_profile:
-        cmd += ["--component-profile", args.component_profile]
-    if host_profile:
-        cmd += ["--host-profile", host_profile]
-    if getattr(args, "router_state", ""):
-        cmd += ["--router-state", args.router_state]
+    if not strata_managed:
+        if args.mc_state:
+            cmd += ["--mc-state", args.mc_state]
+        if args.meta_trace:
+            cmd += ["--meta-trace", args.meta_trace]
+        if getattr(args, "meta_max_k", None) is not None:
+            cmd += ["--meta-max-k", str(args.meta_max_k)]
+        if getattr(args, "tier2_shm", ""):
+            cmd += ["--tier2-shm", args.tier2_shm]
+        if args.component_profile:
+            cmd += ["--component-profile", args.component_profile]
+        if host_profile:
+            cmd += ["--host-profile", host_profile]
+        if getattr(args, "router_state", ""):
+            cmd += ["--router-state", args.router_state]
     cmd += ["--n-ctx", str(args.n_ctx)]
-    if managed_flags(args):
+    if managed_flags(args) or strata_managed:
         # One MANAGED record per round; the worker owns the drafter.
         cmd.append("--managed-decode")
-        if args.spec_k:
-            cmd += ["--spec-k", str(args.spec_k)]
+        eff_k = args.spec_k if args.spec_k else (7 if strata_managed else 0)
+        if eff_k:
+            cmd += ["--spec-k", str(eff_k)]
     if sv.get("alt_target"):
         cmd += ["--alt-target", sv["alt_target"]]
         cpu = [i for i, stage in enumerate((plan["stages"][0], plan["stages"][-1]))
@@ -851,6 +871,8 @@ def native_commands(args, draft="", *, embedded_mtp=False, dflash2=""):
             or args.metacontroller not in ("on", "online", "adaptive")):
         return []
     base = ["--model", args.model, "--host", "127.0.0.1"]
+    if args.model.endswith(".strata"):
+        return []
     if args.model.endswith(".gguf"):
         servers = dict.fromkeys((find_llama_server(), shutil.which("llama-server")))
         commands = []
@@ -1292,10 +1314,16 @@ def serve(args) -> int:
         print("[splice] --mc-state, --component-profile and --router-state require --metacontroller "
               "online or adaptive", file=sys.stderr)
         return 2
-    if managed and r.engine and (r.mode != "monolith" or r.engine not in LLAMA_TARGETS):
-        print(f"[splice] --draft-spec/--draft-model need the whole model on one llama.cpp worker; "
+    if managed and r.engine and (r.mode != "monolith" or r.engine not in (*LLAMA_TARGETS, "strata-q4")):
+        print(f"[splice] --draft-spec/--draft-model need the whole model on one llama.cpp worker (or strata-q4); "
               f"this model routes {r.mode} on {r.engine}", file=sys.stderr)
         return 2
+    if r.engine == "strata-q4":
+        # Strata Q4Lite runs in-worker DFlash2 managed decode natively (default-ON on sm_86).
+        args.metacontroller = "off"
+        args.mc_state = ""
+        args.router_state = ""
+        args.component_profile = ""
     dflash2 = find_dflash2_draft(args.model, roots) if p.arch == "qwen4exp" else ""
     commands = native_commands(args, draft, embedded_mtp=p.arch == "qwen4exp" and p.nextn_layers == 1,
                                dflash2=dflash2)
@@ -1358,6 +1386,17 @@ def serve(args) -> int:
             print("[splice] no ls-tokenizer or llama-server found; "
                   "prompt_token_ids only (build native/ls-tokenizer, set "
                   "LS_TOKENIZER_BIN, or pass --tokenizer-url)",
+                  file=sys.stderr)
+    elif (not args.no_tokenizer and not tok_base
+            and r.engine == "strata-q4"):
+        st_tok = find_strata_tokenizer(args.model)
+        if st_tok:
+            tok_bin, tok_kind = st_tok, "strata-tokenizer"
+            tok_port = tokenizer_port(args.port)
+            plan["stages"][0]["argv"] += ["--tokenizer", st_tok]
+        else:
+            print("[splice] no tokenizer.json found beside .strata pack; "
+                  "prompt_token_ids only (set LS_STRATA_TOKENIZER or pass --tokenizer-url)",
                   file=sys.stderr)
 
     if args.hot_experts:

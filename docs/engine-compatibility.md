@@ -28,7 +28,7 @@ NeuralSplice works with an engine in one of two ways. Any engine with an OpenAI-
 | SGLang | Linux, CUDA | Done | Tier 1 | Layer-range split with bitwise-equal hidden records |
 | ik_llama.cpp | CUDA, CPU | Done | Experimental | Greedy split parity on Qwen3 |
 | Ollama | All | Done | Experimental | Greedy split parity on Qwen3 |
-| Strata | CUDA | Done | Experimental | 16 of 16 token-identical two-way split on GB10; managed NextN decode token-exact with a matched ABBA speedup receipt |
+| Strata | CUDA | Done | Experimental | RTX 3090 managed decode (`ls-worker-strata-q4` + DFlash2, zero opt-in env vars, warm RAM-locked PLE-Q8): 304.11 vs 138.73 tok/s decode (2.19x; 276.64 tok/s HTTP wall), 48/48 ABBA legs bit-identical + 12/12 cross-binary FNV-64; GB10 16/16 two-way split and managed NextN decode |
 | Betelgeuse | Linux, CUDA (sm_86; sm_120 via source build) | In progress | Experimental | OECP-1 discovery and engine target; own DFlash2 decode 0.94x on an RTX 5060 Ti (byte-identical); the earlier RTX 3090 headline was withdrawn as a cold-paging artifact |
 | splash | macOS Metal | Done | Experimental | Qwen3.8-27B split token-identical 8 of 8 on M1 Ultra |
 | sandrune | Apple Silicon Linux, Vulkan | Done | Experimental | Layer-range and component splits, 8 of 8 greedy |

@@ -1,0 +1,10 @@
+Coreglass cuda-xray --arch sm_86 summary (rebuilt Strata q4lite CUDA objects):
+q4_verify_bw.cu.o:  201 kernels, 0 spills (0 stack_bytes, 0 local_loads, 0 local_stores)
+q4_router.cu.o:      25 kernels, 0 spills
+q4_gdn.cu.o:         25 kernels, 0 spills
+q4_vhead_bw.cu.o:    19 kernels, 0 spills
+Subtotal (verify/router/gdn/vhead): 270 kernels, 0 spills
+
+q4_dflash2_bw.cu.o:  14 kernels total
+  - 12 active greedy / managed-decode kernels: 0 spills
+  - 2 inactive sampling-only kernels (k_spec_merge_and_reject 576 B, k_spec_block_topk 192 B): not invoked on greedy managed decode

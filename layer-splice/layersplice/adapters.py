@@ -102,6 +102,14 @@ SPECS = {
         # split onto the adapter-hung eGPU and dominate the critical path
         "env": {"CUDA_VISIBLE_DEVICES": ""},
     },
+    "strata-q4": {
+        # Strata Q4Lite (.strata packs + RAM-locked PLE engrams + in-worker
+        # DFlash2 Tree8 single-graph CUDA Graph speculation, default-ON exact
+        # NS=3 on sm_86 RTX 3090 with zero opt-in flags).
+        "bin": "ls-worker-strata-q4",
+        "verify": True,
+        "strata": True,
+    },
     "phosphene": {
         "worker": PHOSPHENE_WORKER,
     },

@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = ROOT / "paper" / "verified_receipts.json"
-ROWS_KEYS = ("ENGNGM1ROWS", "ENGVULKANM1ROWS", "VROWS3090", "ENGNG5060ROWS", "DFLASH25060ROWS")
+ROWS_KEYS = ("ENGNGM1ROWS", "ENGVULKANM1ROWS", "VROWS3090", "ENGNG5060ROWS", "DFLASH25060ROWS", "ENGSTRATA3090ROWS")
 TOL = 2e-3
 
 

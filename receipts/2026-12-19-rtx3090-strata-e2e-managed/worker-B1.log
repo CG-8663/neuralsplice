@@ -1,0 +1,8 @@
+ls-worker-strata-q4: loaded 248077 inline pieces from <model-dir>/tokenizer.json
+q4lite nv: STRATA_NV_Q4/STRATA_BW_Q4=1 active (EXACT mode) on device 0: GeForce RTX 3090 / A5000 (NVIDIA GeForce RTX 3090, sm_86, 82 SMs, 23.6 GiB, L2 6 MiB, pin 0 MiB, tc80=1, wave=164 CTAs)
+q4lite bw: lossless kBlocks=64 bit-plane lm_head built (242.5 MiB, V=248320, qp=yes)
+ls-worker-strata-q4: experts 10240 VRAM (8.00 GiB), 0 host (0.00 GiB), bw=1 exact=1
+ls-worker-strata-q4: PLE table locked+faulted in RAM (20.27 GiB)
+ls-worker-strata-q4: DFlash2 drafter on (q4lite): L=5 H=16/2/128 D=2048 fmt=Q8_0 (selector codebooks: Q4_0 rows) attn=causal head=vhead_bp(0MiB) chain=off vram=372MiB taps=[19,23,27,31,35] block_in=[20,24,28,32,36] (tree_n=8, draft_conf=0.95, win7=1, win8=1)
+ls-worker-strata-q4: CUDA graphs + warm PLE ready
+ls-worker-strata-q4: serving session=splice3331436 in=drv2a out=b2drv

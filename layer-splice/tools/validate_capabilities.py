@@ -501,7 +501,7 @@ MANAGED_DECODE_RECEIPTS = {
         "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/summary.json",
         "offered", "accepted"),
     "Strata": (
-        "layer-splice/receipts/strata-managed-mtp-gb10.json",
+        "receipts/2026-12-19-rtx3090-strata-e2e-managed/receipt.json",
         "offered", "accepted"),
 }
 
