@@ -1,6 +1,6 @@
 # Downshift KV (omarchy-mlx) ↔ Neural Conductor
 
-Prototype in [omarchy-mlx](https://github.com/joshuaswarren/omarchy-mlx): `omarchy_mlx/downshift_kv.py` (Joshua #14407).
+Prototype in [omarchy-mlx](https://github.com/joshuaswarren/omarchy-mlx): `omarchy_mlx/downshift_kv.py` (broker ticket withheld from public docs by the launch-hygiene gate).
 
 - **Storage:** unified slab + 3-plane affine pages (q / scales / biases).
 - **Tiering:** INT8 warm blocks; `downshift_block` retiers to INT4 in the **same span** (zero realloc).
