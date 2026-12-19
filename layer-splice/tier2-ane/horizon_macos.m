@@ -39,15 +39,16 @@ static const unsigned qos = 21;
 }
 @end
 
-static IOSurfaceRef makeSurface(void) {
-    const size_t allocation = 16384;
+static IOSurfaceRef makeSurface(size_t size) {
+    if (!size || size > SIZE_MAX - 16383) return NULL;
+    const size_t allocation = (size + 16383) & ~(size_t)16383;
     NSDictionary *props = @{(id)kIOSurfaceWidth: @(allocation), (id)kIOSurfaceHeight: @1,
         (id)kIOSurfaceBytesPerElement: @1, (id)kIOSurfaceBytesPerRow: @(allocation),
         (id)kIOSurfaceAllocSize: @(allocation), (id)kIOSurfacePixelFormat: @0};
     return IOSurfaceCreate((__bridge CFDictionaryRef)props);
 }
 
-void *horizon_open(const char *milPath, const char *weightPath) {
+void *horizon_open_sized(const char *milPath, const char *weightPath, size_t inBytes, size_t outBytes) {
     @autoreleasepool {
         if (!dlopen("/System/Library/PrivateFrameworks/AppleNeuralEngine.framework/AppleNeuralEngine", RTLD_NOW))
             return NULL;
@@ -76,8 +77,8 @@ void *horizon_open(const char *milPath, const char *weightPath) {
             return NULL;
         }
         h->loaded = YES;
-        h->input = makeSurface();
-        h->output = makeSurface();
+        h->input = makeSurface(inBytes);
+        h->output = makeSurface(outBytes);
         if (!h->input || !h->output) return NULL;
         Class wrapper = NSClassFromString(@"_ANEIOSurfaceObject");
         id src = [wrapper objectWithIOSurface:h->input], dst = [wrapper objectWithIOSurface:h->output];
@@ -88,21 +89,46 @@ void *horizon_open(const char *milPath, const char *weightPath) {
     }
 }
 
-int horizon_eval(void *handle, const void *x, void *scores) {
+void *horizon_open(const char *milPath, const char *weightPath) {
+    return horizon_open_sized(milPath, weightPath, bytes, bytes);
+}
+
+void *horizon_lock(void *handle, int output, size_t size) {
+    HorizonModel *h = (__bridge HorizonModel *)handle;
+    IOSurfaceRef surface = output ? h->output : h->input;
+    IOSurfaceLockOptions flags = output ? kIOSurfaceLockReadOnly : 0;
+    if (size > IOSurfaceGetAllocSize(surface) || IOSurfaceLock(surface, flags, NULL)) return NULL;
+    void *p = IOSurfaceGetBaseAddress(surface);
+    if (!p) IOSurfaceUnlock(surface, flags, NULL);
+    return p;
+}
+
+int horizon_unlock(void *handle, int output) {
+    HorizonModel *h = (__bridge HorizonModel *)handle;
+    return IOSurfaceUnlock(output ? h->output : h->input, output ? kIOSurfaceLockReadOnly : 0, NULL);
+}
+
+int horizon_run(void *handle) {
     @autoreleasepool {
         HorizonModel *h = (__bridge HorizonModel *)handle;
-        if (IOSurfaceLock(h->input, 0, NULL)) return -1;
-        memcpy(IOSurfaceGetBaseAddress(h->input), x, bytes);
-        if (IOSurfaceUnlock(h->input, 0, NULL)) return -1;
         NSError *error = nil;
         if (![h->model evaluateWithQoS:qos options:@{} request:h->request error:&error]) {
             NSLog(@"ANE eval: %@", error);
             return -1;
         }
-        if (IOSurfaceLock(h->output, kIOSurfaceLockReadOnly, NULL)) return -1;
-        memcpy(scores, IOSurfaceGetBaseAddress(h->output), bytes);
-        return IOSurfaceUnlock(h->output, kIOSurfaceLockReadOnly, NULL);
+        return 0;
     }
+}
+
+int horizon_eval(void *handle, const void *x, void *scores) {
+    void *input = horizon_lock(handle, 0, bytes);
+    if (!input) return -1;
+    memcpy(input, x, bytes);
+    if (horizon_unlock(handle, 0) || horizon_run(handle)) return -1;
+    void *output = horizon_lock(handle, 1, bytes);
+    if (!output) return -1;
+    memcpy(scores, output, bytes);
+    return horizon_unlock(handle, 1);
 }
 
 void horizon_close(void *handle) {

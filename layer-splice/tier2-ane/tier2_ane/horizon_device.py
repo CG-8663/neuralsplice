@@ -188,3 +188,48 @@ def mac_projection(mil: Path, dylib: Path):
         yield project
     finally:
         lib.horizon_close(handle)
+
+
+@contextmanager
+def mac_mlp(mil: Path, dylib: Path, net):
+    """One retained request. Views are valid only while locked and before the next submit."""
+    lib = ct.CDLL(os.fspath(dylib.resolve()))
+    lib.horizon_open_sized.argtypes = [ct.c_char_p, ct.c_char_p, ct.c_size_t, ct.c_size_t]
+    lib.horizon_open_sized.restype = ct.c_void_p
+    lib.horizon_lock.argtypes = [ct.c_void_p, ct.c_int, ct.c_size_t]
+    lib.horizon_lock.restype = ct.c_void_p
+    lib.horizon_unlock.argtypes = [ct.c_void_p, ct.c_int]
+    lib.horizon_run.argtypes = [ct.c_void_p]
+    lib.horizon_close.argtypes = [ct.c_void_p]
+    lib.horizon_close.restype = None
+    shapes = (net.shape, (net.rows, net.weights[-1].shape[1]))
+    sizes = [r * c * 2 for r, c in shapes]
+    handle = lib.horizon_open_sized(os.fsencode(mil), os.fsencode(mil.with_name('weights.bin')), *sizes)
+    if not handle:
+        raise RuntimeError('Apple ANE MLP compile/load failed')
+
+    @contextmanager
+    def surface(output):
+        size = sizes[output]
+        ptr = lib.horizon_lock(handle, output, size)
+        if not ptr:
+            raise RuntimeError('IOSurface lock failed')
+        try:
+            array = np.frombuffer((ct.c_char * size).from_address(ptr), np.float16).reshape(shapes[output])
+            array.flags.writeable = not output
+            yield array
+        finally:
+            if lib.horizon_unlock(handle, output):
+                raise RuntimeError('IOSurface unlock failed')
+
+    def project(suffix):
+        with surface(False) as x:
+            net.inputs(suffix, out=x)
+        if lib.horizon_run(handle):
+            raise RuntimeError('Apple ANE MLP evaluation failed')
+        return surface(True)
+
+    try:
+        yield project
+    finally:
+        lib.horizon_close(handle)
