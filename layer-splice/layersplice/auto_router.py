@@ -33,6 +33,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field, asdict
 
 from . import adapters, checkout, stage_plan
@@ -658,6 +659,33 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
         f"{'MoE' if p.is_moe else 'dense'} ~{p.params_total:.1f}B + draft "
         f"{os.path.basename(draft_path)} -> specsplit k={r.spec_k}")
     return r
+
+
+def handoff_executor(
+    profile: ModelProfile,
+    engines: dict,
+    run: Callable[[ModelProfile, Route, dict], dict],
+    *,
+    draft_path: str = "",
+    budget_gb: float = 0.0,
+    spec_k: int = 0,
+) -> Callable[[dict], dict]:
+    """Bind one model tier as a handoff Node's buffered chat callable.
+
+    Bind each tier independently: a worker is NOT a speculative draft of the
+    planner and need not share its vocabulary. Only this tier's own draft must
+    match. The managed executor owns its usual Reflex/Conductor state and
+    capability checks. Neither a classifier nor the request sets decode flags.
+    """
+    draft = discover_draft(profile, [], draft_path) if draft_path else ""
+
+    def complete(body: dict) -> dict:
+        route = decide(profile, engines, draft, budget_gb, spec_k)
+        if not route.engine:
+            raise RuntimeError("no spawnable engine for handoff tier")
+        return run(profile, route, body)
+
+    return complete
 
 
 # ------------------------------------------------------------ plan emit ----

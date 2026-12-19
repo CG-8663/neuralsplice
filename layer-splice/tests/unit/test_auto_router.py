@@ -297,6 +297,48 @@ def test_decide_budget_forces_split(tmp_path):
     assert r.mode == "split" and r.cut == 32
 
 
+def test_handoff_tiers_keep_independent_decode_and_controller_state(tmp_path):
+    from types import SimpleNamespace
+
+    from layersplice import persist_state
+
+    big = ar.profile_model(_hf_dir(str(tmp_path), "qwen-large", DENSE_CFG))
+    draft = _hf_dir(str(tmp_path), "qwen-draft", dict(DENSE_CFG, num_hidden_layers=4))
+    worker = ar.profile_model(_big_gguf(tmp_path))
+    worker.size_bytes = 18 * 10**9
+    observed = []
+
+    def managed(profile, route, body):
+        args = SimpleNamespace(model=profile.path, draft=route.draft_model)
+        observed.append((route, persist_state.reflex_state_path(profile, route, args),
+                         persist_state.admission_path(profile, route, args)))
+        return {"choices": [{"message": {"content": body["model"]}}]}
+
+    planner = ar.handoff_executor(big, _engines(("mlx-lm",)), managed, draft_path=draft, spec_k=3)
+    coder = ar.handoff_executor(worker, _engines(), managed, budget_gb=1)
+    for call, name in [(planner, "big"), (coder, "worker"), (planner, "big")]:
+        result = call({"model": name, "messages": [{"role": "user", "content": "implement"}]})
+        assert result["choices"][0]["message"]["content"] == name
+    assert [(r.engine, r.mode, r.spec_k) for r, _, _ in observed] == [
+        ("mlx-lm", "specsplit", 3), ("llamacpp", "split", 0), ("mlx-lm", "specsplit", 3)]
+    assert observed[0][1:] == observed[2][1:]
+    assert observed[0][1] != observed[1][1] and observed[0][2] != observed[1][2]
+
+
+def test_handoff_unavailable_tier_and_incompatible_draft_fail_closed(tmp_path):
+    import pytest
+
+    big = ar.profile_model(_hf_dir(str(tmp_path), "large", DENSE_CFG))
+
+    def never_run(*args):
+        raise AssertionError("unavailable tier ran")
+
+    with pytest.raises(RuntimeError, match="no spawnable engine"):
+        ar.handoff_executor(big, _engines(()), never_run)({})
+    with pytest.raises(ValueError, match="incompatible draft"):
+        ar.handoff_executor(big, _engines(("mlx-lm",)), never_run, draft_path=_big_gguf(tmp_path))
+
+
 # --------------------------------------------------------- plan emit ------
 
 def test_emit_plan_monolith(tmp_path):
