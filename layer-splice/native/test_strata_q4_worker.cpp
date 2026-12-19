@@ -31,6 +31,7 @@ struct LsQ4Refusal : std::exception {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -337,9 +338,33 @@ static int serve_mode(int argc, char ** argv) {
     return 0;
 }
 
+// IEEE-754 fp32 -> fp16 wire bits for SEND_LOGITS. Expected values are
+// literals, not outputs of the helper under test.
+static void t_f16_wire_bits() {
+    CHECK(ls_q4_f32_to_f16(0.0f) == 0x0000u, "f16(+0) %04x", ls_q4_f32_to_f16(0.0f));
+    CHECK(ls_q4_f32_to_f16(-0.0f) == 0x8000u, "f16(-0) %04x", ls_q4_f32_to_f16(-0.0f));
+    CHECK(ls_q4_f32_to_f16(1.0f) == 0x3c00u, "f16(1) %04x", ls_q4_f32_to_f16(1.0f));
+    CHECK(ls_q4_f32_to_f16(-2.5f) == 0xc100u, "f16(-2.5) %04x", ls_q4_f32_to_f16(-2.5f));
+    CHECK(ls_q4_f32_to_f16(0x1p-14f) == 0x0400u, "f16(2^-14) %04x", ls_q4_f32_to_f16(0x1p-14f));
+    CHECK(ls_q4_f32_to_f16(0x1p-15f) == 0x0200u, "f16(2^-15) %04x", ls_q4_f32_to_f16(0x1p-15f));
+    CHECK(ls_q4_f32_to_f16(0x1p-24f) == 0x0001u, "f16(2^-24) %04x", ls_q4_f32_to_f16(0x1p-24f));
+    CHECK(ls_q4_f32_to_f16(0x1p-25f) == 0x0000u, "f16(2^-25) %04x", ls_q4_f32_to_f16(0x1p-25f));
+    CHECK(ls_q4_f32_to_f16(65504.0f) == 0x7bffu, "f16(65504) %04x", ls_q4_f32_to_f16(65504.0f));
+    CHECK(ls_q4_f32_to_f16(65520.0f) == 0x7c00u, "f16(65520) %04x", ls_q4_f32_to_f16(65520.0f));
+    CHECK(ls_q4_f32_to_f16(65536.0f) == 0x7c00u, "f16(65536) %04x", ls_q4_f32_to_f16(65536.0f));
+    CHECK(ls_q4_f32_to_f16(-65520.0f) == 0xfc00u, "f16(-65520) %04x", ls_q4_f32_to_f16(-65520.0f));
+    CHECK(ls_q4_f32_to_f16(std::numeric_limits<float>::infinity()) == 0x7c00u,
+          "f16(+inf) %04x", ls_q4_f32_to_f16(std::numeric_limits<float>::infinity()));
+    CHECK(ls_q4_f32_to_f16(-std::numeric_limits<float>::infinity()) == 0xfc00u,
+          "f16(-inf) %04x", ls_q4_f32_to_f16(-std::numeric_limits<float>::infinity()));
+    CHECK(ls_q4_f32_to_f16(std::numeric_limits<float>::quiet_NaN()) == 0x7e00u,
+          "f16(NaN) %04x", ls_q4_f32_to_f16(std::numeric_limits<float>::quiet_NaN()));
+}
+
 int main(int argc, char ** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--serve") == 0)
         return serve_mode(argc, argv);
+    t_f16_wire_bits();
     t_managed_and_send_logits();
     t_refusals();
     if (failures) {

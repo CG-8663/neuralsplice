@@ -40,8 +40,19 @@ static inline uint16_t ls_q4_f32_to_f16(float x) {
         return static_cast<uint16_t>(sign | 0x7c00u);              // Inf
     }
     const int e = static_cast<int>(exp_raw) - 112;
-    if (e <= 0) return static_cast<uint16_t>(sign);
-    if (e >= 31) return static_cast<uint16_t>(sign | 0x7bffu);
+    if (e <= 0) {
+        // Gradual underflow into the fp16 subnormal field: mant = sig / 2^shift
+        // with round-to-nearest-even. e < -10 always rounds to zero.
+        if (e < -10) return static_cast<uint16_t>(sign);
+        const uint32_t shift = static_cast<uint32_t>(14 - e);
+        const uint32_t sig = 0x800000u | m;
+        const uint32_t half = 1u << (shift - 1u);
+        const uint32_t rem = sig & ((1u << shift) - 1u);
+        uint32_t keep = sig >> shift;
+        if (rem > half || (rem == half && (keep & 1u) != 0u)) ++keep;
+        return static_cast<uint16_t>(sign | keep);
+    }
+    if (e >= 31) return static_cast<uint16_t>(sign | 0x7c00u);  // overflow -> Inf
     return static_cast<uint16_t>(
         sign | ((static_cast<uint32_t>(e) << 10) + ((m + 0xfffu + ((m >> 13) & 1u)) >> 13)));
 }
