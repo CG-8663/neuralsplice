@@ -566,11 +566,11 @@ _ROUTER_ONLY_KEYS = frozenset({"xkv", "prefill_node", "slot_dir", "relay", "pref
 
 def _splice_needs_router(route: Any) -> bool:
     """True when a route file declares state the engine door cannot run: a
-    specfabric executor, or any endpoint carrying a stateful/xkv key. Plain
+    specfabric executor, a handoff block, or a stateful/xkv endpoint. Plain
     engine-only routes keep the door's model-ID routing, streaming and all."""
     if not isinstance(route, dict):
         return False
-    if route.get("specfabric_executor"):
+    if route.get("specfabric_executor") or "handoff" in route:
         return True
     engines = route.get("engines")
     if not isinstance(engines, dict):
@@ -618,6 +618,9 @@ def _splice_serve(args: argparse.Namespace) -> int:
                     f"OpenAI base URL: http://{args.bind}:{port}/v1\nModel: {models[0]}",
                     file=sys.stderr,
                 )
+                if "handoff" in route:
+                    print("Router: /v1/completions plus /v1/chat/completions for model 'handoff' only. "
+                          "Handoffs are routing, not speculative acceleration.", file=sys.stderr)
                 server.serve_forever()
             return 0
         binary = _engine_door()

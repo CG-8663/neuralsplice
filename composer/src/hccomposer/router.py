@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, TypeVar, assert_never
 
 from hccomposer.engine import KV_SLOT, complete_json, complete_native_json, json_object, positive_count, post_json
+from hccomposer.handoff import HANDOFF_MODEL, HandoffError, HandoffRouter, Node, http_node, stream_frames
 from hccomposer.parity import ParityLedger
 from hccomposer.planfile import load_modes
 from hccomposer.planner import Estimate, Mode, Request, Single, SpecFabric, XKVBridge, choose, estimate
@@ -277,7 +278,9 @@ class Router:
         endpoints: Mapping[str, Endpoint],
         ledger: ParityLedger,
         specfabric_executor: bool = False,
+        handoff: HandoffRouter | None = None,
     ):
+        self.handoff = handoff
         self.modes = {mode.label: (mode, fingerprint) for mode, fingerprint in modes}
         missing = {name for mode, _ in modes for name in engines_of(mode)} - set(endpoints)
         if missing:
@@ -311,6 +314,49 @@ class Router:
         # ratio (gap / mu), not absolute gap.
         self._session_last: dict[str, int] = {}
         self._session_mu: dict[str, float] = {}
+
+    def handoff_node(self, *, engine: str, **options: Any) -> Node:
+        """Bind a chat tier to a declared single, not an arbitrary model or a KV split.
+
+        The node's own managed door still controls Reflex and Conductor. Hold its
+        normal engine lock for this call only, never across a scorer or another tier.
+        """
+        entry = self.modes.get(f"single:{engine}")
+        if not entry or not isinstance(entry[0], Single) or self._role_gap(entry[0]):
+            raise ValueError(f"handoff needs a single mode with both roles for {engine}")
+        endpoint = self.endpoints[engine]
+        if endpoint.xkv:
+            raise ValueError(f"handoff needs a chat endpoint, not an xkv service: {engine}")
+        node = http_node(url=f"{endpoint.url}/v1/chat/completions", model=endpoint.model, **options)
+
+        def run(body: dict) -> dict:
+            if not _healthy(endpoint, HEALTH_TIMEOUT_S):
+                raise RouteError(503, f"{engine} not healthy")
+            with self._holding(engine):
+                return node.call(body)
+
+        return Node(node.model, run, node.description, node.usd_per_million)
+
+    def uses_handoff(self, model: str) -> bool:
+        """Reject an unconfigured alias before templating/tokenizing on any engine.
+        A pre-existing real model named 'handoff' still works without a handoff block."""
+        if model != HANDOFF_MODEL:
+            return False
+        if self.handoff is not None:
+            return True
+        if any(ep.model == HANDOFF_MODEL for ep in self.endpoints.values()):
+            return False
+        raise RouteError(404, "handoff is not configured")
+
+    def complete_handoff(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        if self.handoff is None or body.get("model") != HANDOFF_MODEL:
+            raise RouteError(404, "expected a configured handoff model")
+        try:
+            return self.handoff.complete(body)
+        except ValueError as error:
+            raise RouteError(400, str(error)) from error
+        except HandoffError as error:
+            raise RouteError(502, str(error)) from error
 
     def _engine_gap(self, mode: Mode, healthy: set[str]) -> str | None:
         with self._retry_lock:
@@ -548,6 +594,8 @@ class Router:
     def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
         received = time.perf_counter()
         prompt, max_tokens, model = body.get("prompt"), body.get("max_tokens", 16), body.get("model", AUTO)
+        if self.uses_handoff(model):
+            raise RouteError(400, "handoff requires /v1/chat/completions")
         prompt_ids: list[int] | None = None
         if isinstance(prompt, str):
             pass
@@ -1055,16 +1103,22 @@ def load_router(path: Path) -> Router:
     Optional `"specfabric_executor": true` declares that a spec-fabric front door runs SpecFabric modes."""
     config = json.loads(path.read_text())
     endpoints = {name: _endpoint(spec, path.parent) for name, spec in config["engines"].items()}
-    return Router(
+    router = Router(
         load_modes(path.parent / config["plan"]),
         endpoints,
         ParityLedger(path.parent / config["ledger"]),
         specfabric_executor=bool(config.get("specfabric_executor", False)),
     )
+    if "handoff" in config:
+        if any(ep.model == HANDOFF_MODEL for ep in endpoints.values()):
+            raise ValueError("handoff conflicts with a served model id")
+        router.handoff = HandoffRouter.from_config(config["handoff"], chat_node=router.handoff_node)
+    return router
 
 
 def make_server(router: Router, bind: str, port: int) -> ThreadingHTTPServer:
-    """POST /v1/completions routes a request; `model` is "composer" or a mode label that forces that mode."""
+    """Route /v1/completions as usual. With a handoff block, /v1/chat/completions
+    additionally accepts the explicit 'handoff' model (not generic chat passthrough)."""
 
     class Handler(LimitedHandler):
         def do_GET(self) -> None:
@@ -1073,18 +1127,31 @@ def make_server(router: Router, bind: str, port: int) -> ThreadingHTTPServer:
             elif self.path == "/v1/models":
                 served = sorted({ep.model for ep in router.endpoints.values()} - {""})
                 labels = [AUTO, *router.modes, *served]
+                if router.handoff is not None:
+                    labels.append(HANDOFF_MODEL)
                 self._reply(200, {"object": "list", "data": [{"id": label, "object": "model"} for label in labels]})
             else:
                 self._reply(404, {"error": {"code": 404, "message": f"no route for {self.path}"}})
 
         def do_POST(self) -> None:
             self.close_connection = True
-            if self.path != "/v1/completions":
+            chat = self.path == "/v1/chat/completions" and router.handoff is not None
+            if self.path != "/v1/completions" and not chat:
                 self._reply(404, {"error": {"code": 404, "message": f"no route for {self.path}"}})
                 return
             try:
                 body = self.read_object(RouteError)
-                self._reply(200, router.complete(body))
+                if not chat:
+                    return self._reply(200, router.complete(body))
+                answer = router.complete_handoff(body)
+                if not body.get("stream"):
+                    return self._reply(200, answer)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                for frame in stream_frames(answer):
+                    self.wfile.write(frame.encode())
             except json.JSONDecodeError as error:
                 self._reply(400, {"error": {"code": 400, "message": f"the request body is not JSON: {error}"}})
             except RouteError as error:

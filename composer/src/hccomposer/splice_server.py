@@ -41,6 +41,7 @@ from .http_limits import LimitedHandler, LimitedServer
 from pathlib import Path
 from typing import Any, Protocol
 
+from .handoff import HANDOFF_MODEL, stream_frames
 from .planner import Request, Single, XKVBridge, estimate
 from .router import AUTO, RouteError, Router, load_router
 
@@ -508,6 +509,11 @@ class Splice:
         self.validate(body)
         max_tokens = int(body.get("max_tokens", 16))
         model = str(body.get("model", SPLICE_MODEL))
+        if model == HANDOFF_MODEL and self._router.uses_handoff(model):
+            answer = self._router.complete_handoff(body)
+            if on_text is not None:
+                on_text(answer["choices"][0]["message"]["content"])
+            return answer
         if self._native_chat(body):
             return self._chat_passthrough(body)
         # A token-id array is the root-lease path: ids are exact already and
@@ -687,6 +693,10 @@ class Splice:
         upstreams emit a single content frame)."""
         parts: list[str] = []
         chat = "messages" in body
+        if body.get("model") == HANDOFF_MODEL and self._router.uses_handoff(HANDOFF_MODEL):
+            for chunk in stream_frames(self.complete(body)):
+                send(chunk)
+            return
         if self._native_chat(body):
             self._chat_passthrough_stream(body, send)
             return
