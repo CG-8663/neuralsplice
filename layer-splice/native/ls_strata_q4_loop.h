@@ -9,6 +9,8 @@
 #include "lsp1.h"
 
 #include <algorithm>
+#include <csignal>
+
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -405,7 +407,8 @@ struct LsQ4Prefix {
 
 template <typename Eng>
 static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_channel * out,
-                                          const PieceTable & pt, const std::vector<int32_t> & eog_ids) {
+                                          const PieceTable & pt, const std::vector<int32_t> & eog_ids,
+                                          const volatile sig_atomic_t * stop = nullptr) {
     auto is_eog = [&](int32_t tok) -> bool {
         return std::binary_search(eog_ids.begin(), eog_ids.end(), tok);
     };
@@ -428,8 +431,25 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
     for (;;) {
         uint32_t shape[3] = {}, flags = 0;
         if (buf.size() < lsp1_channel_capacity(in)) buf.resize(lsp1_channel_capacity(in));
-        int rc = lsp1_consume(in, buf.data(), buf.size(), shape, &flags, 3600.0);
-        if (rc <= 0) LS_STRATA_Q4_DIE("consume timeout/error");
+        // Poll in 1 s ticks instead of one long park: lsp1_wait swallows EINTR
+        // inside its futex retry, so a bare signal can never wake the old
+        // single 3600 s consume — SIGTERM hung until the next frame or the
+        // full hour. Same idle bound as before: 3600 s of silence still dies.
+        int rc;
+        const double idle_deadline = std::chrono::duration<double>(
+                                         std::chrono::steady_clock::now().time_since_epoch()).count() + 3600.0;
+        for (;;) {
+            rc = lsp1_consume(in, buf.data(), buf.size(), shape, &flags, 1.0);
+            if (rc > 0)
+                break;
+            if (stop && *stop)
+                return st;
+            if (rc < 0)
+                LS_STRATA_Q4_DIE("consume error");
+            if (std::chrono::duration<double>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count() >= idle_deadline)
+                LS_STRATA_Q4_DIE("consume timeout");
+        }
         const bool pending_end = (flags & LSP1_END_OF_SESSION) != 0;
 
         if (flags & LSP1_COMMIT) {

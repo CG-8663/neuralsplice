@@ -594,7 +594,11 @@ class Children:
             if p.poll() is None:
                 with suppress(ProcessLookupError):
                     os.killpg(p.pid, signal.SIGTERM)
-        deadline = time.monotonic() + 5
+        # Grace window for an orderly worker teardown (model free, PLE
+        # munlock, cudaDeviceReset). Large models on VFIO hosts need the
+        # SIGTERM path to actually run, not the 5 s default.
+        grace = float(os.environ.get("LS_STOP_GRACE_S", "5") or 5)
+        deadline = time.monotonic() + grace
         for p in self.procs.values():
             try:
                 p.wait(timeout=max(0, deadline - time.monotonic()))

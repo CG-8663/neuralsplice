@@ -21,8 +21,17 @@
 
 #include "ls_strata_q4_loop.h"
 
+#include <csignal>
+
 #include <filesystem>
 #include <memory>
+
+/* SIGTERM/SIGINT are the supervisor's stop order: remember it and let the
+ * serve loop (1 s poll ticks) unwind between frames — the default action
+ * would kill the process mid-DMA and strand the GPU state on VFIO hosts. */
+static volatile sig_atomic_t g_stop = 0;
+static void on_stop_signal(int) { g_stop = 1; }
+
 
 #if defined(__has_include)
 #  if __has_include("q4_engine.hpp") && __has_include("q4_dflash2_bw.hpp") && __has_include(<cuda_runtime.h>)
@@ -513,7 +522,7 @@ static bool parse_opts_and_run(int argc, char ** argv) {
             session.c_str(), chan_in.c_str(), chan_out.c_str());
 
     Q4LiteWorkerAdapter adapter{ eng, df2, df2_runner, use_df2, tree_n, eff_draft_conf };
-    const LsStrataQ4Stats st = ls_strata_q4_serve(adapter, in, out, pt, eog_ids);
+    const LsStrataQ4Stats st = ls_strata_q4_serve(adapter, in, out, pt, eog_ids, &g_stop);
 
     if (!report_path.empty()) {
         FILE * rf = fopen(report_path.c_str(), "w");
@@ -526,11 +535,24 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     }
     lsp1_channel_close(in);
     lsp1_channel_close(out);
+    // VFIO-friendly teardown: an orderly munlock/munmap of the PLE and a
+    // cudaDeviceReset leave no mapped region or half-drained DMA behind for
+    // the host to trip over when the worker is stopped under Proxmox.
+    if (has_ple)
+        ple.close();
+    cudaDeviceReset();
     return true;
 }
 #endif
 
 int main(int argc, char ** argv) {
+    {
+        struct sigaction sa;
+        std::memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_stop_signal;
+        sigaction(SIGTERM, &sa, nullptr);
+        sigaction(SIGINT, &sa, nullptr);
+    }
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--capabilities") == 0) {
             print_capabilities();

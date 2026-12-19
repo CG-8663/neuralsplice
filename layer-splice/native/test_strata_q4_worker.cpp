@@ -404,6 +404,26 @@ static void t_f16_wire_bits() {
           "f16(NaN) %04x", ls_q4_f32_to_f16(std::numeric_limits<float>::quiet_NaN()));
 }
 
+static void t_stop_flag_unwinds_the_idle_loop() {
+    // A SIGTERM order must unwind the idle serve loop between 1 s poll ticks —
+    // the old code parked in one 3600 s lsp1_consume and hung until a frame.
+    Pipe pipe("stop");
+    FakeQ4Engine eng;
+    PieceTable pt;
+    pt.loaded = true;
+    std::vector<int32_t> eogs = { 19, 21 };
+    volatile sig_atomic_t stop = 0;
+    LsStrataQ4Stats st{};
+    std::thread th([&] { st = ls_strata_q4_serve(eng, pipe.r_in, pipe.w_out, pt, eogs, &stop); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+    const auto t0 = std::chrono::steady_clock::now();
+    stop = 1;
+    th.join();
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(s < 2.0, "stop unwind took %.2fs", s);
+    CHECK(st.total_reqs == 0, "no frames consumed on stop");
+}
+
 int main(int argc, char ** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--serve") == 0)
         return serve_mode(argc, argv);
@@ -411,6 +431,7 @@ int main(int argc, char ** argv) {
     t_managed_and_send_logits();
     t_prefix();
     t_refusals();
+    t_stop_flag_unwinds_the_idle_loop();
     if (failures) {
         fprintf(stderr, "test_strata_q4_worker: %d failure(s)\n", failures);
         return 1;
