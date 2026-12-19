@@ -122,7 +122,7 @@ Set up NeuralSplice on this machine. Do all 5 steps. Never stop before step 5.
 ````
 
 The GGUF example above starts on one GPU or laptop. For Strata, follow
-[the Q4Lite worker build](docs/standing-service.md#strata-q4lite-on-rtx-3090) instead.
+[the Q4Lite worker build](docs/standing-service.md#serve-qwen4-compact-on-an-rtx-3090) instead.
 
 [Full runbook and live checks for coding agents](AGENTS.md)
 
