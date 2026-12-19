@@ -55,6 +55,29 @@ including all 128 token IDs on the holdout, and beat the reference timings.
 Use `--retune` to repeat the comparison. To choose a specific drafter
 instead, pass `--draft-spec draft-dflash2 --draft-model DRAFT.gguf`.
 
+### Serve Qwen4 Compact on an RTX 3090
+
+Set `STRATA` to a clean Strata checkout at `5a08db6123e230a898198923ce5bdb55b9fc3b84`.
+Build the SDK and worker together. Older SDK archives lack the prefix interface.
+
+```sh
+git -C "$STRATA" apply "$PWD/receipts/2026-12-19-rtx3090-strata-e2e-managed/strata-rtx3090-e2e-defaults.diff"
+git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-prefix.patch"
+cmake -S "$STRATA/engine/src/q4lite" -B "$STRATA/build" -DCMAKE_BUILD_TYPE=Release -DQ4LITE_BW_Q4=ON -DQ4LITE_CUDA_ARCH=86
+cmake --build "$STRATA/build" --target q4lite_gpu q4lite_core strata_zstd_dec -j8
+make -B -C layer-splice/native ls-worker-strata-q4 STRATA_SRC="$STRATA/engine" STRATA_Q4_BUILD="$STRATA/build"
+(cd layer-splice/native/splice-core && zig build -Doptimize=ReleaseFast)
+splice up Qwen4-35B-A3B-Compact.strata
+```
+
+Keep the PLE GGUF, DFlash2 pack and `tokenizer.json` beside the model.
+The HTTP endpoint and worker default to 262,144 tokens. Use `--n-ctx` to change both.
+Send the full conversation on each turn. Greedy requests reuse the last matching
+prompt through its last full prefill chunk. A different prefix replaces it.
+For branches, send `session`, `root_prefix` (token count) and `root_epoch`
+to hold one fixed root. Change the epoch to discard it. The cache stays in
+the worker and does not survive a restart.
+
 ## What a host runs
 
 Install `splice` with `pip install -e ./composer` and Zig 0.17.1 for a local

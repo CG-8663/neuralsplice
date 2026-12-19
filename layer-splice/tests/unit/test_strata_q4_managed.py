@@ -102,11 +102,15 @@ def test_profile_strata_and_route(tmp_path: Path):
     assert route.engine == "strata-q4"
     assert route.mode == "monolith"
     assert "strata-q4" in adapters.SPECS
+    for requested, expected in ((None, 262144), (8192, 8192), (65536, 65536)):
+        plan = auto_router.emit_plan(prof, route, "q4", requested)
+        assert plan["channels"][0]["shape"] == [1, expected]
+        argv = plan["stages"][0]["argv"]
+        assert argv[argv.index("--n-ctx") + 1] == str(expected)
 
 
 def test_strata_door_cmd_defaults_managed_decode_zero_env(tmp_path: Path):
     pack = _make_fake_strata(tmp_path)
-    tok = _make_fake_tokenizer(tmp_path)
     prof = auto_router.profile_model(str(pack))
     route = auto_router.Route(
         mode="monolith",
@@ -114,27 +118,14 @@ def test_strata_door_cmd_defaults_managed_decode_zero_env(tmp_path: Path):
         serve={"in": "drv2a", "out": "b2drv"},
         verify=True,
     )
-    plan = {
-        "session": "s123",
-        "channels": [
-            {"name": "drv2a", "dtype": "u32", "shape": [1, 8192]},
-            {"name": "b2drv", "dtype": "u32", "shape": [1, 1, 248320]},
-        ],
-        "stages": [
-            {
-                "argv": ["/fake/ls-worker-strata-q4", "--model", str(pack), "--tokenizer", str(tok)],
-                "env": {},
-                "engine": "strata-q4",
-            }
-        ],
-    }
+    plan = auto_router.emit_plan(prof, route, "s123")
     args = SimpleNamespace(
         model=str(pack),
         port=18192,
         metacontroller="online",
         timeout=300,
         respawn_wait=120.0,
-        n_ctx=8192,
+        n_ctx=auto_router.default_context(prof),
         spec_k=0,
         draft_spec="",
         draft_model="",
@@ -152,6 +143,8 @@ def test_strata_door_cmd_defaults_managed_decode_zero_env(tmp_path: Path):
         hot_experts=0,
     )
     cmd = splice_cli.build_door_cmd("/fake/splice-core", plan, route, args, tok_port=18193)
+    assert cmd[cmd.index("--n-ctx") + 1] == "262144"
+    assert "drv2a:u32:1x262144" in cmd[cmd.index("--chans") + 1]
     assert "--managed-decode" in cmd
     assert cmd[cmd.index("--engine") + 1] == "strata"
     assert cmd[cmd.index("--spec-k") + 1] == "7"

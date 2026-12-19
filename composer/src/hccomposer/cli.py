@@ -663,7 +663,7 @@ def _up_model(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--n-ctx",
         type=_context,
-        help="context size in tokens (default 8192): a prompt past it is refused with context_length_exceeded",
+        help="context size in tokens (default 262144 for .strata, 8192 otherwise)",
     )
     _draft_options(parser)
     parser.add_argument(

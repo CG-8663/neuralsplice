@@ -326,6 +326,83 @@ struct LsStrataQ4Stats {
     uint64_t total_accepted = 0;
 };
 
+// One image per live slot. The door owns explicit leases. Ordinary RESET defers
+// eviction until the next prompt can prove an exact match against the token IDs.
+struct LsQ4Prefix {
+    std::vector<int32_t> prompt;
+    int saved = 0;
+    int first = 0;
+    bool leased = false;
+    bool append = false;
+
+    void drop() {
+        saved = 0;
+        prompt.clear();
+        leased = append = false;
+    }
+
+    template <typename Eng>
+    uint32_t root(Eng & eng, uint32_t flags) {
+        if (flags & LSP1_ROOT_DROP) {
+            drop();
+            return 0;
+        }
+        if (flags & LSP1_ROOT_SNAP) {
+            if (leased || prompt.empty() || eng.pos() != static_cast<int>(prompt.size())) return 2;
+            append = true;
+            eng.reset_suffix(prompt.data(), eng.pos());
+            if (saved != eng.pos() && !eng.save_prefix()) {
+                saved = 0;
+                return 2;
+            }
+            saved = eng.pos();
+            leased = true;
+            return 0;
+        }
+        if (!leased) return 1;
+        if (!eng.restore_prefix(prompt.data(), saved)) {
+            drop();
+            return 4;
+        }
+        append = true;
+        return 0;
+    }
+
+    template <typename Eng>
+    bool prefill(Eng & eng, const int32_t * ids, int n, std::vector<float> * logits,
+                 int & next, int & reused, std::string & err) {
+        auto feed = [&](int offset, int count) {
+            return eng.prefill(ids + offset, count, logits, next, err);
+        };
+        if (append) {
+            append = false;
+            reused = eng.pos();
+            return feed(0, n);
+        }
+        const int chunk = eng.chunk_size();
+        const int boundary = n < chunk ? n : n - n % chunk;
+        if (!logits && saved && saved <= boundary && (saved % chunk == 0 || saved == n) &&
+            std::equal(prompt.begin(), prompt.begin() + saved, ids) &&
+            eng.restore_prefix(prompt.data(), saved)) {
+            reused = saved;
+            next = first;
+        } else {
+            drop();
+            if (eng.pos()) eng.reset();
+        }
+        if (logits) return feed(0, n);
+        // Replay an incomplete chunk with its continuation so the target sees
+        // the same batch boundaries as a cold prefill.
+        if (boundary > reused) {
+            if (!feed(reused, boundary - reused)) return false;
+            saved = eng.save_prefix() ? boundary : 0;
+            first = next;
+        }
+        prompt.assign(ids, ids + n);
+        return boundary == n || feed(boundary, n - boundary);
+    }
+};
+
 template <typename Eng>
 static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_channel * out,
                                           const PieceTable & pt, const std::vector<int32_t> & eog_ids) {
@@ -344,7 +421,7 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
     std::vector<uint16_t> logits_f16;
     bool in_request = false;
     bool in_sampled = false;
-    bool state_dirty = false;  // avoids redundant eng.reset() when already reset
+    LsQ4Prefix prefix;
     LsStrataQ4Stats st;
     std::string err;
 
@@ -358,10 +435,7 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
         if (flags & LSP1_COMMIT) {
             const uint32_t n_trim = *reinterpret_cast<const uint32_t *>(buf.data());
             if ((flags & LSP1_RESET) || n_trim == UINT32_MAX) {
-                if (state_dirty || in_request) {
-                    eng.reset();
-                    state_dirty = false;
-                }
+                if (prefix.leased || prefix.append) prefix.drop();
                 in_request = false;
                 in_sampled = false;
             }
@@ -370,7 +444,10 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
         }
 
         if (flags & (LSP1_ROOT_SNAP | LSP1_ROOT_RESTORE | LSP1_ROOT_DROP)) {
-            const uint32_t reply[2] = { 9u, static_cast<uint32_t>(eng.pos()) };
+            const uint32_t status = prefix.root(eng, flags);
+            in_request = false;
+            in_sampled = false;
+            const uint32_t reply[2] = { status, static_cast<uint32_t>(eng.pos()) };
             const uint32_t rshape[3] = { 1, 2, 1 };
             lsp1_produce(out, reply, sizeof(reply), rshape, 0, pending_end);
             if (pending_end) break;
@@ -399,7 +476,6 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
             st.total_rounds += 1;
             st.total_offered += offered;
             st.total_accepted += accepted;
-            state_dirty = true;
             const uint32_t reply_flags = (flags & LSP1_WANT_PIECES) | LSP1_MANAGED_DONE | eog_at(out_u32, emit);
             ls_q4_produce_tokens(out, out_u32, emit, reply_flags, false, pt);
             const uint32_t stats[LSP1_MANAGED_STATS] = { offered, accepted, rows, draft_us, verify_us, 0u };
@@ -423,21 +499,19 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
 
         if (just_prefilled) {
             st.total_reqs += 1;
-            const bool need_reset = state_dirty;
-            if (eng.has_df2() && !want_logits) {
-                if (!eng.prefill_df2(ids, S, need_reset, next_tok, err))
-                    LS_STRATA_Q4_DIE(("prefill failed: " + err).c_str());
-            } else {
-                if (!eng.prefill_plain(ids, S, need_reset, want_logits ? &logits_f32 : nullptr, next_tok, err))
-                    LS_STRATA_Q4_DIE(("plain prefill failed: " + err).c_str());
-            }
+            const auto start = std::chrono::steady_clock::now();
+            int reused = 0;
+            if (!prefix.prefill(eng, ids, S, want_logits ? &logits_f32 : nullptr, next_tok, reused, err))
+                LS_STRATA_Q4_DIE(("prefill failed: " + err).c_str());
+            if (eng.has_df2() && !want_logits) eng.start_greedy(next_tok);
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            fprintf(stderr, "ls-worker-strata-q4: prefill pos=%d reused=%d ms=%.3f\n",
+                    eng.pos(), reused, std::chrono::duration<double, std::milli>(elapsed).count());
             in_request = true;
             in_sampled = want_logits;
-            state_dirty = true;
         } else {
             if (!eng.decode_plain(ids, S, want_logits ? &logits_f32 : nullptr, next_tok, err))
                 LS_STRATA_Q4_DIE(("plain decode failed: " + err).c_str());
-            state_dirty = true;
         }
 
         const uint32_t tok_u32 = static_cast<uint32_t>(next_tok);

@@ -1313,6 +1313,8 @@ def serve(args) -> int:
         signal.signal(signal.SIGTERM, teardown)
 
     p = auto_router.profile_model(args.model)
+    if args.n_ctx is None:
+        args.n_ctx = auto_router.default_context(p)
     engines = auto_router.probe_engines()
     parent = os.path.dirname(os.path.abspath(args.model))
     roots = [args.models_root] if args.models_root else []
@@ -1622,7 +1624,7 @@ def main(argv=None) -> int:
     sv.add_argument("--draft", default="")
     sv.add_argument("--models-root", default="")
     sv.add_argument("--budget-gb", type=float, default=0.0)
-    sv.add_argument("--n-ctx", type=int, default=8192)
+    sv.add_argument("--n-ctx", type=int)
     sv.add_argument("--spec-k", type=int, default=0, choices=range(13),
                     help="try this draft depth on dense models, including below the automatic threshold")
     sv.add_argument("--meta-max-k", type=int, choices=range(1, 13),
