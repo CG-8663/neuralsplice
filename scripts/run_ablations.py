@@ -50,12 +50,12 @@ RECOMPUTE_SUITES = [
 # speedup/parity next to the re-run status; skipped-by-design when the env
 # is absent. An empty pin tuple means the suite has no paper receipt yet.
 ENGINE_SUITES = [
-    ("llama.cpp CUDA", ("LS_LLAMACPP_BIN",), "tools/live_veto_abba.py",
-     ("ENGLLAMA3090", "ENGADAPT5060")),
+    ("llama.cpp", ("LS_LLAMACPP_BIN",), "tools/live_veto_abba.py",
+     ("ENGLLAMA3090", "ENGADAPT5060", "ENGLLAMAGB10", "ENGNGM1MAX", "ENGNG5060")),
     ("Strata", ("STRATA_SRC",), "tools/real_prose_abba.py",
-     ("ENGSTRATA",)),
+     ("ENGSTRATA3090", "ENGSTRATA")),
     ("PrismML", ("LS_PRISMML_BIN",), "tools/dflash2_bench.py",
-     ("ENGPRISMML",)),
+     ("ENGPRISMGB10", "ENGPRISMML")),
     ("MLX/oMLX", ("LS_MLX_BIN",), "tools/margin_collect.py",
      ("ENGMLXCPU",)),
 ]
@@ -130,6 +130,7 @@ def receipt_summary(key: str) -> dict:
         return {"pin": key, "receipt_sha_ok": True}
     out = {"pin": key, "receipt_sha_ok": True}
     if isinstance(r, dict) and "speedup" in r:
+        out["device"] = r["device"]
         out["speedup"] = round(float(r["speedup"]), 2)
         par = r.get("token_parity") or {}
         if par.get("legs"):

@@ -45,7 +45,8 @@ plt.rcParams.update({
 def fig_xkv(v):
     """Bridge against receiver-local wall time: where the cut pays and where it loses."""
     groups = [
-        ("M1 Max GPU receiver", [("16K", "xkv.16k"), ("48K", "xkv.48k"), ("64K", "xkv.64k")]),
+        ("MLX: CUDA", [("16K", "xkv.16k"), ("48K", "xkv.48k")]),
+        ("M1 Max", [("64K", "xkv.64k")]),
         ("RTX 3090 receiver", [("16K", "xkv3090.16k"), ("48K", "xkv3090.48k")]),
     ]
     fig, ax = plt.subplots(figsize=(3.3, 2.0))
@@ -112,9 +113,9 @@ def fig_cost(v, gb10):
                rotation=34, ha="center")
     right.axhline(1.0, color=DARK, linewidth=0.5)
     # Label positions in data coordinates; the low-yield prompts cluster.
-    places = {"hedit-2": (37, 1.33), "hedit-1": (10, 1.12), "hreason-1": (15, 1.045),
+    places = {"hedit-2": (37, 1.33), "hedit-1": (5, 1.23), "hreason-1": (15, 1.045),
               "hsum-1": (14.5, 0.975), "hcode-2": (15, 0.92), "hsum-2": (15, 0.868),
-              "hcode-1": (-1.5, 0.87), "hreason-2": (-1.5, 1.055)}
+              "hcode-1": (-1.5, 0.87), "hreason-2": (-1.5, 1.14)}
     for name, p in gb10["prompts"].items():
         share = 100 * p["accepted"] / (legs * p["n_decode"])
         ok = p["speedup"] >= 1

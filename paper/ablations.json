@@ -1,9 +1,9 @@
 {
-  "harness_sha256": "daee735711c707e69882e7bbbdba28e0326aa728d5a8e4689c6ead64fb27dcbb",
-  "pins_sha256": "37dc80e39931dc39f42df360e9d7a69876c739f5be872a4ff770cf46f4e2375a",
+  "harness_sha256": "e8c8192b6b11bbc4df415d3ff79bccc767cbca79c044c687eb44369582a828f0",
+  "pins_sha256": "faec5407c3c3991c7cb5fe9f11f22e8ed4ae434933b19ebdc6e82937b4f0d903",
   "rows": [
     {
-      "engine": "llama.cpp CUDA",
+      "engine": "llama.cpp",
       "script": "tools/live_veto_abba.py",
       "status": "needs-host",
       "env": [
@@ -13,12 +13,34 @@
         {
           "pin": "ENGLLAMA3090",
           "receipt_sha_ok": true,
+          "device": "RTX 3090",
           "speedup": 1.06,
           "parity": "88/88"
         },
         {
           "pin": "ENGADAPT5060",
           "receipt_sha_ok": true
+        },
+        {
+          "pin": "ENGLLAMAGB10",
+          "receipt_sha_ok": true,
+          "device": "GB10",
+          "speedup": 1.37,
+          "parity": "132/132"
+        },
+        {
+          "pin": "ENGNGM1MAX",
+          "receipt_sha_ok": true,
+          "device": "Apple M1 Max",
+          "speedup": 1.14,
+          "parity": "84/84"
+        },
+        {
+          "pin": "ENGNG5060",
+          "receipt_sha_ok": true,
+          "device": "5060 Ti",
+          "speedup": 1.06,
+          "parity": "84/84"
         }
       ]
     },
@@ -30,6 +52,13 @@
         "STRATA_SRC"
       ],
       "receipts": [
+        {
+          "pin": "ENGSTRATA3090",
+          "receipt_sha_ok": true,
+          "device": "RTX 3090",
+          "speedup": 2.2,
+          "parity": "48/48"
+        },
         {
           "pin": "ENGSTRATA",
           "receipt_sha_ok": true
@@ -44,6 +73,13 @@
         "LS_PRISMML_BIN"
       ],
       "receipts": [
+        {
+          "pin": "ENGPRISMGB10",
+          "receipt_sha_ok": true,
+          "device": "GB10",
+          "speedup": 0.89,
+          "parity": "84/84"
+        },
         {
           "pin": "ENGPRISMML",
           "receipt_sha_ok": true

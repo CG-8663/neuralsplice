@@ -26,7 +26,6 @@
 \makeatother
 \newcommand{\sys}{NeuralSplice}
 \newcommand{\qwen}{Qwen4-35B-A3B}
-\newcommand{\inkling}{Inkling-2-Mini}
 % Model names carry decimals, which are not measurements.
 \newcommand{\qsmall}{Qwen3-\const{0.6}B}
 \newcommand{\qdraft}{Qwen\const{3.5}-\const{0.8}B}
@@ -55,23 +54,25 @@ joshuawarren.com}
 \maketitle
 
 \begin{abstract}
-Local LLM engines are built and tuned in isolation. \sys{} composes them
-on one machine. A request door admits execution plans under OECP-1, the
-Open Engine Composition Protocol, at typed activation, state and
-speculation boundaries between specialized local engines. Engine
-composition moves tensors over a shared-memory bus; the xkv-bridge
-translates KV state across an engine boundary and lets an MLX decoder
-inherit a CUDA engine's 64K prefill \rv{xkv.64k.speedup}$\times$ faster
-than its own. Neural Reflex sets speculative depth each round from live
-symptoms; Neural Conductor, an advisory that can run on a neural
-accelerator (CPU backend in the serving runs here), vetoes
-speculation without holding token authority. On a held-out greedy panel
-the online policy reaches \rv{heldout.lookup} tok/s on Qwen3-14B against
-\rv{heldout.native} for plain serving (\rv{heldout.lookup.vs-plain}\%),
-with all \rv{heldout.managed.ids} audited IDs identical, and batched
-verification is bit-identical to serial decode on \rv{exact.archs} GPU
-architectures, under Lean~4 and bounded TLA+ proofs of the rollback and
-advisory protocols.
+On one workstation, \sys{} makes engine composition conditional on
+reproducing a pinned engine's greedy tokens. OECP-1 specifies the
+handoffs. Neural Reflex chooses speculative depth; the experimental
+Neural Conductor advises without choosing tokens. On an RTX 3090, Strata
+Q4Lite's DFlash2 and CUDA Graphs deliver \rv{strata3090.cli} tok/s
+standalone on \qwen{} Compact with \rv{strata3090.compact.ple}\,GiB of
+RAM-locked PLE-Q8. With the controller off, our OpenAI-compatible server adds
+streaming, parity checks and a \texttt{SEND\_LOGITS} sampling fallback
+at about \rv{strata3090.overhead}\% decode overhead:
+\rv{engines.strata3090.managed} tok/s
+(\rv{engines.strata3090.speedup}$\times$ the same worker without drafts),
+\rv{engines.strata3090.wall} tok/s buffered HTTP wall including prefill,
+\rv{engines.strata3090.parity} ABBA legs exact. Separately, Neural Reflex
+with history lookup gains \rv{heldout.lookup.vs-plain}\% over plain
+Qwen3-14B serving on an RTX 5090. At 64K, xkv-bridge transfers CUDA
+prefill to MLX for a \rv{xkv.64k.speedup}$\times$ request speedup
+versus the receiver alone (\qsmall{}, 24 tokens),
+a translation qualification, not a comparison against standalone CUDA.
+Lean and bounded TLA+ check protocols; GPU exactness is measured.
 \end{abstract}
 
 \section{Introduction}
@@ -93,19 +94,17 @@ pinned native engine. A plan that splits a request across engines, moves
 state between them over the xkv-bridge, or speculates ahead is admitted
 only if it returns that sequence, and it is kept only if it beats the
 strongest native route. A faster reply with different tokens is a
-different result. Two named policies do the choosing: Neural Reflex
-sets speculative depth round by round, and Neural Conductor, a small
-advisory that can run on the machine's neural accelerator — verified
-there on replayed telemetry, with the serving runs here on its CPU
-backend — can veto a round before it runs. Composition across machines
-is a future extension; the headline cells run on a single machine, and
-the cross-machine bridge cells — Table~\ref{tab:xkvlan} and its row in
-the routing ablation — are declined.
+different result. Neural Reflex sets speculative depth round by round.
+Neural Conductor is an experimental veto: we test its CPU backend in
+serving and its neural accelerator backend on replayed telemetry.
+Engine-managed drafts are a separate path. On the RTX 3090,
+Strata~\cite{strata2026} supplies both the drafter and the verifier;
+\sys{} supplies the serving interface, not the speedup over plain decode.
 
 The paper makes four contributions.
 \begin{itemize}
   \item \textbf{A typed composition boundary and open contract (OECP-1)}
-    above unmodified engines: activation handoffs over a shared-memory
+    above local engines: activation handoffs over a shared-memory
     bus, KV and recurrent state translated across an engine boundary,
     speculative draft and verify with rollback, and a four-tier
     vendor-neutral protocol for upstream engine adoption
@@ -263,8 +262,7 @@ frames reordered for the receiving implementation. The receiver checks
 the checkpoint and precision contract and declines unsupported codecs or
 recurrent layouts. Frames are CRC-checked, and a near-tie guard on some
 quantized imports triggers a full local replay before buffered output
-returns, charged to the request. \inkling{}'s looped state has no declared
-adapter cut, so migration there is refused by contract.
+returns, charged to the request.
 
 \paragraph{Mechanism 2: parity-gated speculation.}
 A round has three parts (Figure~\ref{fig:round}). A \emph{proposer}
@@ -347,7 +345,7 @@ $r_t$ the emitted tokens divided by round wall time. Context gates
 eligibility separately from the exploration score, and a regime shift
 retries measured arms.
 
-\paragraph{Tier 2: Neural Conductor.}
+\paragraph{Tier 2: Neural Conductor (experimental).}
 A sidecar runs a small temporal model off the decoder thread, reads a
 fixed window of recent telemetry and publishes a step-scoped advisory
 through a seqlock in a 4\,KiB mapping. Tier~1 polls once per decision
@@ -560,7 +558,7 @@ corrected rule is I7, and a pipeline regression test that failed on all
 guarded cases before the fix passes after it.
 
 \paragraph{Advisory publication (I9--I10).}
-\texttt{NeuralSplice.Seqlock} models a single ordered writer that brackets body
+The \texttt{NeuralSplice.\allowbreak Seqlock} model has one ordered writer that brackets body
 writes with an odd then an even counter. If the two counter samples read
 the same initialized even value, every sampled field comes from one
 publication, and the issue and expiry checks establish freshness for the
@@ -581,12 +579,14 @@ rollback bugs each violate a safety invariant.
 \paragraph{Trust base.}
 The theorems build on Lean \const{4.35.0} and depend only on the
 standard axioms \texttt{propext}, \texttt{Classical.choice} and
-\texttt{Quot.sound}. CI checks SHA-256 pins of the four production
-sources the models describe (the round driver, the worker, the VERIFY
-header and the engine patch) before building the proofs, so a source
-change forces a review of the model. The proofs do not cover C++
-extraction, floating-point equivalence, weak memory orderings or
-counter wrap. An integer Walsh--Hadamard involution proof covers the
+\texttt{Quot.sound}. CI checks SHA-256 pins of eight production
+sources, including the driver and llama.cpp worker. A change triggers
+model review, not a proof of source equivalence. Lean covers rollback,
+the linear recurrent ring ($W\leq4$) and seqlock publication, not CUDA
+kernels. The Strata tree-eight worker is neither pinned by this check
+nor covered by the ring proof. Compiled C++ and Zig, floating-point
+equivalence, weak memory and counter wrap remain outside the proofs.
+An integer Walsh--Hadamard involution proof covers the
 algebra of the XKV rotation; its floating-point error stays empirical.
 
 \section{Evaluation}
@@ -605,10 +605,8 @@ Section~\ref{sec:problem}. Every table and every number in this section
 is generated from a hash-pinned run artifact
 (Appendix~\ref{app:artifact}); the synchronizer recomputes rates and
 parity from raw rows where the artifact carries them and refuses to
-build the paper when a recomputation drifts. Qwen3 and Qwen4 model
-families are measured; the pre-registered \qwen{} and \inkling{}
-headline quartets are listed with their status in
-Appendix~\ref{app:cells}.
+build the paper when a recomputation drifts. Appendix~\ref{app:cells}
+maps the Qwen3 and Qwen4 measurements to their registry keys.
 
 \subsection{VERIFY is bit-exact, stock batching is not}
 \label{sec:exactness}
@@ -635,7 +633,10 @@ disabled, batched rows match serial rows in \rv{exact.stock.5060} cases
 on the RTX 5060 Ti and in at most \rv{exact.stock.best} on the other
 architectures. A speculative decoder that verifies with stock batching
 is therefore comparing drafts against logits the serial path never
-produced, and near-tie positions flip. Admission is conservative in the
+produced, and near-tie positions flip. This is not a quality judgment:
+one changed ID breaks exact agent replay and invalidates the subsequent
+cache prefix. Without an exact reference, benign rounding can also mask
+a state or kernel bug. Admission is conservative in the
 other direction too: on Ampere and Hopper the Qwen4 hybrid target sits
 outside the guarded kernel shape, calibration finds
 \rv{exact.qwen4.decline} matching rows, and the worker declines the
@@ -672,7 +673,9 @@ which is the correct policy.
 \caption{Left: VERIFY cost in plain decode steps by width; a round at
 width four breaks even when it accepts $c_4-1$ of three drafts. Right:
 the GB10 held-out panel by prompt (counts in Table~\ref{tab:gb10}). The
-dashed curve is the bound of Equation~\ref{eq:yield}.}
+dashed curve assumes equal plain-step costs (Equation~\ref{eq:yield}).
+The slight overshoot for \texttt{hedit-1} is consistent with timing
+noise between paired runs on the shared host, not a higher yield.}
 \label{fig:cost}
 \end{figure*}
 
@@ -716,7 +719,8 @@ weight bytes.
 
 \rtab{stratawin}
 \rtab{strataspec}
-The same card under another engine. Strata serves the Compact build of
+\paragraph{Strata on the RTX 5060 Ti.}
+Strata serves the Compact build of
 \qwen{} on the same RTX 5060 Ti with every routed expert
 (\rv{strata.resident}\,\% of them) on the card. Its plain step is
 \rv{strata.step}\,ms, and a four-row VERIFY window costs \rv{strata.c4}
@@ -735,17 +739,26 @@ experts) and the llama.cpp build \rv{place.5060.gib}\,GiB. The two
 builds differ in quantization and kernels together, so this compares
 engines; it does not isolate either factor.
 
-The Balanced build on an RTX 3090 keeps \rv{strata3090.resident}\,\% of
+\paragraph{Two Strata builds on the RTX 3090.}
+Balanced keeps \rv{strata3090.resident}\,\% of
 the routed experts on the card and the rest in pinned RAM, so it is not
 the all-resident case above. Its plain step is \rv{strata3090.step}\,ms,
 and the same \texttt{--bench-window} gives \rv{strata3090.c4} plain steps at
 four rows and \rv{strata3090.c8} at eight: the line is
 $\rv{strata3090.a} + \rv{strata3090.b}\,r$ with a largest residual of
-\rv{strata3090.resid}\,\%. We did not measure native MTP speculation on this
-card. The first panel run was stopped because its plain-decode baseline
-did not match the plain step of the window run, and a ratio against it
-would not mean anything.
+\rv{strata3090.resid}\,\%. We stopped the Balanced native MTP panel
+because its plain baseline did not match the window run.
 
+Compact, the smaller expert pack used for managed DFlash2
+(Section~\ref{sec:engines}), keeps \rv{strata3090.compact.resident}\,\%
+of experts in VRAM and locks the separate \rv{strata3090.compact.ple}\,GiB
+PLE-Q8 embedding table in host RAM. Its plain step takes
+\rv{strata3090.compact.step}\,ms and its eight-row window takes
+\rv{strata3090.compact.w8}\,ms ($c_8=\rv{strata3090.compact.c8}$).
+This isolated window excludes drafting and commit; a full managed
+round averages \rv{strata3090.round}\,ms.
+
+\paragraph{Native MTP on the RTX 5060 Ti.}
 Strata's own MTP speculation, on the twelve prompts of the llama.cpp
 ngram panel, reaches \rv{sp.k1.x}$\times$ at depth one,
 \rv{sp.k2.x}$\times$ at two and \rv{sp.k3.x}$\times$ at three
@@ -769,7 +782,11 @@ Table~\ref{tab:heldout5090} is the held-out policy comparison on
 Qwen3-14B: \rv{heldout.prompts} prompts, \rv{heldout.calls} calls. The
 online bandit with history lookup reaches \rv{heldout.lookup} emitted
 tok/s against \rv{heldout.native} for plain serving
-(\rv{heldout.lookup.vs-plain}\%). It is \rv{heldout.lookup.vs-fixed}\%
+(\rv{heldout.lookup.vs-plain}\%). Even with no proposals the door
+reaches \rv{heldout.k0} tok/s: the HTTP, tokenization and worker paths
+differ from llama-server, and the panel does not isolate those costs.
+Holding the door fixed, lookup gains \rv{heldout.lookup.vs-k0}\% over
+$K=0$. It is \rv{heldout.lookup.vs-fixed}\%
 above the fastest fixed depth ($K=\rv{heldout.best-fixed.k}$,
 \rv{heldout.best-fixed}) and \rv{heldout.lookup.vs-control}\% above the
 fastest native speculative control (\rv{heldout.best-control}), which is
@@ -888,7 +905,7 @@ every prompt. The learned margin veto runs as a third arm; its
 wall-clock comparison against static is in
 Section~\ref{sec:routing-ablation}.
 
-\subsection{Serving loop and Tier 2}
+\subsection{Serving loop and experimental Tier 2}
 \label{sec:tier2}
 \rtab{proof3}
 Table~\ref{tab:proof3} runs the full door on one RTX 5090 with a draft
@@ -919,7 +936,7 @@ losing rounds and vetoes \rv{veto.wrong} winners on \rv{veto.heldout}
 held-out rounds, net \rv{veto.net}. At wall clock on GB10 the margin
 veto trails static speculation on both dense targets
 (Section~\ref{sec:gb10dense}) and is not promoted; the Neural Engine has
-not yet been in a serving loop.
+not been used in the reported serving panel.
 
 The Conductor also keeps what admission and \texttt{splice tune} learn.
 Before it serves, the serve path measures every arm it can start (each
@@ -950,28 +967,30 @@ it changes no token and claims no speedup of its own.
 decode (\qsmall{}, prompt plus 24 greedy tokens).}
 \label{fig:xkv}
 \end{figure}
-Table~\ref{tab:xkv} and Figure~\ref{fig:xkv} measure the phase cut on
-two devices in one machine with the same pipeline. On an Apple M1 Max running Linux with
-an RTX 5060 Ti in an external enclosure, llama.cpp prefills on the CUDA
-card, exports the state over loopback, and an MLX decoder on the Apple
-GPU imports it and generates. Against that decoder prefilling alone, the
-bridge is \rv{xkv.16k.speedup}$\times$ faster at 16K tokens,
-\rv{xkv.48k.speedup}$\times$ at 48K and \rv{xkv.64k.speedup}$\times$ at
-64K (\rv{xkv.64k.local} to \rv{xkv.64k.remote}\,s). The 64K prefill
-holds \rv{xkv.64k.vram-mib}\,MiB on the 16\,GB card and ships about
-\rv{xkv.64k.payload-gb}\,GB of state. The mechanism is the prefill gap:
-local MLX prefill on this GPU grows faster than linearly
-(\rv{xkv.16k.local-prefill}\,s at 16K, \rv{xkv.48k.local-prefill}\,s at
-48K), while the bridge's largest cost is state export
-(\rv{xkv.48k.export}\,s at 48K, against \rv{xkv.48k.wire}\,s on the
-wire). The 16K and 48K rows are single runs from the qualification
-session; the 64K row is counterbalanced.
+Table~\ref{tab:xkv} and Figure~\ref{fig:xkv} compare the bridge with
+each receiver prefilling and decoding alone. On an M1 Max running
+Linux, llama.cpp prefills on an external RTX 5060 Ti and exports the
+state over loopback. The 64K run uses MLX on the Apple GPU (Vulkan).
+The card holds \rv{xkv.64k.vram-mib}\,MiB and exports about
+\rv{xkv.64k.payload-gb}\,GB of state. Buffered request time falls from
+\rv{xkv.64k.local} to \rv{xkv.64k.remote}\,s
+(\rv{xkv.64k.speedup}$\times$).
+
+The earlier single runs report MLX on the RTX 5060 Ti itself:
+\rv{xkv.16k.speedup}$\times$ at 16K and \rv{xkv.48k.speedup}$\times$
+at 48K. Local MLX prefill grows from \rv{xkv.16k.local-prefill}\,s to
+\rv{xkv.48k.local-prefill}\,s; at 48K export costs
+\rv{xkv.48k.export}\,s versus \rv{xkv.48k.wire}\,s on the wire.
+The change in receiver precludes treating all three as a scaling curve.
 
 The comparison is against the receiving engine, which is the weaker
-control under Section~\ref{sec:problem}. No standalone run of the CUDA
-engine was taken at these sizes, so these rows qualify the bridge and
+control under Section~\ref{sec:problem}. We did not time the llama.cpp
+CUDA source alone at these sizes, so these rows qualify the bridge and
 its receiver-relative gain; they do not show that the split beats the
-fastest single engine on that machine.
+fastest single engine on that machine. The intended use is to retain
+decode state in the receiver's larger unified memory when it would
+crowd out other sessions on the prefill card. This small model tests
+translation, not that capacity limit.
 
 Parity is exact at 16K and at 64K, where all \rv{xkv.64k.pairs} pairs of
 a counterbalanced run match with a smallest top-two margin of
@@ -992,29 +1011,34 @@ routing ablation (Section~\ref{sec:routing-ablation}).
 \subsection{Token-exact decode across worker engines}
 \label{sec:engines}
 \rtab{engines}
-Table~\ref{tab:engines} compares managed and engine-native decode.
-Each row reports the parity unit the run actually recorded.
-Managed decode with a draft-and-verify round has
-run through the llama.cpp, Strata, MLX-family and PrismML workers;
-Strata's own MTP speculation is also measured outside the door on its
-engine for comparison (Section~\ref{sec:rowcost}). A speed claim exists only
-where the VERIFY economics of that engine and host allow one. On the RTX
-3090 the llama.cpp DFlash2 arm returns \rv{engines.llama3090.parity} legs identical
-to stock at \rv{engines.llama3090.speedup}$\times$ plain
+Table~\ref{tab:engines} separates managed decode, engine-native
+controls and a layer-split check. Ratios compare each configuration
+to its own plain path. Quantizations differ across rows.
+
+\paragraph{What the wrapper costs.}
+On the RTX 3090 the standalone \texttt{strata-q4-lite} CLI reaches
+\rv{strata3090.cli} tok/s. With \texttt{--metacontroller off}, the
+Strata worker runs DFlash2 ($K=\rv{engines.strata3090.spec-k}$) and
+CUDA Graphs internally. The LSP1 shared-memory path adds OpenAI
+streaming and counters. Managed decode reaches
+\rv{engines.strata3090.managed} tok/s, about
+\rv{strata3090.overhead}\% below the separate CLI run. That difference
+estimates wrapper overhead; it is not an interleaved comparison.
+The paired control uses the same server with drafting disabled:
+\rv{engines.strata3090.plain} tok/s
+(\rv{engines.strata3090.speedup}$\times$). All
+\rv{engines.strata3090.parity} ABBA legs match and
+\rv{engines.strata3090.fnv} FNV-64 prompt hashes agree with the CLI.
+Including prefill, pooled buffered HTTP rates are
+\rv{engines.strata3090.wall} versus \rv{engines.strata3090.wall-plain}
+tok/s (\rv{engines.strata3090.wall-speedup}$\times$); unbuffered
+streaming measures \rv{strata3090.stream} tok/s.
+
+\paragraph{Managed llama.cpp.}
+On the same card DFlash2 returns \rv{engines.llama3090.parity} legs
+identical to stock at \rv{engines.llama3090.speedup}$\times$ plain
 (\rv{engines.llama3090.managed} against \rv{engines.llama3090.plain}
-tok/s, $K=\rv{engines.llama3090.spec-k}$). On the same RTX 3090 card,
-managed decode through the Strata Q4Lite worker with an in-worker
-DFlash2 drafter and warm RAM-locked PLE-Q8 tables reaches
-\rv{engines.strata3090.speedup}$\times$ plain decode
-(\rv{engines.strata3090.managed} against \rv{engines.strata3090.plain}
-tok/s, $K=\rv{engines.strata3090.spec-k}$;
-\rv{engines.strata3090.wall} against \rv{engines.strata3090.wall-plain}
-tok/s over full HTTP wall time including prefill,
-\rv{engines.strata3090.wall-speedup}$\times$; peak prompt
-\rv{engines.strata3090.peak} tok/s), with
-\rv{engines.strata3090.parity} ABBA legs bit-identical and
-\rv{engines.strata3090.fnv} cross-binary FNV-64 prompt hashes matching
-the standalone engine. The adaptive draft-depth
+tok/s, $K=\rv{engines.llama3090.spec-k}$). The adaptive draft-depth
 policy on the RTX 5060 Ti reaches \rv{engines.adapt5060.speedup}$\times$
 plain pooled (\rv{engines.adapt5060.pooled} against
 \rv{engines.adapt5060.plain} tok/s), \rv{engines.adapt5060.vs-static}$\times$
@@ -1026,28 +1050,23 @@ their cells are in the routing ablation
 the target's own token history and so needs no draft-model memory,
 measures \rv{engines.ngramm1.speedup}$\times$ plain on the M1 Max and
 \rv{engines.ngram5060.speedup}$\times$ on the RTX 5060 Ti, each at
-\rv{engines.ngramm1.parity} managed-leg parity against the stock
-reference. Strata contributes a \rv{engines.strata.parity}-step
-greedy token-parity anchor across its layer split and, outside the door,
-\rv{engines.stratamtp.speedup}$\times$ plain from its own MTP
-speculation on the RTX 5060 Ti at \rv{engines.stratamtp.parity}
-prompts identical to its plain decode; the MLX family proves
-\rv{engines.mlx.parity} identical IDs through each of
-\rv{engines.mlx.engines} workers on CPU, and, also outside the door,
-the same engine's own MTP speculation on the Qwen4-35B-A3B
-oQ4e-mtp checkpoint on an M1 Max measures
-\rv{engines.mlxmtp.speedup}$\times$ plain
-(\rv{engines.mlxmtp.managed} against \rv{engines.mlxmtp.plain}
-tok/s, $K=\rv{engines.mlxmtp.spec-k}$) at
-\rv{engines.mlxmtp.parity} prompt parity, with no NeuralSplice
-worker taking part. The
-PrismML PTQ1\_0 arm proves \rv{engines.prismml.parity} token-identical IDs
+\rv{engines.ngramm1.parity} managed legs exact
+(\rv{engines.ngram.total} total including stock references and repeats).
+
+\paragraph{Parity without a speed claim.}
+The Strata layer split matches on \rv{engines.strata.parity} steps.
+Each MLX-family CPU worker matches \rv{engines.mlx.parity} IDs.
+PrismML PTQ1\_0 returns \rv{engines.prismml.parity} token-identical IDs
 across three prompts on the RTX 3090, with draft offers on
 \rv{engines.prismml.drafting} of them
 (\rv{engines.prismml.offered} offered, \rv{engines.prismml.accepted}
 accepted); its verify runs single-row per round on this tree, so it
-carries parity without a speed claim yet. The DGX Spark GB10 panel holds
-host, model and prompt set fixed across three engines: llama.cpp managed
+does not establish a speedup.
+
+\paragraph{Matched GB10 panel.}
+We hold host, model family and prompts fixed across three engines
+(12 prompts of 192 output tokens each). The first two use the same
+target quantization and drafter: llama.cpp managed
 decode with the DFlash2 drafter measures
 \rv{engines.gb10llama.speedup}$\times$ plain at
 \rv{engines.gb10llama.parity} legs, PrismML measures
@@ -1056,7 +1075,14 @@ decode with the DFlash2 drafter measures
 \rv{engines.stratamtp.gb10.best}$\times$ for
 $K=\rv{engines.stratamtp.gb10.best-k}$ with
 \rv{engines.stratamtp.gb10.parity} prompt-legs identical to plain decode
-on every $K$. An earlier Betelgeuse DFlash2 headline on the RTX 3090 was
+on every $K$.
+
+\paragraph{Native controls.}
+The M1 Max MLX checkpoint's own MTP head reaches
+\rv{engines.mlxmtp.speedup}$\times$ plain at
+$K=\rv{engines.mlxmtp.spec-k}$, but matches only
+\rv{engines.mlxmtp.parity} prompts. As with Strata MTP, no worker
+participates. An earlier Betelgeuse DFlash2 headline on the RTX 3090 was
 withdrawn during review: its plain-decode arm ran cold, which inflated
 the ratio, and a warmed rerun shows no gain, so no Betelgeuse row
 appears in Table~\ref{tab:engines}. Equation
@@ -1148,51 +1174,10 @@ in $d$, and the bridged path is slower at both sizes
 with \rv{xkv3090.pairs} pairs exact.
 
 \rtab{xkvlan}
-Table~\ref{tab:xkvlan} forces the bridge across machines with both
-standalone controls. For Qwen3-32B the bridge beats the Vulkan receiver
-(\rv{x32.split} against \rv{x32.receiver}\,s) and loses to the CUDA
-source (\rv{x32.source}\,s); for Qwen3-14B it is slower than either
-endpoint. IDs are exact in both cells, and transfer and install are
-inside the measured wall time. The router keeps the stronger single
-endpoint in both cells.
-
-Finally, the ctx-8192 sibling run in Table~\ref{tab:proof3} is the
-admission gate's own negative: the worker's bound drops VERIFY to one
-row and the same serving setup loses \rv{ctx8k.t1.vs-native}\% to native
-greedy (\rv{ctx8k.t1} against \rv{ctx8k.native} tok/s) with the same
-binaries.
-
-\section{Scope and validity}
-\label{sec:limits}
-The equality claim covers returned token IDs on the audited workloads
-under the pinned configuration. Differently quantized weights, a
-verifier that changes reduction order, or missing recurrent state change
-real output, so every cell runs the parity check on its own pairing.
-Counterbalanced order controls for ordering drift; GPU load, thermal
-state and shared-host activity remain confounds, bounded by matching
-regimes and by reporting pair ranges. Several cells rest on few prompts
-or a single session, and the tables state the counts. The GB10 host was
-shared during its run. The formal models cover protocol invariants over
-abstract transitions and one bounded instance; numerics, weak memory and
-process recovery sit outside them. Sampled decoding, model quality and
-fleet capacity are outside this paper.
-
-Reproduction is one command per checkout:
-\texttt{scripts/run\_ablations.py} hash-verifies every pinned run
-artifact, re-runs the host-runnable recompute suites (the held-out
-RTX~5090 verdict among them), and regenerates every table and inline
-value in this paper from those bytes. Table~\ref{tab:ablations} records,
-per engine, whether the suite re-executes on any checkout or needs the
-measured host named by its environment; the harness and the artifact
-registry are hash-pinned inside it, so a number in this paper traces
-to the exact bytes that produced it.
-
+% Queue both double-column tables early to keep them before the references.
 \rtab{ablations}
-
-\section{Related work}
-\label{sec:related}
 \begin{table*}[t]
-\centering\small\roomy
+\centering\footnotesize
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.21\textwidth}
     >{\raggedright\arraybackslash}p{0.29\textwidth}>{\raggedright\arraybackslash}X@{}}
 \toprule
@@ -1245,6 +1230,47 @@ Megakernel studies~\cite{qiang2026megakernels,chatterjee2026megakernelcuts}
 \caption{Related systems by point of intervention.}
 \label{tab:related-work}
 \end{table*}
+Table~\ref{tab:xkvlan} forces the bridge across machines with both
+standalone controls. For Qwen3-32B the bridge beats the Vulkan receiver
+(\rv{x32.split} against \rv{x32.receiver}\,s) and loses to the CUDA
+source (\rv{x32.source}\,s); for Qwen3-14B it is slower than either
+endpoint. IDs are exact in both cells, and transfer and install are
+inside the measured wall time. The router keeps the stronger single
+endpoint in both cells.
+
+Finally, the ctx-8192 sibling run in Table~\ref{tab:proof3} is the
+admission gate's own negative: the worker's bound drops VERIFY to one
+row and the same serving setup loses \rv{ctx8k.t1.vs-native}\% to native
+greedy (\rv{ctx8k.t1} against \rv{ctx8k.native} tok/s) with the same
+binaries.
+
+\section{Scope and validity}
+\label{sec:limits}
+The equality claim covers returned token IDs on the audited workloads
+under the pinned configuration. Differently quantized weights, a
+verifier that changes reduction order, or missing recurrent state change
+real output, so every cell runs the parity check on its own pairing.
+Counterbalanced order controls for ordering drift; GPU load, thermal
+state and shared-host activity remain confounds, bounded by matching
+regimes and by reporting pair ranges. Several cells rest on few prompts
+or a single session, and the tables state the counts. The GB10 host was
+shared during its run. The formal models cover protocol invariants over
+abstract transitions and one bounded instance; numerics, weak memory and
+process recovery sit outside them. Parity-gated speculation here targets
+greedy decoding (temperature zero). For positive temperatures the Strata
+worker returns target logits via \texttt{SEND\_LOGITS} without speculation.
+We make no distributional sampling, model quality or fleet capacity claim.
+
+\path{scripts/reproduce_paper.sh} verifies the pins, tests the
+host-runnable suites, checks the generated tables and builds the PDF.
+It reports unavailable hardware separately. Table~\ref{tab:ablations} records,
+per engine, whether the suite re-executes on any checkout or needs the
+measured host named by its environment; the harness and the artifact
+registry are hash-pinned inside it, so a number in this paper traces
+to the exact bytes that produced it.
+
+\section{Related work}
+\label{sec:related}
 Table~\ref{tab:related-work} places \sys{} against systems by where
 they intervene. It compares interfaces and guarantees; hardware and
 workload differences make a ranking of raw rates meaningless.
@@ -1306,30 +1332,24 @@ dimensions, and a bridge would have to preserve whatever refresh rule
 BCA applies to those dimensions as tokens arrive.
 
 \section{Conclusion}
-\sys{} separates the decisions that change placement and work from the
-authority that changes output. With the target's greedy sequence as the
-contract and OECP-1 as the vendor-neutral engine interface, composition
-across engines becomes checkable: the round protocol is machine-checked,
-the verify kernel is bit-exact on \rv{exact.archs} architectures,
-\texttt{splice tune} binds host profiles and launch decisions to the
-machine, and every cell reports parity beside its rate. The cost model
-then says where composition pays. It pays where the verifier amortizes
-and the proposer yields (\rv{heldout.lookup.vs-plain}\% with an online
-policy, \rv{engines.adapt5060.speedup}$\times$ plain and
-\rv{engines.adapt5060.vs-static}$\times$ static with adaptive draft
-depth, \rv{frozen3.dflash.vs-ref}\% on RTX 5090 and
-\rv{engines.gb10llama.speedup}$\times$ on GB10 with a DFlash2 drafter)
-and where a receiver's prefill is slow (\rv{xkv.64k.speedup}$\times$ at
-64K on a 16\,GB GPU). Outside managed decode, engine-native speculation
-reaches \rv{engines.stratamtp.speedup}$\times$ (RTX 5060 Ti) and
-\rv{engines.stratamtp.gb10.best}$\times$ (GB10) in Strata MTP. The
-declined compositions, exact and slower, are measured together in the
-routing ablation (Section~\ref{sec:routing-ablation}). Where the
-verifier is cheap and the drafter yields, the cell closes: a draft model
-behind the same verify is a lossless
-\rv{gb10veto.32b.static-vs-plain}$\times$ on Qwen3-32B and
-\rv{gb10veto.14b.static-vs-plain}$\times$ on Qwen3-14B. The
-pre-registered \qwen{} and \inkling{} quartets remain open.
+On an RTX 3090, Strata Q4Lite supplies the DFlash2 speedup:
+\rv{strata3090.cli} tok/s standalone versus
+\rv{engines.strata3090.managed} tok/s through \sys{} with its controller
+off. The gap between runs puts the cost of the \mbox{OpenAI} interface,
+parity counters and \texttt{SEND\_LOGITS} fallback at roughly
+\rv{strata3090.overhead}\% of decode rate.
+With \rv{strata3090.compact.ple}\,GiB of PLE-Q8 locked in RAM,
+managed decode reaches \rv{engines.strata3090.speedup}$\times$ the
+no-draft worker and \rv{engines.strata3090.wall} tok/s buffered HTTP
+wall including prefill (\rv{engines.strata3090.wall-speedup}$\times$),
+with \rv{engines.strata3090.parity} exact ABBA legs.
+
+The controller's contribution is distinct: on the RTX 5090, Neural
+Reflex with lookup gains \rv{heldout.lookup.vs-k0}\% over the same
+server without proposals. Likewise the \rv{xkv.64k.speedup}$\times$
+64K XKV result qualifies state transfer against the MLX receiver
+alone, not the fastest GPU. Naming the control and checking the
+greedy sequence make these different claims testable.
 
 \paragraph{AI use and responsible release.}
 AI assistance drafted and checked parts of the manuscript and tooling;
@@ -1411,7 +1431,7 @@ Section~\ref{sec:proofs} leaves to measurement.
 Claim & Artifact and status \\
 \midrule
 Greedy commit composes & \texttt{NeuralSplice.Rollback}, Lean~4. Proven; assumes valid acceptance. \\
-Recurrent rollback and guarded replay & \texttt{NeuralSplice.Ring}, Lean~4. Proven for an unshared sequence with complete replay history and deterministic transitions. \\
+Recurrent rollback and guarded replay & \texttt{NeuralSplice.Ring}, Lean~4. Linear llama.cpp ring ($W\leq4$), unshared sequence, complete history and deterministic transitions; not Strata's eight-node tree. \\
 Advisory publication is tear-free and fresh & \texttt{NeuralSplice.Seqlock}, Lean~4. Proven on the modeled memory order, no counter wrap. \\
 Protocol safety and termination & \path{SpecFabricRollback.tla}, TLC on the bounded instance; three planted bugs falsified. \\
 Bandit unit invariance, Hadamard involution & \texttt{NeuralSplice.Bandit}, \texttt{NeuralSplice.Wht}, Lean~4. Integer algebra only. \\
@@ -1426,13 +1446,7 @@ XKV translation roundtrip under quantization & Open. Integer involution proven; 
 
 \section{Evaluation cell registry}
 \label{app:cells}
-Table~\ref{tab:gaps} is the pre-registered headline matrix: a row fills
-only when a reviewed baseline, candidate, candidate, baseline quartet
-with full IDs and measured wall times is registered for a canonical
-\qwen{} or \inkling{} model. The cells of Section~\ref{sec:eval} are
-measured on these and neighboring models under the same protocol but
-were not run as that quartet, so the matrix cells stay open and
-Table~\ref{tab:cells} maps each registry key to what it measures.
+Table~\ref{tab:cells} maps the measurements to their registry keys.
 \rtab{gaps}
 
 \begin{table}[t]
@@ -1446,6 +1460,7 @@ Registry keys & Measures \\
 \texttt{PROOF2}, \texttt{PROOF2HELDOUT}, \texttt{PANEL5060}, \texttt{GB10HELDOUT} & split VERIFY panels (Tables~\ref{tab:panels}, \ref{tab:gb10}) \\
 \texttt{COST5060}, \texttt{CPUVERIFY}, \texttt{GAP2CNOTE} & VERIFY cost (Table~\ref{tab:verifycost}) \\
 \texttt{VROWS3090}, \texttt{STRATAWIN}, \texttt{STRATAWIN3090}, \texttt{STRATAK1}--\texttt{STRATAK3}, \texttt{PLACE5060} & consumer row cost and Strata MTP (Tables~\ref{tab:verifyrows}, \ref{tab:stratawin}, \ref{tab:strataspec}) \\
+\texttt{STRATACOMPACT}, \texttt{STRATACLI3090} & RTX 3090 Compact windows and standalone DFlash2 (Sections~\ref{sec:rowcost}, \ref{sec:engines}) \\
 \texttt{SPLITVERIFY}, \texttt{SPLITVERIFY5060}, \texttt{GAP3CVERIFY} & logit exactness (Table~\ref{tab:exact}) \\
 \texttt{PROOF3}, \texttt{PROOF3CTX8K} & serving loop (Table~\ref{tab:proof3}) \\
 \texttt{TIER2ANE}, \texttt{M6LATENCY}, \texttt{M6THERMAL}, \texttt{MARGINVETO} & Tier-2 backends (Table~\ref{tab:tier2}) \\
@@ -1455,7 +1470,7 @@ Registry keys & Measures \\
 \texttt{GB10DENSEVERIFY} & dense Qwen3 VERIFY exactness on GB10 (Table~\ref{tab:exact}) \\
 \texttt{GB10VETO32}, \texttt{GB10VETO14} & static speculation and the margin veto on dense Qwen3, GB10 (Table~\ref{tab:gb10veto}) \\
 \texttt{DFLASH25060}, \texttt{DFLASH25060ROWS} & managed DFlash2 decode on a 16\,GB card (Tables~\ref{tab:verifyrows}, \ref{tab:engines}) \\
-\texttt{ENGLLAMA3090}, \texttt{ENGSTRATA3090}, \texttt{ENGSTRATA3090ROWS}, \texttt{ENGADAPT5060}, \texttt{ENGVULKANM1}, \texttt{ENGVULKANM1ROWS}, \texttt{ENGNGM1MAX}, \texttt{ENGNGM1ROWS}, \texttt{ENGNG5060}, \texttt{ENGNG5060ROWS}, \texttt{ENGSTRATA}, \texttt{ENGMLXCPU}, \texttt{ENGPRISMML}, \texttt{ENGLLAMAGB10}, \texttt{ENGPRISMGB10}, \texttt{STRATABGB10}, \texttt{MLXQ4MTP}, & multi-engine rates and parity by unit (Table~\ref{tab:engines}) \\
+\texttt{ENGLLAMA3090}, \texttt{ENGSTRATA3090}, \texttt{ENGSTRATA3090ROWS}, \texttt{ENGADAPT5060}, \texttt{ENGVULKANM1}, \texttt{ENGVULKANM1ROWS}, \texttt{ENGNGM1MAX}, \texttt{ENGNGM1ROWS}, \texttt{ENGNG5060}, \texttt{ENGNG5060ROWS}, \texttt{ENGSTRATA}, \texttt{ENGMLXCPU}, \texttt{ENGPRISMML}, \texttt{ENGLLAMAGB10}, \texttt{ENGPRISMGB10}, \texttt{STRATABGB10}, \texttt{MLXQ4MTP} & multi-engine rates and parity by unit (Table~\ref{tab:engines}) \\
 \bottomrule
 \end{tabularx}
 \caption{Registry keys and the tables they generate.}

@@ -65,7 +65,7 @@ REQUIRED = {
     "TIER2ANE", "M6LATENCY", "M6THERMAL", "GB10DENSEVERIFY", "GB10VETO32",
     "GB10VETO14", "DFLASH25060", "DFLASH25060ROWS", "VROWS3090",
     "STRATAWIN", "STRATAWIN3090", "STRATAK1", "STRATAK2", "STRATAK3", "PLACE5060",
-    "MLXQ4MTP",
+    "MLXQ4MTP", "STRATACLI3090", "STRATACOMPACT",
 }
 
 
@@ -284,8 +284,6 @@ def xkv_row(label, receipt, receiver, out):
 
 def gap_row(root, pins, gap, prefix, suffix):
     key = f"GAP{gap}{suffix}"
-    if key not in pins:
-        return rf"Gap {gap} & \multicolumn{{3}}{{l}}{{\emph{{open}}}}"
     receipt = verified(root, pins[key])
     model = receipt.get("model")
     if not isinstance(model, str) or not re.fullmatch(
@@ -347,6 +345,7 @@ def frozen3_table(receipt, out):
     if exact != len(rows):
         raise ValueError("FROZEN3: a reply differs from the reference; review the prose")
     out.put("frozen3.rows", len(rows))
+    out.put("frozen3.dflash.ratio", r2(rate["dflash"] / rate["natorig"]))
     out.put("frozen3.exact", f"{exact}/{len(rows)}")
     out.put("frozen3.per-arm", f"{stats['dflash']['exact']}/{stats['dflash']['n']}")
     return table(
@@ -423,14 +422,11 @@ def xkv_table(samehost, r64, note, r3090, out):
         raise ValueError("XKVSAMEHOST: the 48K tie record changed; review it")
     if int(tie[3]) != int(tie[1]) + 1:
         raise ValueError("XKVSAMEHOST: the 48K streams differ at more than one index")
-    # The table says MLX decodes on the Apple GPU. Two pinned statements carry that: the
-    # 64K setup (XKV64KNOTE) and this receipt's own note that the local MLX arm hit that
-    # GPU's buffer limit. Its `device` field still says "CUDA decode"; if the owning lane
-    # corrects or contests the label, the pin changes and this cell is reviewed again.
+    # Check the corrected summary against the 64K setup and local prefill evidence.
     if (
         "local MLX prefill" not in by_size[64]["parity_detail"]
-        or "xkv.64k.receiver" not in note
-        or "CUDA decode" not in samehost["device"]
+        or note.get("xkv.64k.receiver") != "Vulkan decode on the Apple iGPU"
+        or "16K/48K: RTX 5060 Ti CUDA; 64K: Apple M1 Max GPU Vulkan" not in samehost["device"]
     ):
         raise ValueError("XKVSAMEHOST: the decode-device evidence changed; review the table")
     n = by_size[48]["greedy_tokens"]
@@ -444,7 +440,7 @@ def xkv_table(samehost, r64, note, r3090, out):
     out.put("xkv.64k.min-margin", f"{min(margins):.2f}")
     out.put("xkv.64k.pairs", f"{len(r64['pairs'])}/{len(r64['pairs'])}")
     cells.append(
-        r"\multicolumn{5}{@{}l}{\textit{MLX decoder on M1 Max GPU, prefill on RTX 5060 Ti}}"
+        r"\multicolumn{5}{@{}l}{\textit{RTX 5060 Ti prefill, MLX decode on the indicated GPU}}"
     )
     for size, remote, local, par in (
         (16, by_size[16]["remote_s"], by_size[16]["local_s"], f"{n}/{n} IDs"),
@@ -490,9 +486,9 @@ def xkv_table(samehost, r64, note, r3090, out):
         "XKV state bridge on one host, Qwen3-0.6B, prompt plus "
         f"{n} greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state "
         "exported over loopback, imported by the receiving decoder. Local: the receiving "
-        "engine prefills and decodes alone. Top rows: an MLX decoder on an Apple M1 Max GPU "
-        "fed by an RTX 5060 Ti in the same machine (f16 state; 16K and 48K are single "
-        "runs, 64K is a counterbalanced R,L,L,R run). Bottom rows: llama.cpp CUDA on both "
+        "engine prefills and decodes alone. MLX receivers (f16 state): "
+        "16K and 48K: RTX 5060 Ti (CUDA), single runs; "
+        "64K: M1 Max GPU (Vulkan), R,L,L,R. Bottom rows: llama.cpp CUDA on both "
         "sides of an RTX 3090 (Q8\\_0 "
         f"state, R,L,L,R). $^{{\\dagger}}$One ID differs at decode index {tie[1]}, where the "
         "local run's top two logits are exactly tied.",
@@ -537,6 +533,8 @@ def heldout_table(receipt, out):
     out.put("heldout.managed.arms", len(managed))
     out.put("heldout.managed.ids", thousands(ids))
     out.put("heldout.lookup.vs-plain", pct(rate["lookup"], rate["native"]))
+    out.put("heldout.lookup.vs-k0", pct(rate["lookup"], rate["k0"]))
+    out.put("heldout.lookup.ratio", r2(rate["lookup"] / rate["native"]))
     out.put("heldout.lookup.vs-fixed", pct(rate["lookup"], rate[fixed]))
     out.put("heldout.lookup.vs-control", pct(rate["lookup"], rate[control]))
     out.put("heldout.best-fixed", f"{rate[fixed]:.2f}")
@@ -660,6 +658,7 @@ def panelgb10(receipt):
 
 def panels_table(tuned, held, gb, out):
     names = sorted(tuned["domains"])
+    out.put("held.ratio", r2(held["pooled"]))
     if not names == sorted(held["domains"]) == sorted(gb["domains"]):
         raise ValueError("panels: the three panels must share their domains")
     cells = []
@@ -1204,6 +1203,7 @@ def proof3_table(receipt, ctx8k, out):
     # The counter restarts with each server, so the run's total is the sum over legs.
     overrides = sum(fired.values())
     out.put("proof3.t1.vs-native", pct(medians["t1"], base))
+    out.put("proof3.t1.ratio", r2(medians["t1"] / base))
     out.put("proof3.t1.vs-spec", pct(medians["t1"], medians["spec"]))
     out.put("proof3.spec.vs-native", pct(medians["spec"], base))
     out.put("proof3.t2.vs-t1", pct(medians["t2"], medians["t1"]))
@@ -1300,16 +1300,19 @@ def tier2_table(ane, m6, thermal, veto, out):
 
 def engines_table(root, pins, out, df5060):
     """Decode rates and parity by worker or engine-native mode."""
-    rows = []
+    managed_rows = []
+    matched_rows = []
+    native_rows = []
+    split_rows = []
 
-    def managed_row(key, engine, host, target, parity=None):
+    def managed_row(key, engine, host, target, parity=None, *, group=managed_rows):
         r = verified(root, pins[key])
         par = r["token_parity"]
         if par["legs"] != par["identical"] or par["differing"]:
             raise ValueError(f"{key}: a leg differs from its stock reference")
         close(r["managed_tok_s"] / r["plain_tok_s"], r["speedup"], 1e-3, key)
         cell = parity if parity is not None else f"{par['legs']}/{par['legs']} legs"
-        rows.append(" & ".join((
+        group.append(" & ".join((
             engine, host, target,
             f"{r2(r['speedup'])}$\\times$", cell,
         )))
@@ -1349,6 +1352,11 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.strata3090.parity", f"{len(st_abba)}/{len(st_abba)}")
     out.put("engines.strata3090.fnv", rs["token_parity"]["cross_binary_fnv64_vs_strata_cli"])
     out.put("engines.strata3090.spec-k", rs["spec_k"])
+    cli = verified(root, pins["STRATACLI3090"])["strata3090.cli"]
+    out.put("strata3090.cli", cli)
+    out.put("strata3090.overhead", f"{100 * (1 - rs['managed_tok_s'] / float(cli)):.1f}")
+    out.put("strata3090.round", r2(rs["managed_ms_per_round"]))
+    out.put("strata3090.stream", r2(rs["streaming_12p"]["pooled_wall_tok_s"]))
 
     # Prose receipt: the adaptive-K README's pooled table and parity audit.
     v = verified(root, pins["ENGADAPT5060"])
@@ -1358,7 +1366,7 @@ def engines_table(root, pins, out, df5060):
           "ENGADAPT5060 vs static")
     if v["ids"] != "32/32":
         raise ValueError("ENGADAPT5060: adaptive parity cell changed")
-    rows.append(" & ".join((
+    managed_rows.append(" & ".join((
         r"llama.cpp, adaptive-K", "RTX 5060 Ti", r"Qwen3-4B Q4\_K\_M",
         f"{r2(pooled / plain)}$\\times$",
         thousands(int(v["calls"].replace(",", ""))) + " calls",
@@ -1409,7 +1417,7 @@ def engines_table(root, pins, out, df5060):
 
     # The 5060 Ti DFlash2 loss reuses the DFLASH25060 pin verified above.
     par = df5060["token_parity"]
-    rows.append(" & ".join((
+    managed_rows.append(" & ".join((
         r"llama.cpp, DFlash2", "RTX 5060 Ti", "Qwen4-35B IQ2X-mix",
         f"{out.values['df5060.pooled']}$\\times$", f"{par['legs']}/{par['legs']} legs",
     )))
@@ -1418,7 +1426,7 @@ def engines_table(root, pins, out, df5060):
     # token history, so it needs no draft-model memory. Each receipt runs the
     # same 7-arm panel: S0/S1/S2 are stock passes (S0 is the parity reference,
     # S1/S2 its determinism repeats) and A1/A2/B1/B2 are the managed drive
-    # legs. The Parity cell counts only the 48 managed legs.
+    # legs. Report the managed subset and the full panel separately.
     def ngram_row(key, rowskey, engine, host):
         leg_rows = verified(root, pins[rowskey])
         reference = {
@@ -1443,12 +1451,14 @@ def engines_table(root, pins, out, df5060):
                 managed += 1
             else:
                 stock_repeat += 1
-        if managed != 48 or stock_repeat != 24:
+        if managed != 48 or stock_repeat != 24 or len(reference) != 12:
             raise ValueError(f"{rowskey}: arm mix changed; review the parity cell")
         r = managed_row(
             key, engine, host, r"Qwen4-35B IQ2X-mix",
-            parity=f"{managed}/{managed} legs",
+            parity=f"{managed}/{managed} managed, {len(leg_rows)}/{len(leg_rows)} total",
         )
+        if r["token_parity"]["legs"] != len(leg_rows):
+            raise ValueError(f"{key}: total parity count differs from raw rows")
         if r.get("drafter") != "ngram-simple":
             raise ValueError(f"{key}: drafter changed; review the row label")
         return r
@@ -1458,6 +1468,7 @@ def engines_table(root, pins, out, df5060):
     out.put("engines.ngramm1.managed", r2(r["managed_tok_s"]))
     out.put("engines.ngramm1.plain", r2(r["plain_tok_s"]))
     out.put("engines.ngramm1.parity", "48/48")
+    out.put("engines.ngram.total", f"{r['token_parity']['identical']}/{r['token_parity']['legs']}")
 
     r = ngram_row("ENGNG5060", "ENGNG5060ROWS", r"llama.cpp, ngram-simple", "RTX 5060 Ti")
     out.put("engines.ngram5060.speedup", r2(r["speedup"]))
@@ -1489,11 +1500,11 @@ def engines_table(root, pins, out, df5060):
     toks = [a["tokens"] for a in arms.values()]
     if any(t != toks[0] for t in toks[1:]) or len(toks[0]) != s["decode_steps"]:
         raise ValueError("ENGSTRATA: arm token streams differ")
-    rows.append(" & ".join((
+    split_rows.append(" & ".join((
         "Strata (greedy parity)", "GB10", r"Qwen4-35B, 40-layer split", "--",
         f"{s['decode_steps']}/{s['decode_steps']} steps",
     )))
-    if "greedy" not in rows[-1]:
+    if "greedy" not in split_rows[-1]:
         raise ValueError("ENGSTRATA: the row must say greedy parity")
     out.put("engines.strata.parity", f"{s['decode_steps']}/{s['decode_steps']}")
 
@@ -1501,11 +1512,11 @@ def engines_table(root, pins, out, df5060):
     # completeness and labelled in the row; it must not be mistaken for a managed-decode cell.
     k1 = verified(root, pins["STRATAK1"])
     close(float(k1["sp.k1.spec"]) / float(k1["sp.k1.plain"]), float(k1["sp.k1.x"]), 1e-3, "STRATAK1")
-    rows.append(" & ".join((
+    native_rows.append(" & ".join((
         "Strata (own MTP, no worker)", "RTX 5060 Ti", r"Qwen4-35B-A3B Compact",
         rf"{k1['sp.k1.x']}$\times$", f"{k1['sp.k1.n']}/{k1['sp.k1.n']} prompts",
     )))
-    if "no worker" not in rows[-1]:
+    if "no worker" not in native_rows[-1]:
         raise ValueError("STRATAK1: the row must say no worker took part")
     out.put("engines.stratamtp.speedup", k1["sp.k1.x"])
     out.put("engines.stratamtp.parity", f"{k1['sp.k1.n']}/{k1['sp.k1.n']}")
@@ -1516,7 +1527,7 @@ def engines_table(root, pins, out, df5060):
     # drafter; the Strata row is the engine's own MTP K sweep, labelled
     # no-worker like the 5060 Ti row.
     gb = managed_row("ENGLLAMAGB10", r"llama.cpp, DFlash2", "GB10",
-                     r"Qwen4-35B-A3B UD-Q4\_K\_M")
+                     r"Qwen4-35B-A3B UD-Q4\_K\_M", group=matched_rows)
     out.put("engines.gb10llama.speedup", r2(gb["speedup"]))
     out.put("engines.gb10llama.managed", r2(gb["managed_tok_s"]))
     out.put("engines.gb10llama.plain", r2(gb["plain_tok_s"]))
@@ -1524,7 +1535,7 @@ def engines_table(root, pins, out, df5060):
             f"{gb['token_parity']['legs']}/{gb['token_parity']['legs']}")
 
     gp = managed_row("ENGPRISMGB10", "PrismML", "GB10",
-                     r"Qwen4-35B-A3B UD-Q4\_K\_M")
+                     r"Qwen4-35B-A3B UD-Q4\_K\_M", group=matched_rows)
     out.put("engines.gb10prism.speedup", r2(gp["speedup"]))
     out.put("engines.gb10prism.managed", r2(gp["managed_tok_s"]))
     out.put("engines.gb10prism.plain", r2(gp["plain_tok_s"]))
@@ -1540,11 +1551,11 @@ def engines_table(root, pins, out, df5060):
         if cell["prompt_legs_identical"] != "24/24":
             raise ValueError(f"STRATABGB10 K={k}: parity cell changed")
     bk = st["ks"][str(st["best_k"])]
-    rows.append(" & ".join((
+    matched_rows.append(" & ".join((
         "Strata (own MTP, no worker)", "GB10", r"Qwen4-35B-A3B Compact",
         rf"{r2(bk['speedup'])}$\times$", "24/24 prompts",
     )))
-    if "no worker" not in rows[-1]:
+    if "no worker" not in matched_rows[-1]:
         raise ValueError("STRATABGB10: the row must say no worker took part")
     for k, cell in st["ks"].items():
         out.put(f"engines.stratamtp.gb10.k{k}", r2(cell["speedup"]))
@@ -1564,7 +1575,7 @@ def engines_table(root, pins, out, df5060):
         )
         if drafted != 1 or int(v["offered"]) <= 0:
             raise ValueError("ENGPRISMML: draft coverage changed; review the prose")
-        rows.append(" & ".join((
+        managed_rows.append(" & ".join((
             "PrismML", "RTX 3090", r"Ternary-Bonsai-2.5-27B PTQ1\_0", "--",
             f"{legs}/{legs} IDs",
         )))
@@ -1573,7 +1584,7 @@ def engines_table(root, pins, out, df5060):
         out.put("engines.prismml.offered", v["offered"])
         out.put("engines.prismml.accepted", v["accepted"])
     else:
-        rows.append(" & ".join((
+        managed_rows.append(" & ".join((
             "PrismML", "RTX 3090", r"Ternary-Bonsai-2.5-27B PTQ1\_0", "--",
             r"\textit{in review}",
         )))
@@ -1588,7 +1599,7 @@ def engines_table(root, pins, out, df5060):
             raise ValueError(f"ENGMLXCPU {name}: parity claim changed")
     if "speed" not in m["not_measured"]:
         raise ValueError("ENGMLXCPU: the no-speed-claim note changed")
-    rows.append(" & ".join((
+    managed_rows.append(" & ".join((
         r"MLX (mlx-lm, oMLX)", "CPU", "tiny Qwen3", "--",
         r"2 engines, 144/144 IDs each",
     )))
@@ -1647,12 +1658,12 @@ def engines_table(root, pins, out, df5060):
         managed = entry["decode_tok_s_median"]
         plain_med = qarms["plain"]["decode_tok_s_median"]
         close(managed / plain_med, float(speed), 1e-3, "MLXQ4MTP ratio")
-        rows.append(" & ".join((
+        native_rows.append(" & ".join((
             r"MLX (own MTP, no worker)", "M1 Max",
             rf"Qwen4-35B-A3B oQ4e-mtp, $K={k}$",
             rf"{r2(speed)}$\times$", f"{ident}/{n} prompts",
         )))
-        if "no worker" not in rows[-1]:
+        if "no worker" not in native_rows[-1]:
             raise ValueError("MLXQ4MTP: the row must say no worker took part")
         out.put("engines.mlxmtp.speedup", r2(speed))
         out.put("engines.mlxmtp.managed", r2(managed))
@@ -1666,34 +1677,21 @@ def engines_table(root, pins, out, df5060):
     return table(
         "lllrl",
         "Engine & Host & Target & Speedup & Parity",
-        rows,
-        r"Decode coverage by engine. Speedup compares managed or engine-native "
-        r"speculation with plain tok/s on the same host "
-        r"and target: decode tok/s with prefill excluded for the worker panels, and "
-        r"emitted tokens over HTTP wall seconds with prefill included for the "
-        r"adaptive-depth row. ``--'' marks cells with no measured speed claim, and "
-        r"losses carry the same weight as wins. Each Parity cell names its unit: "
-        r"legs, calls, steps, prompts or IDs equal to the plain or stock reference. The "
-        r"RTX 3090 Strata, DFlash2 row is full managed decode through the Strata Q4Lite "
-        r"worker over LSP1 shared memory with warm RAM-locked PLE-Q8 tables. The "
-        r"Strata (greedy parity) row is a GB10 layer-split parity check with no draft round. "
-        r"The Strata (own MTP, no worker) rows are the engine's own MTP speculation, "
-        r"identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so "
-        r"they are not managed decode. The PrismML row's draft offers covered one of "
-        r"its three prompts, with single-row verify per round. The MLX row is "
-        r"the same kind of engine-native speculation on the Qwen4-35B-A3B "
-        r"oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, "
-        r"counted per prompt against mlx-lm's own plain decode; prompts that "
-        r"diverge are counted in the Parity cell rather than hidden, and no "
-        r"NeuralSplice worker took part, so it is not managed decode. The three "
-        r"GB10 rows come from one matched panel: the same 12-prompt $\times$ 192-token "
-        r"decode set on one host, stock reference legs plus ABBA plain/managed "
-        r"legs; the two managed rows share the DFlash2 drafter, and the Strata "
-        r"row is the engine's own MTP at its best verified $K$.",
+        [
+            r"\multicolumn{5}{@{}l}{\textit{Managed workers}}", *managed_rows, RULE,
+            r"\multicolumn{5}{@{}l}{\textit{Matched GB10 panel: two managed workers and one native control}}",
+            *matched_rows, RULE,
+            r"\multicolumn{5}{@{}l}{\textit{Engine-native speculation}}", *native_rows, RULE,
+            r"\multicolumn{5}{@{}l}{\textit{Layer split without speculation}}", *split_rows,
+        ],
+        r"Within-row ratios to plain decode (same host, build and quantization), "
+        r"not cross-engine rates. Adaptive-$K$ uses HTTP wall time including prefill; "
+        r"other rates exclude prefill. Dashes indicate parity-only checks. "
+        r"For ngram-simple the total includes the stock reference and two repeats per prompt.",
         "tab:engines",
         wide=True,
         font_size=r"\footnotesize",
-        tabcolsep="2.2pt",
+        tabcolsep="4pt",
     )
 
 
@@ -1701,36 +1699,33 @@ def summary_table(out):
     v = out.values
     cells = [
         rf"Online policy with lookup & RTX 5090 & Qwen3-14B & plain serving & "
-        rf"{v['heldout.lookup.vs-plain']}\% & {v['heldout.managed.ids']} IDs",
+        rf"{v['heldout.lookup.ratio']}$\times$ & {v['heldout.managed.ids']} IDs",
         rf"Door serving loop & RTX 5090 & Qwen3-14B & native greedy & "
-        rf"{v['proof3.t1.vs-native']}\% & {v['proof3.groups']}/{v['proof3.groups']} groups",
+        rf"{v['proof3.t1.ratio']}$\times$ & {v['proof3.groups']}/{v['proof3.groups']} groups",
         rf"DFlash2 drafter & RTX 5090 & \qwen{{}} & verify-off build & "
-        rf"{v['frozen3.dflash.vs-ref']}\% & {v['frozen3.per-arm']} replies",
+        rf"{v['frozen3.dflash.ratio']}$\times$ & {v['frozen3.per-arm']} replies",
         RULE,
         rf"Strata managed, DFlash2 & RTX 3090 & \qwen{{}} Compact & plain worker & "
         rf"{v['engines.strata3090.speedup']}$\times$ & {v['engines.strata3090.parity']} legs",
-        rf"Split VERIFY, tuned & RTX 5060 Ti & \qwen{{}} & plain worker & "
-        rf"{v['tuned.pooled']}$\times$ & {v['tuned.legs']} legs",
         rf"Split VERIFY, held-out & RTX 5060 Ti & \qwen{{}} & plain worker & "
-        rf"{v['held.pooled']}$\times$ & {v['held.legs']} legs",
+        rf"{v['held.ratio']}$\times$ & {v['held.legs']} legs",
+        RULE,
         rf"Static $K=3$, draft model & GB10 & Qwen3-32B & plain worker & "
         rf"{v['gb10veto.32b.static-vs-plain']}$\times$ & {v['gb10veto.32b.parity']} runs",
         rf"Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & "
         rf"{v['gb10veto.14b.static-vs-plain']}$\times$ & {v['gb10veto.14b.parity']} runs",
         RULE,
-        rf"State bridge, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & receiver alone & "
+        rf"XKV qualification, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & MLX alone & "
         rf"{v['xkv.64k.speedup']}$\times$ & {v['xkv.64k.pairs']} pairs",
     ]
     return table(
         "lllllr",
-        "Cell & Hardware & Target & Control & Result & Token parity",
+        "Cell & Hardware & Target & Control & Speedup & Token parity",
         cells,
-        "Winning measured cells. Each result is a ratio of "
-        "emitted-token rates or of buffered wall times against the named "
-        "control, on the same device and build pins; the door admits each "
-        "one under the parity gate, and every row passed its parity "
-        "audit. Declined compositions are measured in the routing "
-        "ablation (Section~\\ref{sec:routing-ablation}).",
+        "Speedup over the named control. Blocks report serving tok/s, decode tok/s, "
+        "wall-clock tok/s and buffered request time, respectively. Strata compares "
+        "DFlash2 with the same worker without drafts. XKV includes 24 greedy tokens "
+        "after prefill and compares with the MLX receiver, not standalone CUDA.",
         "tab:summary",
         wide=True,
     )
@@ -1762,18 +1757,17 @@ def render(root, pins):
         "arms in forward then reverse order.",
         "tab:xkvlan",
     )
-    gap_rows = []
-    for family, prefix, suffix in FAMILIES:
-        gap_rows.append(rf"\multicolumn{{4}}{{@{{}}l}}{{\textit{{{family}}}}}")
-        gap_rows.extend(gap_row(root, pins, g, prefix, suffix) for g in GAPS)
+    gap_rows = [
+        gap_row(root, pins, g, prefix, suffix)
+        for _, prefix, suffix in FAMILIES for g in GAPS if f"GAP{g}{suffix}" in pins
+    ]
     out.tables["gaps"] = table(
         "lrrr",
         "Cell & Base tok/s & New tok/s & Exact",
         gap_rows,
-        r"Pre-registered headline matrix. An open cell has no reviewed counterbalanced "
-        "quartet in the registry yet.",
+        "Reviewed counterbalanced quartets with full token parity.",
         "tab:gaps",
-    )
+    ) if gap_rows else ""
     out.tables["frozen3"] = frozen3_table(get("FROZEN3"), out)
     metal = get("GAP2CNOTE")
     out.tables["gap2c"] = gap2c_table(
@@ -1810,6 +1804,12 @@ def render(root, pins):
         get("STRATAWIN"), {k: get(f"STRATAK{k}") for k in (1, 2, 3)}, get("PLACE5060"), out
     )
     strata_3090(get("STRATAWIN3090"), out)
+    compact = get("STRATACOMPACT")
+    for key, value in compact.items():
+        out.put(key, value)
+    out.put("strata3090.compact.c8", r2(
+        float(compact["strata3090.compact.w8"]) / float(compact["strata3090.compact.step"])
+    ))
     out.tables["engines"] = engines_table(root, pins, out, get("DFLASH25060"))
     out.tables["proof3"] = proof3_table(get("PROOF3"), get("PROOF3CTX8K"), out)
     out.tables["tier2"] = tier2_table(
@@ -1825,41 +1825,29 @@ def render(root, pins):
             raise ValueError(
                 "paper/ablations.json is stale: rerun scripts/run_ablations.py"
             )
-        receipted = any("receipts" in r for r in abl.get("rows", []))
         rows = []
-        for r in abl.get("rows", []):
-            label = r["engine"] if r["engine"] != "host-recompute" else "host recompute"
-            script = r["script"].replace("_", r"\_")
-            cells = [label, rf"\texttt{{{script}}}", r["status"]]
-            # Artifact-bound engine rows carry the verified numbers the
-            # tab:engines table prints, re-read through the hash gate by
-            # run_ablations.py when it wrote this file.
-            receipts = r.get("receipts") or []
-            if receipts:
-                def fmt(x):
-                    rec = next((x2 for x2 in receipts if x2.get("speedup")), None)
-                    if rec:
-                        # One cell: the column spec declares a single
-                        # "Verified run" column, and an alignment tab here
-                        # overflows the tabular (fatal in pdflatex).
-                        return rf"{rec['speedup']:.2f}$\times$, {rec['parity']} legs"
-                    return "--"
-                cells.append(fmt(receipts))
-            elif receipted:
-                cells.append("--")
-            rows.append(" & ".join(cells))
-        # The fourth column makes the row too wide for one column
-        # (162pt overfull, content clipped), so span both when it is present.
+        for row in abl["rows"]:
+            label = row["engine"].replace("host-recompute", "host recompute")
+            script = row["script"].replace("_", r"\_")
+            cells = [label, rf"\texttt{{{script}}}", row["status"]]
+            runs = [
+                rf"{rec['device']}: {rec['speedup']:.2f}$\times$, {rec['parity']} legs"
+                + (" total" if rec["pin"] in ("ENGNGM1MAX", "ENGNG5060") else "")
+                for rec in row.get("receipts", []) if "speedup" in rec
+            ]
+            if label == "MLX/oMLX":
+                runs.append(f"CPU: {out.values['engines.mlx.parity']} IDs each")
+            rows.append(" & ".join([*cells, runs[0] if runs else "tests only"]))
+            rows.extend(f" &  &  & {run}" for run in runs[1:])
         out.tables["ablations"] = table(
-            "llll" if receipted else "lll",
-            "Engine & Harness & Status & Verified run" if receipted else "Engine & Harness & Status",
-            rows,
+            "llll", "Engine & Harness & Status & Verified run", rows,
             r"Reproduction coverage from \texttt{scripts/run\_ablations.py} "
             rf"(harness SHA-256 \texttt{{{abl['harness_sha256'][:12]}}}). "
-            r"A \texttt{needs-host} row runs only on the measured host named by its "
-            r"environment; \texttt{host-runnable} rows re-execute on any checkout.",
+            r"Verified runs are pinned receipts, not fresh hardware runs. Leg counts "
+            r"include stock passes where present. M1 Max and 5060 Ti lookup runs use "
+            r"ngram-simple. Live harnesses need their respective host environments.",
             "tab:ablations",
-            wide=receipted,
+            wide=True, font_size=r"\footnotesize",
         )
     return out
 

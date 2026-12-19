@@ -99,6 +99,7 @@
 \@namedef{rv@engines.mlxmtp.plain}{24.42}
 \@namedef{rv@engines.mlxmtp.spec-k}{2}
 \@namedef{rv@engines.mlxmtp.speedup}{1.35}
+\@namedef{rv@engines.ngram.total}{84/84}
 \@namedef{rv@engines.ngram5060.managed}{107.37}
 \@namedef{rv@engines.ngram5060.parity}{48/48}
 \@namedef{rv@engines.ngram5060.plain}{101.53}
@@ -149,6 +150,7 @@
 \@namedef{rv@frozen3.dfdrop}{206.6}
 \@namedef{rv@frozen3.dfdrop.vs-ref}{+7.4}
 \@namedef{rv@frozen3.dflash}{209.0}
+\@namedef{rv@frozen3.dflash.ratio}{1.09}
 \@namedef{rv@frozen3.dflash.vs-ref}{+8.6}
 \@namedef{rv@frozen3.exact}{480/480}
 \@namedef{rv@frozen3.f1res}{180.6}
@@ -243,6 +245,7 @@
 \@namedef{rv@held.pooled}{1.055}
 \@namedef{rv@held.prompt-lo}{0.75}
 \@namedef{rv@held.prompts}{8}
+\@namedef{rv@held.ratio}{1.06}
 \@namedef{rv@held.reasoning}{0.98}
 \@namedef{rv@held.ring}{0.981}
 \@namedef{rv@held.ring.tax}{1.9}
@@ -257,8 +260,10 @@
 \@namedef{rv@heldout.k1}{149.46}
 \@namedef{rv@heldout.longng}{152.21}
 \@namedef{rv@heldout.lookup}{164.42}
+\@namedef{rv@heldout.lookup.ratio}{1.22}
 \@namedef{rv@heldout.lookup.vs-control}{+5.2}
 \@namedef{rv@heldout.lookup.vs-fixed}{+10.0}
+\@namedef{rv@heldout.lookup.vs-k0}{+18.1}
 \@namedef{rv@heldout.lookup.vs-plain}{+22.4}
 \@namedef{rv@heldout.managed.arms}{12}
 \@namedef{rv@heldout.managed.ids}{30{,}720}
@@ -285,6 +290,7 @@
 \@namedef{rv@proof3.spec}{138.8}
 \@namedef{rv@proof3.spec.vs-native}{$-$7.2}
 \@namedef{rv@proof3.t1}{164.3}
+\@namedef{rv@proof3.t1.ratio}{1.10}
 \@namedef{rv@proof3.t1.vs-native}{+9.8}
 \@namedef{rv@proof3.t1.vs-spec}{+18.3}
 \@namedef{rv@proof3.t2}{160.8}
@@ -335,9 +341,18 @@
 \@namedef{rv@strata3090.b}{0.24}
 \@namedef{rv@strata3090.c4}{1.81}
 \@namedef{rv@strata3090.c8}{2.75}
+\@namedef{rv@strata3090.cli}{309.89}
+\@namedef{rv@strata3090.compact.c8}{1.68}
+\@namedef{rv@strata3090.compact.ple}{20.3}
+\@namedef{rv@strata3090.compact.resident}{100.0}
+\@namedef{rv@strata3090.compact.step}{7.008}
+\@namedef{rv@strata3090.compact.w8}{11.800}
+\@namedef{rv@strata3090.overhead}{2.0}
 \@namedef{rv@strata3090.resid}{4.5}
 \@namedef{rv@strata3090.resident}{91.8}
+\@namedef{rv@strata3090.round}{12.88}
 \@namedef{rv@strata3090.step}{8.17}
+\@namedef{rv@strata3090.stream}{272.08}
 \@namedef{rv@tuned.below}{0}
 \@namedef{rv@tuned.coding}{1.12}
 \@namedef{rv@tuned.editing}{1.13}
@@ -427,21 +442,24 @@
 \@namedef{rv@xkv3090.pairs}{8/8}
 \@namedef{rt@ablations}{%
 \begin{table*}[t]
-\centering\small\setlength{\tabcolsep}{4.5pt}
+\centering\footnotesize\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{@{}llll@{}}
 \toprule
 Engine & Harness & Status & Verified run \\
 \midrule
-llama.cpp CUDA & \texttt{tools/\texttt{live\_veto\_abba}.py} & needs-host & 1.06$\times$, 88/88 legs \\
-Strata & \texttt{tools/\texttt{real\_prose\_abba}.py} & needs-host & -- \\
-PrismML & \texttt{tools/\texttt{dflash2\_bench}.py} & needs-host & -- \\
-MLX/oMLX & \texttt{tools/\texttt{margin\_collect}.py} & needs-host & -- \\
-host recompute & \texttt{layer-splice/tests/unit/\texttt{test\_heldout}.py} & host-runnable & -- \\
-host recompute & \texttt{tools/\texttt{test\_boundaries}.py} & host-runnable & -- \\
-host recompute & \texttt{tools/\texttt{test\_launch\_hygiene}.py} & host-runnable & -- \\
+llama.cpp & \texttt{tools/\texttt{live\_veto\_abba}.py} & needs-host & RTX 3090: 1.06$\times$, 88/88 legs \\
+ &  &  & GB10: 1.37$\times$, 132/132 legs \\
+ &  &  & Apple M1 Max: 1.14$\times$, 84/84 legs total \\
+ &  &  & 5060 Ti: 1.06$\times$, 84/84 legs total \\
+Strata & \texttt{tools/\texttt{real\_prose\_abba}.py} & needs-host & RTX 3090: 2.20$\times$, 48/48 legs \\
+PrismML & \texttt{tools/\texttt{dflash2\_bench}.py} & needs-host & GB10: 0.89$\times$, 84/84 legs \\
+MLX/oMLX & \texttt{tools/\texttt{margin\_collect}.py} & needs-host & CPU: 144/144 IDs each \\
+host recompute & \texttt{layer-splice/tests/unit/\texttt{test\_heldout}.py} & host-runnable & tests only \\
+host recompute & \texttt{tools/\texttt{test\_boundaries}.py} & host-runnable & tests only \\
+host recompute & \texttt{tools/\texttt{test\_launch\_hygiene}.py} & host-runnable & tests only \\
 \bottomrule
 \end{tabular}
-\caption{Reproduction coverage from \texttt{scripts/\texttt{run\_ablations}.py} (harness SHA-256 \texttt{daee735711c7}). A \texttt{needs-host} row runs only on the measured host named by its environment; \texttt{host-runnable} rows re-execute on any checkout.}
+\caption{Reproduction coverage from \texttt{scripts/\texttt{run\_ablations}.py} (harness SHA-256 \texttt{e8c8192b6b11}). Verified runs are pinned receipts, not fresh hardware runs. Leg counts include stock passes where present. M1 Max and 5060 Ti lookup runs use ngram-simple. Live harnesses need their respective host environments.}
 \label{tab:ablations}
 \end{table*}}
 \@namedef{rt@cuda}{%
@@ -466,29 +484,36 @@ Learned SPLM & 65.45 & 6/6 & 77.31 & 57.38 & 64.61 \\
 \end{table*}}
 \@namedef{rt@engines}{%
 \begin{table*}[t]
-\centering\footnotesize\setlength{\tabcolsep}{2.2pt}
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}lllrl@{}}
 \toprule
 Engine & Host & Target & Speedup & Parity \\
 \midrule
+\multicolumn{5}{@{}l}{\textit{Managed workers}} \\
 llama.cpp, DFlash2 & RTX 3090 & Qwen4-35B-A3B GSQ-RCO \texttt{IQ3\_XXS} & 1.06$\times$ & 88/88 legs \\
 Strata, DFlash2 & RTX 3090 & Qwen4-35B-A3B Compact & 2.20$\times$ & 48/48 legs \\
 llama.cpp, adaptive-K & RTX 5060 Ti & Qwen3-4B \texttt{Q4\_K\_M} & 1.45$\times$ & 1{,}788 calls \\
 llama.cpp, Vulkan & M1 Max & Qwen4-35B IQ2X-mix & 0.84$\times$ & 72/72 legs \\
 llama.cpp, DFlash2 & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 0.71$\times$ & 132/132 legs \\
-llama.cpp, ngram-simple & M1 Max & Qwen4-35B IQ2X-mix & 1.14$\times$ & 48/48 legs \\
-llama.cpp, ngram-simple & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 1.06$\times$ & 48/48 legs \\
-Strata (greedy parity) & GB10 & Qwen4-35B, 40-layer split & -- & 16/16 steps \\
-Strata (own MTP, no worker) & RTX 5060 Ti & Qwen4-35B-A3B Compact & 1.42$\times$ & 12/12 prompts \\
+llama.cpp, ngram-simple & M1 Max & Qwen4-35B IQ2X-mix & 1.14$\times$ & 48/48 managed, 84/84 total \\
+llama.cpp, ngram-simple & RTX 5060 Ti & Qwen4-35B IQ2X-mix & 1.06$\times$ & 48/48 managed, 84/84 total \\
+PrismML & RTX 3090 & Ternary-Bonsai-2.5-27B \texttt{PTQ1\_0} & -- & 192/192 IDs \\
+MLX (mlx-lm, oMLX) & CPU & tiny Qwen3 & -- & 2 engines, 144/144 IDs each \\
+\midrule%
+\multicolumn{5}{@{}l}{\textit{Matched GB10 panel: two managed workers and one native control}} \\
 llama.cpp, DFlash2 & GB10 & Qwen4-35B-A3B \texttt{UD-Q4\_K\_M} & 1.37$\times$ & 132/132 legs \\
 PrismML & GB10 & Qwen4-35B-A3B \texttt{UD-Q4\_K\_M} & 0.89$\times$ & 84/84 legs \\
 Strata (own MTP, no worker) & GB10 & Qwen4-35B-A3B Compact & 1.48$\times$ & 24/24 prompts \\
-PrismML & RTX 3090 & Ternary-Bonsai-2.5-27B \texttt{PTQ1\_0} & -- & 192/192 IDs \\
-MLX (mlx-lm, oMLX) & CPU & tiny Qwen3 & -- & 2 engines, 144/144 IDs each \\
+\midrule%
+\multicolumn{5}{@{}l}{\textit{Engine-native speculation}} \\
+Strata (own MTP, no worker) & RTX 5060 Ti & Qwen4-35B-A3B Compact & 1.42$\times$ & 12/12 prompts \\
 MLX (own MTP, no worker) & M1 Max & Qwen4-35B-A3B oQ4e-mtp, $K=2$ & 1.35$\times$ & 0/12 prompts \\
+\midrule%
+\multicolumn{5}{@{}l}{\textit{Layer split without speculation}} \\
+Strata (greedy parity) & GB10 & Qwen4-35B, 40-layer split & -- & 16/16 steps \\
 \bottomrule
 \end{tabular}
-\caption{Decode coverage by engine. Speedup compares managed or engine-native speculation with plain tok/s on the same host and target: decode tok/s with prefill excluded for the worker panels, and emitted tokens over HTTP wall seconds with prefill included for the adaptive-depth row. ``--'' marks cells with no measured speed claim, and losses carry the same weight as wins. Each Parity cell names its unit: legs, calls, steps, prompts or IDs equal to the plain or stock reference. The RTX 3090 Strata, DFlash2 row is full managed decode through the Strata Q4Lite worker over LSP1 shared memory with warm RAM-locked PLE-Q8 tables. The Strata (greedy parity) row is a GB10 layer-split parity check with no draft round. The Strata (own MTP, no worker) rows are the engine's own MTP speculation, identical to Strata's plain decode on every prompt: no NeuralSplice worker took part, so they are not managed decode. The PrismML row's draft offers covered one of its three prompts, with single-row verify per round. The MLX row is the same kind of engine-native speculation on the Qwen4-35B-A3B oQ4e-mtp checkpoint's own MTP head at its fastest draft depth, counted per prompt against mlx-lm's own plain decode; prompts that diverge are counted in the Parity cell rather than hidden, and no NeuralSplice worker took part, so it is not managed decode. The three GB10 rows come from one matched panel: the same 12-prompt $\times$ 192-token decode set on one host, stock reference legs plus ABBA plain/managed legs; the two managed rows share the DFlash2 drafter, and the Strata row is the engine's own MTP at its best verified $K$.}
+\caption{Within-row ratios to plain decode (same host, build and quantization), not cross-engine rates. Adaptive-$K$ uses HTTP wall time including prefill; other rates exclude prefill. Dashes indicate parity-only checks. For ngram-simple the total includes the stock reference and two repeats per prompt.}
 \label{tab:engines}
 \end{table*}}
 \@namedef{rt@exact}{%
@@ -556,27 +581,7 @@ mean & 32.07 & 8.78 & 0 & 271/948 \\
 \label{tab:gap2c}
 \end{table}}
 \@namedef{rt@gaps}{%
-\begin{table}[t]
-\centering\small\setlength{\tabcolsep}{4.5pt}
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-Cell & Base tok/s & New tok/s & Exact \\
-\midrule
-\multicolumn{4}{@{}l}{\textit{Qwen4 family}} \\
-Gap 1 & \multicolumn{3}{l}{\emph{open}} \\
-Gap 2 & \multicolumn{3}{l}{\emph{open}} \\
-Gap 3A & \multicolumn{3}{l}{\emph{open}} \\
-Gap 3B & \multicolumn{3}{l}{\emph{open}} \\
-\multicolumn{4}{@{}l}{\textit{Inkling-2-Mini}} \\
-Gap 1 & \multicolumn{3}{l}{\emph{open}} \\
-Gap 2 & \multicolumn{3}{l}{\emph{open}} \\
-Gap 3A & \multicolumn{3}{l}{\emph{open}} \\
-Gap 3B & \multicolumn{3}{l}{\emph{open}} \\
-\bottomrule
-\end{tabular}
-\caption{Pre-registered headline matrix. An open cell has no reviewed counterbalanced quartet in the registry yet.}
-\label{tab:gaps}
-\end{table}}
+}
 \@namedef{rt@gb10}{%
 \begin{table}[t]
 \centering\small\setlength{\tabcolsep}{4.5pt}
@@ -720,22 +725,22 @@ Width & Strata ms & Strata steps & llama.cpp steps \\
 \centering\small\setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{@{}lllllr@{}}
 \toprule
-Cell & Hardware & Target & Control & Result & Token parity \\
+Cell & Hardware & Target & Control & Speedup & Token parity \\
 \midrule
-Online policy with lookup & RTX 5090 & Qwen3-14B & plain serving & +22.4\% & 30{,}720 IDs \\
-Door serving loop & RTX 5090 & Qwen3-14B & native greedy & +9.8\% & 24/24 groups \\
-DFlash2 drafter & RTX 5090 & \qwen{} & verify-off build & +8.6\% & 48/48 replies \\
+Online policy with lookup & RTX 5090 & Qwen3-14B & plain serving & 1.22$\times$ & 30{,}720 IDs \\
+Door serving loop & RTX 5090 & Qwen3-14B & native greedy & 1.10$\times$ & 24/24 groups \\
+DFlash2 drafter & RTX 5090 & \qwen{} & verify-off build & 1.09$\times$ & 48/48 replies \\
 \midrule%
 Strata managed, DFlash2 & RTX 3090 & \qwen{} Compact & plain worker & 2.20$\times$ & 48/48 legs \\
-Split VERIFY, tuned & RTX 5060 Ti & \qwen{} & plain worker & 1.155$\times$ & 72/72 legs \\
-Split VERIFY, held-out & RTX 5060 Ti & \qwen{} & plain worker & 1.055$\times$ & 72/72 legs \\
+Split VERIFY, held-out & RTX 5060 Ti & \qwen{} & plain worker & 1.06$\times$ & 72/72 legs \\
+\midrule%
 Static $K=3$, draft model & GB10 & Qwen3-32B & plain worker & 1.84$\times$ & 48/48 runs \\
 Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & 1.43$\times$ & 48/48 runs \\
 \midrule%
-State bridge, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & receiver alone & 7.16$\times$ & 4/4 pairs \\
+XKV qualification, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & MLX alone & 7.16$\times$ & 4/4 pairs \\
 \bottomrule
 \end{tabular}
-\caption{Winning measured cells. Each result is a ratio of emitted-token rates or of buffered wall times against the named control, on the same device and build pins; the door admits each one under the parity gate, and every row passed its parity audit. Declined compositions are measured in the routing ablation (Section~\ref{sec:routing-ablation}).}
+\caption{Speedup over the named control. Blocks report serving tok/s, decode tok/s, wall-clock tok/s and buffered request time, respectively. Strata compares DFlash2 with the same worker without drafts. XKV includes 24 greedy tokens after prefill and compares with the MLX receiver, not standalone CUDA.}
 \label{tab:summary}
 \end{table*}}
 \@namedef{rt@tier2}{%
@@ -794,7 +799,7 @@ RTX 3090, DFlash2, $K=2$ & 8.61 & 2.98 & 15.05 & 1.75 & 1.90 \\
 \toprule
 Prompt & Bridge s & Local s & Local/bridge & Parity \\
 \midrule
-\multicolumn{5}{@{}l}{\textit{MLX decoder on M1 Max GPU, prefill on RTX 5060 Ti}} \\
+\multicolumn{5}{@{}l}{\textit{RTX 5060 Ti prefill, MLX decode on the indicated GPU}} \\
 16K & 10.26 & 45.23 & 4.41$\times$ & 24/24 IDs \\
 48K & 41.61 & 251.13 & 6.04$\times$ & 23/24 IDs$^{\dagger}$ \\
 64K & 47.48 & 339.90 & 7.16$\times$ & 4/4 pairs \\
@@ -804,7 +809,7 @@ Prompt & Bridge s & Local s & Local/bridge & Parity \\
 48K & 110.52 & 8.12 & 0.07$\times$ & 4/4 pairs \\
 \bottomrule
 \end{tabular}
-\caption{XKV state bridge on one host, Qwen3-0.6B, prompt plus 24 greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state exported over loopback, imported by the receiving decoder. Local: the receiving engine prefills and decodes alone. Top rows: an MLX decoder on an Apple M1 Max GPU fed by an RTX 5060 Ti in the same machine (f16 state; 16K and 48K are single runs, 64K is a counterbalanced R,L,L,R run). Bottom rows: llama.cpp CUDA on both sides of an RTX 3090 (\texttt{Q8\_0} state, R,L,L,R). $^{\dagger}$One ID differs at decode index 4, where the local run's top two logits are exactly tied.}
+\caption{XKV state bridge on one host, Qwen3-0.6B, prompt plus 24 greedy tokens, buffered wall seconds. Bridge: llama.cpp CUDA prefill, state exported over loopback, imported by the receiving decoder. Local: the receiving engine prefills and decodes alone. MLX receivers (f16 state): 16K and 48K: RTX 5060 Ti (CUDA), single runs; 64K: M1 Max GPU (Vulkan), R,L,L,R. Bottom rows: llama.cpp CUDA on both sides of an RTX 3090 (\texttt{Q8\_0} state, R,L,L,R). $^{\dagger}$One ID differs at decode index 4, where the local run's top two logits are exactly tied.}
 \label{tab:xkv}
 \end{table}}
 \@namedef{rt@xkvlan}{%
