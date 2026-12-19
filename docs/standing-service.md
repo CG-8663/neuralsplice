@@ -74,6 +74,7 @@ Build the SDK and worker together. Older SDK archives lack the prefix interface.
 ```sh
 git -C "$STRATA" apply "$PWD/receipts/2026-12-19-rtx3090-strata-e2e-managed/strata-rtx3090-e2e-defaults.diff"
 git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-prefix.patch"
+git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-prefill.patch"
 cmake -S "$STRATA/engine/src/q4lite" -B "$STRATA/build" -DCMAKE_BUILD_TYPE=Release -DQ4LITE_BW_Q4=ON -DQ4LITE_CUDA_ARCH=86
 cmake --build "$STRATA/build" --target q4lite_gpu q4lite_core strata_zstd_dec -j8
 make -B -C layer-splice/native ls-worker-strata-q4 STRATA_SRC="$STRATA/engine" STRATA_Q4_BUILD="$STRATA/build"
@@ -82,6 +83,9 @@ splice up Qwen4-35B-A3B-Compact.strata
 ```
 
 Keep the PLE GGUF, DFlash2 pack and `tokenizer.json` beside the model.
+The 3090 build uses the optimized cold prefill path by default. It keeps FP16 KV
+and the 4,096-token chunk size. Set `STRATA_SELECT_TC_V2=0` to use the original
+TF32 scorer without changing the attention kernel.
 The HTTP endpoint and worker default to 262,144 tokens. Use `--n-ctx` to change both.
 Send the full conversation on each turn. For greedy requests the worker
 keeps up to 16 prefix snapshots within half the free VRAM at startup.

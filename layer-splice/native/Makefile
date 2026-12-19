@@ -134,7 +134,7 @@ ls-worker-strata: ls_worker_strata.cpp ls_strata_worker.h lsp1.o lsp1.h
 
 # Strata Q4Lite (.strata packs + PLE-Q8/Q4 + DFlash2 Tree8 CUDA Graph worker).
 # Point STRATA_Q4_BUILD at a CMake build dir containing libq4lite_gpu.a + libq4lite_core.a
-# Apply strata-q4-prefix.patch before building both libraries (docs/standing-service.md).
+# Apply the prefix and prefill patches before building both libraries (docs/standing-service.md).
 # Without the SDK, compile protocol-only (--capabilities).
 STRATA_Q4_BUILD ?= $(STRATA_SRC)/build-q4
 STRATA_Q4_INC := -I$(STRATA_Q4_BUILD)/strata_geometry -I$(STRATA_SRC)/include -I$(STRATA_SRC)/src/q4lite -I$(STRATA_SRC)/src/ling32
