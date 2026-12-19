@@ -26,6 +26,7 @@ struct LsQ4Refusal : std::exception {
 #define LS_STRATA_Q4_DIE(msg) throw LsQ4Refusal(msg)
 #include "ls_strata_q4_loop.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -58,7 +59,7 @@ struct FakeQ4Engine {
     bool df2_enabled = true;
     int saved_pos = 0;
     int restored = 0;
-    int processed = 0;
+    std::atomic<int> processed{0};
 
     int chunk_size() const { return 4; }
     bool save_prefix() { saved_pos = cur_pos; return true; }
@@ -301,7 +302,7 @@ static void t_prefix() {
     CHECK(send({0}, LSP1_ROOT_DROP) == 0, "drop");
     CHECK(send({0}, LSP1_ROOT_RESTORE, true) == 1, "no image after drop");
     worker.join();
-    CHECK(eng.processed == 5 + 1 + 2 + 4 + 3 + 3, "prefilled %d tokens", eng.processed);
+    CHECK(eng.processed == 5 + 1 + 2 + 4 + 3 + 3, "prefilled %d tokens", eng.processed.load());
     CHECK(eng.restored == 3 && eng.resets == 1, "restores=%d resets=%d", eng.restored, eng.resets);
 }
 
@@ -404,6 +405,45 @@ static void t_f16_wire_bits() {
           "f16(NaN) %04x", ls_q4_f32_to_f16(std::numeric_limits<float>::quiet_NaN()));
 }
 
+static void t_stop_interrupts_output_wait_without_ack() {
+    Pipe pipe("stop-output");
+    FakeQ4Engine eng;
+    PieceTable pt;
+    std::vector<int32_t> eogs = { 19, 21 };
+    const uint32_t occupied = 99, shape[3] = { 1, 1, 1 };
+    CHECK(lsp1_produce(pipe.w_out, &occupied, sizeof(occupied), shape, 0, false) > 0,
+          "occupy output slot");
+    const uint32_t prompt = 7, in_shape[3] = { 1, 1, 0 };
+    CHECK(lsp1_produce(pipe.w_in, &prompt, sizeof(prompt), in_shape, 0, false) > 0,
+          "queue prompt");
+    std::atomic_bool stop{false};
+    LsStrataQ4Stats st{};
+    std::thread th([&] { st = ls_strata_q4_serve(eng, pipe.r_in, pipe.w_out, pt, eogs, &stop); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (eng.processed == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    CHECK(eng.processed == 1, "prompt dispatched before output wait");
+    const auto t0 = std::chrono::steady_clock::now();
+    stop = 1;
+    th.join();
+    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 2.0,
+          "stop did not interrupt missing output ack");
+}
+
+static void t_pending_input_not_dispatched_on_stop() {
+    Pipe pipe("stop-queued");
+    FakeQ4Engine eng;
+    PieceTable pt;
+    std::vector<int32_t> eogs = { 19, 21 };
+    const uint32_t prompt = 7, shape[3] = { 1, 1, 0 };
+    CHECK(lsp1_produce(pipe.w_in, &prompt, sizeof(prompt), shape, 0, false) > 0,
+          "queue prompt before stop");
+    std::atomic_bool stop{true};
+    LsStrataQ4Stats st{};
+    st = ls_strata_q4_serve(eng, pipe.r_in, pipe.w_out, pt, eogs, &stop);
+    CHECK(eng.processed == 0 && st.total_reqs == 0, "queued prompt dispatched after stop");
+}
+
 static void t_stop_flag_unwinds_the_idle_loop() {
     // A SIGTERM order must unwind the idle serve loop between 1 s poll ticks —
     // the old code parked in one 3600 s lsp1_consume and hung until a frame.
@@ -412,7 +452,7 @@ static void t_stop_flag_unwinds_the_idle_loop() {
     PieceTable pt;
     pt.loaded = true;
     std::vector<int32_t> eogs = { 19, 21 };
-    volatile sig_atomic_t stop = 0;
+    std::atomic_bool stop{false};
     LsStrataQ4Stats st{};
     std::thread th([&] { st = ls_strata_q4_serve(eng, pipe.r_in, pipe.w_out, pt, eogs, &stop); });
     std::this_thread::sleep_for(std::chrono::milliseconds(1300));
@@ -432,6 +472,8 @@ int main(int argc, char ** argv) {
     t_prefix();
     t_refusals();
     t_stop_flag_unwinds_the_idle_loop();
+    t_stop_interrupts_output_wait_without_ack();
+    t_pending_input_not_dispatched_on_stop();
     if (failures) {
         fprintf(stderr, "test_strata_q4_worker: %d failure(s)\n", failures);
         return 1;

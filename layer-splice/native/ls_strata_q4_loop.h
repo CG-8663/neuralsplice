@@ -9,8 +9,8 @@
 #include "lsp1.h"
 
 #include <algorithm>
-#include <csignal>
-
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -289,8 +289,19 @@ struct PieceTable {
     }
 };
 
-static inline void ls_q4_produce_tokens(lsp1_channel * out, const uint32_t * ids, uint32_t n,
-                                        uint32_t flags, bool end, const PieceTable & pt) {
+static inline bool ls_q4_produce(lsp1_channel *out, const void *data, uint64_t bytes,
+                                const uint32_t shape[3], uint32_t flags, bool end,
+                                const std::atomic_bool *stop) {
+    while (!(stop && *stop)) {
+        if (lsp1_produce_timeout(out, data, bytes, shape, flags, end, 1.0)) return true;
+        if (errno == E2BIG) LS_STRATA_Q4_DIE("output record exceeds channel capacity");
+    }
+    return false;
+}
+
+static inline bool ls_q4_produce_tokens(lsp1_channel * out, const uint32_t * ids, uint32_t n,
+                                        uint32_t flags, bool end, const PieceTable & pt,
+                                        const std::atomic_bool *stop) {
     constexpr uint32_t stride = 1 + LSP1_PIECE_BYTES / 4;
     constexpr uint32_t width = 1 + stride;
     uint32_t shape[3] = { 1, n, 1 };
@@ -312,13 +323,11 @@ static inline void ls_q4_produce_tokens(lsp1_channel * out, const uint32_t * ids
         }
         if (ok) {
             shape[2] = width;
-            if (!lsp1_produce(out, packet, static_cast<uint64_t>(n) * width * 4, shape, flags | LSP1_HAS_PIECES, end))
-                LS_STRATA_Q4_DIE("token+pieces record exceeds channel capacity");
-            return;
+            return ls_q4_produce(out, packet, static_cast<uint64_t>(n) * width * 4, shape,
+                                 flags | LSP1_HAS_PIECES, end, stop);
         }
     }
-    if (!lsp1_produce(out, ids, static_cast<uint64_t>(n) * 4, shape, flags, end))
-        LS_STRATA_Q4_DIE("token record exceeds channel capacity");
+    return ls_q4_produce(out, ids, static_cast<uint64_t>(n) * 4, shape, flags, end, stop);
 }
 
 struct LsStrataQ4Stats {
@@ -408,7 +417,7 @@ struct LsQ4Prefix {
 template <typename Eng>
 static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_channel * out,
                                           const PieceTable & pt, const std::vector<int32_t> & eog_ids,
-                                          const volatile sig_atomic_t * stop = nullptr) {
+                                          const std::atomic_bool * stop = nullptr) {
     auto is_eog = [&](int32_t tok) -> bool {
         return std::binary_search(eog_ids.begin(), eog_ids.end(), tok);
     };
@@ -429,6 +438,7 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
     std::string err;
 
     for (;;) {
+        if (stop && *stop) return st;
         uint32_t shape[3] = {}, flags = 0;
         if (buf.size() < lsp1_channel_capacity(in)) buf.resize(lsp1_channel_capacity(in));
         // Poll in 1 s ticks instead of one long park: lsp1_wait swallows EINTR
@@ -450,6 +460,7 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
                     std::chrono::steady_clock::now().time_since_epoch()).count() >= idle_deadline)
                 LS_STRATA_Q4_DIE("consume timeout");
         }
+        if (stop && *stop) return st;
         const bool pending_end = (flags & LSP1_END_OF_SESSION) != 0;
 
         if (flags & LSP1_COMMIT) {
@@ -469,7 +480,7 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
             in_sampled = false;
             const uint32_t reply[2] = { status, static_cast<uint32_t>(eng.pos()) };
             const uint32_t rshape[3] = { 1, 2, 1 };
-            lsp1_produce(out, reply, sizeof(reply), rshape, 0, pending_end);
+            if (!ls_q4_produce(out, reply, sizeof(reply), rshape, 0, pending_end, stop)) return st;
             if (pending_end) break;
             continue;
         }
@@ -497,11 +508,10 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
             st.total_offered += offered;
             st.total_accepted += accepted;
             const uint32_t reply_flags = (flags & LSP1_WANT_PIECES) | LSP1_MANAGED_DONE | eog_at(out_u32, emit);
-            ls_q4_produce_tokens(out, out_u32, emit, reply_flags, false, pt);
+            if (!ls_q4_produce_tokens(out, out_u32, emit, reply_flags, false, pt, stop)) return st;
             const uint32_t stats[LSP1_MANAGED_STATS] = { offered, accepted, rows, draft_us, verify_us, 0u };
             const uint32_t sshape[3] = { 1, LSP1_MANAGED_STATS, 1 };
-            if (!lsp1_produce(out, stats, sizeof(stats), sshape, 0, pending_end))
-                LS_STRATA_Q4_DIE("managed stats record exceeds channel capacity");
+            if (!ls_q4_produce(out, stats, sizeof(stats), sshape, 0, pending_end, stop)) return st;
             if (pending_end) break;
             continue;
         }
@@ -541,7 +551,7 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
             // expect a plain [1,1,1] u32 argmax record followed by [1,1,V] fp16 logits.
             reply_flags &= ~LSP1_WANT_PIECES;
         }
-        ls_q4_produce_tokens(out, &tok_u32, 1, reply_flags, want_logits ? false : pending_end, pt);
+        if (!ls_q4_produce_tokens(out, &tok_u32, 1, reply_flags, want_logits ? false : pending_end, pt, stop)) return st;
 
         if (want_logits) {
             const size_t full_v = logits_f32.size();
@@ -558,8 +568,7 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
             for (size_t i = 0; i < n_emit; ++i)
                 logits_f16[i] = ls_q4_f32_to_f16(logits_f32[i]);
             const uint32_t lshape[3] = { 1, 1, static_cast<uint32_t>(n_emit) };
-            if (!lsp1_produce(out, logits_f16.data(), static_cast<uint64_t>(n_emit) * 2, lshape, 0, pending_end))
-                LS_STRATA_Q4_DIE("SEND_LOGITS output exceeds channel capacity");
+            if (!ls_q4_produce(out, logits_f16.data(), static_cast<uint64_t>(n_emit) * 2, lshape, 0, pending_end, stop)) return st;
         } else if (just_prefilled && eng.has_df2()) {
             // Overlap initial DFlash2 draft after sending the prefill token so GPU work
             // runs while splice-core processes the prefill reply and sends LSP1_MANAGED.

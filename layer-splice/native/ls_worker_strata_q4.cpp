@@ -29,8 +29,9 @@
 /* SIGTERM/SIGINT are the supervisor's stop order: remember it and let the
  * serve loop (1 s poll ticks) unwind between frames — the default action
  * would kill the process mid-DMA and strand the GPU state on VFIO hosts. */
-static volatile sig_atomic_t g_stop = 0;
-static void on_stop_signal(int) { g_stop = 1; }
+static_assert(std::atomic_bool::is_always_lock_free);
+static std::atomic_bool g_stop{false};
+static void on_stop_signal(int) { g_stop.store(true, std::memory_order_relaxed); }
 
 
 #if defined(__has_include)
@@ -535,12 +536,8 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     }
     lsp1_channel_close(in);
     lsp1_channel_close(out);
-    // VFIO-friendly teardown: an orderly munlock/munmap of the PLE and a
-    // cudaDeviceReset leave no mapped region or half-drained DMA behind for
-    // the host to trip over when the worker is stopped under Proxmox.
-    if (has_ple)
-        ple.close();
-    cudaDeviceReset();
+    cudaDeviceSynchronize();
+    if (has_ple) ple.close();
     return true;
 }
 #endif
@@ -560,7 +557,10 @@ int main(int argc, char ** argv) {
         }
     }
 #if LS_STRATA_Q4_ENGINE
-    return parse_opts_and_run(argc, argv) ? 0 : 1;
+    const bool ok = parse_opts_and_run(argc, argv);
+    // Release the device only after the engine and its CUDA buffers leave scope.
+    cudaDeviceReset();
+    return ok ? 0 : 1;
 #else
     die("built without Strata Q4Lite SDK (set STRATA_SRC and STRATA_Q4_BUILD)");
     return 1;

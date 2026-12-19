@@ -117,6 +117,10 @@ size_t   lsp1_channel_dtype_size(const lsp1_channel *ch);
  * flags OR-ed with END_OF_SESSION when end=true. Returns the write_seq. */
 uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
                       const uint32_t shape[3], uint32_t flags, bool end);
+/* Returns 1 on publication, 0 on timeout (ETIMEDOUT) or oversize (E2BIG). */
+uint32_t lsp1_produce_timeout(lsp1_channel *ch, const void *payload, uint64_t nbytes,
+                              const uint32_t shape[3], uint32_t flags, bool end,
+                              double timeout_s);
 
 /* Wait for the next record. Returns:
  *   1  record ready (peek/ack now valid)

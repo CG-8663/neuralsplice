@@ -282,20 +282,25 @@ size_t lsp1_channel_dtype_size(const lsp1_channel *ch) {
     }
 }
 
-uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
-                      const uint32_t shape[3], uint32_t flags, bool end) {
+static uint32_t produce_until(lsp1_channel *ch, const void *payload, uint64_t nbytes,
+                              const uint32_t shape[3], uint32_t flags, bool end,
+                              double timeout_s) {
     if (nbytes > ch->capacity) {
         errno = E2BIG;
         return 0;
     }
     /* Wait for consumer ack of the previous slot. Sleep on the stale
      * observed read_seq, never a fresh re-read (lost wake). */
+    double deadline = timeout_s < 0 ? -1.0 : now_s() + timeout_s;
     for (;;) {
         uint32_t w = load_acq(ch, OFF_WSEQ);
         uint32_t r = load_acq(ch, OFF_RSEQ);
         if (r == w)
             break;
-        spin_or_park(ch, OFF_RSEQ, r, -1.0);
+        if (!spin_or_park(ch, OFF_RSEQ, r, deadline)) {
+            errno = ETIMEDOUT;
+            return 0;
+        }
     }
     uint32_t seq = load_acq(ch, OFF_WSEQ) + 1;
     uint32_t s0 = shape ? shape[0] : 0, s1 = shape ? shape[1] : 0,
@@ -309,7 +314,18 @@ uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
     memcpy(ch->mm + LSP1_HEADER_SIZE, payload, (size_t) nbytes);
     store_rel(ch, OFF_WSEQ, seq); /* release: payload visible before seq */
     futex_op((volatile uint32_t *)(ch->mm + OFF_WSEQ), FUTEX_WAKE, 1, NULL);
-    return seq;
+    return timeout_s < 0 ? seq : 1;
+}
+
+uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
+                      const uint32_t shape[3], uint32_t flags, bool end) {
+    return produce_until(ch, payload, nbytes, shape, flags, end, -1.0);
+}
+
+uint32_t lsp1_produce_timeout(lsp1_channel *ch, const void *payload, uint64_t nbytes,
+                              const uint32_t shape[3], uint32_t flags, bool end,
+                              double timeout_s) {
+    return produce_until(ch, payload, nbytes, shape, flags, end, timeout_s);
 }
 
 int lsp1_wait(lsp1_channel *ch, double timeout_s) {
