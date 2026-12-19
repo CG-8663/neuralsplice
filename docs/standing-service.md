@@ -33,6 +33,26 @@ policy or `--tier2-shm PATH` for a fresh advisory page. Start the optional
 that page. Missing or stale advice never blocks decoding. On the managed
 path, check `splice doctor` and `GET /v1/splice/stats` on port 18092.
 
+### Find a compatible drafter
+
+Run `splice init --model thinkingmachines/Inkling-2-Mini` to see candidate
+drafters. A Hugging Face card must name the target in `base_model` and set
+`base_model_relation: drafter`. A `dflash2` or `eagle3` tag alone does not
+establish that relationship.
+
+Keep the GGUF and its model card together in the Hugging Face cache.
+`splice up MODEL.gguf --dry-run` lists the local candidates without loading
+them. NeuralSplice does not download weights or run code from a model card.
+Set `HF_HUB_OFFLINE=1` to use only local metadata. For a loose GGUF, add
+`--hf-repo OWNER/MODEL` to specify the target. Use `--no-auto-draft` to
+skip Hugging Face discovery.
+
+`splice up MODEL.gguf` compares the local DFlash2 and EAGLE3 candidates
+against the native server. A candidate must match the reference output,
+including all 128 token IDs on the holdout, and beat the reference timings.
+Use `--retune` to repeat the comparison. To choose a specific drafter
+instead, pass `--draft-spec draft-dflash2 --draft-model DRAFT.gguf`.
+
 ## What a host runs
 
 Install `splice` with `pip install -e ./composer` and Zig 0.17.1 for a local

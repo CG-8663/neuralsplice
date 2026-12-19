@@ -280,6 +280,24 @@ def test_init_complete_pair_exits_0(monkeypatch, capsys, tier):
     assert "splice up" in capsys.readouterr().out
 
 
+def test_init_distinguishes_metadata_from_local_trials(monkeypatch, capsys, tmp_path, no_tools):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    snapshot = tmp_path / "models--test--draft/snapshots/pinned"
+    snapshot.mkdir(parents=True)
+    (snapshot / "README.md").write_text(
+        "---\nbase_model_relation: drafter\nbase_model: test/base\ntags: [dflash2]\n---\n"
+    )
+    args = ["--model", "test/base"]
+    _cli(monkeypatch, "amd-rdna4", {}, args)
+    text = capsys.readouterr().out
+    assert "test/draft" in text and "needs GGUF" in text
+    (snapshot / "draft.gguf").touch()
+    _cli(monkeypatch, "amd-rdna4", {}, [*args, "--json"])
+    row, = json.loads(capsys.readouterr().out)["drafters"]
+    assert row["state"] == "pending probe" and row["gguf"] == str(snapshot / "draft.gguf")
+
+
 def test_init_json_is_the_plan(monkeypatch, capsys, no_tools):
     assert _cli(monkeypatch, "amd-rdna4", {}, ["--json"]) == 1
     plan = json.loads(capsys.readouterr().out)
