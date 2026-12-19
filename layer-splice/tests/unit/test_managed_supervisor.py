@@ -62,6 +62,57 @@ def test_draft_model_and_depth_reach_the_worker_and_the_door(target, capsys):
     assert _flag(out["door"], "--spec-k") == "3"
 
 
+@pytest.fixture
+def chonk(target):
+    head = target.with_name("mtp.gguf")
+    _mk_gguf(target, arch="nemochonk", experts=128, topk=8)
+    _mk_gguf(head, arch="nemochonk", extra=[("nemochonk.nextn_predict_layers", 4, 1)])
+    return ["--model", str(target), "--draft-model", str(head), "--chonk-cache-mib", "4096"]
+
+
+def test_chonk_limits_managed_rounds_and_respawns_with_cache(chonk, capsys):
+    rc, out, err = _dry_run(capsys, *chonk)
+    assert rc == 0, err
+    (stage,) = out["plan"]["stages"]
+    argv = stage["argv"]
+    assert _flag(argv, "--draft-spec") == "draft-mtp" and _flag(argv, "--draft-model") == chonk[3]
+    assert _flag(argv, "--chonk-cache-mib") == "4096" and int(_flag(argv, "--n-gpu-layers")) > 0
+    assert "--chonk-cache-mib 4096" in _flag(out["door"], "--worker-cmd")
+    assert "--managed-decode" in out["door"] and _flag(out["door"], "--spec-k") == "2"
+    assert not out["native_candidates"]
+
+
+@pytest.mark.parametrize("extra", [
+    ["--chonk-cache-mib", "0"], ["--chonk-cache-mib", "-1"], ["--chonk-cache-mib", str(1 << 50)],
+    ["--n-ctx", "258"], ["--spec-k", "3"], ["--draft-spec", "draft-simple"], ["--draft-model", ""],
+    ["--hot-experts", "2"], ["--alt-target", "other.gguf"],
+])
+def test_chonk_refuses_incompatible_settings(chonk, capsys, extra):
+    with pytest.raises(SystemExit) as exc:
+        _dry_run(capsys, *chonk, *extra)
+    assert exc.value.code == 2
+
+
+def test_chonk_refuses_wrong_trunk_and_head(chonk, capsys, target):
+    rc, _, err = _dry_run(capsys, *chonk, "--draft-model", str(target))
+    assert rc == 2 and "matching NemoChonk MTP" in err
+    rc, _, err = _dry_run(capsys, *chonk, "--model", str(target.with_name("draft.gguf")))
+    assert rc == 2 and "NemoChonk trunk" in err
+
+
+def test_chonk_refuses_truncated_head(chonk, capsys, tmp_path):
+    (tmp_path / "mtp.gguf").write_bytes(b"GGUF")
+    rc, _, err = _dry_run(capsys, *chonk)
+    assert rc == 2 and "invalid --draft-model" in err
+
+
+def test_chonk_never_falls_back_to_cpu(chonk, capsys, monkeypatch):
+    engines = splice_cli.auto_router.probe_engines()
+    monkeypatch.setattr(splice_cli.auto_router, "probe_engines", lambda: {"llamacpp-cpu": engines["llamacpp-cpu"]})
+    rc, _, err = _dry_run(capsys, *chonk)
+    assert rc == 2 and "one GPU worker" in err
+
+
 def test_without_draft_spec_nothing_changes(target, capsys):
     rc, out, _ = _dry_run(capsys, "--model", str(target))
     assert rc == 0

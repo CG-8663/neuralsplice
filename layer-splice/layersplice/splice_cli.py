@@ -47,6 +47,7 @@ import shlex
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -716,6 +717,8 @@ def managed_flags(args) -> list:
     for name in ("draft_spec", "draft_model"):
         if value := getattr(args, name, ""):
             flags += ["--" + name.replace("_", "-"), value]
+    if (mib := getattr(args, "chonk_cache_mib", None)) is not None:
+        flags += ["--chonk-cache-mib", str(mib)]
     return flags
 
 
@@ -1302,6 +1305,20 @@ def serve(args) -> int:
             return 2
         engines = {"llamacpp-cpu": engines["llamacpp-cpu"]}
     r = auto_router.decide(p, engines, draft, args.budget_gb, args.spec_k)
+    if getattr(args, "chonk_cache_mib", None) is not None:
+        if (r.mode != "monolith" or r.engine != "llamacpp" or p.fmt != "gguf"
+                or p.arch != "nemochonk" or not p.is_moe or p.nextn_layers):
+            print("[splice] --chonk-cache-mib needs a NemoChonk trunk on one GPU worker", file=sys.stderr)
+            return 2
+        try:
+            head = auto_router.profile_gguf(args.draft_model)
+        except (OSError, ValueError, struct.error, KeyError) as exc:
+            print(f"[splice] invalid --draft-model: {exc}", file=sys.stderr)
+            return 2
+        if (head.arch != p.arch or head.nextn_layers != 1 or head.hidden != p.hidden or head.vocab != p.vocab
+                or (head.tokenizer_fp and p.tokenizer_fp and head.tokenizer_fp != p.tokenizer_fp)):
+            print("[splice] --chonk-cache-mib needs a matching NemoChonk MTP head", file=sys.stderr)
+            return 2
     # With a draft model, the adaptive policy beat static K=3, the on policy and the online
     # bandit on a held-out mixed panel, every leg token-identical
     # (receipts/2026-12-16-5060ti-adaptive-k-mixed).
@@ -1580,6 +1597,7 @@ def main(argv=None) -> int:
                     help="managed decode: llama.cpp speculator types the target worker hosts in-process "
                          "(draft-mtp, draft-dflash2, draft-simple, ngram-simple, ...)")
     sv.add_argument("--draft-model", default="", help="managed decode: draft GGUF for --draft-spec types that need one")
+    sv.add_argument("--chonk-cache-mib", type=int, help="NemoChonk GPU expert cache in MiB; implies draft-mtp, K=2")
     sv.add_argument("--splice-only", action="store_true",
                     help="require NeuralSplice-specific endpoints/response fields; skip native handoff")
     sv.add_argument("--component-profile", default="", help="F.1 JSON from splice-core profile")
@@ -1630,6 +1648,13 @@ def main(argv=None) -> int:
                     help="also measure every serving arm for this model and record the fastest lossless one")
     args = ap.parse_args(argv)
     if args.cmd == "serve":
+        if args.chonk_cache_mib is not None:
+            if not 0 < args.chonk_cache_mib <= sys.maxsize >> 20 or args.n_ctx < 259:
+                ap.error("--chonk-cache-mib requires a positive cache size and --n-ctx >= 259")
+            if not args.draft_model or args.draft_spec not in ("", "draft-mtp") or args.spec_k not in (0, 2):
+                ap.error("--chonk-cache-mib requires --draft-model with draft-mtp and --spec-k 2")
+            args.draft_spec = "draft-mtp"
+            args.spec_k = 2
         managed = bool(managed_flags(args))
         if managed:
             # splice-core refuses --managed-decode beside these; say so before

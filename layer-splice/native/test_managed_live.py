@@ -57,8 +57,9 @@ class Worker:
         mb.ChannelWriter.create(session, "out", (1, 1, 262144), "u32").close()
         self.r = mb.ChannelReader.open(session, "out", timeout_s=5)
         self.log = tempfile.TemporaryFile()
-        self.proc = subprocess.Popen(worker_argv(args, session, "in", "out", extra), stderr=self.log,
-                                     env=dict(os.environ, LS_WORKER_RESIDENT="1"))
+        env = os.environ.copy()
+        env.pop("LS_WORKER_RESIDENT", None)  # allow orderly shutdown and cache counter flush
+        self.proc = subprocess.Popen(worker_argv(args, session, "in", "out", extra), stderr=self.log, env=env)
 
     def text(self):
         return os.pread(self.log.fileno(), self.log.tell(), 0).decode(errors="replace")
@@ -120,11 +121,33 @@ class Worker:
                 self.send([1], mb.FLAG_COMMIT)
         return out, total, rounds
 
+    def finish_chonk(self, mtp):
+        self.send(RESET, mb.FLAG_COMMIT | mb.FLAG_RESET | mb.FLAG_END_OF_SESSION)
+        assert self.proc.wait(timeout=60) == 0, self.text()[-2000:]
+        log = self.text()
+        assert re.search(rf"Chonk device=(CUDA0|Vulkan0) cache_mib=[1-9]\d* n_rs_seq={2 if mtp else 0}\b", log)
+        stats = chonk_stats(log, mtp)
+        print("MTP-2" if mtp else "serial", json.dumps(stats, sort_keys=True), flush=True)
+
     def close(self):
         if self.proc.poll() is None:
             self.proc.terminate()
         self.proc.wait(timeout=30)
         mb.destroy(self.session)
+
+
+def chonk_stats(log, mtp):
+    records = re.findall(r"^MOE_CACHE_STATS (.+)$", log, re.MULTILINE)
+    assert len(records) == 1, f"expected one target cache, got {len(records)}"
+    stats = json.loads(records[0])
+    assert stats["hits"] > 0 and stats["gpu_misses"] > 0 and stats["h2d_bytes"] > 0, stats
+    assert stats["cpu_misses"] == 0 and stats["lookups"] == stats["hits"] + stats["gpu_misses"], stats
+    if mtp:
+        assert 0 < stats["prefetch_issued"] <= stats["gpu_misses"], stats
+        assert 0 < stats["prefetch_bytes"] <= stats["h2d_bytes"], stats
+    else:
+        assert stats["prefetch_issued"] == stats["prefetch_bytes"] == 0, stats
+    return stats
 
 
 def tokenize(model, text):
@@ -208,6 +231,9 @@ def main():
     cut = argv.index("--") if "--" in argv else len(argv)
     args = ap.parse_args(argv[:cut])
     args.worker = argv[cut + 1:]
+    chonk = "--chonk-cache-mib" in args.worker
+    if chonk:
+        assert args.draft_spec == "draft-mtp" and args.draft_model and args.k == 2 and args.n_gpu_layers > 0
     extra = [f for flag, v in (("--draft-spec", args.draft_spec), ("--draft-model", args.draft_model)) if v
              for f in (flag, v)]
     assert extra, "give --draft-spec and/or --draft-model: an in-worker drafter is the point"
@@ -216,6 +242,8 @@ def main():
     ref = Worker(f"managed-ref-{os.getpid()}", args, [])
     try:
         expected = [ref.plain(p, args.n) for p in prompts]
+        if chonk:
+            ref.finish_chonk(False)
     finally:
         ref.close()
     print(f"reference: {len(prompts)} prompts x {args.n} IDs from the drafter-free serial worker", flush=True)
@@ -235,6 +263,9 @@ def main():
             assert w.managed(p, args.n, 0)[0] == want and w.plain(p, args.n) == want, f"prompt {i}: plain IDs differ"
             assert w.managed(p, args.n, args.k, rollback=True)[0] == want, f"prompt {i}: IDs differ after a rollback"
         assert "in-worker drafter admitted" in w.text(), w.text()[-2000:]
+        if chonk:
+            assert offered > accepted > 0, "need both accepted and rejected MTP proposals"
+            w.finish_chonk(True)
         for line in w.text().splitlines():
             if "economics" in line:
                 print("gate:", line, flush=True)

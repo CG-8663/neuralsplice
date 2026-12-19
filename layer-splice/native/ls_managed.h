@@ -1,6 +1,22 @@
 // Managed decode round (LSP1_MANAGED) and the in-worker drafter seam.
 #pragma once
 #include <cstdint>
+#include "lsp1.h"
+
+static inline bool managed_request_ok(uint32_t anchor, uint32_t k, uint32_t vocab, int pos, int ctx, uint32_t ceiling) {
+    return anchor < vocab && k <= ceiling && pos >= 0 && pos < ctx && k < (uint32_t) (ctx - pos);
+}
+
+static inline uint32_t managed_reply_flags(uint32_t request, uint32_t eog, uint32_t emit) {
+    // The ordinal of an EOG on a rejected row must not terminate the request.
+    if ((eog >> LSP1_EOG_SHIFT) > emit) eog = 0;
+    return eog | (request & LSP1_WANT_PIECES) | LSP1_MANAGED_DONE;
+}
+
+static inline bool managed_send_stats(lsp1_channel * out, const uint32_t (&stats)[LSP1_MANAGED_STATS]) {
+    const uint32_t shape[3] = { 1, LSP1_MANAGED_STATS, 1 };
+    return lsp1_produce(out, stats, sizeof(stats), shape, 0, false) != 0;
+}
 
 // The target's own argmax rows settle a round: a proposal counts only while every
 // proposal before it matched. The reply is emit = accepted + 1 target tokens.
@@ -60,19 +76,23 @@ struct LsSpecDrafter final : LsDrafter {
     llama_context * dft = nullptr;
     common_batch seen;
     llama_tokens history, draft; // history: every row the target holds
+#ifdef HAVE_LLAMA_CHONK
+    std::vector<uint8_t> initial_mtp;
+#endif
     int offered = 0;
     // A drafter that missed a row keeps quiet until the next reset.
     bool synced = true, begun = false;
 
     // Throws when llama.cpp refuses the combination.
     LsSpecDrafter(llama_model * model, llama_context * tgt, const std::string & types,
-                  const std::string & draft_model, int n_max, int n_gpu_layers) : seen(tgt) {
+                  const std::string & draft_model, int n_max, int n_gpu_layers, ggml_backend_dev_t device) : seen(tgt) {
         auto & sp = base.speculative;
         sp.types = types.empty() ? common_speculative_types_from_gguf(draft_model)
                                  : common_speculative_types_from_names(string_split<std::string>(types, ','));
         sp.draft.mparams.path = draft_model;
         sp.draft.n_max = n_max;
         sp.draft.n_gpu_layers = n_gpu_layers;
+        if (device) sp.draft.devices = { device, nullptr };
         base.n_ctx = (int32_t) llama_n_ctx(tgt);
         base.n_batch = (int32_t) llama_n_batch(tgt);
         base.n_ubatch = (int32_t) llama_n_ubatch(tgt);
@@ -83,6 +103,15 @@ struct LsSpecDrafter final : LsDrafter {
         loaded = common_speculative_init_from_params(params_dft, model, tgt);
         dft = loaded->context();
         if (!draft_model.empty() && !dft) throw std::runtime_error("draft model load failed");
+        if (device) {
+            const auto * head = llama_get_model(dft);
+            char arch[64] = {};
+            llama_model_meta_val_str(head, "general.architecture", arch, sizeof(arch));
+            if (std::string(arch) != "nemochonk" || llama_model_n_layer_nextn(head) != 1 ||
+                llama_model_n_embd_out(head) != llama_model_n_embd_out(model) ||
+                llama_vocab_n_tokens(llama_model_get_vocab(head)) != llama_vocab_n_tokens(llama_model_get_vocab(model)))
+                throw std::runtime_error("expected a matching NemoChonk MTP head");
+        }
         // shortcut: no checkpointed draft contexts, add llama-server's snapshot path for a recurrent draft model.
         if (dft && common_context_can_seq_rm(dft) != COMMON_CONTEXT_SEQ_RM_TYPE_PART)
             throw std::runtime_error("draft context cannot trim positions");
@@ -90,6 +119,10 @@ struct LsSpecDrafter final : LsDrafter {
         sp.draft.ctx_dft = dft;
         spec.reset(common_speculative_init(sp, 1));
         if (!spec) throw std::runtime_error("no speculative implementation matches --draft-spec");
+#ifdef HAVE_LLAMA_CHONK
+        if (device && !common_speculative_get_state(spec.get(), 0, initial_mtp))
+            throw std::runtime_error("cannot save initial MTP hidden row");
+#endif
     }
 
     void observe(const int32_t * ids, int n, int32_t pos0) override {
@@ -109,6 +142,9 @@ struct LsSpecDrafter final : LsDrafter {
         if (pos == 0) {
             synced = true;
             begun = false;
+#ifdef HAVE_LLAMA_CHONK
+            if (!initial_mtp.empty()) common_speculative_set_state(spec.get(), 0, initial_mtp);
+#endif
         }
         if ((size_t) pos > history.size()) synced = false;
         if (!synced) return;
@@ -141,6 +177,7 @@ struct LsSpecDrafter final : LsDrafter {
 
     void accept(int n) override {
         if (offered) common_speculative_accept(spec.get(), 0, (uint16_t) n);
+        offered = 0;
     }
 };
 #endif

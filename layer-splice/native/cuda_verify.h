@@ -75,7 +75,8 @@ static int cuda_verify_failures(llama_context * ctx, llama_batch_ext * batch, in
 // run would have: the next row's logits must match bitwise. t = 0 is a full accept, where the next
 // row must replay every pending row. Caller owns an empty context.
 static int cuda_rollback_failures(llama_context * ctx, llama_batch_ext * batch, int vocab,
-                                  std::initializer_list<int> prefixes) {
+                                  std::initializer_list<int> prefixes, int width = CUDA_VERIFY_ROWS) {
+    if (width < 2 || width > CUDA_VERIFY_ROWS) return -1;
     auto submit = [&](int pos, int n, bool all) {
         llama_batch_ext_clear(batch);
         for (int i = 0; i < n; ++i) {
@@ -91,8 +92,8 @@ static int cuda_rollback_failures(llama_context * ctx, llama_batch_ext * batch, 
     std::vector<float> ref(vocab);
     int failures = 0;
     for (int prefix : prefixes) {
-        for (int t = 0; t < CUDA_VERIFY_ROWS; ++t) {
-            const int keep = CUDA_VERIFY_ROWS - t;
+        for (int t = 0; t < width; ++t) {
+            const int keep = width - t;
             llama_memory_clear(mem, true);
             if (!submit(0, prefix, false)) return -1;
             for (int j = 0; j <= keep; ++j) if (!submit(prefix + j, 1, true)) return -1;
@@ -100,7 +101,7 @@ static int cuda_rollback_failures(llama_context * ctx, llama_batch_ext * batch, 
             if (!row) return -1;
             std::memcpy(ref.data(), row, sizeof(float) * vocab);
             llama_memory_clear(mem, true);
-            if (!submit(0, prefix, false) || !submit(prefix, CUDA_VERIFY_ROWS, true)) return -1;
+            if (!submit(0, prefix, false) || !submit(prefix, width, true)) return -1;
             if (!llama_memory_seq_rm(mem, 0, prefix + keep, -1)) {
                 std::fprintf(stderr, "FAIL rollback prefix=%d trim=%d refused\n", prefix, t);
                 ++failures;
@@ -108,7 +109,7 @@ static int cuda_rollback_failures(llama_context * ctx, llama_batch_ext * batch, 
             }
             if (!submit(prefix + keep, 1, true) || !(row = llama_get_logits_ith(ctx, 0))) return -1;
             for (int k = 0; k < vocab; ++k) {
-                if (std::memcmp(row + k, ref.data() + k, sizeof(float))) {
+                if (!std::isfinite(row[k]) || std::memcmp(row + k, ref.data() + k, sizeof(float))) {
                     std::fprintf(stderr, "FAIL rollback prefix=%d trim=%d logit=%d %a vs %a\n",
                                  prefix, t, k, row[k], ref[k]);
                     ++failures;
