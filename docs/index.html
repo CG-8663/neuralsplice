@@ -205,6 +205,7 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
     <span class="mast__mark">NeuralSplice</span>
     <nav class="mast__nav">
       <a href="#how">How it works</a>
+      <a href="#independent-240k">240K retest</a>
       <a href="#numbers">Held-out</a>
       <a href="#speedups">Speedups</a>
       <a href="#engines">Engines</a>
@@ -216,35 +217,36 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
     <span class="label label--ember">v1.0 · Apache-2.0 · OpenAI-compatible :18092</span>
     <h1 class="nameplate">NeuralSplice</h1>
     <p class="hero__lede">
-      <strong>Let one engine read the prompt and another write the answer.</strong>
-      NeuralSplice translates working memory between compatible engines during a request.
-      On one GPU, a worker can also check several guesses at once.
-      The RTX 3090 numbers below come from that single-worker path with
-      Qwen4-35B-A3B Compact, Strata Q4Lite and DFlash2.
+      <strong>Let one engine read the prompt and another write the answer, without changing a single greedy token.</strong>
+      NeuralSplice translates live working memory across compatible engines and runs parity-gated
+      speculative decode on a single GPU. On one RTX 3090, wrapping Strata Q4Lite and DFlash2
+      hits <strong>303.79 tok/s</strong> warm decode (within ~2% of 309.89 tok/s bare CLI)
+      and <strong>256.7 tok/s</strong> warm code decode at occupied 240K context in an independent zero-flag retest.
     </p>
     <div class="hero__actions">
       <a class="btn btn-ember" href="#quickstart">Quickstart</a>
-      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/tree/main/receipts/2026-12-19-rtx3090-strata-e2e-managed">RTX 3090 run data</a>
-      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/blob/main/paper/neuralsplice.pdf">Read the paper</a>
+      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/blob/main/paper/neuralsplice.pdf">Read the paper (PDF)</a>
+      <a class="btn btn-ghost" href="https://gist.github.com/wjarka/2b59912554fb0513dc6a6a2a01677413">240K RTX 3090 retest</a>
+      <a class="btn btn-ghost" href="https://github.com/joshuaswarren/neuralsplice/tree/main/receipts/2026-12-19-rtx3090-strata-e2e-managed">Short-prompt ABBA data</a>
     </div>
   </div>
 
   <div class="stats">
     <div class="stat">
       <div class="stat__num">304<em> tok/s</em></div>
-      <div class="stat__cap label">Warm decode vs 138 plain · 2.20×</div>
+      <div class="stat__cap label">RTX 3090 warm decode vs 138 plain · 2.20× (280 HTTP wall)</div>
     </div>
     <div class="stat">
-      <div class="stat__num">280<em> tok/s</em></div>
-      <div class="stat__cap label">Buffered HTTP vs 133 plain · 2.10×</div>
+      <div class="stat__num">257<em> tok/s</em></div>
+      <div class="stat__cap label">Independent 240K code decode · 2.28× plain · +46% vs MTP-3</div>
     </div>
     <div class="stat">
-      <div class="stat__num">272<em> tok/s</em></div>
-      <div class="stat__cap label">Streaming HTTP · separate 12 requests</div>
+      <div class="stat__num">83.3<em>×</em></div>
+      <div class="stat__cap label">240K prefix reuse · 93.84 s → 1.13 s · 18/18 exact IDs</div>
     </div>
     <div class="stat">
-      <div class="stat__num">48<em>/48</em></div>
-      <div class="stat__cap label">Greedy sequences matched · 12 prompts, four passes</div>
+      <div class="stat__num">5.57<em>×</em></div>
+      <div class="stat__cap label">ANE Conductor scoring vs CPU batch · 260.3 tok/s · 0-ULP</div>
     </div>
   </div>
 
@@ -262,20 +264,16 @@ splice up                      your app ──OpenAI API──▶ <span class="h
                                 └── live counters: GET /v1/splice/stats</pre>
     <div class="tiers" style="margin-top:24px">
       <div class="plate tier">
-        <span class="label">Tier 1 · shipped</span>
+        <span class="label label--ember">Tier 1 · shipped · CPU L1 bandit</span>
         <h3>Neural Reflex</h3>
-        <div class="spec">CPU · under 5 µs · averaged 0.3–0.5 µs</div>
-        <p>Reflex can reduce the number of guesses when checking them gets expensive.
-        In the RTX 5090 test it reused phrases from the prompt. The target model
-        kept the matching prefix and discarded the rest.</p>
+        <div class="spec">Host CPU · 0.4 µs nominal (0.3–0.5 µs measured)</div>
+        <p>Sets speculative draft depth round by round in L1 cache and drops back to plain decode when verification costs more than it saves. On RTX 5090 (Qwen3-14B), Reflex hit 164.42 tok/s (+22.4% vs plain) with 20/20 exact replies while native controls diverged.</p>
       </div>
       <div class="plate tier tier--conductor">
-        <span class="label label--beacon">Tier 2 · optional · experimental</span>
+        <span class="label label--beacon">Tier 2 · Apple Neural Engine sidecar · #210</span>
         <h3>Neural Conductor</h3>
-        <div class="spec">Optional neural processor</div>
-        <p>Conductor reads timing and model signals and can advise Reflex to
-        stop drafting. The RTX 3090 test used a fixed draft policy with
-        adaptive control off.</p>
+        <div class="spec">ANE sidecar · 5.57× faster scoring · 260.3 tok/s · 0-ULP</div>
+        <p>Prompt-trained ANE branch drafter runs asynchronously beside GPU verify: 539.1 µs vs 3,005.5 µs matched CPU batch, hitting 260.3 tok/s warm median on Apple M6 (+10.2% vs CPU batch, +116.4% vs plain MLX) with 0-ULP verifier parity. Opt-in benchmark today; live service wiring is in <a href="https://github.com/joshuaswarren/neuralsplice/pull/213">PR #213</a>. The RTX 3090 runs used a fixed draft policy with adaptive control off.</p>
       </div>
     </div>
     <div class="plate">
@@ -285,8 +283,36 @@ splice up                      your app ──OpenAI API──▶ <span class="h
       split routes, so a second GPU or machine can join mid-run.
       <a href="https://github.com/joshuaswarren/neuralsplice/tree/main/formal/lean">Lean 4 proofs</a> and a
       <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/formal/SpecFabricRollback.tla">TLA+ model</a> check the rollback
-      rules that keep rejected guesses out of the answer.</p>
+      and seqlock protocol invariants (SHA-256-pinned to 8 production sources), paired with runtime bit-exact calibration.</p>
     </div>
+  </section>
+
+  <section id="independent-240k">
+    <div class="sec-head">
+      <h2>Independent RTX 3090 verification at 240K context</h2>
+      <span class="label">commit 3ed1dbe6 · zero flags · Qwen4-35B-A3B Compact</span>
+    </div>
+    <p>An independent third-party retest (<a href="https://gist.github.com/wjarka/2b59912554fb0513dc6a6a2a01677413">full report</a>)
+    launched <code>splice up Qwen4-35B-A3B-Compact.strata</code> with zero serving flags and zero
+    <code>STRATA_*</code>/<code>LS_*</code> variables across three 245,760–245,909-token histories in the default 262,144-token window.</p>
+    <table>
+      <caption class="label">Single RTX 3090 24 GB · 20.3 GiB RAM-locked Q8 PLE · peak 22,906 MiB VRAM · 50 requests, 0 respawns</caption>
+      <thead>
+        <tr><th>Workload (occupied 240K context)</th><th class="num">Production MTP-3</th><th class="num">Plain Q4 control</th><th class="num">Managed Q4 (<code>splice up</code>)</th></tr>
+      </thead>
+      <tbody>
+        <tr class="win"><td><strong>Warm code follow-up decode</strong> (192 tok)</td><td class="num">175.8 tok/s</td><td class="num">112.5 tok/s</td><td class="num"><strong>256.7 tok/s</strong> (2.28× plain, +46% prod)</td></tr>
+        <tr class="win"><td><strong>Warm marker retrieval decode</strong> (60 tok)</td><td class="num">235.5 tok/s</td><td class="num">113.8 tok/s</td><td class="num"><strong>373.0 tok/s</strong> (3.28× plain)</td></tr>
+        <tr class="win"><td><strong>Median cached 240K code follow-up</strong> (HTTP wall)</td><td class="num">1.79 s</td><td class="num">2.09 s</td><td class="num"><strong>1.13 s</strong> (−37% vs prod)</td></tr>
+        <tr class="win"><td><strong>Complete warm 3-turn round</strong> (2 rounds)</td><td class="num">6.04–8.00 s</td><td class="num">4.95–4.97 s</td><td class="num"><strong>2.85–2.89 s</strong> (2.1–2.8× faster)</td></tr>
+        <tr class="win"><td><strong>Streaming 192-tok code TTFT / wall</strong></td><td class="num">0.775 / 1.768 s</td><td class="num">0.388 / 2.095 s</td><td class="num"><strong>0.377 / 1.113 s</strong> (−51% TTFT)</td></tr>
+        <tr><td>Cold 240K parser (HTTP wall)</td><td class="num"><strong>59.20 s</strong></td><td class="num">94.85 s</td><td class="num">93.80 s (1.58× slower; <a href="https://github.com/joshuaswarren/neuralsplice/pull/212">#212</a> open)</td></tr>
+      </tbody>
+    </table>
+    <p class="callout">
+      <strong>Parity and reuse:</strong> Worker logs confirmed <code>reused=245760</code> across follow-ups, cutting full-request code latency from 93.84 s forced-fresh to 1.13 s cached (<strong>83.3×</strong> reuse speedup). Exact raw-token-ID and UTF-8 byte parity passed <strong>12/12</strong> managed vs plain (1,776 positions) and <strong>18/18</strong> cached vs fresh (2,664 positions).<br />
+      <strong>Scope and open gaps:</strong> Fixed-order workload test (not ABBA or repeated cold trials). Production runs IQ4_XS weights rather than Compact Q4, so cross-production raw-ID parity is not claimed. Cold 240K prefill trails production (93.80 s vs 59.20 s) while <a href="https://github.com/joshuaswarren/neuralsplice/pull/212">PR #212</a> optimizes FP16 attention and packed projections. Current <code>.strata</code> managed decode covers greedy (<code>temperature=0</code>) text with single-prefix retention; OpenAI tool calling, reasoning controls, local GPU vision, multi-prefix LRU caching, and non-zero temperature speculative rejection sampling are active follow-ups.
+    </p>
   </section>
 
   <section id="numbers">
@@ -313,23 +339,19 @@ splice up                      your app ──OpenAI API──▶ <span class="h
       faster numbers that answer differently. Every NeuralSplice arm matched all
       2,560 reference token IDs. The Reflex decision loop averaged
       0.3–0.5&nbsp;µs on host CPU, excluding history search.
-      <a href="BENCHMARKS.md">Full methodology, controls and limits</a> ·
+      <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/BENCHMARKS.md">Full methodology, controls and limits</a> ·
       <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json">raw calls + token IDs</a>
     </p>
     <div class="grid-3" style="margin-top:24px">
       <div class="plate">
-        <span class="label label--beacon">Controller latency only</span>
-        <p style="margin-top:10px"><strong>2.63×</strong> — shipped 64-step Neural
-        Conductor on M1 Max ANE vs the fastest tested CPU configuration
-        (327 vs 859 µs median, 2,681 paired windows). Caught 5/7 events early;
-        zero false alarms on 39 clean captures.</p>
+        <span class="label label--beacon">ANE Conductor v4 · PR #210</span>
+        <p style="margin-top:10px"><strong>5.57×</strong> faster branch scoring on Apple M6 ANE vs matched batch CPU (539.1 vs 3,005.5 µs), hitting <strong>260.3 tok/s</strong> warm median (+10.2% vs CPU batch, +116.4% vs plain MLX) with <strong>0-ULP</strong> verifier parity. Opt-in benchmark; CPU prompt lookup still leads pure copy (280.0 tok/s) and fresh train+load adds 690.7 ms.</p>
       </div>
       <div class="plate">
         <span class="label label--ember">Where it doesn't win yet</span>
         <p style="margin-top:10px">On an M2 Max CPU-only run the online route
-        lost to plain overall (25 vs 26 tok/s) — it only won the edit task. A
-        two-host KV split beat Apple alone but lost to CUDA alone.
-        <a href="BENCHMARKS.md">Compare the runs</a>.</p>
+        lost to plain overall (25 vs 26 tok/s) — it only won the edit task. Cold 240K prefill on RTX 3090 trails production (93.80 vs 59.20 s) while <a href="https://github.com/joshuaswarren/neuralsplice/pull/212">#212</a> lands.
+        <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/BENCHMARKS.md">Compare the runs</a>.</p>
       </div>
       <div class="plate">
         <span class="label">Check the serving path</span>
@@ -359,14 +381,14 @@ splice up                      your app ──OpenAI API──▶ <span class="h
         <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-32B Q4_K_M</td><td class="num">1.84x</td><td>48/48 runs token-identical</td></tr>
         <tr><td>Managed decode, static K=3 + 1.7B draft</td><td>DGX Spark GB10</td><td>Qwen3-14B Q4_K_M fine-tune</td><td class="num">1.43x</td><td>48/48 runs token-identical</td></tr>
         <tr><td>Managed decode, llama.cpp + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">1.37x</td><td>132/132 legs</td></tr>
-        <tr><td>Managed decode, ngram-simple drafter</td><td>Apple M1 Max (Vulkan)</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.14x</td><td>84/84 legs token-identical</td></tr>
+        <tr><td>Managed decode, ngram-simple drafter</td><td>Apple M1 Max (Vulkan)</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.14x</td><td>48/48 managed legs (84/84 total)</td></tr>
         <tr><td>Managed decode, DFlash2 at manual K=2 (K=3 break-even)</td><td>RTX 3090</td><td>Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS</td><td class="num">1.06x</td><td>88/88 legs</td></tr>
-        <tr><td>Managed decode, ngram-simple drafter</td><td>RTX 5060 Ti</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.06x</td><td>84/84 legs token-identical</td></tr>
+        <tr><td>Managed decode, ngram-simple drafter</td><td>RTX 5060 Ti</td><td>Qwen4-35B-A3B IQ2X-mix</td><td class="num">1.06x</td><td>48/48 managed legs (84/84 total)</td></tr>
         <tr><td>Managed decode, PrismML + DFlash2</td><td>DGX Spark GB10</td><td>Qwen4-35B-A3B-UD-Q4_K_M</td><td class="num">0.89x</td><td>84/84 legs</td></tr>
       </tbody>
     </table>
     <p class="callout"><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/README.md#measured-speedups">Run data for every row</a> ·
-    <a href="BENCHMARKS.md">methodology and limits</a></p>
+    <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/BENCHMARKS.md">methodology and limits</a></p>
 
     <h3 style="margin-top:36px">Engine-native reference runs <span class="label" style="margin-left:8px">no NeuralSplice worker took part</span></h3>
     <table>
@@ -442,17 +464,17 @@ splice up                      your app ──OpenAI API──▶ <span class="h
       <div class="step">
         <div class="step__n">3</div>
         <div>
-          <span class="label">Build the managed path</span>
-          <p><a href="standing-service.md#serve-your-own-model">Build the worker, tokenizer and server</a>
-          for your model and hardware.</p>
+          <span class="label">Build the managed path (~3 min from source: CMake + Zig 0.17.1)</span>
+          <p><a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/standing-service.md#serve-your-own-model">Build the GGUF worker, tokenizer and door</a>
+          or follow <a href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/standing-service.md#serve-qwen4-compact-on-an-rtx-3090">Serve Qwen4 Compact on an RTX 3090</a> for <code>.strata</code> packs.</p>
         </div>
       </div>
       <div class="step">
         <div class="step__n">4</div>
         <div>
           <span class="label">Start managed decode with your model</span>
-          <code>splice up MODEL.gguf   # binds http://127.0.0.1:18092 — point your client at :18092/v1</code>
-          <p>Bare <code style="display:inline;padding:2px 6px;margin:0">splice up</code>
+          <code>splice up MODEL.gguf                     # or: splice up Qwen4-35B-A3B-Compact.strata</code>
+          <p>Binds <code style="display:inline;padding:2px 6px;margin:0">http://127.0.0.1:18092/v1</code>. Bare <code style="display:inline;padding:2px 6px;margin:0">splice up</code>
           only proxies — an engine not under managed decode gives you zero speedup.
           Confirm with <code style="display:inline;padding:2px 6px;margin:0">curl http://127.0.0.1:18092/v1/splice/stats</code>:
           <code style="display:inline;padding:2px 6px;margin:0">requests &gt; 0</code> and
@@ -467,9 +489,10 @@ splice up                      your app ──OpenAI API──▶ <span class="h
       <span class="mast__mark" style="font-size:16px">NeuralSplice</span>
       <div class="tags">
         <a class="tag tag-ember" href="https://github.com/joshuaswarren/neuralsplice/blob/main/README.md">README</a>
-        <a class="tag" href="BENCHMARKS.md">Benchmarks</a>
+        <a class="tag" href="https://github.com/joshuaswarren/neuralsplice/blob/main/paper/neuralsplice.pdf">Paper (PDF)</a>
+        <a class="tag" href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/BENCHMARKS.md">Benchmarks</a>
         <a class="tag" href="https://github.com/joshuaswarren/neuralsplice/blob/main/layer-splice/ENGINE-MATRIX.md">Engine matrix</a>
-        <a class="tag" href="EXTENDING.md">Add an adapter</a>
+        <a class="tag" href="https://github.com/joshuaswarren/neuralsplice/blob/main/docs/EXTENDING.md">Add an adapter</a>
         <a class="tag tag-beacon" href="https://github.com/joshuaswarren/neuralsplice/blob/main/LICENSE">Apache-2.0</a>
       </div>
     </div>

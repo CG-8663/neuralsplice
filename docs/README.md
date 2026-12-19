@@ -20,7 +20,7 @@ Read them in order the first time. Each page links to the next.
 
 | I want to | Go to |
 |---|---|
-| Get it running in front of my engine | [Quickstart](quickstart.md#three-steps) |
+| Get it running in front of my engine | [Quickstart](quickstart.md#four-steps) |
 | Serve a model with speculation managed for me | [Quickstart](quickstart.md#serve-a-model-with-managed-decode) |
 | Know whether my engine is supported | [Engine compatibility matrix](engine-compatibility.md#the-matrix) |
 | Understand why output stays identical | [Architecture](architecture.md#draft-verify-rollback) |

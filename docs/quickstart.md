@@ -12,16 +12,16 @@ NeuralSplice only helps when it runs in front of an engine. Installing an engine
 
 Use local endpoints and a model you chose. NeuralSplice never installs a driver, downloads weights or replaces a running service without being asked.
 
-## Three steps
+## Four steps
 
 **1. Install.** From the checkout root:
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-python -m pip install -e ./composer
+python -m pip install -e ./composer -e ./layer-splice
 ```
 
-**2. Pick your engine pair and start the engines.** If you do not know what fits this hardware, or you have no engine yet:
+**2. Pick your engine pair.** If you do not know what fits this hardware, or you have no engine yet:
 
 ```sh
 splice init                       # hardware, engines found, the pair for this machine, what is missing
@@ -31,23 +31,20 @@ splice init --install             # run the automated installs, asking first
 
 `splice init` changes nothing without `--install`. It exits 0 when both engines are present and 1 when the pair is incomplete, and it always ends with a runnable command or numbered steps. Run it again after you finish the steps. `splice engines recommend` answers a different question: what would beat the engine you already run.
 
-Then start the engine and wait for its `/health` or `/v1/models` to answer. For example, with llama.cpp:
+**3. Build the managed path.** Follow [Serve your own model](standing-service.md#serve-your-own-model) for GGUF (`llama.cpp`) or [Serve Qwen4 Compact on an RTX 3090](standing-service.md#serve-qwen4-compact-on-an-rtx-3090) for `.strata` packs.
+
+**4. Start managed decode on `127.0.0.1:18092`.**
 
 ```sh
-llama-server -m "$TARGET" -a local --host 127.0.0.1 --port 8080
+splice up MODEL.gguf                     # GGUF via llama.cpp worker
+splice up Qwen4-35B-A3B-Compact.strata   # Strata Q4Lite + DFlash2 (default 256K context)
 ```
 
-**3. Put NeuralSplice in front of it.**
-
-```sh
-splice up
-```
-
-`splice up` discovers the engines running on this machine, measures them, and binds the front door on `127.0.0.1:18092`.
+Bare `splice up` (with no model argument) only forwards to an already-running engine by model ID and adds zero speculative speedup.
 
 ## Two engines on your hardware
 
-The pair is the managed-decode engine (llama.cpp, the engine every NeuralSplice speed receipt is on) plus one more engine for your hardware:
+The pair is a managed-decode engine (`llama.cpp` for GGUF, or `Strata` Q4Lite for `.strata` packs) plus one more engine for your hardware:
 
 | Hardware | Second engine for a model you did not name | Other engines it lists |
 |---|---|---|
@@ -60,7 +57,7 @@ The pair is the managed-decode engine (llama.cpp, the engine every NeuralSplice 
 
 `splice init --partner ENGINE` pairs llama.cpp with any engine the table lists for your hardware (TensorFold is `--partner tensorfold`), and refuses with the list of engines it does have when you name one it does not.
 
-The table ranks by evidence strength, not by speed. Among rows of equal evidence, the one whose upstream docs name a checked card of your class comes first. `splice init` prints each pair's pinned receipts, including the losses, and says "not measured" for any engine with no receipt on that hardware. Only the managed-decode path has speed receipts today, all on llama.cpp, so a second engine's speed under NeuralSplice is unmeasured until a receipt says otherwise. On your machine, `splice up` benches every engine it finds, and `splice up MODEL.gguf` keeps managed decode only when its text is identical to the standalone server's and its median is lower.
+The table ranks by evidence strength, not by speed. Among rows of equal evidence, the one whose upstream docs name a checked card of your class comes first. `splice init` prints each pair's pinned receipts, including the losses, and says "not measured" for any engine with no receipt on that hardware. Managed-decode speed receipts cover `llama.cpp` (GGUF) and `Strata` Q4Lite (`.strata`, including 303.79 tok/s short-prompt decode and 256.7 tok/s warm code decode at 240K context on an RTX 3090); other engines stay unmeasured under NeuralSplice until a receipt says otherwise. On your machine, `splice up` benches every engine it finds, and `splice up MODEL.gguf` keeps managed decode only when its text is identical to the standalone server's and its median is lower.
 
 Each engine reads its own weight format: GGUF for llama.cpp, MLX directories for oMLX and omarchy-mlx, `.strata` packs for Strata. Keep one copy of the model per engine. NeuralSplice never downloads weights for you.
 
