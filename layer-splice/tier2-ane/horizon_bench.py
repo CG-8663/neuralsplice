@@ -309,8 +309,9 @@ def decode_conducted(model, prompt, eos, count, conductor, audit=False):
         print(json.dumps(dict(arm='conductor', raw_rows_checked=checked, cache_cuts_checked=rounds,
                               max_ulp=0)), flush=True)
     from collections import Counter
-    histogram = Counter((d.source, d.width) for d in conductor.decisions)
-    result['decisions'] = {f'{s}@{w}': n for (s, w), n in sorted(histogram.items())}
+    histogram = Counter((d.source, d.width, d.probe) for d in conductor.decisions)
+    result['decisions'] = {f'{s}@{w}{"-probe" if p else ""}': n
+                           for (s, w, p), n in sorted(histogram.items())}
     result['sources'] = {n: dict(offered=s.offered, accepted=s.accepted, missed=s.missed,
                                  asleep_until=s.asleep_until) for n, s in conductor.sources.items()}
     result['policy_missed'] = conductor.missed

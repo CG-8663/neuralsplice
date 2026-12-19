@@ -10,7 +10,7 @@ waste a proposal; it cannot move the committed stream off the target's greedy pa
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter_ns as clock
 from typing import Sequence
 
@@ -66,6 +66,9 @@ _BUDGET_PRESSURE = 0.05
 MISS_LIMIT = 3
 SLEEP_ROUNDS = 8
 EVICT_AFTER = 8
+PROBE_EVERY = 8      # refusal rounds before one exploratory probe round
+PROBE_MAX_WAIT = 64  # each unrecovered probe doubles the wait, capped here
+PROBE_WIDTH = 1      # the cheapest real evidence: one proposed row
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,7 @@ class Decision:
     source: str
     prefetch: int
     budget: int
+    probe: bool = False
 
 
 DEFAULT = Decision(width=3, source='auto', prefetch=0, budget=16)
@@ -229,8 +233,10 @@ class LiveStats:
         self.confidence = 0.0
 
     def note_outcome(self, accepted: int, offered: int, committed: int, entropy: float) -> None:
-        rate = accepted / offered if offered else 0.0
-        self.accept_ema = 0.75 * self.accept_ema + 0.25 * rate
+        # offered == 0 is no observation — a refused or undrafted round carries no
+        # acceptance evidence, so it must not move the EMA either direction.
+        if offered:
+            self.accept_ema = 0.75 * self.accept_ema + 0.25 * (accepted / offered)
         self.last_commit = committed
         self.entropy = entropy
 
@@ -272,6 +278,8 @@ class Conductor:
         # ratio for many rounds, so each EWM starts on its first real observation.
         self._step_ms: float | None = None
         self._row_ms: float | None = None
+        self._refusal_streak = 0
+        self._probe_wait = PROBE_EVERY
 
     def observe_round(self, elapsed_ms: float, width: int) -> None:
         """Fold one measured verify batch's wall time back into the width-cost term.
@@ -340,6 +348,17 @@ class Conductor:
                 decision = self.policy.decide(scores)
             except ValueError:
                 decision = DEFAULT
+        if decision.width == 0:
+            self._refusal_streak += 1
+            if self._refusal_streak >= self._probe_wait:
+                # Refusal earns no evidence — a probe round re-samples the true
+                # acceptance rate so a workload that turns speculatable is found.
+                decision = replace(decision, width=PROBE_WIDTH, probe=True)
+                self._refusal_streak = 0
+                self._probe_wait = min(self._probe_wait * 2, PROBE_MAX_WAIT)
+        else:
+            self._refusal_streak = 0
+            self._probe_wait = PROBE_EVERY
         src = self._steer(decision.source)
         draft: tuple[int, ...] = ()
         if src is not None and decision.width > 0:

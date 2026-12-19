@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tier2-ane'))
 from tier2_ane.conductor import (  # noqa: E402
-    BUDGETS, DEFAULT, Conductor, Policy, WIDTHS, row_entropy,
+    BUDGETS, DEFAULT, Conductor, Policy, PROBE_EVERY, PROBE_WIDTH, WIDTHS, row_entropy,
 )
 from tier2_ane.horizon import WIDTH  # noqa: E402
 
@@ -198,3 +198,52 @@ def test_observe_round_clamps_and_ignores_bad_rows():
     assert c.policy._width_cost <= 4.0
     c.observe_round(0.0, 3)  # row <= 0 is dropped, never NaNs the cost
     assert c.policy._width_cost > 0
+
+
+def test_refusal_rounds_do_not_decay_accept_ema():
+    scores = np.full(WIDTH, -9.0, dtype=np.float16)
+    scores[0] = 1.0  # the policy keeps refusing
+    with conductor(lambda x: scores, {'a': Scorer([(5,)])}) as c:
+        c.live.accept_ema = 0.8
+        for _ in range(4):  # below PROBE_EVERY, so no probe muddies the check
+            c.begin([3, 7])
+            c.pending.result(timeout=3)
+            draft, decision = c.commit((8,), 0.1)
+            assert decision.width == 0 and draft == ()
+            c.settle((8,), 0.1)
+        assert c.live.accept_ema == 0.8
+
+
+def test_probe_round_resamples_acceptance_after_refusals():
+    scores = np.full(WIDTH, -9.0, dtype=np.float16)
+    scores[0] = 1.0  # refusing; the probe still asks the source for one row
+    with conductor(lambda x: scores, {'a': Scorer([(5,)])}) as c:
+        c.live.accept_ema = 0.0
+        for i in range(PROBE_EVERY):
+            c.begin([3, 7])
+            c.pending.result(timeout=3)
+            draft, decision = c.commit((8,), 0.1)
+            if i < PROBE_EVERY - 1:
+                assert decision.width == 0 and not decision.probe
+                c.settle((8,), 0.1)
+        assert decision.probe and decision.width == PROBE_WIDTH
+        assert draft == (5,)
+        c.settle((5, 8), 0.1)  # the probe row is accepted
+        assert c.live.accept_ema == 0.25  # 0.75*0 + 0.25*1 — real evidence landed
+        assert c._probe_wait == PROBE_EVERY * 2
+
+
+def test_unrecovered_probe_backoff_doubles_and_caps():
+    scores = np.full(WIDTH, -9.0, dtype=np.float16)
+    scores[0] = 1.0
+    dry = Scorer([() for _ in range(8)])  # source never offers — probes earn nothing
+    with conductor(lambda x: scores, {'a': dry}) as c:
+        waits = []
+        for _ in range(PROBE_EVERY + 16 + 32):
+            c.begin([3, 7])
+            c.pending.result(timeout=3)
+            _, decision = c.commit((8,), 0.1)
+            if decision.probe:
+                waits.append(c._probe_wait)
+            c.settle((8,), 0.1)
+        assert waits == [16, 32, 64]
