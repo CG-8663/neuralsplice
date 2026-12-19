@@ -1,17 +1,17 @@
 # Conductor v5: active ANE control plane — measured on mac-desktop
 
-Date: 2026-12-19. Lane: w7W. Author-Model: devin/swe-2.
+Date: 2026-12-19. Author-Model: devin/swe-2.
 
 ## Setup
 
 - Host: mac-desktop (M1 Ultra), live interactive load (load1 7–16 across the
   window). Mirrored, interleaved arm ordering keeps comparisons valid; absolute
   numbers carry ambient noise.
-- Model: `~/models/qwen35-2b-4bit` (Qwen3.5 2B 4-bit, head_dim 256), mlx-lm
-  0.31.3 / MLX 0.32.4 in `~/.venvs/ns-conductor` (0.32.2 diverges on batched
+- Model: `qwen35-2b-4bit` (Qwen3.5 2B 4-bit, head_dim 256), mlx-lm
+  0.31.3 / MLX 0.32.4 in a pinned `ns-conductor` venv (0.32.2 diverges on batched
   `exact_rows`; pinned to match the M6 receipts).
 - Invocation per prompt:
-  `horizon_bench.py --backend macos --model ~/models/qwen35-2b-4bit
+  `horizon_bench.py --backend macos --model qwen35-2b-4bit
    --text "$(cat prompt.txt)" --tokens 64 --pairs 4 --conductor`
 - Arms: `plain` (1 tok/round), `fixed` (ngram drafter, width 3), `conductor`
   (policy tile scored on the ANE concurrently with GPU verify; decision applied
@@ -103,7 +103,7 @@ schedule so `pages_output_ids_sha256` proves parity per schedule.
 
 ## Artifacts
 
-- Raw arm JSONL + this receipt: `receipts/2026-12-19-conductor-v5-*.jsonl` (mac-desktop scratch mirror: `~/ns-conductor-w7w/scratch/final-{copy,prose}.jsonl`).
+- Raw arm JSONL + this receipt: `receipts/2026-12-19-conductor-v5-*.jsonl` (bench-host scratch mirror under the checkout's `scratch/` directory).
 - Unit tests: `layer-splice/tests/unit/test_conductor.py` (14 tests: tile
   determinism, geometric benefit interior argmax, source steering, deadline
   miss/sleep, eviction ledger, learned cost bounds).
