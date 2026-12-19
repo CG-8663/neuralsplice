@@ -12,14 +12,15 @@ while serving requests. A fast engine can be useful in either approach.
 ## What runs on port 18092
 
 - `splice up` forwards requests to existing engines by model ID. Forwarding alone adds no acceleration.
-- `splice up MODEL.gguf` or `splice up MODEL.strata` starts model-specific serving.
+- `splice up MODEL.gguf` or `splice up MODEL.strata` starts model-specific serving with parity-gated speculative decode.
   A direct server can win the GGUF startup trial. Check `/v1/splice/stats` for an increase
   in `spec.offered` during a greedy request before attributing a result to speculation.
-- [Cross-engine handoff](docs/xkv-bridge-long-context.md) requires a compatible split route.
-  The RTX 3090 result below used one Strata worker and a fixed draft policy, without a handoff.
+- [Cross-engine handoff](docs/xkv-bridge-long-context.md) translates live KV state across compatible split routes.
+  The RTX 3090 results below use one Strata worker and a fixed draft policy, without a handoff.
 
-Neural Reflex can adjust drafting on the CPU. Neural Conductor is an optional,
-experimental adviser. Neither controller explains the fixed-policy RTX 3090 result.
+**Two-tier control:**
+- **Neural Reflex (Tier 1, shipped):** host-CPU L1 bandit (`0.3–0.5 µs` average decision time, `0.4 µs` nominal) that sets draft depth round by round and falls back to plain decode when speculation loses.
+- **Neural Conductor (Tier 2, Apple Neural Engine sidecar):** prompt-trained ANE branch drafter ([PR #210](https://github.com/joshuaswarren/neuralsplice/pull/210)) that scores branches in `539.1 µs` vs `3,005.5 µs` on matched batch CPU (**5.57x** faster scoring), reaching **260.3 tok/s** warm median on Apple M6 vs `236.2 tok/s` matched CPU batch (`+10.2%`) and `120.3 tok/s` plain MLX (`+116.4%`) with **0-ULP** verifier parity across every leg. Scope: opt-in benchmark (`horizon_bench.py --backend macos --mlp`), not yet wired into the default `splice up` loop; pure CPU prompt lookup still leads on exact copy (`280.0 tok/s`), and fresh-prompt train+load overhead (`690.7 ms`) offsets warm gains on one-shot prompts. Neither controller explains the fixed-policy RTX 3090 result.
 
 **Host profiling.** On the first `splice serve`, before
 the model loads, the Conductor measures the host: the chip (Apple M1 through
@@ -44,11 +45,24 @@ The first row compares total elapsed time against the receiving engine
 reading the prompt itself. Other rows compare decode rates on the same
 worker with drafting off and on. Ratios below one mean drafting lost.
 
-On the RTX 3090, **138 to 304 tok/s** measures warm decode. The buffered
-HTTP client saw **133 to 280 tok/s** including prompt processing. A separate
-streaming run reached **272 tok/s**. The 48 outputs cover 12 prompts in
-four passes at temperature zero. Matching tokens on that set does not
-guarantee identical output on other inputs or runtimes.
+On the RTX 3090 short-prompt panel, NeuralSplice wraps Strata Q4Lite + in-worker DFlash2 (`tree_n=8`, 20.3 GiB RAM-locked PLE-Q8, zero opt-in env vars): **303.79 tok/s** warm decode vs `138.27` plain (**2.20x**), **280.35 tok/s** buffered HTTP vs `133.22` plain (**2.10x**), and **272.08 tok/s** in a separate 12-request streaming run. Standalone `strata-q4-lite` CLI reached `309.89 tok/s` in a separate run; Strata supplies the CUDA decode kernels and DFlash2 drafter while NeuralSplice supplies the OpenAI HTTP door, LSP1 shared-memory transport, parity counters, and live `temperature > 0` target-only fallback. The 48 outputs cover 12 prompts in four ABBA passes at temperature zero. Matching tokens on that set does not guarantee identical output on other inputs or runtimes.
+
+### Independent RTX 3090 verification at occupied 240K context (`3ed1dbe6`)
+
+An independent third-party retest on a single RTX 3090 ([full report](https://gist.github.com/wjarka/2b59912554fb0513dc6a6a2a01677413)) launched `splice up Qwen4-35B-A3B-Compact.strata` with zero serving flags and zero `STRATA_*` / `LS_*` environment variables across three 245,760–245,909-token histories in the default 262,144-token window:
+
+| Metric (occupied 240K context, RTX 3090) | Production Strata 0.1.79 MTP-3 | Plain Q4 control | Managed Q4 (`splice up`) |
+|---|---:|---:|---:|
+| Warm code follow-up decode (192 tok) | 175.8 tok/s | 112.5 tok/s | **256.7 tok/s** (2.28x plain, +46% prod) |
+| Warm retrieval decode (60 tok) | 235.5 tok/s | 113.8 tok/s | **373.0 tok/s** (3.28x plain) |
+| Median cached 240K code follow-up (HTTP wall) | 1.79 s | 2.09 s | **1.13 s** (-37% vs prod) |
+| Complete warm 3-turn round (2 rounds) | 6.04–8.00 s | 4.95–4.97 s | **2.85–2.89 s** (2.1–2.8x faster vs prod) |
+| Streaming 192-tok code TTFT | 0.775 s | 0.388 s | **0.377 s** (-51% vs prod) |
+| Cold 240K parser (HTTP wall) | **59.20 s** | 94.85 s | 93.80 s (1.58x slower vs prod) |
+
+- **Prefix reuse:** Worker logs confirm `reused=245760` across follow-ups. Forced-fresh 240K code recomputation took `93.84 s` vs `1.13 s` cached median (**83.3x** complete-request reuse speedup; prefill dropped from `92.54 s` cold to `99–100 ms` suffix).
+- **Exact raw-ID parity:** **12/12** managed-vs-plain exact raw-token-ID and UTF-8 byte matches (`1,776` compared token positions) and **18/18** cached-vs-fresh exact raw-token-ID matches (`2,664` positions), with zero respawn failures across 50 requests and `22,906 MiB` peak VRAM (`20.3 GiB` RAM-locked Q8 PLE).
+- **Scope and open gaps:** Fixed-order workload comparison (not ABBA or repeated cold trials). Production runs IQ4_XS weights rather than Compact Q4, so cross-production raw-ID parity is not claimed. Cold 240K prefill (`93.80 s` vs `59.20 s`) is actively being closed in [PR #212](https://github.com/joshuaswarren/neuralsplice/pull/212). This path currently covers greedy (`temperature=0`) text with single resident prefix retention; OpenAI tool calling, reasoning controls, local GPU vision, multi-conversation prefix retention, and non-zero temperature speculative rejection sampling are active follow-ups.
 
 Check the saved times and token IDs from the repository root without a GPU:
 
@@ -63,9 +77,9 @@ python3 scripts/sync_paper_tables.py --check && python3 tools/check_engine_ratio
 | NeuralSplice managed decode, static K=3 + 1.7B draft | DGX Spark GB10 | Qwen3-32B Q4_K_M | 1.84x | 48/48 runs token-identical |
 | NeuralSplice managed decode, static K=3 + 1.7B draft | DGX Spark GB10 | Qwen3-14B Q4_K_M fine-tune | 1.43x | 48/48 runs token-identical |
 | NeuralSplice managed decode, llama.cpp + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B-UD-Q4_K_M | 1.37x | 132/132 legs |
-| NeuralSplice managed decode, ngram-simple drafter | Apple M1 Max (Vulkan) | Qwen4-35B-A3B IQ2X-mix | 1.14x | 84/84 legs token-identical |
+| NeuralSplice managed decode, ngram-simple drafter | Apple M1 Max (Vulkan) | Qwen4-35B-A3B IQ2X-mix | 1.14x | 48/48 managed legs (84/84 total incl. stock) |
 | NeuralSplice managed decode, DFlash2 at manual K=2 (K=3 break-even) | RTX 3090 | Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS | 1.06x | 88/88 legs |
-| NeuralSplice managed decode, ngram-simple drafter | RTX 5060 Ti | Qwen4-35B-A3B IQ2X-mix | 1.06x | 84/84 legs token-identical |
+| NeuralSplice managed decode, ngram-simple drafter | RTX 5060 Ti | Qwen4-35B-A3B IQ2X-mix | 1.06x | 48/48 managed legs (84/84 total incl. stock) |
 | NeuralSplice managed decode, PrismML + DFlash2 | DGX Spark GB10 | Qwen4-35B-A3B-UD-Q4_K_M | 0.89x | 84/84 legs |
 
 Run data: [xkv-bridge long context](docs/xkv-bridge-long-context.md) ·
@@ -106,9 +120,9 @@ Run data: [GB10 Strata MTP](receipts/2026-12-17-gb10-strata-mtp-panel/README.md)
    your model, `--partner ENGINE` picks the second engine yourself (TensorFold, oMLX, Strata, vLLM, omarchy-mlx and more), and `splice init --install` runs the automated installs after asking. It states which speeds are
    measured and which are not; see [Quickstart](docs/quickstart.md#two-engines-on-your-hardware).
 3. **Build the managed path:** the worker, tokenizer and door in [Serve your own model](docs/standing-service.md#serve-your-own-model)
-4. **Serve your model.** `splice up MODEL.gguf`, then point your client at `http://127.0.0.1:18092/v1`
+4. **Serve your model.** `splice up MODEL.gguf` (or `splice up Qwen4-35B-A3B-Compact.strata` for the RTX 3090 Strata path), then point your client at `http://127.0.0.1:18092/v1`
 
-**`splice up` with no model is not step 3.** It forwards to an engine that is already running and gives you zero speedup.
+**`splice up` with no model is not step 4.** It forwards to an engine that is already running and gives you zero speedup.
 
 ## Paste this into your coding agent
 
@@ -174,8 +188,13 @@ changing the mode labels at its endpoints.
   excluding history search. The target model discards the first wrong guess
   and all guesses after it.
 - **[Neural Conductor](layer-splice/tier2-ane/README.md) (Tier 2).** The optional
-  NPU sidecar runs asynchronously. It can tell Neural Reflex to stop speculating
-  without making the model wait for a prediction.
+  Apple Neural Engine sidecar runs asynchronously beside GPU verification. In
+  [PR #210](https://github.com/joshuaswarren/neuralsplice/pull/210), its
+  prompt-trained ANE branch drafter scored `5.57x` faster than matched batch CPU
+  (`539.1` vs `3,005.5 µs`) and reached `260.3 tok/s` warm median on Apple M6
+  with `0-ULP` verifier parity (opt-in benchmark; live service wiring is in
+  [PR #213](https://github.com/joshuaswarren/neuralsplice/pull/213)). Missing or
+  stale advice never stalls the target model.
 - **[Shared memory across engines](xkv-bridge/README.md).** On compatible split
   routes, `xkv-bridge` converts the live KV cache between layouts and precisions.
 
