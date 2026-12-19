@@ -1,0 +1,52 @@
+q4lite nv: STRATA_NV_Q4/STRATA_BW_Q4=1 active (EXACT mode) on device 0: GeForce RTX 3090 / A5000 (NVIDIA GeForce RTX 3090, sm_86, 82 SMs, 23.6 GiB, L2 6 MiB, pin 0 MiB, tc80=1, wave=164 CTAs)
+q4lite bw: lossless kBlocks=64 bit-plane lm_head built (242.5 MiB, V=248320, qp=yes)
+model Qwen4-35B-A3B-Compact tier compact format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table Q8_0: 160003086 rows
+q4lite: mixers state arena 424.7 MiB for 1 slot(s)
+q4lite tier: slab size classes (bytes: on the card / all): 720896: 6560 / 6560; 868352: 2576 / 2576; 1392640: 784 / 784; 1654784: 320 / 320;
+q4lite tier: every expert is in VRAM or pinned RAM, nothing is read from the drive (RAM budget 62180 MiB)
+q4lite tier: 8189 of 8189 MiB of experts on the card (100.0 % of the experts), the rest in pinned RAM; floor 4000 MiB, 17.4 s
+experts: 10240 in VRAM (8.00 GiB), 0 in pinned host memory (0.00 GiB), ranked by STRP profile; card free before 16.49 GiB (elastic)
+kv: 0.18 of 5.33 GiB mapped under 30 pools (virtual, grows with the context)
+tier: 4095 of 4095 chunks of experts on the card (100.0 % of the experts), 0 chunks given to the KV, 0 taken back
+q4lite: trunk 2.59 GiB, experts 8.00 GiB, 40 layers, load 3.4 s, packed S8 copies 1.52 GiB
+PLE table: locked in RAM (20.3 GiB; RAM budget 60.7 GiB, experts pinned 5.2 GiB)
+DFlash2 drafter on (q4lite): L=5 H=16/2/128 D=2048 fmt=Q8_0 (selector codebooks: Q4_0 rows) attn=causal head=vhead_bp(0MiB) chain=off vram=372MiB taps=[19,23,27,31,35] block_in=[20,24,28,32,36] (tree_n=8, draft_conf=0.95)
+prompt 0 (74 tokens): prefill 0.06 s; plain decode 192 tokens 1.39 s (137.36 tok/s)
+  dflash2 N=8: 192 tokens, 38 rounds (5.03 tok/round, max_acc=8), decode 0.50 s (380.38 tok/s; 13.21 ms/round, cond=0), prefill+taps 0.06 s -> IDENTICAL
+  ids fnv64: plain 3891037fff8d638c spec 3891037fff8d638c
+prompt 1 (116 tokens): prefill 0.07 s; plain decode 192 tokens 1.37 s (139.55 tok/s)
+  dflash2 N=8: 192 tokens, 46 rounds (4.15 tok/round, max_acc=8), decode 0.60 s (320.39 tok/s; 12.96 ms/round, cond=0), prefill+taps 0.07 s -> IDENTICAL
+  ids fnv64: plain 6be71a5b1735b70a spec 6be71a5b1735b70a
+prompt 2 (67 tokens): prefill 0.05 s; plain decode 192 tokens 1.38 s (138.38 tok/s)
+  dflash2 N=8: 192 tokens, 56 rounds (3.41 tok/round, max_acc=8), decode 0.71 s (268.80 tok/s; 12.69 ms/round, cond=0), prefill+taps 0.05 s -> IDENTICAL
+  ids fnv64: plain 2311e71cd3dd198f spec 2311e71cd3dd198f
+prompt 3 (79 tokens): prefill 0.05 s; plain decode 192 tokens 1.38 s (138.11 tok/s)
+  dflash2 N=8: 192 tokens, 34 rounds (5.62 tok/round, max_acc=8), decode 0.43 s (443.01 tok/s; 12.68 ms/round, cond=0), prefill+taps 0.05 s -> IDENTICAL
+  ids fnv64: plain 71efa5cca0eeeb53 spec 71efa5cca0eeeb53
+prompt 4 (71 tokens): prefill 0.05 s; plain decode 192 tokens 1.37 s (138.95 tok/s)
+  dflash2 N=8: 192 tokens, 54 rounds (3.54 tok/round, max_acc=7), decode 0.69 s (275.72 tok/s; 12.83 ms/round, cond=0), prefill+taps 0.05 s -> IDENTICAL
+  ids fnv64: plain d76286650adac7de spec d76286650adac7de
+prompt 5 (77 tokens): prefill 0.05 s; plain decode 192 tokens 1.38 s (138.73 tok/s)
+  dflash2 N=8: 192 tokens, 34 rounds (5.62 tok/round, max_acc=8), decode 0.44 s (438.37 tok/s; 12.81 ms/round, cond=0), prefill+taps 0.05 s -> IDENTICAL
+  ids fnv64: plain e46302adb3ef8115 spec e46302adb3ef8115
+prompt 6 (94 tokens): prefill 0.06 s; plain decode 192 tokens 1.38 s (138.81 tok/s)
+  dflash2 N=8: 192 tokens, 33 rounds (5.79 tok/round, max_acc=8), decode 0.44 s (438.45 tok/s; 13.20 ms/round, cond=0), prefill+taps 0.06 s -> IDENTICAL
+  ids fnv64: plain 808691adc75b8df6 spec 808691adc75b8df6
+prompt 7 (96 tokens): prefill 0.06 s; plain decode 192 tokens 1.38 s (138.13 tok/s)
+  dflash2 N=8: 192 tokens, 46 rounds (4.15 tok/round, max_acc=8), decode 0.59 s (325.16 tok/s; 12.77 ms/round, cond=0), prefill+taps 0.06 s -> IDENTICAL
+  ids fnv64: plain fc6572aef748b273 spec fc6572aef748b273
+prompt 8 (111 tokens): prefill 0.06 s; plain decode 192 tokens 1.37 s (139.41 tok/s)
+  dflash2 N=8: 192 tokens, 49 rounds (3.90 tok/round, max_acc=8), decode 0.62 s (308.56 tok/s; 12.63 ms/round, cond=0), prefill+taps 0.06 s -> IDENTICAL
+  ids fnv64: plain 55ca1671a33dc189 spec 55ca1671a33dc189
+prompt 9 (43 tokens): prefill 0.06 s; plain decode 192 tokens 1.38 s (138.70 tok/s)
+  dflash2 N=8: 192 tokens, 75 rounds (2.55 tok/round, max_acc=8), decode 0.92 s (207.31 tok/s; 12.28 ms/round, cond=0), prefill+taps 0.06 s -> IDENTICAL
+  ids fnv64: plain aee499a8aa7c0bd9 spec aee499a8aa7c0bd9
+prompt 10 (49 tokens): prefill 0.06 s; plain decode 192 tokens 1.37 s (139.02 tok/s)
+  dflash2 N=8: 192 tokens, 67 rounds (2.85 tok/round, max_acc=7), decode 0.83 s (229.02 tok/s; 12.45 ms/round, cond=0), prefill+taps 0.06 s -> IDENTICAL
+  ids fnv64: plain 776ceaf634d7f1fe spec 776ceaf634d7f1fe
+prompt 11 (44 tokens): prefill 0.06 s; plain decode 192 tokens 1.36 s (140.53 tok/s)
+  dflash2 N=8: 192 tokens, 55 rounds (3.47 tok/round, max_acc=8), decode 0.67 s (286.23 tok/s; 12.13 ms/round, cond=0), prefill+taps 0.06 s -> IDENTICAL
+  ids fnv64: plain 9e24ab1def8de463 spec 9e24ab1def8de463
+SUMMARY: 12 / 12 prompts identical; plain 138.80 tok/s, dflash2 N=8 308.35 tok/s (x2.22); 3.90 tokens/round
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)

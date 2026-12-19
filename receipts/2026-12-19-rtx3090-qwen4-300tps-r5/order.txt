@@ -1,0 +1,23 @@
+waiting for lock 07:17:48
+lock acquired 07:17:48
+=== S0_warm bin=<bin>/strata-q4-lite-r5 spec=df2q8-8 extra='--draft-conf 0.95' env='STRATA_NV_Q4=1 STRATA_BW_Q4_EXACT=1 STRATA_Q4_PANEL_HASH=1' 07:17:48 gpu=3064MiB ===
+rc=0 S0_warm 07:19:02
+SUMMARY: 12 / 12 prompts identical; plain 138.80 tok/s, dflash2 N=8 308.35 tok/s (x2.22); 3.90 tokens/round
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+=== A1_r4b bin=<bin>/strata-q4-lite-r4b spec=df2q8-8 extra='--draft-conf 0.95' env='STRATA_NV_Q4=1 STRATA_BW_Q4_EXACT=1 STRATA_Q4_PANEL_HASH=1 STRATA_BW_Q4_HC_UPMIX_FUSE=0 STRATA_BW_Q4_MOE_UNIFIED=0 STRATA_BW_Q4_PAIR_QP=1' 07:19:02 gpu=3064MiB ===
+rc=0 A1_r4b 07:20:36
+SUMMARY: 12 / 12 prompts identical; plain 139.11 tok/s, dflash2 N=8 276.59 tok/s (x1.99); 3.87 tokens/round
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+=== B1_r5 bin=<bin>/strata-q4-lite-r5 spec=df2q8-8 extra='--draft-conf 0.95' env='STRATA_NV_Q4=1 STRATA_BW_Q4_EXACT=1 STRATA_Q4_PANEL_HASH=1' 07:20:36 gpu=3064MiB ===
+rc=0 B1_r5 07:22:12
+SUMMARY: 12 / 12 prompts identical; plain 140.08 tok/s, dflash2 N=8 310.40 tok/s (x2.22); 3.90 tokens/round
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+=== B2_r5 bin=<bin>/strata-q4-lite-r5 spec=df2q8-8 extra='--draft-conf 0.95' env='STRATA_NV_Q4=1 STRATA_BW_Q4_EXACT=1 STRATA_Q4_PANEL_HASH=1' 07:22:12 gpu=3064MiB ===
+rc=0 B2_r5 07:24:02
+SUMMARY: 12 / 12 prompts identical; plain 139.80 tok/s, dflash2 N=8 309.39 tok/s (x2.21); 3.90 tokens/round
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+=== A2_r4b bin=<bin>/strata-q4-lite-r4b spec=df2q8-8 extra='--draft-conf 0.95' env='STRATA_NV_Q4=1 STRATA_BW_Q4_EXACT=1 STRATA_Q4_PANEL_HASH=1 STRATA_BW_Q4_HC_UPMIX_FUSE=0 STRATA_BW_Q4_MOE_UNIFIED=0 STRATA_BW_Q4_PAIR_QP=1' 07:24:02 gpu=3064MiB ===
+rc=0 A2_r4b 07:25:32
+SUMMARY: 12 / 12 prompts identical; plain 140.06 tok/s, dflash2 N=8 277.58 tok/s (x1.98); 3.87 tokens/round
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
+DONE 07:25:32

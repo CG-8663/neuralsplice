@@ -1,0 +1,2 @@
+name, memory.total [MiB], driver_version, vbios_version, power.limit [W]
+NVIDIA GeForce RTX 3090, 24576 MiB, 595.112.07, 94.02.42.C0.10, 350.00 W
