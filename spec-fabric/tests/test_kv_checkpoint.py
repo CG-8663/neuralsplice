@@ -211,6 +211,26 @@ class TestVerifyCheckpoint(unittest.TestCase):
             # tokens are re-fed serially before the next row batch
             self.assertEqual(state["fed_rows"], [[4], [9], [42, 5]])
 
+    def test_full_accept_window_refeeds_committed_gap_one_token_per_forward(self):
+        """A full-accept round at depth >= 8 commits more tokens than the old
+        fixed bound: the next verify's refeed region is every committed
+        batched-fed token, and each must go back one token per forward —
+        plain step() decode's shape — not one chunked prompt fill."""
+        state = {"fed_rows": []}
+        with mock.patch.dict(sys.modules, _fake_mx(state)):
+            v = _make_verify([_PlainCache()], state)
+            drafted = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]  # depth-10 window
+            v.verify([1, 2, 3], drafted)
+            committed = [3] + drafted  # every draft accepted
+            state["fed_rows"].clear()
+            v.verify([1, 2] + committed + [42], [77])
+            # gap = the 10 committed batched-fed tokens + prompt tail: all
+            # re-fed solo before the next verify row batch
+            self.assertEqual(
+                state["fed_rows"],
+                [[t] for t in committed] + [[42, 77]],
+            )
+
     def test_stale_checkpoint_resets(self):
         state = {"fed_rows": []}
         with mock.patch.dict(sys.modules, _fake_mx(state)):

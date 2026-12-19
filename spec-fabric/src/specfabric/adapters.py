@@ -643,18 +643,30 @@ class MlxVerifyGreedy:
         # verify row: trim to the serial boundary and re-feed one token
         # per forward, the same sequence plain step() decode would run.
         serial_keep = min(getattr(self, "_serial_len", 0), keep)
+        prev_fed = len(self._fed)
         if len(self._fed) > serial_keep:
             self._rewind(serial_keep, serial_keep)
         self._serial_len = min(getattr(self, "_serial_len", 0), len(self._fed))
         if len(self._fed) < want:
             gap = context[len(self._fed) : want]
-            if len(gap) <= 8:
-                for token in gap:
-                    self._forward([token])
-            else:
-                # feed in chunks so a long prompt doesn't build one giant graph
-                for off in range(0, len(gap), 512):
-                    self._forward(gap[off : off + 512])
+            # The leading gap tokens were already in the cache and still
+            # match the context: they are committed tokens a batched verify
+            # fed, so plain decode emitted them one forward at a time —
+            # re-feed them solo however many there are (a full-accept window
+            # at depth >= 8 exceeds any fixed small bound). Only the never-fed
+            # tail may chunk, under the same <=8 rule plain decode applies.
+            refeed = max(0, min(prev_fed, keep, want) - len(self._fed))
+            for token in gap[:refeed]:
+                self._forward([token])
+            rest = gap[refeed:]
+            if rest:
+                if len(rest) <= 8:
+                    for token in rest:
+                        self._forward([token])
+                else:
+                    # feed in chunks so a long prompt doesn't build one giant graph
+                    for off in range(0, len(rest), 512):
+                        self._forward(rest[off : off + 512])
             self._fed.extend(gap)
             self._serial_len = want
         rows = context[want:] + drafted
