@@ -41,7 +41,8 @@ serial refeeds and a `TestNearTiePolicy` class pins the margin (a ~0.5-margin ro
 its true argmax; `step()` returns the greedy token on a real tie; a tied row emits the
 replayed argmax and the flip counter moves); `tools/test_mlx_verify_probe.py` adds 9
 probe unit tests (fake-engine).
-Local suite: **150 passed**.
+Local suite: **153 passed** (`spec-fabric/tests` + `tools/test_mlx_verify_probe.py`;
+the probe end-to-end case needs the Honeykrisp Vulkan ICD this host lacks).
 
 ## What "token-exact" means here — and the evidence
 
@@ -62,7 +63,7 @@ verifier: the "serial baseline" itself is not run-to-run stable on this driver, 
 verifier-side policy can promise cross-instance or cross-run bit-identity there. The
 same-instance contract above (the one a real deployment depends on) held in 6/6 runs,
 and CPU is deterministic outright. Metal/macOS was not tested — no free macOS host
-(studio-lease held by another lane); the `MLX_OMARCHY_FULL_LOGITS` path is shared, and
+was available at run time; the `MLX_OMARCHY_FULL_LOGITS` path is shared, and
 Metal's matmul determinism is expected to behave like CPU, but that is an expectation,
 not a measurement.
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 13773 leg-2: 3090 multi-prompt panel audit (Betelgeuse DFlash2 sequential
+# leg-2: 3090 multi-prompt panel audit (Betelgeuse DFlash2 sequential
 # vs plain, Qwen4-35B-A3B GSQ-RCO IQ3_XXS CPU-expert regime).
 # ABBA: P[1-6] S[1-6] S[7-12] P[7-12]. Greedy, 256 tokens, byte-compare per prompt.
 set -u

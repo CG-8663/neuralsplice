@@ -219,7 +219,7 @@ def main() -> int:
     ap.add_argument("--prefixes", default="48,90,128,255")
     ap.add_argument("--widths", default="2,3,4")
     ap.add_argument("--kinds", default="match,flip0,fliplast,random")
-    ap.add_argument("--seed", type=int, default=13773)
+    ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--bench-tokens", type=int, default=0)
     ap.add_argument("--n-draft", type=int, default=4)
     ap.add_argument("--prompt-prefix", type=int, default=64,
