@@ -1315,6 +1315,9 @@ def serve(args) -> int:
     p = auto_router.profile_model(args.model)
     if args.n_ctx is None:
         args.n_ctx = auto_router.default_context(p)
+    if getattr(args, "chonk_cache_mib", None) is not None and args.n_ctx < 259:
+        print("[splice] --chonk-cache-mib requires --n-ctx >= 259", file=sys.stderr)
+        return 2
     engines = auto_router.probe_engines()
     parent = os.path.dirname(os.path.abspath(args.model))
     roots = [args.models_root] if args.models_root else []
@@ -1692,7 +1695,9 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "serve":
         if args.chonk_cache_mib is not None:
-            if not 0 < args.chonk_cache_mib <= sys.maxsize >> 20 or args.n_ctx < 259:
+            if not 0 < args.chonk_cache_mib <= sys.maxsize >> 20:
+                ap.error("--chonk-cache-mib requires a positive cache size and --n-ctx >= 259")
+            if args.n_ctx is not None and args.n_ctx < 259:
                 ap.error("--chonk-cache-mib requires a positive cache size and --n-ctx >= 259")
             if not args.draft_model or args.draft_spec not in ("", "draft-mtp") or args.spec_k not in (0, 2):
                 ap.error("--chonk-cache-mib requires --draft-model with draft-mtp and --spec-k 2")
