@@ -22,6 +22,7 @@ Read them in order the first time. Each page links to the next.
 |---|---|
 | Start managed decode | [Quickstart](quickstart.md#four-steps) |
 | Confirm the server is offering drafts | [Quickstart](quickstart.md#confirm-it-is-working) |
+| Serve a model with speculation managed for me | [Quickstart](quickstart.md#serve-a-model-with-managed-decode) |
 | Know whether my engine is supported | [Engine compatibility matrix](engine-compatibility.md#the-matrix) |
 | Understand why output stays identical | [Architecture](architecture.md#draft-verify-rollback) |
 | Speed up long prompts with a second GPU | [xkv-bridge long context](xkv-bridge-long-context.md) |
