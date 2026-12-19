@@ -40,12 +40,11 @@ def test_mtp_hidden_compaction_numpy():
     assert not fast2 and out2.shape[0] == 3
 
 
-def test_matmul_phase_env_toggle():
-    os.environ.pop("NS_MLX_MATMUL_SIMD", None)
-    with sp.metal_matmul_phase(1) as simd:
-        assert simd
-        assert os.environ.get("NS_MLX_MATMUL_SIMD") == "1"
-    assert "NS_MLX_MATMUL_SIMD" not in os.environ
+def test_nax_preference_requires_hardware_and_minimum_rows():
+    for bits, minimum in ((4, 8), (8, 7)):
+        assert not sp.prefer_nax_matmul(minimum, bits=bits, nax_hw=False)
+        assert not sp.prefer_nax_matmul(minimum - 1, bits=bits, nax_hw=True)
+        assert sp.prefer_nax_matmul(minimum, bits=bits, nax_hw=True)
 
 
 def test_synthetic_bench_smoke():

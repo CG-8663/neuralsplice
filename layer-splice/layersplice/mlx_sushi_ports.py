@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import os
-from contextlib import contextmanager
 from typing import Sequence
 
 try:
@@ -63,23 +61,6 @@ def metal_nax_available() -> bool:
         return False
     probe = getattr(getattr(mx, "metal", None), "is_nax_available", None)
     return bool(probe()) if callable(probe) else False
-
-
-@contextmanager
-def metal_matmul_phase(m_rows: int, *, bits: int = 4):
-    force = os.environ.get("NS_MLX_FORCE_SIMD_MATMUL", "")
-    want_simd = force == "1" or (force != "0" and not prefer_nax_matmul(m_rows, bits=bits))
-    prev = os.environ.get("NS_MLX_MATMUL_SIMD")
-    if want_simd:
-        os.environ["NS_MLX_MATMUL_SIMD"] = "1"
-    try:
-        yield want_simd
-    finally:
-        if want_simd:
-            if prev is None:
-                os.environ.pop("NS_MLX_MATMUL_SIMD", None)
-            else:
-                os.environ["NS_MLX_MATMUL_SIMD"] = prev
 
 
 def greedy_lm_head_ids(normed, lm_head, *, verify_rows: bool = False):

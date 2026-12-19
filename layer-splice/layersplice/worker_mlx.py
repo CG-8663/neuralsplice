@@ -565,8 +565,7 @@ def main():
             for _ in range(k):
                 h = model.model.embed_tokens(mx.array([[t]]))
                 untrim.note(1)
-                with mlx_sushi_ports.metal_matmul_phase(1):
-                    h, _ = fwd(h, None, caches)
+                h, _ = fwd(h, None, caches)
                 mx.eval(h)
                 normed = model.model.norm(h[:, -1:, :])
                 top, _ = _greedy_top(normed, lm_head)
@@ -619,19 +618,18 @@ def main():
                 ex_t = threading.Thread(target=exporter, daemon=True)
                 ex_t.start()
 
-        with mlx_sushi_ports.metal_matmul_phase(int(h.shape[1])):
-            if export_q is None:
-                h, comps = fwd(h, mask, caches, comp)
-            else:
-                comps = []
-                for layer, c in zip(owned, caches):
-                    cx = (mx.array(comp[len(comps)]).astype(h_dtype)
-                          if comp is not None else None)
-                    h, comp_h = _step(layer, c, h, mask, cx)
-                    comps.append(comp_h)
-                    if args.parts in ("all", "attn"):
-                        mx.eval(c.keys, c.values)  # schedule rows before export reads them
-                        export_q.put(c)
+        if export_q is None:
+            h, comps = fwd(h, mask, caches, comp)
+        else:
+            comps = []
+            for layer, c in zip(owned, caches):
+                cx = (mx.array(comp[len(comps)]).astype(h_dtype)
+                      if comp is not None else None)
+                h, comp_h = _step(layer, c, h, mask, cx)
+                comps.append(comp_h)
+                if args.parts in ("all", "attn"):
+                    mx.eval(c.keys, c.values)  # schedule rows before export reads them
+                    export_q.put(c)
         mx.eval(h)
         stats["chunks"].append(
             {"S": int(h.shape[1]), "ms": round((time.perf_counter() - t0) * 1e3, 2)})
