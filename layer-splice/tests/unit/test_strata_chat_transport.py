@@ -75,7 +75,9 @@ def test_two_turn_http_wire(tmp_path, stream):
                             break
                     if prompt is None:
                         prompt = tok.detokenize([x[0] for x in struct.iter_unpack("=I", data)])
-                    outgoing.send_frame(struct.pack("=I", token), (1, 1), 0 if token else 1 << 16)
+                    # Production workers return inline UTF-8 pieces; split every delimiter byte.
+                    piece = struct.pack("=II64s", token, 1, bytes([token]))
+                    outgoing.send_frame(piece, (1, 1, 18), 512 | (0 if token else 1 << 16), 5_000_000_000)
                 return prompt
 
             with ThreadPoolExecutor(max_workers=1) as pool:
