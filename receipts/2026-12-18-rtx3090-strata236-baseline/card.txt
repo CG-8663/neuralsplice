@@ -1,0 +1,4 @@
+NVIDIA GeForce RTX 3090, 24576 MiB, 595.112.07
+32
+               total        used        free      shared  buff/cache   available
+Mem:              62          14           1           6          54          47

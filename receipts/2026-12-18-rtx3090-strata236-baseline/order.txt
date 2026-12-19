@@ -1,0 +1,11 @@
+=== cq8s2 model=Qwen4-35B-A3B-Compact.strata ple=Qwen4-35B-A3B-PLE-Q8_0.gguf spec=2 ctx=262144 23:39:45 gpu=3054MiB ===
+rc=0 cq8s2 23:41:48
+=== bq8s2 model=Qwen4-35B-A3B-Balanced.strata ple=Qwen4-35B-A3B-PLE-Q8_0.gguf spec=2 ctx=262144 23:41:48 gpu=3054MiB ===
+rc=0 bq8s2 23:46:39
+=== cq4s2 model=Qwen4-35B-A3B-Compact.strata ple=Qwen4-35B-A3B-PLE-Q4.gguf spec=2 ctx=262144 23:46:39 gpu=3054MiB ===
+rc=0 cq4s2 23:49:07
+=== cq8s3 model=Qwen4-35B-A3B-Compact.strata ple=Qwen4-35B-A3B-PLE-Q8_0.gguf spec=3 ctx=262144 23:49:07 gpu=3054MiB ===
+rc=0 cq8s3 23:50:49
+=== cq8s2b model=Qwen4-35B-A3B-Compact.strata ple=Qwen4-35B-A3B-PLE-Q8_0.gguf spec=2 ctx=262144 23:50:49 gpu=3054MiB ===
+rc=0 cq8s2b 23:52:25
+DONE 23:52:25

@@ -1,0 +1,15 @@
+  spec K=2: 192 tokens, 72 rounds (2.65 tok/round), decode 2.52 s (75.93 tok/s; verify 34.9 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.16 s -> IDENTICAL
+prompt 6 (94 tokens): prefill 0.14 s; plain decode 192 tokens 2.69 s (71.08 tok/s)
+  spec K=2: 192 tokens, 72 rounds (2.65 tok/round), decode 2.04 s (93.43 tok/s; verify 28.2 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.15 s -> IDENTICAL
+prompt 7 (96 tokens): prefill 0.14 s; plain decode 192 tokens 2.83 s (67.39 tok/s)
+  spec K=2: 192 tokens, 69 rounds (2.77 tok/round), decode 2.10 s (91.07 tok/s; verify 29.9 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.15 s -> IDENTICAL
+prompt 8 (111 tokens): prefill 0.16 s; plain decode 192 tokens 2.71 s (70.36 tok/s)
+  spec K=2: 192 tokens, 79 rounds (2.42 tok/round), decode 2.36 s (80.94 tok/s; verify 29.5 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.17 s -> IDENTICAL
+prompt 9 (43 tokens): prefill 0.13 s; plain decode 192 tokens 2.33 s (82.05 tok/s)
+  spec K=2: 192 tokens, 104 rounds (1.84 tok/round), decode 2.30 s (82.90 tok/s; verify 21.9 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.14 s -> IDENTICAL
+prompt 10 (49 tokens): prefill 0.14 s; plain decode 192 tokens 2.51 s (76.07 tok/s)
+  spec K=2: 192 tokens, 86 rounds (2.22 tok/round), decode 2.11 s (90.41 tok/s; verify 24.3 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.15 s -> IDENTICAL
+prompt 11 (44 tokens): prefill 0.13 s; plain decode 192 tokens 2.33 s (81.98 tok/s)
+  spec K=2: 192 tokens, 90 rounds (2.12 tok/round), decode 2.02 s (94.66 tok/s; verify 22.3 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.14 s -> IDENTICAL
+SUMMARY: 12 / 12 prompts identical; plain 66.02 tok/s, spec K=2 76.53 tok/s (x1.16); 2.37 tokens/round; acceptance per step: step1 0.821 step2 0.647
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)

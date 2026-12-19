@@ -1,0 +1,350 @@
+model Qwen4-35B-A3B-Compact tier compact format strata_v1.2 geometry q4_lite, 894 trunk tensors
+PLE table Q8_0: 160003086 rows
+q4lite: mixers state arena 732.7 MiB for 1 slot(s)
+q4lite tier: slab size classes (bytes: on the card / all): 720896: 6560 / 6560; 868352: 2576 / 2576; 1392640: 784 / 784; 1654784: 320 / 320;
+q4lite tier: every expert is in VRAM or pinned RAM, nothing is read from the drive (RAM budget 62180 MiB)
+q4lite tier: 8189 of 8189 MiB of experts on the card (100.0 % of the experts), the rest in pinned RAM; floor 4000 MiB, 21.3 s
+experts: 10240 in VRAM (8.00 GiB), 0 in pinned host memory (0.00 GiB), ranked by STRP profile; card free before 16.24 GiB (elastic)
+kv: 0.16 of 5.00 GiB mapped under 20 pools (virtual, grows with the context)
+tier: 4095 of 4095 chunks of experts on the card (100.0 % of the experts), 0 chunks given to the KV, 0 taken back
+q4lite: trunk 2.59 GiB, experts 8.00 GiB, 40 layers, load 5.4 s, packed S8 copies 1.44 GiB
+PLE table: locked in RAM (20.3 GiB; RAM budget 60.7 GiB, experts pinned 4.8 GiB)
+MTP: weights 203.4 MiB (fp32), experts 254 MiB, scratch + KV 1069 MiB, load 5.7 s
+prompt 0 (74 tokens): prefill 0.07 s; plain decode 192 tokens 2.62 s (72.83 tok/s)
+MTP profile:
+  attn_run            0.243 ms/call    3.4 %
+  embed_fc_emb        0.213 ms/call    3.0 %
+  fc_hid              0.563 ms/call    7.9 %
+  hc_attn             0.433 ms/call    6.1 %
+  hc_mlp              0.508 ms/call    7.1 %
+  head_sync           0.233 ms/call    3.3 %
+  merge_inject        0.032 ms/call    0.5 %
+  moe_routed          3.122 ms/call   43.9 %
+  o_inject            0.363 ms/call    5.1 %
+  qkv_gemv            1.186 ms/call   16.7 %
+  router_shared       0.214 ms/call    3.0 %
+  total 7.110 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.600 ms/call   10.0 %
+  embed                 0.152 ms/call    0.9 %
+  final_head            0.825 ms/call    5.1 %
+  gdn                   3.461 ms/call   21.6 %
+  hc_final              0.017 ms/call    0.1 %
+  hc_pre                3.367 ms/call   21.0 %
+  head_sync             0.001 ms/call    0.0 %
+  moe_routed            3.987 ms/call   24.9 %
+  ple                   0.709 ms/call    4.4 %
+  router_shared         1.921 ms/call   12.0 %
+  total 16.040 ms/call over 79 calls
+  spec K=2: 192 tokens, 77 rounds (2.48 tok/round), decode 1.37 s (139.93 tok/s; verify 17.6 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 0.870 (67/77) step2 0.687 (46/67)
+prompt 1 (116 tokens): prefill 0.08 s; plain decode 192 tokens 1.97 s (96.74 tok/s)
+MTP profile:
+  attn_run            0.167 ms/call    1.8 %
+  embed_fc_emb        0.259 ms/call    2.8 %
+  fc_hid              0.899 ms/call    9.6 %
+  hc_attn             0.623 ms/call    6.7 %
+  hc_mlp              0.624 ms/call    6.7 %
+  head_sync           0.224 ms/call    2.4 %
+  merge_inject        0.034 ms/call    0.4 %
+  moe_routed          4.032 ms/call   43.1 %
+  o_inject            0.483 ms/call    5.2 %
+  qkv_gemv            1.741 ms/call   18.6 %
+  router_shared       0.268 ms/call    2.9 %
+  total 9.354 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.287 ms/call    8.4 %
+  embed                 0.135 ms/call    0.9 %
+  final_head            0.822 ms/call    5.4 %
+  gdn                   3.418 ms/call   22.3 %
+  hc_final              0.017 ms/call    0.1 %
+  hc_pre                3.240 ms/call   21.2 %
+  head_sync             0.001 ms/call    0.0 %
+  moe_routed            4.004 ms/call   26.2 %
+  ple                   0.613 ms/call    4.0 %
+  router_shared         1.768 ms/call   11.6 %
+  total 15.306 ms/call over 81 calls
+  spec K=2: 192 tokens, 79 rounds (2.42 tok/round), decode 1.33 s (144.13 tok/s; verify 16.6 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.09 s -> IDENTICAL
+  acceptance per step: step1 0.861 (68/79) step2 0.632 (43/68)
+prompt 2 (67 tokens): prefill 0.06 s; plain decode 192 tokens 2.12 s (89.96 tok/s)
+MTP profile:
+  attn_run            0.100 ms/call    1.6 %
+  embed_fc_emb        0.197 ms/call    3.1 %
+  fc_hid              0.530 ms/call    8.3 %
+  hc_attn             0.426 ms/call    6.7 %
+  hc_mlp              0.423 ms/call    6.6 %
+  head_sync           0.233 ms/call    3.7 %
+  merge_inject        0.033 ms/call    0.5 %
+  moe_routed          2.802 ms/call   44.0 %
+  o_inject            0.340 ms/call    5.3 %
+  qkv_gemv            1.081 ms/call   17.0 %
+  router_shared       0.200 ms/call    3.1 %
+  total 6.366 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.272 ms/call    8.4 %
+  embed                 0.150 ms/call    1.0 %
+  final_head            0.825 ms/call    5.4 %
+  gdn                   3.302 ms/call   21.8 %
+  hc_final              0.016 ms/call    0.1 %
+  hc_pre                3.225 ms/call   21.2 %
+  head_sync             0.001 ms/call    0.0 %
+  moe_routed            3.959 ms/call   26.1 %
+  ple                   0.637 ms/call    4.2 %
+  router_shared         1.791 ms/call   11.8 %
+  total 15.177 ms/call over 86 calls
+  spec K=2: 192 tokens, 84 rounds (2.27 tok/round), decode 1.42 s (134.68 tok/s; verify 16.7 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 0.798 (67/84) step2 0.582 (39/67)
+prompt 3 (79 tokens): prefill 0.06 s; plain decode 192 tokens 2.15 s (89.03 tok/s)
+MTP profile:
+  attn_run            0.123 ms/call    1.7 %
+  embed_fc_emb        0.203 ms/call    2.9 %
+  fc_hid              0.623 ms/call    8.9 %
+  hc_attn             0.432 ms/call    6.2 %
+  hc_mlp              0.432 ms/call    6.2 %
+  head_sync           0.230 ms/call    3.3 %
+  merge_inject        0.029 ms/call    0.4 %
+  moe_routed          3.198 ms/call   45.5 %
+  o_inject            0.345 ms/call    4.9 %
+  qkv_gemv            1.202 ms/call   17.1 %
+  router_shared       0.204 ms/call    2.9 %
+  total 7.021 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.266 ms/call    8.4 %
+  embed                 0.157 ms/call    1.0 %
+  final_head            0.807 ms/call    5.4 %
+  gdn                   3.341 ms/call   22.3 %
+  hc_final              0.029 ms/call    0.2 %
+  hc_pre                3.149 ms/call   21.0 %
+  head_sync             0.002 ms/call    0.0 %
+  moe_routed            3.877 ms/call   25.9 %
+  ple                   0.606 ms/call    4.0 %
+  router_shared         1.749 ms/call   11.7 %
+  total 14.984 ms/call over 69 calls
+  spec K=2: 192 tokens, 66 rounds (2.89 tok/round), decode 1.11 s (172.45 tok/s; verify 16.5 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 1.000 (66/66) step2 0.864 (57/66)
+prompt 4 (71 tokens): prefill 0.06 s; plain decode 192 tokens 2.23 s (85.63 tok/s)
+MTP profile:
+  attn_run            0.130 ms/call    2.0 %
+  embed_fc_emb        0.220 ms/call    3.3 %
+  fc_hid              0.580 ms/call    8.8 %
+  hc_attn             0.416 ms/call    6.3 %
+  hc_mlp              0.407 ms/call    6.2 %
+  head_sync           0.235 ms/call    3.6 %
+  merge_inject        0.028 ms/call    0.4 %
+  moe_routed          2.927 ms/call   44.5 %
+  o_inject            0.335 ms/call    5.1 %
+  qkv_gemv            1.103 ms/call   16.8 %
+  router_shared       0.200 ms/call    3.0 %
+  total 6.583 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.331 ms/call    8.5 %
+  embed                 0.155 ms/call    1.0 %
+  final_head            0.857 ms/call    5.5 %
+  gdn                   3.438 ms/call   21.9 %
+  hc_final              0.016 ms/call    0.1 %
+  hc_pre                3.315 ms/call   21.1 %
+  head_sync             0.001 ms/call    0.0 %
+  moe_routed            4.031 ms/call   25.7 %
+  ple                   0.680 ms/call    4.3 %
+  router_shared         1.886 ms/call   12.0 %
+  total 15.711 ms/call over 86 calls
+  spec K=2: 192 tokens, 84 rounds (2.27 tok/round), decode 1.46 s (130.41 tok/s; verify 17.3 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 0.750 (63/84) step2 0.683 (43/63)
+prompt 5 (77 tokens): prefill 0.07 s; plain decode 192 tokens 2.28 s (83.69 tok/s)
+MTP profile:
+  attn_run            0.124 ms/call    1.8 %
+  embed_fc_emb        0.203 ms/call    2.9 %
+  fc_hid              0.594 ms/call    8.6 %
+  hc_attn             0.427 ms/call    6.2 %
+  hc_mlp              0.434 ms/call    6.3 %
+  head_sync           0.242 ms/call    3.5 %
+  merge_inject        0.032 ms/call    0.5 %
+  moe_routed          3.125 ms/call   45.0 %
+  o_inject            0.360 ms/call    5.2 %
+  qkv_gemv            1.194 ms/call   17.2 %
+  router_shared       0.204 ms/call    2.9 %
+  total 6.942 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.378 ms/call    8.3 %
+  embed                 0.215 ms/call    1.3 %
+  final_head            0.852 ms/call    5.1 %
+  gdn                   3.633 ms/call   21.9 %
+  hc_final              0.019 ms/call    0.1 %
+  hc_pre                3.552 ms/call   21.4 %
+  head_sync             0.001 ms/call    0.0 %
+  moe_routed            4.239 ms/call   25.6 %
+  ple                   0.722 ms/call    4.4 %
+  router_shared         1.961 ms/call   11.8 %
+  total 16.571 ms/call over 73 calls
+  spec K=2: 192 tokens, 71 rounds (2.69 tok/round), decode 1.29 s (147.52 tok/s; verify 18.1 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.07 s -> IDENTICAL
+  acceptance per step: step1 0.958 (68/71) step2 0.750 (51/68)
+prompt 6 (94 tokens): prefill 0.07 s; plain decode 192 tokens 2.42 s (78.94 tok/s)
+MTP profile:
+  attn_run            0.182 ms/call    2.3 %
+  embed_fc_emb        0.225 ms/call    2.9 %
+  fc_hid              0.730 ms/call    9.4 %
+  hc_attn             0.498 ms/call    6.4 %
+  hc_mlp              0.509 ms/call    6.5 %
+  head_sync           0.230 ms/call    2.9 %
+  merge_inject        0.033 ms/call    0.4 %
+  moe_routed          3.353 ms/call   43.0 %
+  o_inject            0.390 ms/call    5.0 %
+  qkv_gemv            1.414 ms/call   18.1 %
+  router_shared       0.239 ms/call    3.1 %
+  total 7.803 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.469 ms/call    8.9 %
+  embed                 0.197 ms/call    1.2 %
+  final_head            0.859 ms/call    5.2 %
+  gdn                   3.569 ms/call   21.6 %
+  hc_final              0.019 ms/call    0.1 %
+  hc_pre                3.763 ms/call   22.7 %
+  head_sync             0.002 ms/call    0.0 %
+  moe_routed            4.033 ms/call   24.4 %
+  ple                   0.696 ms/call    4.2 %
+  router_shared         1.942 ms/call   11.7 %
+  total 16.549 ms/call over 72 calls
+  spec K=2: 192 tokens, 70 rounds (2.73 tok/round), decode 1.28 s (149.61 tok/s; verify 18.1 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.08 s -> IDENTICAL
+  acceptance per step: step1 0.929 (65/70) step2 0.846 (55/65)
+prompt 7 (96 tokens): prefill 0.07 s; plain decode 192 tokens 2.26 s (84.63 tok/s)
+MTP profile:
+  attn_run            0.135 ms/call    1.7 %
+  embed_fc_emb        0.242 ms/call    3.0 %
+  fc_hid              0.741 ms/call    9.2 %
+  hc_attn             0.505 ms/call    6.3 %
+  hc_mlp              0.506 ms/call    6.3 %
+  head_sync           0.242 ms/call    3.0 %
+  merge_inject        0.030 ms/call    0.4 %
+  moe_routed          3.526 ms/call   43.8 %
+  o_inject            0.439 ms/call    5.5 %
+  qkv_gemv            1.439 ms/call   17.9 %
+  router_shared       0.243 ms/call    3.0 %
+  total 8.048 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.390 ms/call    8.7 %
+  embed                 0.172 ms/call    1.1 %
+  final_head            0.824 ms/call    5.1 %
+  gdn                   3.531 ms/call   22.0 %
+  hc_final              0.026 ms/call    0.2 %
+  hc_pre                3.399 ms/call   21.2 %
+  head_sync             0.002 ms/call    0.0 %
+  moe_routed            4.077 ms/call   25.4 %
+  ple                   0.721 ms/call    4.5 %
+  router_shared         1.886 ms/call   11.8 %
+  total 16.028 ms/call over 81 calls
+  spec K=2: 192 tokens, 78 rounds (2.45 tok/round), decode 1.39 s (137.40 tok/s; verify 17.5 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.08 s -> IDENTICAL
+  acceptance per step: step1 0.846 (66/78) step2 0.682 (45/66)
+prompt 8 (111 tokens): prefill 0.07 s; plain decode 192 tokens 2.21 s (86.47 tok/s)
+MTP profile:
+  attn_run            0.155 ms/call    1.7 %
+  embed_fc_emb        0.263 ms/call    3.0 %
+  fc_hid              0.870 ms/call    9.8 %
+  hc_attn             0.581 ms/call    6.6 %
+  hc_mlp              0.595 ms/call    6.7 %
+  head_sync           0.232 ms/call    2.6 %
+  merge_inject        0.039 ms/call    0.4 %
+  moe_routed          3.772 ms/call   42.6 %
+  o_inject            0.442 ms/call    5.0 %
+  qkv_gemv            1.648 ms/call   18.6 %
+  router_shared       0.265 ms/call    3.0 %
+  total 8.862 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.328 ms/call    8.4 %
+  embed                 0.196 ms/call    1.2 %
+  final_head            0.842 ms/call    5.3 %
+  gdn                   3.482 ms/call   22.0 %
+  hc_final              0.016 ms/call    0.1 %
+  hc_pre                3.401 ms/call   21.5 %
+  head_sync             0.001 ms/call    0.0 %
+  moe_routed            4.019 ms/call   25.4 %
+  ple                   0.668 ms/call    4.2 %
+  router_shared         1.880 ms/call   11.9 %
+  total 15.833 ms/call over 87 calls
+  spec K=2: 192 tokens, 85 rounds (2.25 tok/round), decode 1.47 s (129.69 tok/s; verify 17.2 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.09 s -> IDENTICAL
+  acceptance per step: step1 0.765 (65/85) step2 0.615 (40/65)
+prompt 9 (43 tokens): prefill 0.11 s; plain decode 192 tokens 2.28 s (83.84 tok/s)
+MTP profile:
+  attn_run            0.127 ms/call    2.4 %
+  embed_fc_emb        0.201 ms/call    3.8 %
+  fc_hid              0.362 ms/call    6.9 %
+  hc_attn             0.317 ms/call    6.0 %
+  hc_mlp              0.319 ms/call    6.1 %
+  head_sync           0.231 ms/call    4.4 %
+  merge_inject        0.023 ms/call    0.4 %
+  moe_routed          2.378 ms/call   45.2 %
+  o_inject            0.307 ms/call    5.8 %
+  qkv_gemv            0.832 ms/call   15.8 %
+  router_shared       0.163 ms/call    3.1 %
+  total 5.260 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.486 ms/call    8.9 %
+  embed                 0.217 ms/call    1.3 %
+  final_head            0.847 ms/call    5.1 %
+  gdn                   3.500 ms/call   20.9 %
+  hc_final              0.021 ms/call    0.1 %
+  hc_pre                3.503 ms/call   20.9 %
+  head_sync             0.002 ms/call    0.0 %
+  moe_routed            4.392 ms/call   26.2 %
+  ple                   0.783 ms/call    4.7 %
+  router_shared         2.009 ms/call   12.0 %
+  total 16.759 ms/call over 105 calls
+  spec K=2: 192 tokens, 102 rounds (1.87 tok/round), decode 1.86 s (102.87 tok/s; verify 18.0 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.12 s -> IDENTICAL
+  acceptance per step: step1 0.618 (63/102) step2 0.381 (24/63)
+prompt 10 (49 tokens): prefill 0.12 s; plain decode 192 tokens 2.32 s (82.27 tok/s)
+MTP profile:
+  attn_run            0.149 ms/call    2.6 %
+  embed_fc_emb        0.220 ms/call    3.9 %
+  fc_hid              0.418 ms/call    7.4 %
+  hc_attn             0.331 ms/call    5.9 %
+  hc_mlp              0.328 ms/call    5.8 %
+  head_sync           0.240 ms/call    4.3 %
+  merge_inject        0.021 ms/call    0.4 %
+  moe_routed          2.426 ms/call   43.1 %
+  o_inject            0.381 ms/call    6.8 %
+  qkv_gemv            0.936 ms/call   16.6 %
+  router_shared       0.180 ms/call    3.2 %
+  total 5.629 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.361 ms/call    8.3 %
+  embed                 0.158 ms/call    1.0 %
+  final_head            0.847 ms/call    5.2 %
+  gdn                   3.383 ms/call   20.7 %
+  hc_final              0.008 ms/call    0.0 %
+  hc_pre                3.376 ms/call   20.7 %
+  head_sync             0.000 ms/call    0.0 %
+  moe_routed            4.601 ms/call   28.2 %
+  ple                   0.719 ms/call    4.4 %
+  router_shared         1.878 ms/call   11.5 %
+  total 16.330 ms/call over 94 calls
+  spec K=2: 192 tokens, 93 rounds (2.05 tok/round), decode 1.60 s (119.03 tok/s; verify 17.3 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.13 s -> IDENTICAL
+  acceptance per step: step1 0.699 (65/93) step2 0.508 (33/65)
+prompt 11 (44 tokens): prefill 0.11 s; plain decode 192 tokens 2.08 s (91.62 tok/s)
+MTP profile:
+  attn_run            0.130 ms/call    2.5 %
+  embed_fc_emb        0.200 ms/call    3.9 %
+  fc_hid              0.351 ms/call    6.8 %
+  hc_attn             0.297 ms/call    5.8 %
+  hc_mlp              0.300 ms/call    5.8 %
+  head_sync           0.233 ms/call    4.5 %
+  merge_inject        0.025 ms/call    0.5 %
+  moe_routed          2.291 ms/call   44.6 %
+  o_inject            0.310 ms/call    6.0 %
+  qkv_gemv            0.833 ms/call   16.2 %
+  router_shared       0.163 ms/call    3.2 %
+  total 5.133 ms/call over 1 calls
+spec profile (prefill chunks + verify windows):
+  attn                  1.672 ms/call    9.1 %
+  embed                 0.160 ms/call    0.9 %
+  final_head            0.922 ms/call    5.0 %
+  gdn                   3.815 ms/call   20.8 %
+  hc_final              0.027 ms/call    0.1 %
+  hc_pre                3.830 ms/call   20.9 %
+  head_sync             0.001 ms/call    0.0 %
+  moe_routed            4.932 ms/call   26.9 %
+  ple                   0.790 ms/call    4.3 %
+  router_shared         2.213 ms/call   12.1 %
+  total 18.362 ms/call over 96 calls
+  spec K=2: 192 tokens, 93 rounds (2.05 tok/round), decode 1.87 s (102.32 tok/s; verify 19.8 ms/round, mtp 0.0 ms/round, launch 0.0 ms/round), prefill+mtp 0.12 s -> IDENTICAL
+  acceptance per step: step1 0.710 (66/93) step2 0.455 (30/66)
+SUMMARY: 12 / 12 prompts identical; plain 85.05 tok/s, spec K=2 131.40 tok/s (x1.54); 2.33 tokens/round; acceptance per step: step1 0.803 step2 0.641
+drive reads of experts: 0 (every expert was in VRAM or pinned RAM)
