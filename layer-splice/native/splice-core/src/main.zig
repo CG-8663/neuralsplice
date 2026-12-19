@@ -24,6 +24,7 @@ fn nowNs() i128 {
 const mailbox = @import("mailbox.zig");
 const driver = @import("driver.zig");
 const door = @import("door.zig");
+const strata_vision = @import("strata_vision.zig");
 const coherence = @import("coherence.zig");
 const telemetry = @import("telemetry.zig");
 const metacontroller = @import("metacontroller.zig");
@@ -152,6 +153,8 @@ pub fn main(init: std.process.Init) !void {
     var worker_cmd: ?[]const u8 = null;
     var respawn_wait: f64 = 120;
     var respawn_max: usize = 2;
+    var strata_chat = false;
+    var strata_vision_url: ?[]const u8 = null;
     var spawns = std.ArrayList([]const u8).empty;
     var arms = std.ArrayList([]const u8).empty;
 
@@ -298,6 +301,10 @@ pub fn main(init: std.process.Init) !void {
             respawn_max = try std.fmt.parseInt(usize, val.get(&i, args), 0);
         } else if (std.mem.eql(u8, a, "--spawn")) {
             try spawns.append(gpa, val.get(&i, args));
+        } else if (std.mem.eql(u8, a, "--strata-chat")) {
+            strata_chat = true;
+        } else if (std.mem.eql(u8, a, "--strata-vision-url")) {
+            strata_vision_url = val.get(&i, args);
         } else die("unknown arg {s}", .{a});
     }
 
@@ -583,9 +590,19 @@ pub fn main(init: std.process.Init) !void {
         // setting, so it is set whenever --host-profile is given, including
         // with --metacontroller off (where there is no controller to hold it).
         cfg.host_profile_path = host_profile;
+        cfg.strata_chat = strata_chat;
+        cfg.strata_vision_url = strata_vision_url;
         if (std.mem.indexOfScalar(u8, listen, ':')) |ci| {
             cfg.listen = listen[0..ci];
             cfg.port = try std.fmt.parseInt(u16, listen[ci + 1 ..], 0);
+        }
+        if (strata_vision_url) |u| {
+            strata_vision.validateVisionTarget(u, cfg.listen, cfg.port) catch |err| switch (err) {
+                error.RemoteVisionUrl => die("--strata-vision-url must be a loopback http(s) origin", .{}),
+                error.BadVisionUrl => die("--strata-vision-url invalid (no credentials; http(s) loopback only)", .{}),
+                error.VisionRecursion => die("--strata-vision-url must not target this door's listen port", .{}),
+                else => die("--strata-vision-url invalid", .{}),
+            };
         }
         return door.serve(gpa, io, &cfg, &sess);
     }

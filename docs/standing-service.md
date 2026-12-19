@@ -78,6 +78,28 @@ For branches, send `session`, `root_prefix` (token count) and `root_epoch`
 to hold one fixed root. Change the epoch to discard it. The cache stays in
 the worker and does not survive a restart.
 
+The managed chat endpoint accepts OpenAI `tools`. Keep the returned assistant
+message, including `tool_calls`, in the next request and append a `role: "tool"`
+message with the matching `tool_call_id`. Function arguments are a JSON string;
+the client, not the server, decides whether to execute the call. Read the answer
+from `content` and thinking output from `reasoning_content` (the same fields on
+SSE `delta`). To disable thinking, send `chat_template_kwargs: {"enable_thinking":
+false}` or `reasoning_effort: "none"`.
+
+For images, configure a separate, already-running **local GPU vision server**:
+
+```sh
+splice up Qwen4-35B-A3B-Compact.strata --strata-vision-url http://127.0.0.1:18100
+```
+
+The server must implement `/v1/chat/completions`, accept the model ID returned
+by `splice up`, and handle the image formats you send. A conversation containing
+an image is sent there intact, including tools and history. This is a handoff,
+not speculative acceleration of vision. Without the handoff, image requests
+fail rather than run as text. Text-only conversations still use the managed
+worker. On an isolated instance, check both paths with
+`STRATA_CHAT_PORT=18092 python -m pytest -q layer-splice/tests/test_strata_chat_live.py`.
+
 ## What a host runs
 
 Install `splice` with `pip install -e ./composer` and Zig 0.17.1 for a local

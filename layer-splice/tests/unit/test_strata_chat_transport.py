@@ -1,0 +1,105 @@
+"""Real managed-door HTTP + tokenizer; replay chosen token IDs instead of loading GPU weights."""
+import http.client
+import json
+import socket
+import struct
+import subprocess
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from layersplice import mailbox as mb
+from layersplice.strata_tokenizer_srv import StrataTokenizer, _build_byte_tables, _ThreadingServer, make_handler
+
+CORE = Path(__file__).resolve().parents[2] / "native/splice-core/zig-out/bin/splice-core"
+pytestmark = pytest.mark.skipif(not CORE.is_file(), reason="build splice-core before the wire gate")
+TOOL = {"type": "function", "function": {"name": "read_code", "parameters": {"type": "object"}}}
+CALL = "<tool_call>\n<function=read_code>\n</function>\n</tool_call>"
+
+
+def complete(port, body, stream):
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=12)) as conn:
+        conn.request("POST", "/v1/chat/completions", json.dumps(dict(body, stream=stream, max_tokens=200)),
+                     {"Content-Type": "application/json"})
+        r = conn.getresponse()
+        assert r.status == 200, r.read()
+        if not stream:
+            c = json.load(r)["choices"][0]
+            return c["message"], c["finish_reason"]
+        frames = [line[5:].strip() for line in r if line.startswith(b"data:")]
+        assert frames.pop() == b"[DONE]"
+        msg, reason = {"role": "assistant", "content": "", "reasoning_content": ""}, None
+        for frame in frames:
+            c = json.loads(frame)["choices"][0]
+            d = c["delta"]
+            for key in ("content", "reasoning_content"):
+                msg[key] += d.get(key) or ""
+            if "tool_calls" in d:
+                msg["tool_calls"] = d["tool_calls"]
+                assert d["tool_calls"][0]["index"] == 0
+            reason = c["finish_reason"] or reason
+        return msg, reason
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_two_turn_http_wire(tmp_path, stream):
+    enc, _ = _build_byte_tables()
+    file = tmp_path / "tokenizer.json"
+    file.write_text(json.dumps({"model": {"vocab": {c: i for i, c in enc.items()}, "merges": []}, "added_tokens": []}))
+    tok = StrataTokenizer(file)
+    sess = "q4-http-" + uuid.uuid4().hex[:12]
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    srv = _ThreadingServer(("127.0.0.1", 0), make_handler(tok))
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    proc = subprocess.Popen([CORE, "serve", "--session", sess, "--listen", f"127.0.0.1:{port}",
+                             "--chans", "drv2a:u32:1x4096;b2drv:u32:1x32", "--metacontroller", "off",
+                             "--strata-chat", "--timeout", "8", "--template-url", base + "/apply-template",
+                             "--detokenize-url", base + "/detokenize", "--tokenize-url", base + "/tokenize"])
+    try:
+        with closing(mb.ChannelReader.open(sess, "drv2a", timeout_s=5)) as incoming, \
+             closing(mb.ChannelWriter.attach(sess, "b2drv", timeout_s=5)) as outgoing:
+            def replay(response):
+                prompt = None
+                for token in [*response.encode(), 0]:
+                    while True:
+                        data, _, flags, _ = incoming.recv_frame(5_000_000_000)
+                        if not flags & mb.FLAG_COMMIT:
+                            break
+                    if prompt is None:
+                        prompt = tok.detokenize([x[0] for x in struct.iter_unpack("=I", data)])
+                    outgoing.send_frame(struct.pack("=I", token), (1, 1), 0 if token else 1 << 16)
+                return prompt
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                messages = [{"role": "user", "content": "Read the code"}]
+                first = pool.submit(replay, "inspect</think>" + CALL)
+                msg, reason = complete(port, {"messages": messages, "tools": [TOOL]}, stream)
+                assert "read_code" in first.result() and reason == "tool_calls"
+                assert msg["reasoning_content"] == "inspect" and not msg["content"]
+                call, = msg["tool_calls"]
+                assert json.loads(call["function"]["arguments"]) == {} and call["id"]
+                messages.extend([msg, {"role": "tool", "tool_call_id": call["id"], "content": "code: 419"}])
+                second = pool.submit(replay, "consider</think>419")
+                answer, reason = complete(port, {"messages": messages}, stream)
+                prompt = second.result()
+                assert CALL in prompt and "<|im_start|>tool\ncode: 419" in prompt
+                assert reason == "stop" and answer["content"] == "419" and answer["reasoning_content"] == "consider"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        srv.shutdown()
+        srv.server_close()
+        th.join()
+        mb.destroy(sess)

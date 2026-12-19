@@ -8,11 +8,12 @@ packs without a GGUF llama-server sidecar:
   GET  /vocab           -> {"n_vocab": N, "eog": [...]}
   POST /tokenize        {"content": str} -> {"tokens": [...]}
   POST /detokenize      {"tokens": [...]} -> {"content": str}
-  POST /apply-template  {"messages": [...], ...} -> {"prompt": str}
+  POST /apply-template  chat request -> {"prompt": str, "template_meta": {...}}
+  POST /encode-chat     chat request -> {"token_ids": [...], "template_meta": {...}}
+  POST /parse-chat      chat request plus generated content -> {"message": {...}}
 
-Prefers HuggingFace `tokenizers` (Rust-backed) when installed, and otherwise
-runs a full pure-Python ByteLevel BPE encoder/decoder directly from
-`tokenizer.json` (zero external dependencies).
+/encode-chat keeps literal message/tool data separate from protocol delimiters.
+Both Rust tokenizers and the dependency-free ByteLevel BPE fallback are supported.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ import socketserver
 import sys
 import unicodedata
 from pathlib import Path
+
+from layersplice.qwen4_chat import Qwen4Chat
 
 
 def _build_byte_tables() -> tuple[dict[int, str], dict[str, int]]:
@@ -87,14 +90,13 @@ class StrataTokenizer:
                 self.id_to_bytes[tid] = bytes(raw)
 
         self.bpe_ranks: dict[tuple[str, str], int] = {}
-        if self._hf is None:
-            for rank, pair in enumerate(model.get("merges", [])):
-                if isinstance(pair, list) and len(pair) == 2:
-                    self.bpe_ranks[(pair[0], pair[1])] = rank
-                elif isinstance(pair, str):
-                    parts = pair.split(" ", 1)
-                    if len(parts) == 2:
-                        self.bpe_ranks[(parts[0], parts[1])] = rank
+        for rank, pair in enumerate(model.get("merges", [])):
+            if isinstance(pair, list) and len(pair) == 2:
+                self.bpe_ranks[(pair[0], pair[1])] = rank
+            elif isinstance(pair, str):
+                parts = pair.split(" ", 1)
+                if len(parts) == 2:
+                    self.bpe_ranks[(parts[0], parts[1])] = rank
         self._bpe_cache: dict[str, tuple[str, ...]] = {}
 
         self.eog: list[int] = []
@@ -113,6 +115,7 @@ class StrataTokenizer:
             )
         else:
             self._special_re = None
+        self.chat = Qwen4Chat(self)
 
     def _bpe(self, token: str) -> tuple[str, ...]:
         cached = self._bpe_cache.get(token)
@@ -150,15 +153,31 @@ class StrataTokenizer:
             self._bpe_cache[token] = word
         return word
 
-    def tokenize(self, text: str) -> list[int]:
-        if self._hf is not None:
-            return list(self._hf.encode(text, add_special_tokens=False).ids)
+    def _tokenize_bpe_plain(self, text: str) -> list[int]:
+        """Byte-level BPE with no added-token recognition (anti-injection path)."""
         if not text:
             return []
         ids: list[int] = []
-        segments = self._special_re.split(text) if self._special_re is not None else [text]
         byte_enc = self.byte_enc
         tok_to_id = self.tok_to_id
+        seg_nfc = unicodedata.normalize("NFC", text)
+        for piece in _PRETOK_RE.findall(seg_nfc):
+            encoded = "".join(byte_enc[b] for b in piece.encode("utf-8"))
+            for sub in self._bpe(encoded):
+                tid = tok_to_id.get(sub)
+                if tid is not None:
+                    ids.append(tid)
+        return ids
+
+    def tokenize_segment(self, text: str, *, allow_special: bool = False) -> list[int]:
+        if not text:
+            return []
+        if self._hf is not None and (allow_special or not self._special_re or not self._special_re.search(text)):
+            return list(self._hf.encode(text, add_special_tokens=False).ids)
+        if not allow_special:
+            return self._tokenize_bpe_plain(text)
+        ids: list[int] = []
+        segments = self._special_re.split(text) if self._special_re is not None else [text]
         for seg in segments:
             if not seg:
                 continue
@@ -166,14 +185,18 @@ class StrataTokenizer:
             if sp_id is not None:
                 ids.append(sp_id)
                 continue
-            seg_nfc = unicodedata.normalize("NFC", seg)
-            for piece in _PRETOK_RE.findall(seg_nfc):
-                encoded = "".join(byte_enc[b] for b in piece.encode("utf-8"))
-                for sub in self._bpe(encoded):
-                    tid = tok_to_id.get(sub)
-                    if tid is not None:
-                        ids.append(tid)
+            ids.extend(self._tokenize_bpe_plain(seg))
         return ids
+
+    def tokenize(self, text: str, *, parse_special: bool = True) -> list[int]:
+        if parse_special:
+            if self._hf is not None:
+                return list(self._hf.encode(text, add_special_tokens=False).ids)
+            return self.tokenize_segment(text, allow_special=True)
+        return self.tokenize_segment(text, allow_special=False)
+
+    def encode_chat(self, body: dict) -> dict:
+        return self.chat.render(body, tokenize=True)
 
     def detokenize(self, tokens: list[int]) -> str:
         if self._hf is not None:
@@ -184,23 +207,12 @@ class StrataTokenizer:
                 out.extend(self.id_to_bytes[tid])
         return out.decode("utf-8", errors="replace")
 
-    @staticmethod
-    def apply_template(messages: list[dict], add_generation_prompt: bool = True,
-                       enable_thinking: bool = True) -> str:
-        parts: list[str] = []
-        for m in messages:
-            role = str(m.get("role", "user"))
-            content = m.get("content", "")
-            if isinstance(content, list):
-                content = "".join(
-                    str(c.get("text", "")) for c in content if isinstance(c, dict) and c.get("type") == "text"
-                )
-            parts.append(f"<|im_start|>{role}\n{content}<|im_end|>\n")
-        if add_generation_prompt:
-            parts.append("<|im_start|>assistant\n")
-            if enable_thinking:
-                parts.append("<think>\n")
-        return "".join(parts)
+    def apply_template(self, messages: list[dict], **kwargs) -> str:
+        body: dict = {"messages": messages, **kwargs}
+        return self.chat.render(body)["prompt"]
+
+    def parse_chat(self, body: dict) -> dict:
+        return self.chat.parse(body)
 
 
 class _ThreadingServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -251,14 +263,27 @@ def make_handler(tok: StrataTokenizer):
             elif self.path == "/detokenize":
                 tokens = [int(t) for t in body.get("tokens", [])]
                 self._send_json(200, {"content": tok.detokenize(tokens)})
+            elif self.path == "/encode-chat":
+                try:
+                    out = tok.encode_chat(body)
+                except (ValueError, TypeError, AttributeError, KeyError) as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, out)
             elif self.path == "/apply-template":
-                msgs = body.get("messages", [])
-                prompt = tok.apply_template(
-                    msgs,
-                    add_generation_prompt=bool(body.get("add_generation_prompt", True)),
-                    enable_thinking=bool(body.get("enable_thinking", True)),
-                )
-                self._send_json(200, {"prompt": prompt})
+                try:
+                    out = tok.chat.apply_response(body)
+                except (ValueError, TypeError, AttributeError, KeyError) as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, out)
+            elif self.path == "/parse-chat":
+                try:
+                    parsed = tok.parse_chat(body)
+                except (ValueError, TypeError, AttributeError, KeyError) as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, parsed)
             else:
                 self._send_json(404, {"error": "not found"})
 

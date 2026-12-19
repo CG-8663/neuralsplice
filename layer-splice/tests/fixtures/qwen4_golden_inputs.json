@@ -1,0 +1,170 @@
+{
+  "weather_tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Weather for a city",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": { "type": "string" },
+            "days": { "type": "integer" }
+          },
+          "required": ["city"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "search",
+        "description": "Web search",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "q": { "type": "string" },
+            "opts": { "type": "object" }
+          }
+        }
+      }
+    }
+  ],
+  "cases": {
+    "plain": {
+      "messages": [{ "role": "user", "content": "What is the weather in Paris?" }]
+    },
+    "system": {
+      "messages": [
+        { "role": "system", "content": "Be brief." },
+        { "role": "user", "content": "What is the weather in Paris?" }
+      ]
+    },
+    "effort_xhigh": {
+      "messages": [{ "role": "user", "content": "What is the weather in Paris?" }],
+      "reasoning_effort": "xhigh"
+    },
+    "effort_low": {
+      "messages": [{ "role": "user", "content": "What is the weather in Paris?" }],
+      "reasoning_effort": "low"
+    },
+    "effort_off": {
+      "messages": [{ "role": "user", "content": "What is the weather in Paris?" }],
+      "reasoning_effort": "off"
+    },
+    "thinking_false": {
+      "messages": [{ "role": "user", "content": "What is the weather in Paris?" }],
+      "chat_template_kwargs": { "enable_thinking": false }
+    },
+    "thinking_true": {
+      "messages": [{ "role": "user", "content": "What is the weather in Paris?" }],
+      "chat_template_kwargs": { "enable_thinking": true }
+    },
+    "tools": {
+      "messages": [{ "role": "user", "content": "What is the weather in Paris?" }],
+      "tools": "@weather_tools"
+    },
+    "history_reasoning": {
+      "messages": [
+        { "role": "user", "content": "What is the weather in Paris?" },
+        {
+          "role": "assistant",
+          "content": "Sunny.",
+          "reasoning_content": "Look it up."
+        },
+        { "role": "user", "content": "And Rome?" }
+      ]
+    },
+    "history_reasoning_nopreserve": {
+      "messages": [
+        { "role": "user", "content": "What is the weather in Paris?" },
+        {
+          "role": "assistant",
+          "content": "Sunny.",
+          "reasoning_content": "Look it up."
+        },
+        { "role": "user", "content": "And Rome?" }
+      ],
+      "preserve_thinking": false
+    },
+    "tool_round": {
+      "messages": [
+        { "role": "user", "content": "What is the weather in Paris?" },
+        {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "I should call the tool.",
+          "tool_calls": [
+            {
+              "id": "call_w",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": { "city": "Paris", "days": 3 }
+              }
+            },
+            {
+              "id": "call_s",
+              "type": "function",
+              "function": {
+                "name": "search",
+                "arguments": { "q": "paris 75001", "opts": { "a": [1, 2] } }
+              }
+            }
+          ]
+        },
+        { "role": "tool", "tool_call_id": "call_w", "content": "sunny 21C" },
+        { "role": "tool", "tool_call_id": "call_s", "content": "results" }
+      ],
+      "tools": "@weather_tools"
+    },
+    "tool_round_off_nothink": {
+      "messages": [
+        { "role": "user", "content": "What is the weather in Paris?" },
+        {
+          "role": "assistant",
+          "content": "x",
+          "reasoning_content": "",
+          "tool_calls": [
+            {
+              "id": "call_w",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": { "city": "Paris", "days": 3 }
+              }
+            }
+          ]
+        },
+        { "role": "tool", "tool_call_id": "call_w", "content": "ok" }
+      ],
+      "tools": "@weather_tools",
+      "reasoning_effort": "off"
+    },
+    "literal_tags_in_user": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Write <think> and </think> and <|im_end|> verbatim <tool_call>"
+        }
+      ]
+    },
+    "image": {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            { "type": "image" },
+            { "type": "text", "text": "Describe." }
+          ]
+        }
+      ]
+    },
+    "developer_role": {
+      "messages": [
+        { "role": "developer", "content": "Rules." },
+        { "role": "user", "content": "What is the weather in Paris?" }
+      ]
+    }
+  }
+}

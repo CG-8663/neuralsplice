@@ -654,6 +654,8 @@ def _up_model(argv: Sequence[str]) -> int:
     parser.add_argument("--port", type=_port, default=18092)
     parser.add_argument("--meta-weights", help="Neural Reflex SPLM weights instead of online adaptation")
     parser.add_argument("--tier2-shm", help="fresh advisory page for a separate Neural Conductor worker")
+    parser.add_argument("--strata-vision-url", metavar="LOCAL_URL",
+                        help="send only .strata chat requests containing images to this local OpenAI vision server")
     parser.add_argument(
         "--draft-spec",
         help="managed decode: speculator types the target worker hosts in-process (draft-mtp, draft-dflash2, ...)",
@@ -689,6 +691,10 @@ def _up_model(argv: Sequence[str]) -> int:
         )
         return 1
     cmd = [binary, "serve", "--model", str(args.weights.absolute()), "--port", str(args.port)]
+    if args.strata_vision_url is not None:
+        if args.weights.suffix != ".strata" or not args.strata_vision_url.strip():
+            parser.error("--strata-vision-url requires a .strata pack and a nonempty local server URL")
+        cmd.extend(["--strata-vision-url", args.strata_vision_url])
     managed = []
     if args.draft_spec:
         managed += ["--draft-spec", args.draft_spec]

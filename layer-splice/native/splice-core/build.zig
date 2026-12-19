@@ -95,7 +95,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "run unit and e2e metacontroller tests");
     for ([_][]const u8{ "src/trace.zig", "src/splm.zig", "src/coherence.zig", "src/adaptive_k.zig",
                         "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig",
-                        "src/door.zig", "src/sampling.zig", "src/engine_door.zig", "src/component_router.zig",
+                        "src/door.zig", "src/strata_vision.zig", "src/sampling.zig", "src/engine_door.zig", "src/component_router.zig",
                          "src/component_profiler.zig", "src/tier2_bridge.zig", "src/listen.zig",
                          "src/prefix_scheduler.zig" }) |src| {
         const tmod = b.createModule(.{

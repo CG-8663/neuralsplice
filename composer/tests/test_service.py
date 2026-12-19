@@ -507,6 +507,23 @@ def test_up_model_runs_controlled_decoder_without_probing_other_engines(native_d
     assert not native_door
 
 
+def test_up_strata_can_hand_image_requests_to_local_vision(native_door, tmp_path):
+    from hccomposer.cli import main
+
+    (tmp_path / "splice-door").symlink_to("/bin/true")
+    model = tmp_path / "compact.strata"
+    model.touch()
+    url = "http://127.0.0.1:18100"
+    assert main(["up", str(model), "--strata-vision-url", url]) == 0
+    argv = native_door.pop()
+    assert argv[argv.index("--strata-vision-url") + 1] == url
+    gguf = tmp_path / "other.gguf"
+    gguf.touch()
+    with pytest.raises(SystemExit):
+        main(["up", str(gguf), "--strata-vision-url", url])
+    assert not native_door
+
+
 def test_up_model_passes_the_context_size_to_the_supervisor(native_door, tmp_path):
     """The managed door answers a prompt past its 8192-token default with `splice up MODEL --n-ctx N`;
     `splice up` has to take the flag it names."""
