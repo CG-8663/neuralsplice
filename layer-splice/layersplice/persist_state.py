@@ -104,7 +104,7 @@ def admission_path(p, route, args, env: dict | None = None) -> Path:
         getattr(route, "engine", ""), getattr(route, "mode", ""), getattr(route, "spec_k", 0),
         *(getattr(args, name, None) for name in (
             "metacontroller", "meta_max_k", "spec_k", "draft", "draft_spec", "draft_model",
-            "alt_target", "hot_experts", "n_ctx", "splice_only")),
+            "draft_candidate", "alt_target", "hot_experts", "n_ctx", "splice_only")),
     ]
     return state_root(env) / f"conductor-{fingerprint(*parts)}.json"
 

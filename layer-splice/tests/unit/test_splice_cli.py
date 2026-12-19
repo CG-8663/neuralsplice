@@ -239,7 +239,7 @@ class NativeFloor(unittest.TestCase):
             model.touch()
             d2 = Path(tmp, "dflash2-Q8_0.gguf")
             d2.touch()
-            cmds = splice_cli.native_commands(_args(model=str(model)), dflash2=str(d2))
+            cmds = splice_cli.native_commands(_args(model=str(model)), candidates=[("draft-dflash2", str(d2))])
             arms = [c for c in cmds if "draft-dflash2" in c]
             self.assertEqual(len(arms), 1)
             self.assertIn("--model-draft", arms[0])
