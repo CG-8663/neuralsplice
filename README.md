@@ -1,17 +1,19 @@
 # NeuralSplice
 
-**Not another engine — the formally verified control plane ABOVE llama.cpp,
-Strata, MLX, and compatible with engines like TensorFold.** NeuralSplice
-composes local engines on a live request with greedy token parity as the
-gate: Neural Reflex chooses draft depth on the CPU, the [ANE Conductor v5
-control plane](https://github.com/joshuaswarren/neuralsplice/pull/213) picks
-speculation width, proposal source, prefetch depth and the certified
-sparse-KV budget at every verify boundary, and `xkv-bridge` translates
-cache state between engines. Rollback rules are proven — [Lean 4](formal/lean/)
-plus a [TLA+ model](formal/SpecFabricRollback.tla), with 0-ULP verifier
-parity on every recorded leg. It shares one live KV cache across engines and
-composites every accelerator in the machine (Apple Silicon, NVIDIA, AMD, Intel)
-behind one OpenAI-compatible port (`:18092`). [Read the paper (PDF)](paper/neuralsplice.pdf).
+**Not another engine: the formally verified control plane ABOVE llama.cpp,
+Strata, MLX, and compatible with engines like TensorFold.** NeuralSplice is a
+hardware-agnostic local inference compositor (Apache-2.0) built on OECP-1
+that composes local engines on a live request, keeping greedy token parity on
+the measured verifier arms: Neural Reflex chooses draft depth on the CPU, the
+[ANE Conductor v5 control plane](https://github.com/joshuaswarren/neuralsplice/pull/213)
+picks speculation width, proposal source, prefetch depth and the certified
+sparse-KV budget at every verify boundary, and `xkv-bridge` translates cache
+state between engines. The commit, rollback and seqlock protocol rules are
+proven with [Lean 4](formal/lean/) and a [TLA+ model](formal/SpecFabricRollback.tla);
+numerical parity is measured, not proved: 0-ULP verifier parity on the recorded
+arms. It shares one live KV cache across engines and composites every
+accelerator in the machine (Apple Silicon, NVIDIA, AMD, Intel) behind one
+OpenAI-compatible port (`:18092`). [Read the paper (PDF)](paper/neuralsplice.pdf).
 
 ### Three-Tier Heterogeneous Control Plane
 
@@ -30,7 +32,7 @@ Every composition keeps token authority on the target verifier, enforces bit-ide
 
 **Two-tier control:**
 - **Neural Reflex (Tier 1, shipped):** host-CPU L1 bandit (`0.3–0.5 µs` average decision time, `0.4 µs` nominal) that sets draft depth round by round and falls back to plain decode when speculation loses.
-- **Neural Conductor (Tier 2, Apple Neural Engine control plane):** [Conductor v5](https://github.com/joshuawarren/neuralsplice/pull/213) is the active control loop beside each GPU verify batch: one prompt-built 256x256 fp16 policy tile on the ANE picks speculation width (0-4), proposal source, prefetch depth and the certified sparse-KV budget at every boundary, and the target commits only through `verified()` — a wrong decision wastes a proposal and cannot move the committed stream off the greedy path. 0-ULP by construction, verified by identical `cache_sha256` across arms: on Apple M1 Ultra it reached `160.3 tok/s` vs `137.1` fixed@3 (`1.17x`) on copy prompts and refused speculation (`auto@0`) on high-entropy prose ([receipt](layer-splice/receipts/2026-12-19-conductor-v5-active-control-plane.md)). The v4 branch drafter ([PR #210](https://github.com/joshuawarren/neuralsplice/pull/210)) scored branches `5.57x` faster than matched batch CPU (`539.1 µs` vs `3,005.5 µs`) with **0-ULP** verifier parity across every leg. Scope: opt-in benchmark arms (`--conductor`), not the default `splice up` loop; pure CPU prompt lookup still leads on exact copy (`280.0 tok/s`), and fresh-prompt train+load overhead (`690.7 ms`) offsets warm gains on one-shot prompts. Neither controller explains the fixed-policy RTX 3090 result.
+- **Neural Conductor (Tier 2, Apple Neural Engine control plane):** [Conductor v5](https://github.com/joshuawarren/neuralsplice/pull/213) is the active control loop beside each GPU verify batch: one prompt-built 256x256 fp16 policy tile on the ANE picks speculation width (0-4), proposal source, prefetch depth and the certified sparse-KV budget at every boundary, and the target commits only through `verified()`: a wrong decision wastes a proposal and cannot move the committed stream off the greedy path. 0-ULP by construction, verified by identical `cache_sha256` across arms: on Apple M1 Ultra it reached `160.3 tok/s` vs `137.1` fixed@3 (`1.17x`, opt-in benchmark arm) on copy prompts and refused speculation (`auto@0`) on high-entropy prose ([receipt](layer-splice/receipts/2026-12-19-conductor-v5-active-control-plane.md)). The v4 branch drafter ([PR #210](https://github.com/joshuawarren/neuralsplice/pull/210)) scored branches `5.57x` faster than matched batch CPU (`539.1 µs` vs `3,005.5 µs`) with **0-ULP** verifier parity across every leg. Scope: opt-in benchmark arms (`--conductor`), not the default `splice up` loop; pure CPU prompt lookup still leads on exact copy (`280.0 tok/s`), and fresh-prompt train+load overhead (`690.7 ms`) offsets warm gains on one-shot prompts. Neither controller explains the fixed-policy RTX 3090 result.
 
 **Host profiling.** On the first `splice serve`, before
 the model loads, host profiling measures the machine: the chip (Apple M1 through
@@ -221,11 +223,12 @@ changing the mode labels at its endpoints.
   routes, `xkv-bridge` converts the live KV cache between layouts and precisions.
 
 **Formally verified control plane.** [Lean 4 proofs](formal/lean/) and a
-[TLA+ model](formal/SpecFabricRollback.tla) prove the rollback rules that
-keep rejected guesses out of the answer: Lean checks rollback, the linear
-llama.cpp recurrent ring (width ≤ 4) and seqlock publication — not CUDA
-kernels or Strata's eight-node tree, and GPU numerics still require runtime
-calibration and parity tests.
+[TLA+ model](formal/SpecFabricRollback.tla) prove the protocol state, commit
+and rollback rules that keep rejected guesses out of the answer: Lean checks
+rollback, the linear llama.cpp recurrent ring (width ≤ 4) and seqlock
+publication, not CUDA kernels or Strata's eight-node tree. GPU numerical
+parity is measured, not proved, and still requires runtime calibration and
+parity tests.
 
 [Engine support](layer-splice/ENGINE-MATRIX.md) · [OECP-1 Engine Standard](docs/standard/README.md) · [Add an adapter](docs/EXTENDING.md) ·
 [Apache 2.0](LICENSE) · [Notices](NOTICE)
