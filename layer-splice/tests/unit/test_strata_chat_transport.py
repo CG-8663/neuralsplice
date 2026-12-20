@@ -64,7 +64,13 @@ def complete(port, body, stream):
 def test_two_turn_http_wire(tmp_path, stream):
     enc, _ = _build_byte_tables()
     file = tmp_path / "tokenizer.json"
-    file.write_text(json.dumps({"model": {"vocab": {c: i for i, c in enc.items()}, "merges": []}, "added_tokens": []}))
+    # Without a ByteLevel decoder, tokenizers joins the synthetic byte tokens with spaces.
+    byte_level = {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": False, "use_regex": False}
+    file.write_text(json.dumps({
+        "pre_tokenizer": byte_level, "decoder": byte_level,
+        "model": {"type": "BPE", "vocab": {c: i for i, c in enc.items()}, "merges": []},
+        "added_tokens": [],
+    }))
     tok = StrataTokenizer(file)
     sess = "q4-http-" + uuid.uuid4().hex[:12]
     with socket.socket() as sock:
