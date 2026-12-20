@@ -142,6 +142,8 @@ def door_factory(tmp_path):
             pass
 
     def make(env=None, args=()):
+        if not BINARY.exists():
+            pytest.skip('build splice-engine-door first')
         engine = ThreadingHTTPServer(('127.0.0.1', 0), SlowEngine)
         threading.Thread(target=engine.serve_forever, daemon=True).start()
         route = tmp_path / f'route-{len(spawned)}.json'
