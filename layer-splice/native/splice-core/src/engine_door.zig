@@ -1064,7 +1064,7 @@ fn relayResponse(
     if (shared) |s| {
         // CAS pending→head_ready so exactly one side owns the client
         // socket from here on: if the caller already timed out and took
-        // .abandoned, this worker must never write to it (w7W on #227).
+        // .abandoned, this worker must never write to it.
         if (s.phase.cmpxchgStrong(.pending, .head_ready, .seq_cst, .seq_cst) != null)
             return error.Abandoned;
     }
