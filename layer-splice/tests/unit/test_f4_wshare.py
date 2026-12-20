@@ -12,6 +12,9 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="wshare reads /proc smaps; Linux only")
+
 HERE = os.path.dirname(__file__)
 REPO = os.path.join(HERE, "..", "..")
 TOOL = os.path.join(REPO, "tools", "f4_compose_abba.py")

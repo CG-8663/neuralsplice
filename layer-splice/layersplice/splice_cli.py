@@ -945,7 +945,19 @@ def native_commands(args, draft="", *, embedded_mtp=False, candidates=()):
     if args.model.endswith(".strata"):
         return []
     if args.model.endswith(".gguf"):
+        # dict.fromkeys keeps only distinct paths: an env-pinned llama-server
+        # that is also on PATH (or a second identical probe) must not emit
+        # the same candidate arm twice.
         servers = dict.fromkeys((find_llama_server(), shutil.which("llama-server")))
+        # Dedupe by resolved path, not by string: env override and PATH
+        # entry may spell the same binary differently.
+        seen = set()
+        for key in list(servers):
+            resolved = os.path.realpath(key) if key else None
+            if resolved in seen:
+                del servers[key]
+            else:
+                seen.add(resolved)
         commands = []
         for server in filter(None, servers):
             plain = [server, "--ctx-size", str(args.n_ctx), "--parallel", "1", "--temp", "0", *base]
