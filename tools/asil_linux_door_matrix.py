@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apple Silicon Linux engine-door serving matrix (#15128)."""
+"""Apple Silicon Linux engine-door serving matrix."""
 from __future__ import annotations
 import argparse, concurrent.futures, json, statistics, sys, time, urllib.error, urllib.request
 from pathlib import Path
