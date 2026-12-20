@@ -76,13 +76,31 @@ jobs:
           SQUEAL_RUN_WAIT_MS: "1200000"   # 20 min inside the job's 25
         run: |
           export PATH="$PWD/.venv/bin:$PATH"
+          # as darkhorse's squeal-share.yml: a runner started as a system
+          # service has no user bus address in the environment
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          # as darkhorse: a daemon a dead (cancelled/timed-out) job left
+          # behind still holds the old store and scratch dir — the run below
+          # would order tests from a daemon whose queued results were lost
+          # with the scratch, queue nothing, and exit 3 "Group python has no
+          # verdict" (run 50655318070: revision bumped 141->142, 0 queued).
+          node "$SQUEAL_CLI" stop >/dev/null 2>&1 || true
           rc=0
+          suite_ran=0
           if node "$SQUEAL_CLI" start; then
             node "$SQUEAL_CLI" run python --wait "$SQUEAL_RUN_WAIT_MS" || rc=$?
+            suite_ran=1
           else
             rc=3
           fi
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          # as darkhorse: a run that never reached `squeal run` has no
+          # results to export — fail now so Export/Publish never ship a
+          # refused run's artifacts (this is how refs/squeal stays absent:
+          # every refused run skipped publish, so the ref was never born).
+          if [ "$suite_ran" -eq 0 ]; then
+            exit "$rc"
+          fi
       - name: export
         # `squeal export` writes the worktree's passing results: a test file
         # with a failure is left out, so a red main still publishes what it
