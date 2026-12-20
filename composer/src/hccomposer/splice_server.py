@@ -400,7 +400,8 @@ class Splice:
         requested = body.get("model", SPLICE_MODEL)
         for name in sorted(self._healthy()):
             endpoint = self._router.endpoints[name]
-            if requested not in AUTO_MODELS and requested not in self._router.modes and endpoint.model != requested:
+            if requested not in AUTO_MODELS and requested not in self._router.modes \
+                    and requested != endpoint.model and requested not in endpoint.aliases:
                 continue
             if not endpoint.xkv and endpoint.url.startswith(("http://", "https://")):
                 return endpoint.url, endpoint.model, decision

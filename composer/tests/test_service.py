@@ -311,6 +311,35 @@ def test_render_route_carries_family_and_capabilities_for_delegation():
     ep = _endpoint(spec)
     assert ep.family == "tensorfold" and ep.capabilities is not None
 
+
+def test_render_route_carries_backend_model_aliases():
+    """Wiktor's launch blocker: a Strata that advertises both the full id
+    qwen4-35b-a3b-ud-iq4-xs and its short alias qwen4-35b-a3b must keep the
+    alias in route.json — the native door already reads "aliases", and the
+    router must serve it instead of 404ing 'unknown model'."""
+    engine = _engine("http://127.0.0.1:8200", family="strata",
+                     models=("qwen4-35b-a3b-ud-iq4-xs", "qwen4-35b-a3b"))
+    route = service.render_route(_snapshot(engine))
+    [spec] = route["engines"].values()
+    assert spec["model"] == "qwen4-35b-a3b-ud-iq4-xs"
+    assert spec["aliases"] == ["qwen4-35b-a3b"]
+    ep = _endpoint(spec)
+    assert ep.model == "qwen4-35b-a3b-ud-iq4-xs" and ep.aliases == ("qwen4-35b-a3b",)
+
+
+def test_render_route_omits_aliases_for_single_model_engines():
+    spec = service.render_route(_snapshot(_engine("http://127.0.0.1:8080")))["engines"]
+    [entry] = spec.values()
+    assert "aliases" not in entry
+    assert _endpoint(entry).aliases == ()
+
+
+def test_route_endpoint_rejects_a_malformed_aliases_list():
+    with pytest.raises(ValueError, match="aliases"):
+        _endpoint({"url": "http://x.test", "model": "m", "aliases": "m"})
+    with pytest.raises(ValueError, match="canonical"):
+        _endpoint({"url": "http://x.test", "model": "m", "aliases": ["m"]})
+
 def test_service_round_trip_gates_tensorfold_double_speculation(tmp_path):
     """discover -> render_route -> load_router -> Router.decide, over the
     files the service unit actually ExecStarts on: a probed TensorFold target

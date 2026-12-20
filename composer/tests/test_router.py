@@ -651,6 +651,24 @@ def test_a_chat_only_engine_serves_through_the_chat_completions_shim(lab):
     assert reply["choices"][0]["text"]
 
 
+def test_a_backend_model_alias_routes_to_its_engine(lab):
+    """A Strata-style backend advertises a short alias next to the canonical
+    id; route.json "aliases" (the same key the native door reads) must route
+    and advertise it while the wire model stays canonical."""
+    _, url = lab.router(specs={"apple": {"aliases": ["qwen4-35b-a3b"]}})
+    status, reply = call(url, {"model": "qwen4-35b-a3b", "prompt": PROMPT, "max_tokens": 8})
+    assert (status, reply["model"]) == (200, "single:apple")
+    with urllib.request.urlopen(f"{url}/v1/models", timeout=10) as response:
+        ids = {entry["id"] for entry in json.loads(response.read())["data"]}
+    assert "qwen4-35b-a3b" in ids
+
+
+def test_an_unknown_model_still_404s_with_aliases_configured(lab):
+    _, url = lab.router(specs={"apple": {"aliases": ["qwen4-35b-a3b"]}})
+    status, reply = call(url, {"model": "qwen4-35b-a3b-zzz", "prompt": PROMPT, "max_tokens": 8})
+    assert status == 404 and "unknown model" in reply["error"]["message"]
+
+
 def test_a_failed_erase_quarantines_the_decode_engine_until_an_erase_succeeds(lab):
     lab.activate()
     apple = lab.engines["apple"]

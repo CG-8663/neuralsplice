@@ -361,7 +361,13 @@ def render_route(
     executor service and implies specfabric_executor."""
     engines: dict[str, Any] = {}
     for engine in snapshot.engines:
-        spec: dict[str, Any] = {"url": engine.url, "model": engine.models[0] if engine.models else ""}
+        models = [m for m in dict.fromkeys(engine.models) if m]
+        spec: dict[str, Any] = {"url": engine.url, "model": models[0] if models else ""}
+        # Every further id the backend advertises is a caller-facing alias
+        # (route.json "aliases"): it routes here while the wire model stays
+        # the canonical id — the native door parses the same key.
+        if len(models) > 1:
+            spec["aliases"] = models[1:]
         # The router consumes family/capabilities from the route file
         # (router._endpoint -> _executor_gap), so the TensorFold zero-conflict
         # delegation gate only fires end-to-end when discovery's probe results

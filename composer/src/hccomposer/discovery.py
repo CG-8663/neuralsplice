@@ -130,6 +130,17 @@ def _model_ids(models_reply: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
+def _owned_by_has(models_reply: Mapping[str, Any], needle: str) -> bool:
+    """Any /v1/models entry stamps `owned_by` containing the family token."""
+    data = models_reply.get("data")
+    if not isinstance(data, list):
+        return False
+    return any(
+        isinstance(m, Mapping) and needle in str(m.get("owned_by", "")).lower()
+        for m in data
+    )
+
+
 def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _get_json,
                   timeout_s: float = HEALTH_TIMEOUT_S) -> str:
     """Name the engine family from what the endpoint exposes, not its port.
@@ -153,6 +164,18 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
                     return "betelgeuse"
             except (OSError, ValueError, urllib.error.URLError):
                 pass
+            # Strata keeps the same llama.cpp /props surface, so the generic
+            # match would label it llamacpp. Its own markers win: /v1/models
+            # entries carry owned_by "strata" and /health answers
+            # service "strata" — checked before the llamacpp fallback.
+            if _owned_by_has(models_reply, "strata"):
+                return "strata"
+            try:
+                health = get(f"{root}/health", timeout_s)
+                if isinstance(health, Mapping) and str(health.get("service", "")).lower() == "strata":
+                    return "strata"
+            except (OSError, ValueError, urllib.error.URLError):
+                pass
             return "llamacpp"
         if props.get("role") == "omarchy-ane" or "ane" in str(props.get("device", "")).lower():
             return "omarchy-ane"
@@ -162,13 +185,12 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
     for family in ENGINE_PORTS:
         if family.replace("-", "") in served_by.replace("-", ""):
             return family
-    # MTPLX stamps `owned_by: "mtplx"` on each /v1/models entry (jit_router).
-    data = models_reply.get("data")
-    if isinstance(data, list) and any(
-        isinstance(m, Mapping) and "mtplx" in str(m.get("owned_by", "")).lower()
-        for m in data
-    ):
-        return "mtplx"
+    # MTPLX stamps `owned_by: "mtplx"` on each /v1/models entry (jit_router);
+    # Strata stamps `owned_by: "strata"` the same way — that marker decides a
+    # Strata whose /props did not match the llama.cpp shape either.
+    for owned in ("mtplx", "strata"):
+        if _owned_by_has(models_reply, owned):
+            return owned
     # TensorFold stamps `owned_by: "tensorfold"` on /v1/models, and exposes
     # /v1/myelin/status plus its native /health schema.
     if tensorfold.is_tensorfold_models_reply(models_reply):

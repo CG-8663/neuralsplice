@@ -45,6 +45,8 @@ def _server(models=("test-model",), props: dict | None = None, down: bool = Fals
                 reply = {"data": entries}
             elif self.path == "/props" and props is not None:
                 reply = props
+            elif self.path == "/health" and health is not None:
+                reply = health
             elif self.path == "/betelgeuse/telemetry" and telemetry is not None:
                 reply = telemetry
             elif self.path == "/health" and health is not None:
@@ -153,6 +155,50 @@ def test_detect_family_mtplx(mtplx):
 def test_mtplx_port_watched():
     assert 8000 in discovery.ENGINE_PORTS["mtplx"]
     assert "http://127.0.0.1:8000" in discovery.default_endpoint_urls()
+@pytest.fixture
+def strata():
+    """Strata answers /props exactly like llama.cpp and stamps
+    service='strata' on /health plus owned_by='strata' on its models."""
+    yield from _server(
+        models=("qwen4-35b-a3b-ud-iq4-xs", "qwen4-35b-a3b"),
+        props={"default_generation_settings": {"n_predict": 128}},
+        owned_by="strata",
+        health={"status": "ok", "service": "strata"},
+    )
+
+
+def test_detect_family_strata_beats_llamacpp_props(strata):
+    """Wiktor's launch blocker: a Strata whose /props matches the generic
+    llama.cpp shape was labeled llamacpp. Its own markers must win."""
+    engine = discovery.probe_endpoint(strata, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.family == "strata"
+
+
+def test_strata_port_watched():
+    assert 8200 in discovery.ENGINE_PORTS["strata"]
+
+
+@pytest.fixture
+def strata_health_only():
+    """The /health marker alone separates the families when owned_by is absent."""
+    yield from _server(
+        props={"default_generation_settings": {"n_predict": 128}},
+        health={"status": "ok", "service": "strata"},
+    )
+
+
+def test_detect_family_strata_by_health_marker(strata_health_only):
+    engine = discovery.probe_endpoint(strata_health_only, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.family == "strata"
+
+
+def test_detect_family_strata_by_owned_by_without_props():
+    """A Strata that does not answer /props at all still reads as strata."""
+    for url in _server(owned_by="strata"):
+        engine = discovery.probe_endpoint(url, clock=__import__("time").perf_counter, now=NOW)
+        assert engine.family == "strata"
+
+
 def test_detect_family_solospec(solospec):
     engine = discovery.probe_endpoint(solospec, clock=__import__("time").perf_counter, now=NOW)
     assert engine.family == "solospec"

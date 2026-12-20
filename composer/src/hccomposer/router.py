@@ -101,6 +101,10 @@ class Endpoint:
     managed: bool = False  # splice-engine-door: takes session/root_prefix leases on /v1/completions
     family: str = ""
     capabilities: Mapping[str, Any] | None = None
+    # Caller-facing model ids beyond `model` that route to this endpoint; the
+    # wire model stays the canonical `model` (same contract the native door
+    # gives route.json "aliases").
+    aliases: tuple[str, ...] = ()
 
 
 class RouteError(Exception):
@@ -438,13 +442,16 @@ class Router:
         """Whether a mode can answer a request for a served model id: the
         single engine, or the output-owning side of a split — a specfabric
         draft only proposes tokens, so its own model id may differ."""
+        def serves(endpoint: Endpoint) -> bool:
+            return endpoint.model == model_id or model_id in endpoint.aliases
+
         match mode:
             case Single(engine):
-                return self.endpoints[engine.name].model == model_id
+                return serves(self.endpoints[engine.name])
             case SpecFabric():
-                return self.endpoints[mode.target.name].model == model_id
+                return serves(self.endpoints[mode.target.name])
             case XKVBridge():
-                return self.endpoints[mode.decode.name].model == model_id
+                return serves(self.endpoints[mode.decode.name])
             case _:
                 assert_never(mode)
 
@@ -1105,9 +1112,16 @@ def _endpoint(spec: Mapping[str, Any], base: Path | None = None) -> Endpoint:
         host, sep, port = str(prefill_node).rpartition(":")
         if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
             raise ValueError(f'prefill_node must be "host:port", got {prefill_node!r}')
+    aliases = spec.get("aliases", [])
+    if not (isinstance(aliases, list)
+            and all(isinstance(alias, str) and alias for alias in aliases)):
+        raise ValueError(f"aliases must be a JSON array of non-empty model ids, got {aliases!r}")
+    model = spec["model"]
+    if model in aliases:
+        raise ValueError(f"aliases must not repeat the canonical model id {model!r}")
     return Endpoint(
         spec["url"].rstrip("/"),
-        spec["model"],
+        model,
         Path(slot_dir) if slot_dir else None,
         relay.rstrip("/") if relay else None,
         frozenset(roles),
@@ -1118,6 +1132,7 @@ def _endpoint(spec: Mapping[str, Any], base: Path | None = None) -> Endpoint:
         managed=bool(spec.get("managed")),
         family=str(spec.get("family", "")),
         capabilities=dict(spec["capabilities"]) if isinstance(spec.get("capabilities"), Mapping) else None,
+        aliases=tuple(dict.fromkeys(aliases)),
     )
 
 
@@ -1148,7 +1163,8 @@ def make_server(router: Router, bind: str, port: int) -> ThreadingHTTPServer:
             if self.path == "/health":
                 self._reply(200, {"status": "ok"})
             elif self.path == "/v1/models":
-                served = sorted({ep.model for ep in router.endpoints.values()} - {""})
+                served = sorted(({ep.model for ep in router.endpoints.values()}
+                                 | {alias for ep in router.endpoints.values() for alias in ep.aliases}) - {""})
                 labels = [AUTO, *router.modes, *served]
                 if router.handoff is not None:
                     labels.append(HANDOFF_MODEL)
