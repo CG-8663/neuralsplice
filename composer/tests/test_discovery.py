@@ -368,3 +368,28 @@ def test_cli_discover_unknown_family_rejected(tmp_path: Path, capsys):
     rc = main(["discover", "--endpoints", "http://127.0.0.1:9@bogus",
                "--state", str(tmp_path / "topo.json")])
     assert rc == 2 and "bogus" in capsys.readouterr().err
+
+
+def test_probe_endpoint_threads_get_text_on_the_injection_seam():
+    """The /metrics probe is text, not JSON: a caller that stubs HTTP JSON
+    must also own the text probe, or the default urllib fetch reaches the
+    network from under the stub and silently misprices capabilities."""
+    seen: list[str] = []
+
+    def fake_json(url: str, timeout_s: float):
+        if url.endswith("/v1/models"):
+            return {"data": [{"id": "qwen3-32b", "owned_by": "tensorfold"}]}
+        raise OSError("stubbed: json endpoint absent")
+
+    def fake_text(url: str, timeout_s: float) -> str:
+        seen.append(url)
+        return "# HELP tensorfold:prefix_cache_hits_total hits\n" \
+               "tensorfold:prefix_cache_hits_total 7\n"
+
+    engine = discovery.probe_endpoint(
+        "http://127.0.0.1:9", get=fake_json, get_text=fake_text,
+        clock=__import__("time").perf_counter, now=NOW)
+    assert engine.family == "tensorfold" and engine.healthy
+    assert any(url.endswith("/metrics") for url in seen)
+    assert engine.capabilities is not None
+    assert engine.capabilities["prefix_caching"] is True

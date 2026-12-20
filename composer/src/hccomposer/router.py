@@ -49,6 +49,7 @@ from hccomposer.handoff import HANDOFF_MODEL, HandoffError, HandoffRouter, Node,
 from hccomposer.parity import ParityLedger
 from hccomposer.planfile import load_modes
 from hccomposer.planner import Estimate, Mode, Request, Single, SpecFabric, XKVBridge, choose, estimate
+from hccomposer import tensorfold
 
 AUTO = "composer"
 TIMEOUT_S = 600.0  # one engine call
@@ -97,6 +98,8 @@ class Endpoint:
     prefix_tokens: int = 0
     offload_proof: Mapping[str, Any] | None = None
     managed: bool = False  # splice-engine-door: takes session/root_prefix leases on /v1/completions
+    family: str = ""
+    capabilities: Mapping[str, Any] | None = None
 
 
 class RouteError(Exception):
@@ -392,7 +395,17 @@ class Router:
                     return "no shared slot directory or slot relay joins its engines"
                 return None
             case SpecFabric():
-                return None if self._specfabric_executor else "SpecFabric has no executor"
+                if not self._specfabric_executor:
+                    return "SpecFabric has no executor"
+                target_ep = self.endpoints[mode.target.name]
+                if target_ep.family == "tensorfold":
+                    deleg = tensorfold.delegation_from_mapping(target_ep.capabilities)
+                    if deleg is not None and deleg.delegate_speculation:
+                        return next(
+                            (r for r in deleg.reasons if "speculation" in r),
+                            "tensorfold native speculation active; delegating to prevent double-speculation",
+                        )
+                return None
             case _:
                 assert_never(mode)
 
@@ -1095,6 +1108,8 @@ def _endpoint(spec: Mapping[str, Any], base: Path | None = None) -> Endpoint:
         prefix_tokens=prefix_tokens,
         offload_proof=_offload_proof(spec, base),
         managed=bool(spec.get("managed")),
+        family=str(spec.get("family", "")),
+        capabilities=dict(spec["capabilities"]) if isinstance(spec.get("capabilities"), Mapping) else None,
     )
 
 
