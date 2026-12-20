@@ -1024,7 +1024,8 @@ const FrameRelay = struct {
     }
 };
 
-/// Relay with a wall-clock deadline on the *pre-response* phase only:
+/// Relay with a wall-clock deadline (relay_head_deadline_us) on the
+/// *pre-response* phase only:
 /// upstream connect + sendBodyComplete + receiveHead. Client-socket
 /// ownership is decided by a single CAS: worker pending→head_ready vs
 /// caller pending→abandoned — the loser never writes to req, so the
@@ -1032,16 +1033,26 @@ const FrameRelay = struct {
 /// silent the worker only touches the upstream socket, so the caller
 /// may answer 502 and abandon it; a late head is dropped. Once the
 /// head wins, the caller joins the worker for the rest of the exchange
-/// — buffered bodies and SSE streams legitimately run far past 2s —
-/// and the worker answers its own post-head failure (502 if it wrote
-/// nothing yet, else the exchange just closes).
+/// — buffered bodies and SSE streams legitimately run far past the head
+/// deadline — and the worker answers its own post-head failure (502 if
+/// it wrote nothing yet, else the exchange just closes).
 ///
 /// All caller↔worker shared state lives in a heap RelayShared: on
 /// abandonment the caller's frame and request arena die while the
 /// worker is still running, so url/body/authorization are worker-owned
 /// copies. `req` is the one caller-owned object the worker uses — only
 /// after head_ready, which the caller can only observe while joined.
-const RELAY_DEADLINE_US: i128 = 2_000_000;
+///
+/// The head deadline must cover a buffered backend's whole generation —
+/// a non-streaming engine sends response headers only after the last
+/// token, and a long prefill on a single GPU is legitimately tens of
+/// seconds. The 2 s constant this used to be 502'd exactly those
+/// requests (Wiktor's RTX 3090 retest); the default is now 300 s,
+/// overridable with --head-timeout <seconds> or
+/// SPLICE_RELAY_HEAD_TIMEOUT_S. Set once in main before any request
+/// thread spawns, then read-only.
+const DEFAULT_RELAY_HEAD_DEADLINE_US: i128 = 300_000_000;
+var relay_head_deadline_us: i128 = DEFAULT_RELAY_HEAD_DEADLINE_US;
 
 const RelayPhase = enum(u8) { pending, head_ready, done, failed, abandoned };
 
@@ -1133,7 +1144,7 @@ fn relayWithDeadline(alloc: std.mem.Allocator, io: std.Io, req: *std.http.Server
     };
     defer shared.release();
     const started = nowUs();
-    while (nowUs() - started < RELAY_DEADLINE_US) {
+    while (nowUs() - started < relay_head_deadline_us) {
         switch (shared.phase.load(.seq_cst)) {
             .pending => {},
             // head means the worker's client writes are legitimate: the
@@ -1329,7 +1340,7 @@ pub fn main(init: std.process.Init) !void {
     // POSIX start hands main a []const [*:0]const u8 argv; Windows start
     // hands the whole WTF-16 command line. std's iterator splits both
     // (quote-aware on Windows) into UTF-8 args — collect the ones we use.
-    var argv_buf: [8][:0]const u8 = undefined;
+    var argv_buf: [16][:0]const u8 = undefined;
     var argv: []const [:0]const u8 = argv_buf[0..0];
     var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, alloc);
     defer it.deinit();
@@ -1339,7 +1350,7 @@ pub fn main(init: std.process.Init) !void {
         argv = argv_buf[0 .. argv.len + 1];
     }
     if (argv.len < 4) {
-        std.Io.File.stderr().writeStreamingAll(io, "usage: splice-engine-door <route.json> <listen> <port> [--telemetry <path.jsonl>]\n") catch {};
+        std.Io.File.stderr().writeStreamingAll(io, "usage: splice-engine-door <route.json> <listen> <port> [--telemetry <path.jsonl>] [--head-timeout <seconds>]\n") catch {};
         return error.MissingArgs;
     }
     var cfg = ServeConfig{
@@ -1348,8 +1359,26 @@ pub fn main(init: std.process.Init) !void {
         .port = listen.parsePort(argv[3]) orelse
             fail("engine-door: bad port {s}: use 1 to 65535\n", .{argv[3]}),
     };
-    if (argv.len >= 6 and std.mem.eql(u8, argv[4], "--telemetry")) {
-        cfg.telemetry_path = argv[5];
+    var head_timeout_from_flag = false;
+    var i: usize = 4;
+    while (i < argv.len) : (i += 1) {
+        if (std.mem.eql(u8, argv[i], "--telemetry")) {
+            if (i + 1 >= argv.len) fail("engine-door: --telemetry needs a value\n", .{});
+            cfg.telemetry_path = argv[i + 1];
+        } else if (std.mem.eql(u8, argv[i], "--head-timeout")) {
+            if (i + 1 >= argv.len) fail("engine-door: --head-timeout needs a value\n", .{});
+            relay_head_deadline_us = parseHeadTimeout(argv[i + 1]) orelse
+                fail("engine-door: bad --head-timeout {s}: seconds > 0\n", .{argv[i + 1]});
+            head_timeout_from_flag = true;
+        } else {
+            fail("engine-door: unknown flag {s}\n", .{argv[i]});
+        }
+        i += 1;
+    }
+    // SPLICE_RELAY_HEAD_TIMEOUT_S is the env fallback --head-timeout wins,
+    // even when the flag restates the default.
+    if (!head_timeout_from_flag) {
+        if (headTimeoutEnv()) |us| relay_head_deadline_us = us;
     }
     serveMultiEngine(alloc, io, &cfg, &stdout_writer.interface) catch |err| switch (err) {
         error.AddressInUse => fail("engine-door: {s}:{d} is already serving; stop that door or pick another --port\n", .{ cfg.listen, cfg.port }),
@@ -1357,6 +1386,17 @@ pub fn main(init: std.process.Init) !void {
         else => return err,
     };
     try stdout_writer.interface.flush();
+}
+
+fn parseHeadTimeout(text: []const u8) ?i128 {
+    const s = std.fmt.parseFloat(f64, text) catch return null;
+    if (!(s > 0) or s > 86400) return null;
+    return @intFromFloat(s * 1e6);
+}
+
+fn headTimeoutEnv() ?i128 {
+    const v = std.c.getenv("SPLICE_RELAY_HEAD_TIMEOUT_S") orelse return null;
+    return parseHeadTimeout(std.mem.span(v));
 }
 
 /// One line the operator can act on, then exit 1: no error-return trace.

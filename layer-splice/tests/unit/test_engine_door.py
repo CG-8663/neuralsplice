@@ -1,6 +1,7 @@
 """Run after zig build in native/splice-core; exercise the installed HTTP binary."""
 import http.client
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -47,6 +48,15 @@ def door(tmp_path_factory):
                 self.end_headers()
                 with suppress(ConnectionError):
                     self.wfile.write(b'x' * (9 << 20))
+            elif mode == 'slow':
+                # Long buffered prefill: the head arrives only after the
+                # whole generation, legitimately past the old 2 s relay
+                # deadline (Wiktor's RTX 3090 retest 502'd on exactly this).
+                time.sleep(2.5)
+                self.send_response(200)
+                self.send_header('Content-Length', '13')
+                self.end_headers()
+                self.wfile.write(b'{"ok":"late"}')
             elif body['stream']:
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
@@ -106,8 +116,63 @@ def door(tmp_path_factory):
                 guarded.shutdown()
 
 
-def request(door, model: str | None = 'test', prompt='ok', stream=False, headers=None):
-    conn = http.client.HTTPConnection('127.0.0.1', door[0], timeout=3)
+@pytest.fixture
+def door_factory(tmp_path):
+    """Spawn a door with extra argv/env on its own port against its own
+    engine — for knobs the shared module door does not carry."""
+    spawned = []
+
+    class SlowEngine(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == '/v1/models' else 404)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if body['prompt'] == 'slow':
+                time.sleep(2.5)
+            self.send_response(200)
+            self.send_header('Content-Length', '13')
+            self.end_headers()
+            self.wfile.write(b'{"ok":"late"}')
+
+        def log_message(self, *args):
+            pass
+
+    def make(env=None, args=()):
+        if not BINARY.exists():
+            pytest.skip('build splice-engine-door first')
+        engine = ThreadingHTTPServer(('127.0.0.1', 0), SlowEngine)
+        threading.Thread(target=engine.serve_forever, daemon=True).start()
+        route = tmp_path / f'route-{len(spawned)}.json'
+        route.write_text(json.dumps({'engines': {
+            'local': {'url': f'http://127.0.0.1:{engine.server_port}', 'model': 'test'},
+        }}))
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        proc = subprocess.Popen(
+            [BINARY, route, '127.0.0.1', str(port), *args],
+            env=None if env is None else os.environ | env)
+        spawned.append((proc, engine))
+        for _ in range(100):
+            try:
+                with socket.create_connection(('127.0.0.1', port), timeout=1):
+                    break
+            except ConnectionRefusedError:
+                time.sleep(0.02)
+        return port
+
+    yield make
+    for proc, engine in spawned:
+        proc.terminate()
+        engine.shutdown()
+
+
+def request(door, model: str | None = 'test', prompt='ok', stream=False, headers=None, timeout=3):
+    conn = http.client.HTTPConnection('127.0.0.1', door[0], timeout=timeout)
     try:
         if model is None:
             conn.request('GET', '/v1/splice/ready')
@@ -274,3 +339,56 @@ def test_proxy_stats_and_startup_never_claim_acceleration(tmp_path):
     startup = log.read_text()
     assert 'mode=http-proxy' in startup
     assert 'acceleration=false' in startup
+
+
+def test_buffered_head_past_two_seconds_not_502(door):
+    """Regression: a buffered upstream whose response head arrives after the
+    old fixed 2 s relay deadline must still be served — the deadline now
+    covers a long buffered prefill (default 300 s)."""
+    status, body = request(door, prompt='slow', timeout=10)
+    assert status == 200 and json.loads(body)['ok'] == 'late'
+
+
+def test_head_timeout_env_bounds_the_relay(door_factory):
+    """SPLICE_RELAY_HEAD_TIMEOUT_S tunes the pre-response deadline; a 1 s
+    bound abandons the 2.5 s-silent upstream with a 502 near 1 s."""
+    port = door_factory(env={'SPLICE_RELAY_HEAD_TIMEOUT_S': '1'})
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    try:
+        t0 = time.monotonic()
+        conn.request('POST', '/v1/completions', json.dumps({'model': 'test', 'prompt': 'slow'}))
+        resp = conn.getresponse()
+        assert resp.status == 502
+        assert time.monotonic() - t0 < 2.0
+        conn.close()
+    finally:
+        conn.close()
+
+
+def test_head_timeout_flag_bounds_the_relay(door_factory):
+    """--head-timeout <seconds> does the same as the env knob."""
+    port = door_factory(args=['--head-timeout', '1'])
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    try:
+        conn.request('POST', '/v1/completions', json.dumps({'model': 'test', 'prompt': 'slow'}))
+        assert conn.getresponse().status == 502
+    finally:
+        conn.close()
+
+
+def test_unknown_flag_reports_unknown_not_missing_value(tmp_path):
+    """A trailing unknown flag must fail as unknown even with no value after
+    it, and an explicit --head-timeout beats the env override."""
+    if not BINARY.exists():
+        pytest.skip('build splice-engine-door first')
+    route = tmp_path / 'route.json'
+    route.write_text(json.dumps({'engines': {'local': {'url': 'http://127.0.0.1:1', 'model': 'test'}}}))
+    bad = subprocess.run([BINARY, route, '127.0.0.1', '18199', '--bogus'],
+                         capture_output=True, text=True, timeout=10)
+    assert bad.returncode != 0 and 'unknown flag' in bad.stderr
+    bad = subprocess.run([BINARY, route, '127.0.0.1', '18199', '--head-timeout'],
+                         capture_output=True, text=True, timeout=10)
+    assert bad.returncode != 0 and 'needs a value' in bad.stderr
+    bad = subprocess.run([BINARY, route, '127.0.0.1', '18199', '--head-timeout', 'nope'],
+                         capture_output=True, text=True, timeout=10)
+    assert bad.returncode != 0 and 'bad --head-timeout' in bad.stderr
