@@ -537,7 +537,7 @@ fn engineAnswers(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine) bo
     const started = nowUs();
     while (nowUs() - started < PROBE_DEADLINE_US) {
         if (done.load(.acquire)) return result.load(.acquire);
-        std.Thread.sleep(1_000_000);
+        std.time.sleep(1_000_000);
     }
     // Timed out: the worker may still be blocked in connect; report down and
     // let it finish (or not) without holding the request thread. Its only
