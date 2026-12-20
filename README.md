@@ -59,7 +59,7 @@ NeuralSplice runs on every OS and accelerator family it targets, with no engine 
 | :--- | :--- | :--- | :--- | :--- |
 | **Linux** | x86_64 and ARM64 | CUDA, ROCm, Vulkan, Intel Arc, Apple Silicon under Linux | `systemd` | Verified on real hardware |
 | **macOS** | Apple Silicon M1 through M6 | MLX, Metal, ANE Neural Conductor | `launchd` | Verified on real hardware |
-| **Windows** | Windows via WSL2 | OpenAI-compatible HTTP engine routing | Native Windows service planned | Untested (live testing planned; native Windows planned) |
+| **Windows** | Native Windows 11 | NVIDIA CUDA / OpenAI-compatible HTTP engines | Native Zig door (`splice-engine-door.exe`); native Windows background service planned | Verified on real hardware (RTX 4070 Ti) |
 
 ---
 

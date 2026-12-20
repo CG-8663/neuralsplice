@@ -162,6 +162,17 @@ def _draft_args(model: Path, args: argparse.Namespace) -> list[str]:
     return flags
 
 
+def _launch_door(cmd: list[str]) -> int:
+    try:
+        if sys.platform == "win32":
+            return subprocess.run(cmd).returncode
+        os.execv(cmd[0], cmd)
+    except OSError as error:
+        print(f"splice: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _tune(args: argparse.Namespace) -> int:
     """Re-measure this machine for the Conductor. The model supervisor owns the
     per-box profile path and the running doors, so it does the work."""
@@ -175,12 +186,7 @@ def _tune(args: argparse.Namespace) -> int:
     if args.model:
         model = Path(args.model).absolute()
         cmd += ["--model", str(model), *_draft_args(model, args)]
-    try:
-        os.execv(binary, cmd)
-    except OSError as error:
-        print(f"splice: {error}", file=sys.stderr)
-        return 1
-    return 0
+    return _launch_door(cmd)
 
 
 def _engines_tune(args: argparse.Namespace) -> int:
@@ -517,14 +523,15 @@ def _splice_core() -> str | None:
     env = os.environ.get("SPLICE_CORE_BIN")
     if env and os.path.isfile(env):
         return env
-    if found := shutil.which("splice-core"):
+    name = "splice-core.exe" if sys.platform == "win32" else "splice-core"
+    if found := shutil.which(name):
         return found
-    core = Path(__file__).resolve().parents[3] / "layer-splice/native/splice-core/zig-out/bin/splice-core"
+    core = Path(__file__).resolve().parents[3] / "layer-splice/native/splice-core/zig-out/bin" / name
     return str(core) if core.is_file() else None
 
 
 def _engine_door() -> str:
-    name = "splice-engine-door"
+    name = "splice-engine-door.exe" if sys.platform == "win32" else "splice-engine-door"
     if binary := shutil.which(name):
         return binary
     # Resolve the checkout relative to this installation, never the working directory.
@@ -630,11 +637,10 @@ def _splice_serve(args: argparse.Namespace) -> int:
             "For managed decode run `splice up MODEL.gguf` (docs/standing-service.md).",
             file=sys.stderr,
         )
-        os.execv(binary, [binary, str(args.config), args.bind, str(args.port)])
+        return _launch_door([binary, str(args.config), args.bind, str(args.port)])
     except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.CalledProcessError) as error:
         print(f"splice: {error}", file=sys.stderr)
         return 1
-    return 0
 
 
 def _context(text: str) -> int:
@@ -722,12 +728,7 @@ def _up_model(argv: Sequence[str]) -> int:
         cmd.append("--retune")
     if args.dry_run:
         cmd.append("--dry-run")
-    try:
-        os.execv(binary, cmd)
-    except OSError as error:
-        print(f"splice: {error}", file=sys.stderr)
-        return 1
-    return 0
+    return _launch_door(cmd)
 
 
 def _managed_engine(name: str, engine: dict[str, Any]) -> tuple[Path | None, str]:

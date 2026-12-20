@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+
 from hccomposer import router as router_module
 from hccomposer.cli import main
 from hccomposer.engine import post_json
@@ -257,7 +258,8 @@ class FakeLlama:
                     reply["choices"][0]["message"] = {"role": "assistant", "content": reply["choices"][0].pop("text")}
                     self._send(200, reply)
                     return
-                action = "complete" if url.path in ("/v1/completions", "/completion") else urllib.parse.parse_qs(url.query)["action"][0]
+                action = ("complete" if url.path in ("/v1/completions", "/completion")
+                          else urllib.parse.parse_qs(url.query)["action"][0])
                 fake.log.append((fake.name, action, {key: body[key] for key in LOGGED if key in body}))
                 if fake.fault == f"{action}-dies":
                     fake.healthy = False
@@ -899,7 +901,7 @@ def test_a_failed_transfer_falls_back_to_the_best_single_engine(remote, relay, e
 def test_the_relay_serves_only_composer_slot_files_once_and_sweeps_stale_ones(tmp_path):
     name = f"composer-{'a' * 32}.bin"
     (tmp_path / name).write_bytes(b"state")
-    for stale in (f"composer-{'b' * 32}.bin", "composer-keep.bin"):
+    for stale in (f"composer-{'b' * 32}.bin", f"composer-{'b' * 32}.claimed-{'c' * 32}", "composer-keep.bin"):
         (tmp_path / stale).write_bytes(b"old")
         os.utime(tmp_path / stale, (0, time.time() - STALE_S - 1))
     (tmp_path / "keep.bin").write_bytes(b"other")
@@ -915,16 +917,28 @@ def test_the_relay_serves_only_composer_slot_files_once_and_sweeps_stale_ones(tm
 def test_two_requests_for_one_slot_file_send_it_once(tmp_path, monkeypatch):
     name = f"composer-{'d' * 32}.bin"
     (tmp_path / name).write_bytes(b"state")
-    both_open = threading.Barrier(2, timeout=5)
-    real_open = Path.open
+    both_ready = threading.Barrier(2, timeout=5)
+    rename, real_open, unlink = Path.rename, Path.open, Path.unlink
+    opened = {}
 
-    def open_then_wait(self: Path, *args: Any, **kwargs: Any) -> Any:
+    def claim(self, target):
+        both_ready.wait()
+        return rename(self, target)
+
+    def track_open(self, *args, **kwargs):
         file = real_open(self, *args, **kwargs)
-        if self.name == name:
-            both_open.wait()  # both requests hold the file open before either claims it
+        if self.parent == tmp_path:
+            opened[self] = file
         return file
 
-    monkeypatch.setattr(Path, "open", open_then_wait)
+    def windows_unlink(self, *args, **kwargs):
+        if self in opened and not opened[self].closed:
+            raise PermissionError("Windows cannot unlink an open file")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rename", claim)
+    monkeypatch.setattr(Path, "open", track_open)
+    monkeypatch.setattr(Path, "unlink", windows_unlink)
     with serving(make_relay(tmp_path, "127.0.0.1", 0)) as relay:
 
         def fetch(_: int) -> tuple[int, bytes]:
@@ -937,6 +951,8 @@ def test_two_requests_for_one_slot_file_send_it_once(tmp_path, monkeypatch):
         with ThreadPoolExecutor(2) as pool:
             results = sorted(pool.map(fetch, range(2)))
     assert results == [(200, b"state"), (404, b"")]
+    assert len(opened) == 1 and ".claimed-" in next(iter(opened)).name
+    assert not list(tmp_path.iterdir())
 
 
 def test_the_relay_answers_only_loopback_and_allowed_peers(tmp_path, capsys):
@@ -1184,7 +1200,8 @@ def test_xkv_delta_handoffs_miss_hit_change_evict_and_fall_back_on_a_bad_digest(
     proof_path.write_text(json.dumps(proof))
     with ExitStack() as stack:
         node_addr = stack.enter_context(_xkv_proc("node", tmp_path / "node-report.json"))
-        svc_url = stack.enter_context(_xkv_proc("service", tmp_path / "service-report.json", node_addr, proof=proof_path))
+        svc_url = stack.enter_context(
+            _xkv_proc("service", tmp_path / "service-report.json", node_addr, proof=proof_path))
         liar_url = stack.enter_context(
             _xkv_proc("service", tmp_path / "liar-report.json", node_addr, poison_digest=True, proof=proof_path))
         prefill = FakeLlama("b60", tmp_path / "slots", [])
@@ -1279,7 +1296,7 @@ def test_xkv_handoff_rejects_a_service_that_echoes_no_descriptor(tmp_path):
     """A reply without the wire descriptor never crossed the canonical path; the router must fail it."""
     reply = {"path": "remote", "tokens": [1], "timings": {}}
     with pytest.raises(RouteError, match="descriptor"):
-        router_module._xkv_desc(reply)  # noqa: SLF001
+        router_module._xkv_desc(reply)
 
 
 def test_resolve_host_never_calls_dns_for_literals(monkeypatch):
@@ -1290,12 +1307,12 @@ def test_resolve_host_never_calls_dns_for_literals(monkeypatch):
         service_module.socket, "gethostbyname", lambda name: calls.append(name) or "203.0.113.9"
     )
     cache: dict[str, str | None] = {}
-    assert service_module._resolve_host("127.0.0.1", cache) == "127.0.0.1"  # noqa: SLF001
-    assert service_module._resolve_host("localhost", cache) == "127.0.0.1"  # noqa: SLF001
-    assert service_module._resolve_host("192.0.2.3", cache) == "192.0.2.3"  # noqa: SLF001
+    assert service_module._resolve_host("127.0.0.1", cache) == "127.0.0.1"
+    assert service_module._resolve_host("localhost", cache) == "127.0.0.1"
+    assert service_module._resolve_host("192.0.2.3", cache) == "192.0.2.3"
     assert calls == []
-    assert service_module._resolve_host("peer-x", cache) == "203.0.113.9"  # noqa: SLF001
-    assert service_module._resolve_host("peer-x", cache) == "203.0.113.9"  # noqa: SLF001
+    assert service_module._resolve_host("peer-x", cache) == "203.0.113.9"
+    assert service_module._resolve_host("peer-x", cache) == "203.0.113.9"
     assert calls == ["peer-x"]
 
 
@@ -1366,7 +1383,7 @@ def test_a_root_lease_pins_the_owner_engine(lab):
 
 def test_a_stale_root_generation_is_rejected_after_invalidation(lab):
     """An invalidated lease never validates: the next call re-fills under a new epoch."""
-    router, url = lab.router()
+    _router, url = lab.router()
     body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3,
             "model": "single:apple"}
     _, first = call(url, body)
@@ -1443,12 +1460,12 @@ def test_dead_suffix_evicted_before_live_roots(lab):
     _acquire(router, "sB", [9, 9, 9, 9])
     # sA rewrites its context: the new root forks from the old at index 1.
     _acquire(router, "sA", [1, 7, 7, 7, 7, 7])
-    dead = [l for l in router._roots.values() if l.dead]
+    dead = [lease for lease in router._roots.values() if lease.dead]
     assert len(dead) == 1 and dead[0].root_ids == (1, 2, 3, 4, 5)
     # Budget pressure: the next insert evicts the dead branch, never a live root.
     router._max_roots = 3
     _acquire(router, "sC", [4, 4])
-    held = {l.root_ids for l in router._roots.values()}
+    held = {lease.root_ids for lease in router._roots.values()}
     assert held == {(9, 9, 9, 9), (1, 7, 7, 7, 7, 7), (4, 4)}
 
 
@@ -1461,7 +1478,7 @@ def test_revisit_gap_ranks_in_request_count_not_time(lab):
     # Revisit A: its gap resets; B now holds the largest gap regardless of elapsed time.
     _acquire(router, "sA", [1, 1, 1])
     _acquire(router, "sC", [3, 3, 3])
-    held = {l.session for l in router._roots.values()}
+    held = {lease.session for lease in router._roots.values()}
     assert held == {"sA", "sC"}
 
 
@@ -1474,7 +1491,7 @@ def test_duplicate_root_copies_reclaimed_before_unique(lab):
     _acquire(router, "sC", [5, 5])
     # Insert under pressure: one duplicate copy goes; the unique sC root must survive.
     _acquire(router, "sD", [6, 6])
-    survivors = {(l.session, l.root_ids) for l in router._roots.values()}
+    survivors = {(lease.session, lease.root_ids) for lease in router._roots.values()}
     assert (("sA", (8, 8, 8)) in survivors) or (("sB", (8, 8, 8)) in survivors)
     assert ("sC", (5, 5)) in survivors and ("sD", (6, 6)) in survivors
     assert len(router._roots) == 3
@@ -1486,7 +1503,7 @@ def test_an_extended_root_keeps_its_ancestor_alive(lab):
     router._max_roots = 4
     _acquire(router, "sA", [1, 2, 3])
     _acquire(router, "sA", [1, 2, 3, 4, 5])  # extends the first root
-    assert not any(l.dead for l in router._roots.values())
+    assert not any(lease.dead for lease in router._roots.values())
 
 
 def test_splice_serve_stateful_route_uses_the_router(tmp_path):

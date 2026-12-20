@@ -21,11 +21,14 @@ import platform
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from hccomposer import tensorfold, yasakani
 from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff, post_json
 from hccomposer.hardware import Accelerator, HostInventory, probe_host
 from hccomposer.linkprobe import (
@@ -39,8 +42,6 @@ from hccomposer.linkprobe import (
 )
 from hccomposer.planner import EngineCost
 from hccomposer.system import Clock, run_command
-from hccomposer import tensorfold
-from hccomposer import yasakani
 
 GetJson = Callable[[str, float], Mapping[str, Any]]
 GetText = Callable[[str, float], str]
@@ -389,6 +390,13 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
         )
 
 
+def _probe_all(urls: Sequence[str], get: GetJson, clock: Clock,
+               now: Callable[[], datetime]) -> tuple[DiscoveredEngine, ...]:
+    probe = partial(probe_endpoint, get=get, clock=clock, now=now)
+    with ThreadPoolExecutor(max_workers=min(max(1, len(urls)), 24)) as pool:
+        return tuple(pool.map(probe, urls))
+
+
 def discover(
     endpoints: Sequence[str] | None = None,
     *,
@@ -412,7 +420,7 @@ def discover(
     hints = {url.rstrip("/"): family for url, family in (families or {}).items()}
     engines = tuple(
         replace(engine, family=hints[engine.url]) if engine.url in hints else engine
-        for engine in (probe_endpoint(url, get=get, clock=clock, now=now) for url in urls)
+        for engine in _probe_all(urls, get, clock, now)
     )
     links = []
     for peer in peers:
@@ -436,8 +444,8 @@ def refresh_health(snapshot: TopologySnapshot, *, get: GetJson = _get_json, cloc
     """Re-probe every engine's health; costs and links carry over unchanged. A newly dead engine stays listed
     (family/models kept, healthy=False) so the failover surface is visible."""
     engines = []
-    for engine in snapshot.engines:
-        fresh = probe_endpoint(engine.url, get=get, clock=clock, now=now)
+    probes = _probe_all([e.url for e in snapshot.engines], get, clock, now)
+    for engine, fresh in zip(snapshot.engines, probes, strict=True):
         engines.append(replace(fresh, family=fresh.family if fresh.healthy else engine.family,
                                models=fresh.models if fresh.healthy else engine.models,
                                cost=engine.cost))

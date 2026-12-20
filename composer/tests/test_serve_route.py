@@ -104,11 +104,12 @@ def test_splice_serve_picks_downstream_and_arrays(tmp_path, monkeypatch, statefu
         def fake_exec(binary, argv):
             picked.append("door")
 
+        monkeypatch.setattr(cli.sys, "platform", "linux")
         monkeypatch.setattr(cli.os, "execv", fake_exec)
         monkeypatch.setattr(cli, "_engine_door", lambda: "/bin/true")
 
     port = 18093 + int(stateful)
-    thread, result = _serve_in_process(route, port)
+    thread, _result = _serve_in_process(route, port)
     try:
         import time
 

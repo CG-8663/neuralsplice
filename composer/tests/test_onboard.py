@@ -464,6 +464,30 @@ def test_a_directory_without_an_executable_llama_server_is_not_found(tmp_path):
                                   build_dirs=[str(tmp_path / "*" / "build" / "bin"), "/no/such/dir/*"]) == {}
 
 
+def test_lmstudio_counts_installed_through_lms():
+    nothing = lambda url: type("E", (), {"healthy": False, "family": "x"})()  # noqa: E731
+    found = onboard.detect_engines(lambda n: "/bin/lms" if n == "lms" else None, nothing, env={}, build_dirs=[])
+    assert found == {"lmstudio": "installed"}
+
+
+def test_windows_build_dirs_find_exe_cmd_and_bat(monkeypatch, tmp_path):
+    """On Windows the exec bit says nothing (os.access(X_OK) is existence),
+    so the launcher extension decides: .exe/.cmd/.bat count, anything else
+    does not."""
+    monkeypatch.setattr(onboard.sys, "platform", "win32")
+    nothing = lambda url: type("E", (), {"healthy": False, "family": "x"})()  # noqa: E731
+    dirs = [str(tmp_path)]
+    for name in ("llama-server.exe", "llama-server.cmd", "llama-server.bat"):
+        (tmp_path / name).write_text("binary")
+        assert onboard.detect_engines(
+            lambda n: None, nothing, env={}, build_dirs=dirs) == {"llamacpp": "installed"}
+        (tmp_path / name).unlink()
+    (tmp_path / "llama-server.txt").write_text("not an engine")
+    (tmp_path / "llama-server").write_text("not an engine")
+    (tmp_path / "llama-server").chmod(0o755)
+    assert onboard.detect_engines(lambda n: None, nothing, env={}, build_dirs=dirs) == {}
+
+
 def test_off_path_binary_is_named_and_used_in_the_launch_line(tmp_path):
     binary = _fake_llama_build(tmp_path)
     dirs = [str(tmp_path / "*" / "build" / "bin")]

@@ -236,8 +236,8 @@ def test_bare_engines_recommends_without_args(capsys):
 
 def test_up_never_probes_its_own_port(tmp_path, monkeypatch):
     # splice up --port 8080 must not probe 127.0.0.1:8080 (its own bind)
-    from dataclasses import replace as dc_replace
     from datetime import UTC, datetime
+
     import hccomposer.discovery as discovery
     from hccomposer import cli
     probed: list[str] = []
@@ -286,7 +286,7 @@ def test_missing_zig_hint_is_actionable(tmp_path, monkeypatch):
     src.parent.mkdir(parents=True)
     src.write_text("pub fn main() void {}\n")
     monkeypatch.setattr(cli, "__file__", str(tmp_path / "composer/src/hccomposer/cli.py"))
-    with pytest.raises(FileNotFoundError, match="zig 0.17.1 not found"):
+    with pytest.raises(FileNotFoundError, match=r"zig 0\.17\.1 not found"):
         cli._engine_door()
 
 
@@ -309,8 +309,65 @@ def _serve_args(config: Path, port: int = 0):
     return argparse.Namespace(spec_url=None, config=config, bind="127.0.0.1", port=port)
 
 
+def test_windows_checkout_executables(tmp_path, monkeypatch):
+    import hccomposer.cli as cli
+
+    bindir = tmp_path / "layer-splice/native/splice-core/zig-out/bin"
+    bindir.mkdir(parents=True)
+    for name in ("splice-core.exe", "splice-engine-door.exe"):
+        (bindir / name).touch()
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "composer/src/hccomposer/cli.py"))
+    monkeypatch.delenv("SPLICE_CORE_BIN", raising=False)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    assert cli._splice_core() == str(bindir / "splice-core.exe")
+    assert cli._engine_door() == str(bindir / "splice-engine-door.exe")
+
+
+@pytest.fixture
+def windows_runner(monkeypatch):
+    from unittest.mock import Mock
+
+    import hccomposer.cli as cli
+
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setattr(cli.os, "execv", lambda *a: pytest.fail("POSIX exec on Windows"))
+    run = Mock()
+    run.return_value.returncode = 17
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    return run
+
+
+def test_windows_runs_native_door_and_returns_exit_code(tmp_path, monkeypatch, capsys, windows_runner):
+    import hccomposer.cli as cli
+
+    config = tmp_path / "my route.json"
+    config.write_text(json.dumps({"engines": {"a": {"url": "http://localhost:1", "model": "m"}}}))
+    binary = str(tmp_path / "Program Files/splice-engine-door.exe")
+    monkeypatch.setattr(cli.shutil, "which", lambda name: binary if name == "splice-engine-door.exe" else None)
+    assert cli._splice_serve(_serve_args(config, 9)) == 17
+    windows_runner.assert_called_once_with([binary, str(config), "127.0.0.1", "9"])
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "composer/src/hccomposer/cli.py"))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    assert cli._splice_serve(_serve_args(config)) == 1
+    assert "Install splice-engine-door" in capsys.readouterr().err
+
+
+def test_windows_supervisor_commands_also_wait_for_exit(tmp_path, monkeypatch, windows_runner):
+    import hccomposer.cli as cli
+
+    model = tmp_path / "my model.gguf"
+    model.touch()
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "splice-door.exe" if name == "splice-door" else None)
+    assert main(["tune"]) == 17
+    windows_runner.assert_called_once_with(["splice-door.exe", "tune"])
+    assert main(["up", str(model), "--no-auto-draft"]) == 17
+    assert windows_runner.call_args.args[0][:4] == ["splice-door.exe", "serve", "--model", str(model)]
+
+
 def test_splice_serve_engine_only_route_still_execs_the_door(tmp_path, monkeypatch):
     import hccomposer.cli as cli
+    monkeypatch.setattr(cli.sys, "platform", "linux")
     config = tmp_path / "route.json"
     config.write_text(json.dumps({"engines": {"a": {"url": "http://127.0.0.1:1", "model": "m"}}}))
     calls = []
@@ -327,6 +384,7 @@ def test_splice_serve_says_the_engine_door_only_routes(tmp_path, monkeypatch, ca
     import hccomposer.cli as cli
     config = tmp_path / "route.json"
     config.write_text(json.dumps({"engines": {"a": {"url": "http://127.0.0.1:1", "model": "m"}}}))
+    monkeypatch.setattr(cli.sys, "platform", "linux")
     monkeypatch.setattr(cli.os, "execv", lambda binary, argv: None)
     monkeypatch.setattr(cli, "_engine_door", lambda: "/fake/splice-engine-door")
     assert cli._splice_serve(_serve_args(config, 9)) == 0
@@ -442,6 +500,7 @@ def _up(tmp_path, monkeypatch, capsys, urls, *argv, door="exit 0", free=2**40, c
     supervisor = tmp_path / "splice-door"
     supervisor.write_text(f"#!/bin/sh\n{door}\n")
     supervisor.chmod(0o755)
+    monkeypatch.setattr(cli.sys, "platform", "linux")
     monkeypatch.setattr(cli.discovery, "discover", fake_discover)
     monkeypatch.setattr(cli.os, "execv", lambda binary, cmd: execs.append(list(cmd)))
     monkeypatch.setattr(cli, "_engine_door", lambda: "/fake/splice-engine-door")
@@ -569,7 +628,8 @@ def test_managed_model_leaves_router_only_routes_alone():
     from hccomposer.cli import _managed_model
 
     route = {"engines": {"a": {"url": "http://127.0.0.1:1", "model": "m", "slot_dir": "/s"}}}
-    assert _managed_model(route, "127.0.0.1") == (None, "the route needs the Router executor (stateful or xkv keys)", [])
+    assert _managed_model(route, "127.0.0.1") == (
+        None, "the route needs the Router executor (stateful or xkv keys)", [])
 
 
 @pytest.mark.parametrize("argv", [
