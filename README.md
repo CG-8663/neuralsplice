@@ -16,11 +16,25 @@ NeuralSplice 1.0 (Apache-2.0) is an open-source inference compositor and control
 
 ### 1. Install
 
+**Linux & macOS (bash/zsh):**
+
 ```bash
 git clone https://github.com/joshuaswarren/neuralsplice.git
 cd neuralsplice
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ./composer -e ./layer-splice
+```
+
+**Windows 11 (PowerShell):**
+
+```powershell
+git clone https://github.com/joshuaswarren/neuralsplice.git
+cd neuralsplice
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ./composer -e ./layer-splice
+# Download the prebuilt native Zig front door (or build from source with Zig 0.17: zig build windows)
+Invoke-WebRequest -Uri "https://github.com/joshuaswarren/neuralsplice/releases/latest/download/splice-engine-door.exe" -OutFile ".venv\Scripts\splice-engine-door.exe"
 ```
 
 ### 2. Start One Unified Port (`:18092`)
