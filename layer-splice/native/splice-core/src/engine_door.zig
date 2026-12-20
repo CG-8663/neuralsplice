@@ -826,13 +826,13 @@ fn handleReqME(
     const fwd = try forwardBody(alloc, body, route.wire_model, route.engine.default_body_fields, wants_stream);
     defer alloc.free(fwd);
 
-    const res = relayWithDeadline(alloc, io, req, route, fwd, wants_stream, authorization, started) catch |err| switch (err) {
-        error.PreResponse => blk: {
+    // Fail-closed narrowed the error set to error.PreResponse alone, so a
+    // switch with an else prong would not compile.
+    const res = relayWithDeadline(alloc, io, req, route, fwd, wants_stream, authorization, started) catch
+        blk: {
             try writeJson(req, .bad_gateway, "{\"error\":{\"message\":\"engine unreachable\"}}");
             break :blk RelayResult{};
-        },
-        else => return err,
-    };
+        };
     printAccess(alloc, io, log, telem_fd, .{
         .ts_us = realUs(), .method = method, .path = path, .model = caller_model,
         .engine = route.engine_name, .status = res.status, .wall_us = nowUs() - started,
