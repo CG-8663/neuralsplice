@@ -1,4 +1,5 @@
 import argparse
+import json
 from pathlib import Path
 
 import pytest
@@ -77,15 +78,28 @@ def test_fnv64_distinct_sequences():
 
 
 def test_clean_env_strips_opt_in(monkeypatch):
-    for k in gate.OPT_IN_VARS:
+    overrides = (*gate.OPT_IN_VARS, "STRATA_NV_Q4", "STRATA_BW_Q4", "STRATA_BW_Q4_FAST",
+                 "STRATA_NV_Q4_FAST", "STRATA_NV_Q4_EXACT", "STRATA_BW_Q4_WIN_TC_EXACT")
+    for k in overrides:
         monkeypatch.setenv(k, "1")
     env = gate.clean_env()
-    for k in gate.OPT_IN_VARS:
+    for k in overrides:
         assert k not in env
     assert "PATH" in env
 
 
-# -- watchdog probe stays a text prompt (goes through the chat/tokenize path) --
+# -- short-panel artifacts and watchdog probe --
+
+
+def test_managed_uses_the_same_binaries_and_tokenizer_as_plain(tmp_path, monkeypatch):
+    paths = {"SPLICE_CORE_BIN": "core", "LS_STRATA_Q4_BIN": "worker", "LS_STRATA_TOKENIZER": "tokenizer"}
+    for key in paths:
+        monkeypatch.setenv(key, "stale")
+    args = argparse.Namespace(out=tmp_path, splice_bin="splice", port=8181, model="m",
+                              splice_core=Path("core"), worker_bin=Path("worker"), tokenizer=Path("tokenizer"))
+    monkeypatch.setattr(gate.subprocess, "Popen", lambda cmd, **kw: kw["env"])
+    (env,), _ = gate.start_managed(args, tmp_path)
+    assert {key: env[key] for key in paths} == {key: str(Path(p).resolve()) for key, p in paths.items()}
 
 
 def test_watchdog_probe_is_text():
@@ -143,6 +157,87 @@ def _fake_launch(monkeypatch, row="prefill pos=240000 reused=0 ms=1.0\n"):
     monkeypatch.setattr(gate, "start_managed", start)
     monkeypatch.setattr(gate, "wait_ready", lambda *a, **k: 0.1)
     return launched
+
+
+def _run_panel(tmp_path, monkeypatch, prompts, legs, expected):
+    def get(port, path, **kwargs):
+        return 200, {"mode": "managed-decode", "engine": "strata", "data": [{"id": "m"}], "spec": {"offered": 42}}
+
+    monkeypatch.setattr(gate, "http_get_json", get)
+    argv = ["--legs", legs, "--out", str(tmp_path), "--model-name", "m", "--prompts", str(prompts)]
+    for arg in ("--model", "--splice-core", "--worker-bin", "--tokenizer"):
+        argv.extend([arg, __file__])
+    assert gate.main(argv) == expected
+    return json.loads((tmp_path / "strata-3090-gate.json").read_text())["legs"]
+
+
+@pytest.mark.parametrize("plain, managed", [([1], [1, 2]), ([1, 2], [1])])
+def test_short_panel_reports_missing_token_on_either_arm(monkeypatch, plain, managed):
+    key = "watchdog-probe"
+    monkeypatch.setattr(gate, "collect_panel", lambda *args: {key: managed})
+    monkeypatch.setattr(gate, "http_get_json", lambda *args: (200, {"spec": {"offered": 1}}))
+    result = gate.leg_short_panel(_ns(), [], {key: plain})
+    assert result["differing"] == [{"prompt": key, "first_divergence": 1,
+                                   "plain_token": 2 if len(plain) == 2 else None,
+                                   "managed_token": 2 if len(managed) == 2 else None}]
+
+
+def test_plain_failure_does_not_skip_long_cache(tmp_path, monkeypatch):
+    _fake_launch(monkeypatch)
+    prompts = tmp_path / "ids"
+    prompts.write_text("1,2\n" * 12)
+
+    def fail(*args):
+        raise RuntimeError("plain failed")
+
+    monkeypatch.setattr(gate, "plain_reference", fail)
+    monkeypatch.setattr(gate, "leg_long_cache", lambda *args: {"hits": 8})
+    monkeypatch.setattr(gate, "kill_group", lambda proc: None)
+    legs = _run_panel(tmp_path, monkeypatch, prompts, "short_panel,long_cache", 1)
+    assert "plain failed" in legs["short_panel"]["error"]
+    assert legs["long_cache"]["ok"]
+
+
+@pytest.mark.parametrize("diverge", [False, True])
+def test_short_panel_releases_plain_before_managed_and_reports_mismatches(tmp_path, monkeypatch, diverge):
+    receipts = Path(__file__).resolve().parents[1] / "receipts"
+    prompts = receipts / "2026-12-17-gb10-strata-mtp-panel/strata-prompts.txt"
+    rows = json.loads((receipts / "2026-12-19-rtx3090-strata-e2e-managed/rows.json").read_text())
+    recorded = {r["prompt"]: r["ids"] for r in rows if r["arm"] == "A"}
+    assert len(recorded) == 12
+    arms = []
+    plain = object()
+    launched = _fake_launch(monkeypatch)
+
+    def start_plain(args, tmp):
+        assert tmp.is_dir() and not launched
+        arms.append("plain")
+        return [plain], tmp / "plain.ready"
+
+    def stop(proc):
+        if proc is plain:
+            arms.append("released")
+
+    def post(port, path, payload, **kwargs):
+        assert payload["temperature"] == 0
+        if port == 18192:
+            assert arms == ["plain", "released"]
+        ids = payload.get("prompt_token_ids")
+        key = names[tuple(ids)] if ids is not None else "watchdog"
+        tokens = list(recorded[key] if ids is not None else range(gate.GEN))
+        if port == 18292 and key in differences:
+            tokens[differences[key]] += 1
+        return {"choices": [{"token_ids": tokens}]}, 0
+
+    names = {tuple(map(int, line.split(","))): f"p{i:02d}" for i, line in enumerate(prompts.read_text().splitlines())}
+    differences = {"p00": 51, "p01": 131, "watchdog": 36} if diverge else {}
+    monkeypatch.setattr(gate, "start_plain", start_plain)
+    monkeypatch.setattr(gate, "kill_group", stop)
+    monkeypatch.setattr(gate, "http_post_json", post)
+    result = _run_panel(tmp_path, monkeypatch, prompts, "short_panel", int(diverge))["short_panel"]
+    assert result["cross_binary_fnv64"] == "12/12"
+    assert [row["first_divergence"] for row in result["differing"]] == list(differences.values())
+    assert all(row["plain_token"] == row["managed_token"] + 1 for row in result["differing"])
 
 
 def test_restart_managed_kills_old_and_waits(monkeypatch, tmp_path):

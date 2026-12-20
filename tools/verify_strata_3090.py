@@ -17,7 +17,7 @@ Legs:
                     scored from junitxml: tests>0, skipped==0, failures==0,
                     errors==0. A stale zig-out binary makes that file skip —
                     a skip is a launch miss, not a pass.
-  short_panel       live managed door (zero-env `splice up`) plus an optional
+  short_panel       live managed door (`splice up`, no tuning overrides) plus an optional
                     plain arm (splice-core + ls-worker-strata-q4 --no-draft,
                     no watchdog/intervene -- a clean decode reference):
                     Wiktor's 12-prompt greedy panel over prompt_token_ids, raw
@@ -63,6 +63,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from datetime import UTC
 from pathlib import Path
 
@@ -80,19 +81,11 @@ PR198_FNV64 = [
 ]
 
 PREFILL = re.compile(r"prefill pos=(\d+) reused=(\d+) ms=([\d.]+)")
-OPT_IN_VARS = ("STRATA_NV_Q4", "STRATA_BW_Q4", "STRATA_BW_Q4_EXACT",
-               "STRATA_BW_Q4_FAST", "STRATA_Q4_PANEL_HASH", "LS_MANAGED_REFLEX")
+OPT_IN_VARS = ("STRATA_Q4_PANEL_HASH", "LS_MANAGED_REFLEX", "STRATA_SELECT_TC_V2",
+               "STRATA_NV8211", "STRATA_SM86_PERF")
 
-# A greedy prompt that drives the repetition watchdog's rollback path: the
-# model enumerates mechanically and loops, which is exactly where a managed
-# rollback desyncs door text from committed worker KV (Wiktor's idx-51 /
-# idx-131 divergence shape). The plain reference arm runs WITHOUT
-# --watchdog/--intervene on purpose: post-#232 a managed door never arms
-# rollback while a plain one legitimately can, so an armed reference would
-# divergence-check the intended asymmetry rather than a real desync. A
-# clean reference asserts both that managed spec decode is lossless and
-# that no rollback fired on the managed path -- a rollback there rewrites
-# emitted tokens, which cannot equal uninterrupted plain decode.
+# Exercise repetition under the managed watchdog against an uninterrupted
+# plain decode. A divergence alone does not establish a rollback.
 WATCHDOG_PROBE = (
     "Enumerate every test fixture in a large repository, numbered, one per "
     "line, until you reach item 400."
@@ -105,10 +98,8 @@ def require(cond, msg):
 
 
 def clean_env():
-    env = dict(os.environ)
-    for k in OPT_IN_VARS:
-        env.pop(k, None)
-    return env
+    return {k: v for k, v in os.environ.items()
+            if k not in OPT_IN_VARS and not k.startswith(("STRATA_BW_Q4", "STRATA_NV_Q4"))}
 
 
 def fnv64_strata(ids):
@@ -207,13 +198,17 @@ def kill_group(p):
 
 
 def start_managed(a, tmp, tag="warm"):
-    """Zero-env `splice up` — identical to what a user launches. `tag` keeps
-    the warm and cold launches' supervisor logs distinct."""
+    """Run `splice up` with the same explicit artifacts as the plain reference."""
+    env = dict(clean_env(), TMPDIR=str(tmp))
+    for key, path in (("SPLICE_CORE_BIN", a.splice_core), ("LS_STRATA_Q4_BIN", a.worker_bin),
+                      ("LS_STRATA_TOKENIZER", a.tokenizer)):
+        if path:
+            env[key] = str(path.resolve())
     srv_log = Path(a.out) / f"server-{tag}.log"
     with srv_log.open("wb") as f:
         p = subprocess.Popen(
             [str(a.splice_bin), "up", str(a.model), "--port", str(a.port)],
-            env=dict(clean_env(), TMPDIR=str(tmp)),
+            env=env,
             stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
     return [p], srv_log
 
@@ -348,62 +343,52 @@ def leg_chat_transport(a):
             "means a stale splice-core binary)"}
 
 
-def leg_short_panel(a):
-    """Wiktor's 12-prompt panel: raw-ID parity, per-position divergence."""
-    prompts = [[int(x) for x in line.split(",")]
-               for line in Path(a.prompts).read_text().splitlines() if line.strip()]
-    require(len(prompts) == 12, f"the panel is exactly 12 prompts, got {len(prompts)}")
+def collect_panel(port, model, prompts):
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=600)) as conn:
+        ids = {f"p{i:02d}": complete(port, model, prompt, conn=conn)[0]
+               for i, prompt in enumerate(prompts)}
+        wd, _ = http_post_json(port, "/v1/completions", {
+            "model": model, "prompt": WATCHDOG_PROBE,
+            "max_tokens": GEN, "temperature": 0.0}, conn=conn)
+        ids["watchdog-probe"] = [int(x) for x in wd["choices"][0]["token_ids"]]
+        return ids
 
-    plain_ids = None
-    if a.plain:
-        procs, ready_file = start_plain(a, Path(a.out) / "plain-tmp")
+
+def plain_reference(a, prompts):
+    # Never keep two model copies on the same 24 GB card, or reuse a stale ready file.
+    with tempfile.TemporaryDirectory(prefix="splice-gate-plain-", dir=a.out) as tmp:
+        procs, ready_file = start_plain(a, Path(tmp))
         try:
             wait_ready(a.plain_port, procs, ready_file=ready_file)
-            conn = http.client.HTTPConnection("127.0.0.1", a.plain_port, timeout=600)
-            plain_ids = {}
-            for pi, pids in enumerate(prompts):
-                t, _ = complete(a.plain_port, a.model_name, pids, conn=conn)
-                plain_ids[f"p{pi:02d}"] = t
-            wd, _ = http_post_json(a.plain_port, "/v1/completions", {
-                "model": a.model_name, "prompt": WATCHDOG_PROBE,
-                "max_tokens": GEN, "temperature": 0.0}, conn=conn)
-            plain_ids["watchdog"] = [int(x) for x in wd["choices"][0]["token_ids"]]
-            conn.close()
+            return collect_panel(a.plain_port, a.model_name, prompts)
         finally:
             for p in procs:
                 kill_group(p)
 
+
+def leg_short_panel(a, prompts, plain_ids):
+    """Wiktor's 12-prompt panel: raw-ID parity, per-position divergence."""
     rows, differing = [], []
-    conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=600)
-    for pi, pids in enumerate(prompts):
-        ids, _ = complete(a.port, a.model_name, pids, conn=conn)
-        h = fnv64_strata(ids)
-        row = {"prompt": f"p{pi:02d}", "n": len(ids), "fnv64": h,
-               "pr198_match": h == PR198_FNV64[pi] if pi < len(PR198_FNV64) else None}
+    managed = collect_panel(a.port, a.model_name, prompts)
+    for pi, (name, ids) in enumerate(managed.items()):
+        row = {"prompt": name, "n": len(ids), "fnv64": fnv64_strata(ids)}
         if plain_ids is not None:
-            idx = first_divergence(ids, plain_ids[f"p{pi:02d}"])
+            plain = plain_ids[name]
+            row["plain_fnv64"] = fnv64_strata(plain)
+            idx = first_divergence(ids, plain)
             row["first_divergence"] = idx
             if idx is not None:
-                differing.append({"prompt": row["prompt"], "first_divergence": idx})
-        if not row["pr198_match"]:
-            differing.append({"prompt": row["prompt"], "fnv64": h,
-                              "note": "managed output != strata-q4-lite reference"})
+                differing.append({"prompt": name, "first_divergence": idx,
+                                  "plain_token": plain[idx] if idx < len(plain) else None,
+                                  "managed_token": ids[idx] if idx < len(ids) else None})
+        if name != "watchdog-probe":
+            row["pr198_match"] = row["fnv64"] == PR198_FNV64[pi]
+            if not row["pr198_match"]:
+                differing.append({"prompt": name, "fnv64": row["fnv64"],
+                                  "note": "managed output != strata-q4-lite reference"})
         rows.append(row)
 
-    wd_m, _ = http_post_json(a.port, "/v1/completions", {
-        "model": a.model_name, "prompt": WATCHDOG_PROBE,
-        "max_tokens": GEN, "temperature": 0.0}, conn=conn)
-    wd_ids = [int(x) for x in wd_m["choices"][0]["token_ids"]]
-    wd_row = {"prompt": "watchdog-probe", "n": len(wd_ids)}
-    if plain_ids is not None:
-        idx = first_divergence(wd_ids, plain_ids["watchdog"])
-        wd_row["first_divergence"] = idx
-        if idx is not None:
-            differing.append({"prompt": "watchdog-probe", "first_divergence": idx})
-    rows.append(wd_row)
-
-    _, stats = http_get_json(a.port, "/v1/splice/stats", conn=conn)
-    conn.close()
+    _, stats = http_get_json(a.port, "/v1/splice/stats")
     offered = stats.get("spec", {}).get("offered", 0)
     if not offered:
         differing.append({"prompt": "<stats>", "note": "managed door offered no drafts"})
@@ -439,7 +424,7 @@ def leg_long_cache(a, stage0, procs):
     from layersplice.splice_cli import find_strata_tokenizer
     from layersplice.strata_tokenizer_srv import StrataTokenizer
 
-    tok_path = find_strata_tokenizer(str(a.model))
+    tok_path = a.tokenizer or find_strata_tokenizer(str(a.model))
     require(tok_path, "tokenizer.json next to the model is required")
     tokenizer = StrataTokenizer(Path(tok_path))
     prompts = [[int(x) for x in line.split(",")]
@@ -580,15 +565,25 @@ def main(argv=None):
     runners = {
         "identity_alias": lambda: leg_identity_alias(a),
         "chat_transport": lambda: leg_chat_transport(a),
-        "short_panel": lambda: leg_short_panel(a),
+        "short_panel": lambda: leg_short_panel(a, prompts, plain_ids),
         "long_cache": lambda: leg_long_cache(a, stage0, procs),
     }
     # Door-independent legs first: a managed-launch failure still records them.
     for name in selected:
         if name not in live:
             run_leg(name)
+    if "short_panel" in live:
+        try:
+            prompts = [[int(x) for x in line.split(",")]
+                       for line in a.prompts.read_text().splitlines() if line.strip()]
+            require(len(prompts) == 12, f"the panel is exactly 12 prompts, got {len(prompts)}")
+            plain_ids = plain_reference(a, prompts) if a.plain else None
+        except (OSError, ValueError, AssertionError, RuntimeError, http.client.HTTPException, KeyError) as e:
+            live.remove("short_panel")
+            result["legs"]["short_panel"] = {"ok": False, "error": f"reference setup: {e}"}
+            print(f"[gate] short_panel: FAIL reference setup: {e}", flush=True)
     try:
-        if live & set(selected):
+        if live:
             managed_tmp = Path(tempfile.mkdtemp(prefix="splice-gate-warm-",
                                                 dir=a.out))
             procs, _ = start_managed(a, managed_tmp)
@@ -616,9 +611,11 @@ def main(argv=None):
         for name in selected:
             if name in live and name not in result["legs"]:
                 result["legs"][name] = {"ok": False,
-                                        "error": f"managed setup: {e}"}
-                print(f"[gate] {name}: FAIL managed setup: {e}", flush=True)
+                                        "error": f"live setup: {e}"}
+                print(f"[gate] {name}: FAIL live setup: {e}", flush=True)
     finally:
+        if stage0 is not None:
+            stage0.close()
         for p_ in procs:
             kill_group(p_)
 
