@@ -38,6 +38,9 @@ static void on_stop_signal(int) { g_stop.store(true, std::memory_order_relaxed);
 #  if __has_include("q4_engine.hpp") && __has_include("q4_dflash2_bw.hpp") && __has_include(<cuda_runtime.h>)
 #    define LS_STRATA_Q4_ENGINE 1
 #    include <cuda_runtime.h>
+#    if defined(__linux__)
+#      include <sys/sysinfo.h>
+#    endif
 #    include "strata/core/q4_arch_switch.hpp"
 #    include "strata/core/vmm.hpp"
 #    include "strata/kernels/ngram.hpp"
@@ -141,8 +144,16 @@ static void print_capabilities() {
 
 struct LsQ4CudaImage {
     struct Free { void operator()(uint8_t* p) const { if (p) cudaFree(p); } };
+    struct FreeHost { void operator()(uint8_t* p) const { if (p) cudaFreeHost(p); } };
     std::unique_ptr<uint8_t, Free> data;
+    // Pinned host copy used when the image does not fit the device
+    // budget — a multi-turn 240K FP16 KV snapshot is GiB-scale, and an
+    // H2D restore at PCIe rate still beats a full prefill recompute.
+    std::unique_ptr<uint8_t, FreeHost> host;
     size_t bytes = 0;
+    bool on_host() const { return data == nullptr; }
+    uint8_t* ptr() { return data ? data.get() : host.get(); }
+    const uint8_t* ptr() const { return data ? data.get() : host.get(); }
     size_t size() const { return bytes; }
 };
 
@@ -155,6 +166,14 @@ struct Q4LiteWorkerAdapter {
     float eff_draft_conf;
     LsQ4SampleScratch sampling{};
     LsQ4Images<LsQ4CudaImage> images;
+    // Host tier: snapshots over the device budget are parked in pinned
+    // host RAM instead of being dropped. Bound by half of free RAM
+    // (fallback 16 GiB) — cold copies must not starve the box either.
+    LsQ4Images<LsQ4CudaImage> host_images;
+    struct SnapStats {
+        uint64_t saves = 0, device = 0, host = 0, rejected = 0;
+        uint64_t bytes_device = 0, bytes_host = 0;
+    } snap_stats{};
 
     Q4LiteWorkerAdapter(strata::q4lite::Q4Engine& e, strata::q4lite::Q4Dflash2& d,
                         strata::q4lite::Q4Dflash2Runner& r, bool use, int tree, float conf)
@@ -162,6 +181,52 @@ struct Q4LiteWorkerAdapter {
         size_t free_bytes = 0, total_bytes = 0;
         if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess)
             images.set_byte_limit(free_bytes / 2);
+        host_images.set_byte_limit(host_snap_limit());
+    }
+
+    static size_t host_snap_limit() {
+#if defined(__linux__)
+        struct sysinfo si;
+        if (sysinfo(&si) == 0 && si.mem_unit > 0) {
+            const size_t free_ram = static_cast<size_t>(si.freeram) * si.mem_unit;
+            return free_ram / 2;
+        }
+#endif
+        return size_t{16} << 30;
+    }
+
+    void snapshots_set_owner(const std::array<uint8_t, 32>& id, uint64_t e) {
+        images.set_owner(id, e);
+        host_images.set_owner(id, e);
+    }
+    void snapshots_clear_owner() {
+        images.clear_owner();
+        host_images.clear_owner();
+    }
+    bool snapshot_has_exact(const int32_t* ids, int n) const {
+        return images.has_exact(ids, n) || host_images.has_exact(ids, n);
+    }
+    template<class Apply>
+    bool snapshot_restore(const int32_t* ids, int n, int chunk, int& reused, int& next,
+                          Apply&& apply, bool* attempted) {
+        // Pick the longest eligible candidate across both tiers before
+        // copying — restore() also accepts short chunk-aligned boundary
+        // matches, so a device-resident ancestor must not shadow a
+        // longer host snapshot. Device wins only on equal length.
+        const int dev_len = images.match_len(ids, n, chunk);
+        const int host_len = host_images.match_len(ids, n, chunk);
+        auto& first_tier = host_len > dev_len ? host_images : images;
+        auto& second_tier = host_len > dev_len ? images : host_images;
+        bool att = false;
+        if (first_tier.restore(ids, n, chunk, reused, next, apply, &att)) {
+            if (attempted) *attempted = att;
+            return true;
+        }
+        const bool att_first = att;
+        att = false;
+        const bool ok = second_tier.restore(ids, n, chunk, reused, next, apply, &att);
+        if (attempted) *attempted = att_first || att;
+        return ok;
     }
 
     int chunk_size() const { return std::max(1, eng.opt.max_tokens); }
@@ -171,39 +236,79 @@ struct Q4LiteWorkerAdapter {
     }
 
     bool save_prefix(const int32_t* ids, int n, int first, bool boundary) {
-        return images.save(ids, n, first, boundary, [&](LsQ4CudaImage& image, size_t limit) {
-            size_t bytes = 0;
-            if (!visit(nullptr, n, [&](void*, size_t len) {
-                    if (bytes > limit || len > limit - bytes) return false;
-                    bytes += len;
-                    return true;
-                }) || bytes == 0) return false;
+        // Measure the live KV first, then pick the tier: images within
+        // the device budget stay on-device, anything larger spills to
+        // pinned host RAM. Dropping an over-budget image (the old
+        // behaviour) made every multi-turn 240K prefix a full recompute.
+        size_t bytes = 0;
+        if (!visit(nullptr, n, [&](void*, size_t len) {
+                if (len > std::numeric_limits<size_t>::max() - bytes) return false;
+                bytes += len;
+                return true;
+            }) || bytes == 0) {
+            ++snap_stats.rejected;
+            fprintf(stderr, "ls-worker-strata-q4: snap n=%d rejected=visit\n", n);
+            return false;
+        }
+        const bool on_device = bytes <= images.byte_limit();
+        auto& store = on_device ? images : host_images;
+        // Evict before the closure allocates: save() admits the fresh
+        // image after capture runs, so without reserve() the pinned or
+        // device peak is old_bytes + new_bytes — up to 2x the budget
+        // on consecutive large saves.
+        if (!store.reserve(bytes)) {
+            ++snap_stats.rejected;
+            fprintf(stderr, "ls-worker-strata-q4: snap n=%d bytes=%zu tier=%s rejected=headroom\n",
+                    n, bytes, on_device ? "device" : "host");
+            return false;
+        }
+        const bool saved = store.save(ids, n, first, boundary, [&](LsQ4CudaImage& image, size_t limit) {
+            if (bytes > limit) return false;
             uint8_t* allocation = nullptr;
-            if (cudaMalloc(&allocation, bytes) != cudaSuccess) {
-                cudaGetLastError();
-                return false;
+            if (on_device) {
+                if (cudaMalloc(&allocation, bytes) != cudaSuccess) {
+                    cudaGetLastError();
+                    return false;
+                }
+                image.data.reset(allocation);
+            } else {
+                if (cudaMallocHost(&allocation, bytes) != cudaSuccess) {
+                    cudaGetLastError();
+                    return false;
+                }
+                image.host.reset(allocation);
             }
-            image.data.reset(allocation);
             image.bytes = bytes;
             size_t offset = 0;
             const bool copied = visit(nullptr, n, [&](void* live, size_t len) {
                 if (offset > bytes || len > bytes - offset) return false;
-                uint8_t* parked = image.data.get() + offset;
                 offset += len;
-                return cudaMemcpyAsync(parked, live, len, cudaMemcpyDeviceToDevice, eng.stream()) == cudaSuccess;
+                return cudaMemcpyAsync(image.ptr() + (offset - len), live, len,
+                                       cudaMemcpyDefault, eng.stream()) == cudaSuccess;
             });
             const bool synced = cudaStreamSynchronize(eng.stream()) == cudaSuccess;
             return copied && offset == bytes && synced;
         });
+        ++snap_stats.saves;
+        if (saved) {
+            if (on_device) { ++snap_stats.device; snap_stats.bytes_device += bytes; }
+            else { ++snap_stats.host; snap_stats.bytes_host += bytes; }
+        } else ++snap_stats.rejected;
+        fprintf(stderr, "ls-worker-strata-q4: snap n=%d bytes=%zu tier=%s saved=%d"
+                        " dev_bytes=%zu host_bytes=%zu saves=%llu rejects=%llu\n",
+                n, bytes, on_device ? "device" : "host", saved ? 1 : 0,
+                images.byte_count(), host_images.byte_count(),
+                (unsigned long long)snap_stats.saves, (unsigned long long)snap_stats.rejected);
+        return saved;
     }
 
     bool copy_prefix(const int32_t* ids, int n, const LsQ4CudaImage& image) {
         size_t offset = 0;
         const bool copied = visit(ids, n, [&](void* live, size_t len) {
             if (offset > image.bytes || len > image.bytes - offset) return false;
-            const uint8_t* parked = image.data.get() + offset;
             offset += len;
-            return cudaMemcpyAsync(live, parked, len, cudaMemcpyDeviceToDevice, eng.stream()) == cudaSuccess;
+            return cudaMemcpyAsync(live, image.ptr() + (offset - len), len,
+                                   cudaMemcpyDefault, eng.stream()) == cudaSuccess;
         });
         const bool synced = cudaStreamSynchronize(eng.stream()) == cudaSuccess;
         return copied && offset == image.bytes && synced;
@@ -217,6 +322,8 @@ struct Q4LiteWorkerAdapter {
 
     bool restore_prefix_exact(const int32_t* ids, int n, int& first) {
         return images.restore_exact(ids, n, first, [&](const LsQ4CudaImage& image, int saved_n) {
+            return restore_prefix(ids, saved_n, image);
+        }) || host_images.restore_exact(ids, n, first, [&](const LsQ4CudaImage& image, int saved_n) {
             return restore_prefix(ids, saved_n, image);
         });
     }

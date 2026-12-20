@@ -43,8 +43,8 @@ struct LsQ4Prefix {
 
     template<class Eng>
     void sync_owner(Eng& eng) const {
-        if (tagged) eng.images.set_owner(owner, epoch);
-        else eng.images.clear_owner();
+        if (tagged) eng.snapshots_set_owner(owner, epoch);
+        else eng.snapshots_clear_owner();
     }
 
     template<class Eng>
@@ -60,7 +60,7 @@ struct LsQ4Prefix {
             const bool boundary = prompt.size() < static_cast<size_t>(chunk) ||
                                   prompt.size() % static_cast<size_t>(chunk) == 0;
             if (prompt.empty() || eng.pos() != static_cast<int>(prompt.size())) return 2;
-            const bool saved_ok = eng.images.has_exact(prompt.data(), eng.pos()) ||
+            const bool saved_ok = eng.snapshot_has_exact(prompt.data(), eng.pos()) ||
                 eng.save_prefix(prompt.data(), eng.pos(), first, boundary);
             leased = saved_ok;
             eng.reset_suffix(prompt.data(), eng.pos());
@@ -100,7 +100,7 @@ struct LsQ4Prefix {
         const int boundary = n < chunk ? n : n - n % chunk;
         reused = 0;
         bool attempted_restore = false;
-        const bool restored = !logits && eng.images.restore(ids, n, chunk, reused, next,
+        const bool restored = !logits && eng.snapshot_restore(ids, n, chunk, reused, next,
             [&](const auto& image, int count) { return eng.restore_prefix(ids, count, image); },
             &attempted_restore);
         if (!restored && (eng.pos() || attempted_restore)) eng.reset();

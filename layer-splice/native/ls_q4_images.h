@@ -34,6 +34,42 @@ public:
     size_t byte_limit() const { return byte_limit_; }
     bool has_exact(const int32_t* ids, int n) const { return find_exact(ids, n) >= 0; }
 
+    // Longest restore-eligible prefix length (exact match or the longest
+    // chunk-aligned boundary), without mutating LRU state. Mirrors the
+    // candidate rule in restore() so a caller with multiple stores can
+    // pick the winner before paying a restore.
+    int match_len(const int32_t* ids, int n, int chunk) const {
+        if (!ids || n <= 0 || chunk <= 0) return 0;
+        const int boundary = n < chunk ? n : n - n % chunk;
+        int best = 0;
+        for (const Entry& e : entries_) {
+            const int len = static_cast<int>(e.ids.size());
+            if (!matches_owner(e) || len <= 0 ||
+                (len != n && (!e.boundary || len > boundary || len % chunk != 0)) ||
+                len <= best || !std::equal(e.ids.begin(), e.ids.end(), ids)) continue;
+            best = len;
+        }
+        return best;
+    }
+
+    // Evict LRU entries until a `bytes`-sized image fits under the cap.
+    // save() runs its capture callback — which allocates the image —
+    // before it evicts, so admission without reserve() peaks at
+    // old_bytes + new_bytes. Any entry may go, including an exact
+    // same-key image: save() then reinserts it, which is what keeps the
+    // transient peak inside the configured budget.
+    bool reserve(size_t bytes) {
+        if (bytes > byte_limit_) return false;
+        size_t total = byte_count();
+        while (total > byte_limit_ || bytes > byte_limit_ - total) {
+            const int victim = lru_except(-1);
+            if (victim < 0) return false;
+            total -= entries_[victim].image.size();
+            entries_[victim] = Entry{};
+        }
+        return true;
+    }
+
     template<class Capture>
     bool save(const int32_t* ids, int n, int first, bool boundary, Capture&& capture) {
         if (!ids || n <= 0 || byte_limit_ == 0) return false;
