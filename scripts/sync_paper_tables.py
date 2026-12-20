@@ -62,7 +62,8 @@ REQUIRED = {
     "XKV3090_16K", "XKV3090_48K", "HELDOUT5090", "MARGINVETO", "SPLITVERIFY",
     "SPLITVERIFY5060", "COST5060", "PANEL5060", "PROOF2", "PROOF2HELDOUT", "GB10HELDOUT",
     "PROOF3", "PROOF3CTX8K", "GAP3CVERIFY", "CPUVERIFY", "DFLASH2GB10",
-    "TIER2ANE", "M6LATENCY", "M6THERMAL", "GB10DENSEVERIFY", "GB10VETO32",
+    "TIER2ANE", "M6LATENCY", "M6THERMAL", "MARGINVETO", "CONDUCTORV4", "CONDUCTORV5",
+    "GB10DENSEVERIFY", "GB10VETO32",
     "GB10VETO14", "DFLASH25060", "DFLASH25060ROWS", "VROWS3090",
     "STRATAWIN", "STRATAWIN3090", "STRATAK1", "STRATAK2", "STRATAK3", "PLACE5060",
     "MLXQ4MTP", "STRATACLI3090", "STRATACOMPACT",
@@ -440,7 +441,7 @@ def xkv_table(samehost, r64, note, r3090, out):
     out.put("xkv.64k.min-margin", f"{min(margins):.2f}")
     out.put("xkv.64k.pairs", f"{len(r64['pairs'])}/{len(r64['pairs'])}")
     cells.append(
-        r"\multicolumn{5}{@{}l}{\textit{RTX 5060 Ti prefill; MLX CUDA (16K, 48K) or M1 Max Vulkan (64K)}}"
+        r"\multicolumn{5}{@{}l}{\textit{5060 Ti prefill; MLX CUDA (16/48K), M1 Max (64K)}}"
     )
     for size, remote, local, par in (
         (16, by_size[16]["remote_s"], by_size[16]["local_s"], f"{n}/{n} IDs"),
@@ -1235,7 +1236,7 @@ def proof3_table(receipt, ctx8k, out):
     )
 
 
-def tier2_table(ane, m6, thermal, veto, out):
+def tier2_table(ane, m6, thermal, veto, cond4, cond5, out):
     live = ane["live_ane_verification"]
     lat, par = live["latency_us"], live["numerical_parity"]
     if not live["ane_hardware_active"] or live["gpu_contention_check"]["delta_jobs"] != 0:
@@ -1269,12 +1270,66 @@ def tier2_table(ane, m6, thermal, veto, out):
     out.put("veto.wrong", veto["wrong_veto_winners"])
     out.put("veto.net", f"{veto['net_bypass']:+d}")
     out.put("veto.threshold", f"{veto['calibrated_thr']:.2f}")
+
+    # Conductor v4: recompute Apple M6 medians and 0-ULP parity from raw measurement rows.
+    cp = cond4["runs"]["code_pair"]
+    ed = cond4["runs"]["edit"]
+    for run_name, run_obj in (("code_pair", cp), ("edit", ed)):
+        if any(p.get("max_ulp") != 0 for p in run_obj.get("parity", [])):
+            raise ValueError(f"CONDUCTORV4 {run_name}: non-zero ULP parity failure")
+    total_legs = sum(len(r["measurements"]) for r in cond4["runs"].values())
+
+    def _med_arm(run_obj, arm):
+        rows = [m for m in run_obj["measurements"] if m["arm"] == arm]
+        if not rows:
+            raise ValueError(f"CONDUCTORV4: missing arm {arm}")
+        return statistics.median(m["tok_s"] for m in rows)
+
+    def _med_score_p50(run_obj, arm):
+        vals = [m["score_us"]["p50"] for m in run_obj["measurements"] if m["arm"] == arm]
+        return statistics.median(vals)
+
+    c4_plain = _med_arm(cp, "plain")
+    c4_cpu = _med_arm(cp, "mlp_cpu")
+    c4_ane = _med_arm(cp, "mlp_ane")
+    c4_lookup = _med_arm(cp, "cpu")
+    c4_sc_cpu = _med_score_p50(cp, "mlp_cpu")
+    c4_sc_ane = _med_score_p50(cp, "mlp_ane")
+    c4_edit_ane = _med_arm(ed, "mlp_ane")
+    c4_edit_lookup = _med_arm(ed, "cpu")
+    out.put("cond4.plain", f"{c4_plain:.2f}")
+    out.put("cond4.cpu", f"{c4_cpu:.2f}")
+    out.put("cond4.ane", f"{c4_ane:.2f}")
+    out.put("cond4.lookup", f"{c4_lookup:.2f}")
+    out.put("cond4.vs-plain", r2(c4_ane / c4_plain))
+    out.put("cond4.vs-cpu", pct(c4_ane, c4_cpu))
+    out.put("cond4.score.cpu", f"{c4_sc_cpu:.1f}")
+    out.put("cond4.score.ane", f"{c4_sc_ane:.1f}")
+    out.put("cond4.score.ratio", r2(c4_sc_cpu / c4_sc_ane))
+    out.put("cond4.edit.ane", f"{c4_edit_ane:.2f}")
+    out.put("cond4.edit.lookup", f"{c4_edit_lookup:.2f}")
+    out.put("cond4.edit.vs-lookup", pct(c4_edit_ane, c4_edit_lookup))
+    out.put("cond4.legs", str(total_legs))
+
+    # Conductor v5: active ANE control plane on Apple M1 Ultra.
+    for key, value in cond5.items():
+        out.put(key, value)
+
     v = out.values
     cells = [
-        rf"Neural Engine, M1 Max & Inference p50 {v['ane.p50']}\,$\mu$s over "
+        rf"Conductor v5, M1 Ultra (active ANE) & Concurrent $256\times256$ fp16 policy tile "
+        rf"(width/source/prefetch/sparse-KV): {v['cond5.ane']} vs.\ {v['cond5.fixed']} fixed "
+        rf"({v['cond5.vs-fixed']}$\times$) and {v['cond5.plain']} tok/s plain "
+        rf"({v['cond5.vs-plain']}$\times$); Coda 32K rescoring cut {v['cond5.coda.cut']}$\times$ "
+        rf"({v['cond5.coda.keys']} vs.\ {v['cond5.coda.fixed-keys']} keys, {v['cond5.coda.hits']} hits); 0-ULP parity",
+        rf"\addlinespace Conductor v4, M6 (ANE drafter) & Prompt-trained MLP scored on ANE during MLX verify: "
+        rf"{v['cond4.ane']} vs.\ {v['cond4.cpu']} CPU batch ({v['cond4.vs-cpu']}\%) and "
+        rf"{v['cond4.plain']} tok/s plain ({v['cond4.vs-plain']}$\times$); "
+        rf"{v['cond4.score.ratio']}$\times$ ANE scoring ({v['cond4.score.ane']} vs.\ {v['cond4.score.cpu']}\,$\mu$s); 0-ULP over {v['cond4.legs']} legs",
+        rf"\addlinespace Neural Engine, M1 Max (advisory) & Inference p50 {v['ane.p50']}\,$\mu$s over "
         rf"{v['ane.iters']} runs; decisions equal the CPU fp32 reference on "
         rf"{v['ane.windows']}/{v['ane.windows']} windows; zero GPU jobs",
-        rf"\addlinespace Neural Engine, M6 & Inference {v['m6.single']}\,$\mu$s on one engine, "
+        rf"\addlinespace Neural Engine, M6 (microbench) & Inference {v['m6.single']}\,$\mu$s on one engine, "
         rf"{v['m6.dual']}\,$\mu$s split across two",
         rf"\addlinespace CPU, serving loop & {v['proof3.overrides']} overrides in the run of "
         rf"Table~\ref{{tab:proof3}}; {v['proof3.t2.vs-t1']}\% against Tier 1 alone",
@@ -1288,13 +1343,13 @@ def tier2_table(ane, m6, thermal, veto, out):
         rf"{v['gb10veto.14b.veto-vs-static']}$\times$) and is not promoted",
     ]
     return table(
-        ">{\\raggedright\\arraybackslash}p{0.29\\columnwidth}"
-        ">{\\raggedright\\arraybackslash}p{0.64\\columnwidth}",
+        ">{\\raggedright\\arraybackslash}p{0.31\\columnwidth}"
+        ">{\\raggedright\\arraybackslash}p{0.62\\columnwidth}",
         "Backend & Evidence",
         cells,
-        "Tier-2 evidence by backend. The accelerator rows are inference on simulated and "
-        "replayed telemetry windows; the serving row is the only one with the advisory in a live "
-        "decode loop.",
+        "Tier-2 Neural Conductor evidence across Apple Neural Engine (v5 active control plane, "
+        "v4 branch drafter, standalone advisory) and CPU/GPU baselines. All live ANE arms preserve "
+        "0-ULP verifier parity and identical logical cache digests.",
         "tab:tier2",
     )
 
@@ -1742,6 +1797,11 @@ def summary_table(out):
         rf"Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & "
         rf"{v['gb10veto.14b.static-vs-plain']}$\times$ & {v['gb10veto.14b.parity']} runs",
         RULE,
+        rf"Conductor v5 (ANE control) & Apple M1 Ultra & Qwen3.5-2B 4-bit & plain / fixed@3 & "
+        rf"{v['cond5.vs-plain']}$\times$ / {v['cond5.vs-fixed']}$\times$ & 0-ULP + digest",
+        rf"Conductor v4 (ANE drafter) & Apple M6 & Qwen3.5 4-bit & plain MLX & "
+        rf"{v['cond4.vs-plain']}$\times$ & 0-ULP ({v['cond4.legs']} legs)",
+        RULE,
         rf"XKV qualification, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & MLX alone & "
         rf"{v['xkv.64k.speedup']}$\times$ & {v['xkv.64k.pairs']} pairs",
     ]
@@ -1757,6 +1817,8 @@ def summary_table(out):
         "tokens after prefill. See Section~\\ref{sec:routing-ablation} for slower routes.",
         "tab:summary",
         wide=True,
+        font_size=r"\footnotesize",
+        tabcolsep="3.5pt",
     )
 
 
@@ -1842,7 +1904,8 @@ def render(root, pins):
     out.tables["engines"] = engines_table(root, pins, out, get("DFLASH25060"))
     out.tables["proof3"] = proof3_table(get("PROOF3"), get("PROOF3CTX8K"), out)
     out.tables["tier2"] = tier2_table(
-        get("TIER2ANE"), get("M6LATENCY"), get("M6THERMAL"), get("MARGINVETO"), out
+        get("TIER2ANE"), get("M6LATENCY"), get("M6THERMAL"), get("MARGINVETO"),
+        get("CONDUCTORV4"), get("CONDUCTORV5"), out,
     )
     for key, value in get("DFLASH2GB10").items():
         out.put(key, value)

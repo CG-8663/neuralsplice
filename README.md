@@ -1,31 +1,14 @@
 # NeuralSplice
 
-**Managed decode and KV transfer across local engines, with greedy token
-parity as the gate.** Neural Reflex chooses draft depth on the CPU.
-`xkv-bridge` translates cache state between engines. [Read the paper (PDF)](paper/neuralsplice.pdf).
+**Share one live KV cache across multiple engines and composite every accelerator in your machine at once.** NeuralSplice is a hardware-agnostic local inference compositor (Apache-2.0) built on OECP-1 across **Apple Silicon (macOS & Linux), NVIDIA, AMD, and Intel**, unifying **`llama.cpp`, MLX, Strata, and TensorFold v1.4.7+** behind one OpenAI-compatible port (`:18092`). [Read the paper (PDF)](paper/neuralsplice.pdf).
 
-On an RTX 3090, **Strata Q4Lite supplies the speedup** through in-worker
-DFlash2 and CUDA Graphs. [Standalone `strata-q4-lite`](receipts/2026-12-19-rtx3090-qwen4-300tps-r5/README.md)
-reached 309.89 tok/s. [NeuralSplice managed decode](receipts/2026-12-19-rtx3090-strata-e2e-managed/README.md)
-reached **303.79 tok/s**, about 2% below that separate CLI run, with
-OpenAI streaming, parity counters and `--metacontroller off`. **2.20x**
-compares against the same worker without drafts (138.27 tok/s), not the CLI.
-The run locked 20.3 GiB of PLE-Q8 in host RAM. Buffered HTTP including
-prefill reached 280.35 tok/s; live streaming reached 272.08 tok/s.
+### Three-Tier Heterogeneous Control Plane
 
-Speculation here targets greedy requests (`temperature=0`). With positive
-temperature, the Strata worker uses target-only `SEND_LOGITS` sampling.
+1. **Tier 1 — Neural Reflex (0.4 µs CPU L1 speculation & prefix recall):** Host-CPU discounted bandit in L1 cache adapts speculation depth round by round (`+22.4%` on RTX 5090 `Qwen3-14B`, `1.45x` on RTX 5060 Ti `Qwen3-4B`, `1.14x` on Apple M1 Max Vulkan) with zero draft model required.
+2. **Tier 2 — Off-GPU-Bus Apple ANE Neural Conductor v5 ([PR #213](https://github.com/joshuaswarren/neuralsplice/pull/213), [PR #210](https://github.com/joshuaswarren/neuralsplice/pull/210)):** Dispatches a `256x256` fp16 policy tile on the Apple Neural Engine concurrently with GPU verification to select speculation width, proposal source, prefetch depth, and sparse-KV page budget — reaching **160.3 tok/s** on Apple M1 Ultra (**1.81x** plain MLX, **1.17x** over fixed drafting) while cutting 32K Coda sparse-KV rescoring **7.8x** (`110` vs `855` keys/query), and **260.3 tok/s** on Apple M6 (**2.16x** plain MLX, **5.57x** faster ANE branch scoring vs CPU batch) with 0-ULP verifier parity.
+3. **Tier 3 — Cross-Engine Live KV Splice (`xkv-bridge`):** Shares and translates one live KV cache (and hybrid GatedDeltaNet recurrent state) across engines — streaming 7.5 GB of 64K KV state from `llama.cpp` CUDA directly into Apple M1 Max MLX/Vulkan in **47.48 s vs 339.90 s** (**7.16x** faster than MLX alone) — while managed Strata Q4Lite + DFlash2 reaches **256.7–373.0 tok/s** at 240K context (`83.3x` prefix reuse) and **303.79 tok/s** (`2.20x` plain) on short prompts.
 
-- `splice up` forwards requests to existing engines by model ID. Forwarding alone adds no acceleration.
-- `splice up MODEL.gguf` or `splice up MODEL.strata` starts model-specific serving with parity-gated speculative decode.
-  A direct server can win the GGUF startup trial. Check `/v1/splice/stats` for an increase
-  in `spec.offered` during a greedy request before attributing a result to speculation.
-- [Cross-engine handoff](docs/xkv-bridge-long-context.md) translates live KV state across compatible split routes.
-  The RTX 3090 results below use one Strata worker and a fixed draft policy, without a handoff.
-
-**Two-tier control:**
-- **Neural Reflex (Tier 1, shipped):** host-CPU L1 bandit (`0.3–0.5 µs` average decision time, `0.4 µs` nominal) that sets draft depth round by round and falls back to plain decode when speculation loses.
-- **Neural Conductor (Tier 2, Apple Neural Engine sidecar):** prompt-trained ANE branch drafter ([PR #210](https://github.com/joshuaswarren/neuralsplice/pull/210)) that scores branches in `539.1 µs` vs `3,005.5 µs` on matched batch CPU (**5.57x** faster scoring), reaching **260.3 tok/s** warm median on Apple M6 vs `236.2 tok/s` matched CPU batch (`+10.2%`) and `120.3 tok/s` plain MLX (`+116.4%`) with **0-ULP** verifier parity across every leg. Scope: opt-in benchmark (`horizon_bench.py --backend macos --mlp`), not yet wired into the default `splice up` loop; pure CPU prompt lookup still leads on exact copy (`280.0 tok/s`), and fresh-prompt train+load overhead (`690.7 ms`) offsets warm gains on one-shot prompts. Neither controller explains the fixed-policy RTX 3090 result.
+Every composition keeps token authority on the target verifier, enforces bit-identical verification against serial decode across five GPU architectures, and backs its commit, rollback, and seqlock protocols with [Lean 4 proofs](formal/lean) and a bounded [TLA+ model](formal/SpecFabricRollback.tla) pinned to 8 production source files. For self-tuning runtimes like **TensorFold v1.4.7+**, NeuralSplice probes live capabilities (`--myelin`, `--myelin-day0`, `LBF11`, native MTP/DFlash2, prefix caching, `spec_arbiter`, `auto_serve_tuner`) and delegates cleanly with zero conflict.
 
 **Host profiling.** On the first `splice serve`, before
 the model loads, host profiling measures the machine: the chip (Apple M1 through

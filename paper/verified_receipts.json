@@ -3,6 +3,58 @@
     "path": "layer-splice/receipts/2026-12-13-public-cuda-14b.json",
     "sha256": "1bb53e73c0f862f540442e95874e95ce65adba7f830d0449f031d0404b83d2b9"
   },
+  "CONDUCTORV4": {
+    "note": "Conductor v4 on Apple M6: prompt-trained ANE branch drafter concurrent with exact MLX verify (0-ULP parity, 350 legs across 7 suites)",
+    "path": "receipts/2026-12-19-m6-conductor-v4/measurement.json",
+    "sha256": "2efcbc592e72fe6b975688c8fdf1d67f8ac70f144b86132697bca5bcced99d38"
+  },
+  "CONDUCTORV5": {
+    "note": "Conductor v5 active ANE control plane on Apple M1 Ultra (width/source/prefetch/sparse-KV budget, 0-ULP parity)",
+    "path": "layer-splice/receipts/2026-12-19-conductor-v5-active-control-plane.md",
+    "sha256": "9d64bdc40bbfa7619f26e277c69bcfb5481b16a5ef7bb6fd4c0819e67e1cf11f",
+    "values": {
+      "cond5.plain": [
+        "88.8",
+        "| plain | 88.8 | 1.00 | 0.65 |"
+      ],
+      "cond5.fixed": [
+        "137.1",
+        "| fixed | 137.1 | 1.54 | 1.00 |"
+      ],
+      "cond5.ane": [
+        "160.3",
+        "| conductor | **160.3** | **1.81** | **1.17** |"
+      ],
+      "cond5.vs-plain": [
+        "1.81",
+        "| conductor | **160.3** | **1.81** | **1.17** |"
+      ],
+      "cond5.vs-fixed": [
+        "1.17",
+        "| conductor | **160.3** | **1.81** | **1.17** |"
+      ],
+      "cond5.prose.ratio": [
+        "0.98",
+        "| conductor | 60.3 | 0.98 | 0.82 |"
+      ],
+      "cond5.coda.fixed-keys": [
+        "855",
+        "| coda (fixed 16) | 16 | 855 | 16/16 | ~9.7k |"
+      ],
+      "cond5.coda.keys": [
+        "110",
+        "| conductor | **4** | **110** | 16/16 | ~9.3k |"
+      ],
+      "cond5.coda.hits": [
+        "16/16",
+        "| conductor | **4** | **110** | 16/16 | ~9.3k |"
+      ],
+      "cond5.coda.cut": [
+        "7.8",
+        "The conductor cut certified rescoring **7.8x** (110 vs 855 keys)"
+      ]
+    }
+  },
   "COST5060": {
     "note": "RTX 5060 Ti VERIFY cost by width and exactness harness output",
     "path": "receipts/2026-12-14-rtx5060ti-qwen4-split-verify/exactness-and-cost.log",

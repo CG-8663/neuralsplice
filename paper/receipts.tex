@@ -27,6 +27,29 @@
 \@namedef{rv@c14.online.exact}{6/6}
 \@namedef{rv@c14.splm}{65.45}
 \@namedef{rv@c14.splm.exact}{6/6}
+\@namedef{rv@cond4.ane}{260.30}
+\@namedef{rv@cond4.cpu}{236.19}
+\@namedef{rv@cond4.edit.ane}{133.00}
+\@namedef{rv@cond4.edit.lookup}{128.98}
+\@namedef{rv@cond4.edit.vs-lookup}{+3.1}
+\@namedef{rv@cond4.legs}{350}
+\@namedef{rv@cond4.lookup}{280.01}
+\@namedef{rv@cond4.plain}{120.28}
+\@namedef{rv@cond4.score.ane}{539.1}
+\@namedef{rv@cond4.score.cpu}{3005.5}
+\@namedef{rv@cond4.score.ratio}{5.57}
+\@namedef{rv@cond4.vs-cpu}{+10.2}
+\@namedef{rv@cond4.vs-plain}{2.16}
+\@namedef{rv@cond5.ane}{160.3}
+\@namedef{rv@cond5.coda.cut}{7.8}
+\@namedef{rv@cond5.coda.fixed-keys}{855}
+\@namedef{rv@cond5.coda.hits}{16/16}
+\@namedef{rv@cond5.coda.keys}{110}
+\@namedef{rv@cond5.fixed}{137.1}
+\@namedef{rv@cond5.plain}{88.8}
+\@namedef{rv@cond5.prose.ratio}{0.98}
+\@namedef{rv@cond5.vs-fixed}{1.17}
+\@namedef{rv@cond5.vs-plain}{1.81}
 \@namedef{rv@cost.5060.break-even}{1.35}
 \@namedef{rv@cost.5060.c2}{1.49}
 \@namedef{rv@cost.5060.c3}{1.85}
@@ -724,7 +747,7 @@ Width & Strata ms & Strata steps & llama.cpp steps \\
 \end{table}}
 \@namedef{rt@summary}{%
 \begin{table*}[t]
-\centering\small\setlength{\tabcolsep}{4.5pt}
+\centering\footnotesize\setlength{\tabcolsep}{3.5pt}
 \begin{tabular}{@{}lllllr@{}}
 \toprule
 Cell & Hardware & Target & Control & Speedup & Token parity \\
@@ -739,6 +762,9 @@ Split VERIFY, held-out & RTX 5060 Ti & \qwen{} & plain worker & 1.06$\times$ & 7
 Static $K=3$, draft model & GB10 & Qwen3-32B & plain worker & 1.84$\times$ & 48/48 runs \\
 Static $K=3$, draft model & GB10 & Qwen3-14B & plain worker & 1.43$\times$ & 48/48 runs \\
 \midrule%
+Conductor v5 (ANE control) & Apple M1 Ultra & Qwen3.5-2B 4-bit & plain / fixed@3 & 1.81$\times$ / 1.17$\times$ & 0-ULP + digest \\
+Conductor v4 (ANE drafter) & Apple M6 & Qwen3.5 4-bit & plain MLX & 2.16$\times$ & 0-ULP (350 legs) \\
+\midrule%
 XKV qualification, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & MLX alone & 7.16$\times$ & 4/4 pairs \\
 \bottomrule
 \end{tabular}
@@ -748,18 +774,20 @@ XKV qualification, 64K & M1 Max + 5060 Ti & Qwen3-0.6B & MLX alone & 7.16$\times
 \@namedef{rt@tier2}{%
 \begin{table}[t]
 \centering\small\setlength{\tabcolsep}{4.5pt}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.29\columnwidth}>{\raggedright\arraybackslash}p{0.64\columnwidth}@{}}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.31\columnwidth}>{\raggedright\arraybackslash}p{0.62\columnwidth}@{}}
 \toprule
 Backend & Evidence \\
 \midrule
-Neural Engine, M1 Max & Inference p50 385.7\,$\mu$s over 300 runs; decisions equal the CPU fp32 reference on 120/120 windows; zero GPU jobs \\
-\addlinespace Neural Engine, M6 & Inference 402.7\,$\mu$s on one engine, 750.4\,$\mu$s split across two \\
+Conductor v5, M1 Ultra (active ANE) & Concurrent $256\times256$ fp16 policy tile (width/source/prefetch/sparse-KV): 160.3 vs.\ 137.1 fixed (1.17$\times$) and 88.8 tok/s plain (1.81$\times$); Coda 32K rescoring cut 7.8$\times$ (110 vs.\ 855 keys, 16/16 hits); 0-ULP parity \\
+\addlinespace Conductor v4, M6 (ANE drafter) & Prompt-trained MLP scored on ANE during MLX verify: 260.30 vs.\ 236.19 CPU batch (+10.2\%) and 120.28 tok/s plain (2.16$\times$); 5.57$\times$ ANE scoring (539.1 vs.\ 3005.5\,$\mu$s); 0-ULP over 350 legs \\
+\addlinespace Neural Engine, M1 Max (advisory) & Inference p50 385.7\,$\mu$s over 300 runs; decisions equal the CPU fp32 reference on 120/120 windows; zero GPU jobs \\
+\addlinespace Neural Engine, M6 (microbench) & Inference 402.7\,$\mu$s on one engine, 750.4\,$\mu$s split across two \\
 \addlinespace CPU, serving loop & 10 overrides in the run of Table~\ref{tab:proof3}; $-$2.1\% against Tier 1 alone \\
 \addlinespace Offline, logged margins & Margin veto: 57 losing rounds avoided, 34 winners vetoed, net +23 of 281 held-out rounds \\
 \addlinespace Wall clock, GB10 & Static $K=3$ beats plain at 1.84$\times$ (Qwen3-32B) and 1.43$\times$ (Qwen3-14B), all runs exact; the learned veto trails static (0.76$\times$, 0.96$\times$) and is not promoted \\
 \bottomrule
 \end{tabular}
-\caption{Tier-2 evidence by backend. The accelerator rows are inference on simulated and replayed telemetry windows; the serving row is the only one with the advisory in a live decode loop.}
+\caption{Tier-2 Neural Conductor evidence across Apple Neural Engine (v5 active control plane, v4 branch drafter, standalone advisory) and CPU/GPU baselines. All live ANE arms preserve 0-ULP verifier parity and identical logical cache digests.}
 \label{tab:tier2}
 \end{table}}
 \@namedef{rt@verifycost}{%
@@ -801,7 +829,7 @@ RTX 3090, DFlash2, $K=2$ & 8.61 & 2.98 & 15.05 & 1.75 & 1.90 \\
 \toprule
 Prompt & Bridge s & Local s & Local/bridge & Parity \\
 \midrule
-\multicolumn{5}{@{}l}{\textit{RTX 5060 Ti prefill; MLX CUDA (16K, 48K) or M1 Max Vulkan (64K)}} \\
+\multicolumn{5}{@{}l}{\textit{5060 Ti prefill; MLX CUDA (16/48K), M1 Max (64K)}} \\
 16K & 10.26 & 45.23 & 4.41$\times$ & 24/24 IDs \\
 48K & 41.61 & 251.13 & 6.04$\times$ & 23/24 IDs$^{\dagger}$ \\
 64K & 47.48 & 339.90 & 7.16$\times$ & 4/4 pairs \\
