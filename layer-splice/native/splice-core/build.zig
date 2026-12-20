@@ -97,7 +97,7 @@ pub fn build(b: *std.Build) void {
                         "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig",
                         "src/door.zig", "src/strata_vision.zig", "src/sampling.zig", "src/engine_door.zig", "src/component_router.zig",
                          "src/component_profiler.zig", "src/tier2_bridge.zig", "src/listen.zig",
-                         "src/prefix_scheduler.zig" }) |src| {
+                         "src/prefix_scheduler.zig", "src/helios_cost.zig" }) |src| {
         const tmod = b.createModule(.{
             .root_source_file = b.path(src),
             .target = target,

@@ -329,6 +329,9 @@ merlin_build: merlin_build.cpp merlin_build.h merlin_head.h $(LLAMA_SRC)/ggml/in
 test_spec_tree: test_spec_tree.cpp spec_tree.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
+test_global_kv_tap: test_global_kv_tap.cpp ls_global_kv_tap.h
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
 test_strata_worker: test_strata_worker.cpp ls_strata_worker.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) -o $@ test_strata_worker.cpp lsp1.o -lpthread
 
@@ -342,7 +345,7 @@ test_q4_rejection: test_q4_rejection.cpp ls_q4_rejection.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate test_merlin_head test_merlin_build \
-      test_strata_worker test_strata_q4_worker test_q4_prefix test_q4_rejection test_tqllm_worker test_tqllm_driver test_spec_tree
+      test_strata_worker test_strata_q4_worker test_q4_prefix test_q4_rejection test_tqllm_worker test_tqllm_driver test_spec_tree test_global_kv_tap
 	./test_draft_pick
 	./test_reflex_price
 	./test_managed
@@ -350,6 +353,7 @@ test: lsp1_echo test_draft_pick test_reflex_price test_managed test_econ_gate te
 	./test_merlin_head
 	./test_merlin_build
 	./test_spec_tree
+	./test_global_kv_tap
 	./test_strata_worker
 	./test_strata_q4_worker
 	./test_q4_prefix
@@ -366,7 +370,7 @@ ls_engine_stub.o: ls_engine_stub.c ls_engine.h lsp1.h
 clean:
 	rm -f lsp1.o liblsp1.a liblsp1.so libreflex.so lsp1_echo test_cuda_verify test_aldrise_hooks \
 	    test_draft_pick test_reflex_price test_managed test_merlin_head test_merlin_build test_strata_worker test_strata_q4_worker test_tqllm_worker test_tqllm_fake_worker \
-	    merlin_build test_q4_prefix test_q4_rejection \
+	    merlin_build test_q4_prefix test_q4_rejection test_global_kv_tap \
 	    ls-worker-* ls_engine_stub.o ls_splash.o ls_nano.o ls_tensorfold.o
 
 .PHONY: all test test-nano clean ls-worker-splash ls-worker-nanoattention ls-worker-tensorfold ls-worker-tqllm test_tqllm_driver
