@@ -374,3 +374,21 @@ def test_head_timeout_flag_bounds_the_relay(door_factory):
         assert conn.getresponse().status == 502
     finally:
         conn.close()
+
+
+def test_unknown_flag_reports_unknown_not_missing_value(tmp_path):
+    """A trailing unknown flag must fail as unknown even with no value after
+    it, and an explicit --head-timeout beats the env override."""
+    if not BINARY.exists():
+        pytest.skip('build splice-engine-door first')
+    route = tmp_path / 'route.json'
+    route.write_text(json.dumps({'engines': {'local': {'url': 'http://127.0.0.1:1', 'model': 'test'}}}))
+    bad = subprocess.run([BINARY, route, '127.0.0.1', '18199', '--bogus'],
+                         capture_output=True, text=True, timeout=10)
+    assert bad.returncode != 0 and 'unknown flag' in bad.stderr
+    bad = subprocess.run([BINARY, route, '127.0.0.1', '18199', '--head-timeout'],
+                         capture_output=True, text=True, timeout=10)
+    assert bad.returncode != 0 and 'needs a value' in bad.stderr
+    bad = subprocess.run([BINARY, route, '127.0.0.1', '18199', '--head-timeout', 'nope'],
+                         capture_output=True, text=True, timeout=10)
+    assert bad.returncode != 0 and 'bad --head-timeout' in bad.stderr

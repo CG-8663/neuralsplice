@@ -1359,22 +1359,25 @@ pub fn main(init: std.process.Init) !void {
         .port = listen.parsePort(argv[3]) orelse
             fail("engine-door: bad port {s}: use 1 to 65535\n", .{argv[3]}),
     };
+    var head_timeout_from_flag = false;
     var i: usize = 4;
     while (i < argv.len) : (i += 1) {
-        const val = if (i + 1 < argv.len) argv[i + 1] else
-            fail("engine-door: {s} needs a value\n", .{argv[i]});
         if (std.mem.eql(u8, argv[i], "--telemetry")) {
-            cfg.telemetry_path = val;
+            if (i + 1 >= argv.len) fail("engine-door: --telemetry needs a value\n", .{});
+            cfg.telemetry_path = argv[i + 1];
         } else if (std.mem.eql(u8, argv[i], "--head-timeout")) {
-            relay_head_deadline_us = parseHeadTimeout(val) orelse
-                fail("engine-door: bad --head-timeout {s}: seconds > 0\n", .{val});
+            if (i + 1 >= argv.len) fail("engine-door: --head-timeout needs a value\n", .{});
+            relay_head_deadline_us = parseHeadTimeout(argv[i + 1]) orelse
+                fail("engine-door: bad --head-timeout {s}: seconds > 0\n", .{argv[i + 1]});
+            head_timeout_from_flag = true;
         } else {
             fail("engine-door: unknown flag {s}\n", .{argv[i]});
         }
         i += 1;
     }
-    // SPLICE_RELAY_HEAD_TIMEOUT_S is the env fallback --head-timeout wins.
-    if (relay_head_deadline_us == DEFAULT_RELAY_HEAD_DEADLINE_US) {
+    // SPLICE_RELAY_HEAD_TIMEOUT_S is the env fallback --head-timeout wins,
+    // even when the flag restates the default.
+    if (!head_timeout_from_flag) {
         if (headTimeoutEnv()) |us| relay_head_deadline_us = us;
     }
     serveMultiEngine(alloc, io, &cfg, &stdout_writer.interface) catch |err| switch (err) {
