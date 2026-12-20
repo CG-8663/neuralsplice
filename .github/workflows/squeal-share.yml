@@ -89,15 +89,22 @@ jobs:
           suite_ran=0
           if node "$SQUEAL_CLI" start; then
             node "$SQUEAL_CLI" run python --wait "$SQUEAL_RUN_WAIT_MS" || rc=$?
-            suite_ran=1
+            # A refusal (rc=3 "has no verdict") is not a run: nothing was
+            # queued, so there are no results to export or publish. Only a
+            # real run (rc=0 pass or rc=1 red suite) may export.
+            if [ "$rc" -ne 3 ]; then
+              suite_ran=1
+            fi
           else
             rc=3
           fi
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
-          # as darkhorse: a run that never reached `squeal run` has no
-          # results to export — fail now so Export/Publish never ship a
-          # refused run's artifacts (this is how refs/squeal stays absent:
-          # every refused run skipped publish, so the ref was never born).
+          echo "suite_ran=$suite_ran" >> "$GITHUB_OUTPUT"
+          # as darkhorse: a run that never reached `squeal run` (or was
+          # refused) has no results to export — fail now so Export/Publish
+          # never ship a refused run's artifacts (this is how refs/squeal
+          # stays absent: every refused run skipped publish, so the ref was
+          # never born).
           if [ "$suite_ran" -eq 0 ]; then
             exit "$rc"
           fi
@@ -108,12 +115,13 @@ jobs:
         # It exits 1 when no test file has only passes and skips stored
         # (cold runner, first push, or a red suite), so tolerate that:
         # publish stays skipped below and the final step fails the job on
-        # the record step's rc instead.
-        if: always()
+        # the record step's rc instead. Only a real test run (suite_ran=1)
+        # has results at all — a refused run must not export.
+        if: steps.record.outputs.suite_ran == '1'
         continue-on-error: true
         run: node "$SQUEAL_CLI" export --out "squeal-results-${GITHUB_SHA::8}.json.gz"
       - name: publish to refs/squeal
-        if: always()
+        if: steps.record.outputs.suite_ran == '1'
         run: |
           if [ -f "squeal-results-${GITHUB_SHA::8}.json.gz" ]; then
             node "$SQUEAL_CLI" ci publish "squeal-results-${GITHUB_SHA::8}.json.gz"
