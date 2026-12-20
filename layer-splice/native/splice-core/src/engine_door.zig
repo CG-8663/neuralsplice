@@ -347,14 +347,6 @@ extern "kernel32" fn WriteFile(
     lpOverlapped: ?*anyopaque,
 ) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
 
-extern "ws2_32" fn setsockopt(
-    s: w32.SOCKET,
-    level: w32.DWORD,
-    optname: w32.DWORD,
-    optval: ?*const anyopaque,
-    optlen: w32.DWORD,
-) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
-
 extern "kernel32" fn CreateFileW(
     lpFileName: [*:0]const u16,
     dwDesiredAccess: w32.DWORD,
@@ -368,7 +360,7 @@ extern "kernel32" fn CreateFileW(
 const w32 = struct {
     const DWORD = u32;
     const HANDLE = ?*anyopaque;
-    const INVALID_HANDLE_VALUE: HANDLE = @ptrFromInt(@alignOf(std.os.windows.LARGE_INTEGER)); // -1 as handle
+    const INVALID_HANDLE_VALUE: HANDLE = @ptrFromInt(~@as(usize, 0)); // -1 as handle
     const FILE_WRITE_DATA: DWORD = 0x0002;
     const FILE_APPEND_DATA: DWORD = 0x0004;
     const FILE_SHARE_READ: DWORD = 0x0001;
@@ -398,14 +390,18 @@ fn printAccess(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, telem_fd
         defer telem_mutex.unlock(io);
         var nl: [1]u8 = .{'\n'};
         if (builtin.os.tag == .windows) {
-            // single contiguous write: no scatter/gather needed on Windows
-            var buf: [4096]u8 = undefined;
-            const total = json.len + nl.len;
-            if (total <= buf.len) {
-                @memcpy(buf[0..json.len], json);
-                buf[json.len] = nl[0];
+            // fd is a file HANDLE opened FILE_APPEND_DATA: WriteFile appends
+            // at EOF. Write the whole json+newline, looping on partial
+            // writes and checking BOOL and written count (no truncation
+            // cap: a telemetry file is never silently short).
+            var line_buf = arena.allocator().alloc(u8, json.len + nl.len) catch return;
+            @memcpy(line_buf[0..json.len], json);
+            line_buf[json.len] = nl[0];
+            var off: usize = 0;
+            while (off < line_buf.len) {
                 var written: w32.DWORD = 0;
-                _ = WriteFile(fd, &buf, @intCast(total), &written, null);
+                if (WriteFile(fd, line_buf.ptr + off, @intCast(line_buf.len - off), &written, null) == 0 or written == 0) return;
+                off += written;
             }
         } else {
             var bufs = [_]std.posix.iovec_const{
@@ -435,14 +431,14 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
             defer alloc.free(wpath_len);
             const handle = CreateFileW(
                 wpath_len.ptr,
-                w32.FILE_WRITE_DATA | w32.FILE_APPEND_DATA,
+                w32.FILE_APPEND_DATA,
                 w32.FILE_SHARE_READ,
                 null,
                 w32.OPEN_ALWAYS,
                 w32.FILE_ATTRIBUTE_NORMAL,
                 null,
             );
-            if (handle == null or @intFromPtr(handle) == std.math.maxInt(usize)) {
+            if (handle == null or handle == w32.INVALID_HANDLE_VALUE) {
                 log.print("engine-door: telemetry open {s}: continuing without it\n", .{p}) catch {};
                 break :blk null;
             }
@@ -510,11 +506,11 @@ fn connThreadME(alloc: std.mem.Allocator, io: std.Io, engines: *const Engines, s
     defer _ = connections.fetchSub(1, .monotonic);
     defer stream.close(io);
     if (builtin.os.tag == .windows) {
-        const idle_ms: c_int = 30_000;
-        const sock: w32.SOCKET = @intCast(@intFromPtr(stream.socket.handle));
-        // SOL_SOCKET=0xFFFF, SO_RCVTIMEO=0x1006, SO_SNDTIMEO=0x1007 (ms DWORD)
-        _ = setsockopt(sock, 0xFFFF, 0x1006, @ptrCast(&idle_ms), @sizeOf(c_int));
-        _ = setsockopt(sock, 0xFFFF, 0x1007, @ptrCast(&idle_ms), @sizeOf(c_int));
+        // std.Io on Windows creates sockets via NtCreateFile (AFD handles),
+        // not Winsock SOCKETs: ws2_32.setsockopt is mismatched there, and
+        // std.Io 0.17 exposes no per-socket option surface. The idle
+        // -timeout knob is POSIX-only; the relay/probe paths enforce their
+        // own deadlines on every platform.
     } else {
         const idle: std.c.timeval = .{ .sec = 30, .usec = 0 };
         inline for (.{ std.posix.SO.RCVTIMEO, std.posix.SO.SNDTIMEO }) |option| {
