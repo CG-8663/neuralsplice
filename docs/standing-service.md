@@ -88,9 +88,14 @@ and the 4,096-token chunk size. Set `STRATA_SELECT_TC_V2=0` to use the original
 TF32 scorer without changing the attention kernel.
 The HTTP endpoint and worker default to 262,144 tokens. Use `--n-ctx` to change both.
 Send the full conversation on each turn. For greedy requests the worker
-keeps up to 16 prefix snapshots within half the free VRAM at startup.
-It evicts the least recently used snapshots first. If a snapshot does
-not fit, the worker recomputes the prompt. A hit requires matching token
+keeps up to 16 prefix snapshots per tier. At startup it budgets half the
+free VRAM for GPU snapshots. Larger snapshots go to pinned host RAM.
+On Linux the host budget is half of `MemAvailable` in `/proc/meminfo`,
+which accounts for reclaimable page cache. If that field is unavailable,
+the worker uses half the free RAM reported by `sysinfo()` (`freeram` in
+`mem_unit` units). If neither reading is available, the budget is 16 GiB.
+Each tier evicts its least recently used snapshots first. If a snapshot
+fits neither tier, the worker recomputes the prompt. A hit requires matching token
 IDs. To isolate branches, send `session`,
 `root_prefix` (token count) and `root_epoch`. Change the epoch to start a new
 root. A worker restart clears the cache.

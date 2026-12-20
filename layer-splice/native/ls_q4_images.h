@@ -6,8 +6,26 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
+
+// Linux MemAvailable includes reclaimable page cache. A reported zero is a real limit.
+inline size_t ls_q4_host_snap_limit(std::istream& meminfo, size_t fallback_limit) {
+    std::string line;
+    while (std::getline(meminfo, line)) {
+        if (line.compare(0, 13, "MemAvailable:") != 0) continue;
+        std::istringstream row(line);
+        std::string key, unit, extra;
+        int64_t kb;
+        if (row >> key >> kb >> unit && unit == "kB" && !(row >> extra) &&
+            kb >= 0 && static_cast<uint64_t>(kb) <= SIZE_MAX / 1024)
+            return static_cast<size_t>(kb) * 1024 / 2;
+        break;
+    }
+    return fallback_limit;
+}
 
 struct LsQ4HostImage {
     std::vector<uint8_t> bytes;
