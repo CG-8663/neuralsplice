@@ -214,6 +214,7 @@ def start_managed(a, tmp, tag="warm"):
 def start_plain(a, tmp):
     """Arm A: the same worker through the same door shape, --no-draft serial."""
     session = f"gate{os.getpid()}"
+    tmp.mkdir(parents=True, exist_ok=True)  # the ready file needs its directory
     ready_file = tmp / "plain.ready"
     for ch in ("drv2a", "b2drv"):
         Path(f"/dev/shm/layersplice_{session}_{ch}").unlink(missing_ok=True)
