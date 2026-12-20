@@ -60,6 +60,9 @@ ENGINE_PORTS: dict[str, tuple[int, ...]] = {
     "sglang": (8000,),
     "mlx-serve": (8080,),
     "ollama": (11434,),
+    # Sushi (beamivalice/sushi, MIT): Zig/Metal STQ engine, OpenAI-compatible,
+    # default 127.0.0.1:12345 — per-URL identity via /v1/models, never the port.
+    "sushi": (12345,),
     "lmstudio": (1234,),
     "omarchy-ane": (8100,),
     "strata": (8200,),

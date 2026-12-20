@@ -170,6 +170,8 @@ BINARIES: dict[str, tuple[str, ...]] = {
     "tqllm": ("tqllm",),
     "tensorfold": ("tensorfold",),
     "yasakani": ("yasakani",),
+    "ollama": ("ollama",),
+    "sushi": ("sushi",),
 }
 
 # Engines with an automated install on one hardware class only (the catalog entry is the class-agnostic manual one).
