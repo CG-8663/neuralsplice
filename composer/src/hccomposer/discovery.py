@@ -42,6 +42,7 @@ from hccomposer.system import Clock, run_command
 from hccomposer import tensorfold
 
 GetJson = Callable[[str, float], Mapping[str, Any]]
+GetText = Callable[[str, float], str]
 
 HEALTH_TIMEOUT_S = 2.0
 MODELS_TIMEOUT_S = 3.0
@@ -103,6 +104,12 @@ def _get_json(url: str, timeout_s: float) -> Mapping[str, Any]:
     if not isinstance(body, Mapping):
         raise ValueError(f"{url} answered JSON that is not an object")
     return body
+
+
+def _get_text(url: str, timeout_s: float) -> str:
+    request = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(request, timeout=timeout_s) as response:
+        return response.read().decode("utf-8", "replace")
 
 
 def _model_ids(models_reply: Mapping[str, Any]) -> tuple[str, ...]:
@@ -277,7 +284,8 @@ def _probe_vocab(base: str, *, get: GetJson = _get_json,
     return n_vocab, fingerprint
 
 
-def probe_endpoint(url: str, *, get: GetJson = _get_json, clock: Clock,
+def probe_endpoint(url: str, *, get: GetJson = _get_json,
+                   get_text: GetText = _get_text, clock: Clock,
                    now: Callable[[], datetime], timeout_s: float = MODELS_TIMEOUT_S) -> DiscoveredEngine:
     """One endpoint's health and model list. Health means /v1/models answers with a data list inside timeout."""
     base = url.rstrip("/")
@@ -297,8 +305,12 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json, clock: Clock,
                 "/v1/models lists no models")
         capabilities: dict[str, Any] | None = None
         if family == "tensorfold":
+            # get_text rides the same injection seam as get: a caller that
+            # stubs HTTP JSON must also own the /metrics text probe, or the
+            # default urllib fetch reaches the network from under the stub.
             tf_caps = tensorfold.probe_capabilities(
-                base, get_json=get, timeout_s=min(timeout_s, HEALTH_TIMEOUT_S)
+                base, get_json=get, get_text=get_text,
+                timeout_s=min(timeout_s, HEALTH_TIMEOUT_S)
             )
             tf_deleg = tensorfold.delegation_policy(tf_caps)
             capabilities = {**tf_caps.as_dict(), "delegation": tf_deleg.as_dict()}

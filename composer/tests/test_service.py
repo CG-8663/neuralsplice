@@ -13,13 +13,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from hccomposer import service
+from hccomposer import tensorfold
 from hccomposer.discovery import DiscoveredEngine, TopologySnapshot
 from hccomposer.hardware import HostInventory
 from hccomposer.linkprobe import LinkMeasurement
 from hccomposer.parity import ParityLedger, ParityReceipt, fingerprint
 from hccomposer.planfile import identity_fingerprint, load_modes
 from hccomposer.planner import EngineCost
-from hccomposer.router import load_router
+from hccomposer.router import _endpoint, load_router
 from hccomposer.splice_server import HttpSpecExecutor, Splice, load_splice
 from test_router import lab, serving  # noqa: F401
 from test_splice import FakeSpec
@@ -287,11 +288,81 @@ def test_render_route_preserves_xkv_and_prefill_node_overrides():
         service.engine_name(dec): {"xkv": True},
     })
     assert route["engines"][service.engine_name(pre)] == {
-        "url": pre.url, "model": pre.models[0], "prefill_node": "localhost:1234"}
+        "url": pre.url, "model": pre.models[0], "family": pre.family,
+        "prefill_node": "localhost:1234"}
     assert route["engines"][service.engine_name(dec)] == {
-        "url": dec.url, "model": dec.models[0], "xkv": True}
+        "url": dec.url, "model": dec.models[0], "family": dec.family, "xkv": True}
 
 
+
+def test_render_route_carries_family_and_capabilities_for_delegation():
+    """wF's end-to-end catch: route.json must carry what router._endpoint
+    reads, or the TensorFold zero-conflict gate only exists in hand-built
+    fixtures and never fires for a discovered topology."""
+    caps = {"native_speculation": True, "spec_mechanisms": ["mtp"],
+            "delegation": {"delegate_speculation": True, "preserve_prefix_cache": True,
+                           "respect_auto_tuner": False, "reasons": ["tf native mtp"]}}
+    tf = DiscoveredEngine("http://127.0.0.1:8080", "tensorfold", ("qwen3-32b",),
+                          True, 0.001, PROBED, None, None, None, caps)
+    route = service.render_route(_snapshot(tf))
+    [spec] = route["engines"].values()
+    assert spec["family"] == "tensorfold"
+    assert spec["capabilities"]["delegation"]["delegate_speculation"] is True
+    ep = _endpoint(spec)
+    assert ep.family == "tensorfold" and ep.capabilities is not None
+
+def test_service_round_trip_gates_tensorfold_double_speculation(tmp_path):
+    """discover -> render_route -> load_router -> Router.decide, over the
+    files the service unit actually ExecStarts on: a probed TensorFold target
+    with native MTP must gate the external SpecFabric layer and leave the
+    single target as the only runnable server of its model id."""
+    tf_caps = {
+        **tensorfold.TensorFoldCapabilities(
+            version="1.4.7", backend="metal", format="LBF11", myelin=True,
+            lbf11=True, native_speculation=True, spec_mechanisms=("mtp",),
+        ).as_dict(),
+        "delegation": tensorfold.delegation_policy(
+            tensorfold.TensorFoldCapabilities(
+                version="1.4.7", native_speculation=True, spec_mechanisms=("mtp",))
+        ).as_dict(),
+    }
+    tf = DiscoveredEngine("http://127.0.0.1:8080", "tensorfold", ("qwen3-32b",),
+                          True, 0.001, PROBED, None,
+                          _cost("tf", (0.1, 0.0)), VOCAB_QWEN, tf_caps)
+    draft = _engine("http://127.0.0.1:8081", cost=_cost("draft", (0.005, 0.0)),
+                    models=("draft-0.8b",), vocab=VOCAB_QWEN)
+    snapshot = _snapshot(draft, tf, links=(_link("127.0.0.1", rtt_us=100),))
+    written = service.write_service_files(
+        tmp_path, snapshot, specfabric_executor=True, include_local=True,
+        spec_overhead=0.0)
+
+    route = json.loads(written["route"].read_text())
+    tf_name = service.engine_name(tf)
+    assert route["engines"][tf_name]["family"] == "tensorfold"
+    assert route["engines"][tf_name]["capabilities"]["delegation"][
+        "delegate_speculation"] is True
+
+    router = load_router(written["route"])
+    decision = router.decide(
+        prompt_tokens=128, max_tokens=64, model="qwen3-32b",
+        healthy={tf_name, service.engine_name(draft)})
+    assert decision.mode == f"single:{tf_name}"
+    [gated] = [u for u in decision.unavailable if "spec" in u]
+    assert "tensorfold" in gated and "speculation" in gated
+
+    # Control: the same topology without probed capabilities keeps the
+    # external SpecFabric layer eligible (no tensorfold gate fires).
+    plain = DiscoveredEngine("http://127.0.0.1:8080", "tensorfold", ("qwen3-32b",),
+                             True, 0.001, PROBED, None,
+                             _cost("tf", (0.1, 0.0)), VOCAB_QWEN, None)
+    written2 = service.write_service_files(
+        tmp_path / "plain", _snapshot(draft, plain, links=(_link("127.0.0.1", rtt_us=100),)),
+        specfabric_executor=True, include_local=True, spec_overhead=0.0)
+    router2 = load_router(written2["route"])
+    decision2 = router2.decide(
+        prompt_tokens=128, max_tokens=64, model="qwen3-32b",
+        healthy={tf_name, service.engine_name(draft)})
+    assert not [u for u in decision2.unavailable if "tensorfold" in u]
 def test_a_rendered_spec_url_wires_the_executor_for_a_service_managed_door(tmp_path):
     """The installed unit's fixed ExecStart carries no --spec-url, so the
     route file must wire the executor itself."""
@@ -414,7 +485,8 @@ def test_render_cli_fails_loud_when_no_mode_survives(tmp_path):
     assert rc == 1
     assert not (tmp_path / "svc" / "route.json").exists() or (
         json.loads((tmp_path / "svc" / "route.json").read_text())["engines"]
-        == {"llamacpp-127.0.0.1-8080": {"url": "http://127.0.0.1:8080", "model": "qwen3-4b"}})
+        == {"llamacpp-127.0.0.1-8080": {"url": "http://127.0.0.1:8080", "model": "qwen3-4b",
+                                        "family": "llamacpp"}})
 
 
 def test_render_cli_writes_a_servable_config(tmp_path):

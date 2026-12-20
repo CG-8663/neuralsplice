@@ -13,9 +13,12 @@ covering Apple Metal, NVIDIA CUDA, AMD ROCm/HIP, and Vulkan. Modern releases
   roofline-driven autotuning (`/v1/status`, `/metrics`).
 
 NeuralSplice probes these live endpoints (degrading cleanly when an endpoint is
-keyed, older, or returns 404) so the router delegates native speculation,
-prefix retention, and autotuning to TensorFold instead of double-speculating or
-fighting its scheduler.
+keyed, older, or returns 404). Today the router acts on one of the derived
+rules: `delegate_speculation` gates external SpecFabric layering on endpoints
+with active native speculation, so NeuralSplice never double-speculates.
+`preserve_prefix_cache` and `respect_auto_tuner` are computed for consumers
+(`/v1/splice/status`, the route file) and are advisory — no serving behavior
+reads them yet.
 """
 
 from __future__ import annotations
@@ -180,7 +183,11 @@ class TensorFoldCapabilities:
 
 @dataclass(frozen=True)
 class TensorFoldDelegationPolicy:
-    """Zero-conflict routing decisions for a discovered TensorFold endpoint."""
+    """Zero-conflict decisions for a discovered TensorFold endpoint.
+
+    The router currently enforces `delegate_speculation` (Router._executor_gap);
+    the other two fields are advisory output for status consumers, not yet
+    wired into serving behavior."""
 
     delegate_speculation: bool
     preserve_prefix_cache: bool

@@ -36,7 +36,7 @@ NeuralSplice works with an engine in one of two ways. Any engine with an OpenAI-
 | emmy | Linux, CUDA | Done | Experimental | Bitwise-equal hidden states 12 of 12 |
 | mlx and mlx-lm | macOS Metal, Linux | In progress | Experimental | |
 | oMLX | macOS | In progress | Experimental | |
-| TensorFold | macOS Metal, Linux CUDA, ROCm/HIP, Vulkan | Live discovery + delegation | v1.4.7+ | Live `/health`, `/v1/status`, `/v1/myelin/status`, `/metrics` capability probe (`--myelin`, `--myelin-day0`, `LBF11`, native MTP/DFlash2, prefix caching, `spec_arbiter`, `auto_serve_tuner`) with zero-conflict delegation; native Qwen3.5 Metal LSP1 manifest |
+| TensorFold | macOS Metal, Linux CUDA, ROCm/HIP, Vulkan | Live discovery + speculation delegation | v1.4.7+ | Live `/health`, `/v1/status`, `/v1/myelin/status`, `/metrics` capability probe (`--myelin`, `--myelin-day0`, `LBF11`, native MTP/DFlash2, prefix caching, `spec_arbiter`, `auto_serve_tuner`); the router gates external SpecFabric layering on active native speculation (zero double-speculation); prefix-cache/autotuner findings are advisory via `/v1/splice/status`; native Qwen3.5 Metal LSP1 manifest |
 | nanoattention | macOS Metal | In progress | Experimental | Partial forward, draft, transactional rewind, validated KV |
 | omarchy-ane | Apple Silicon Linux | In progress | Experimental | |
 | sushi | macOS | Open | Experimental | Capability manifest |

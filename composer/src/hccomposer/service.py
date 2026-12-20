@@ -362,6 +362,14 @@ def render_route(
     engines: dict[str, Any] = {}
     for engine in snapshot.engines:
         spec: dict[str, Any] = {"url": engine.url, "model": engine.models[0] if engine.models else ""}
+        # The router consumes family/capabilities from the route file
+        # (router._endpoint -> _executor_gap), so the TensorFold zero-conflict
+        # delegation gate only fires end-to-end when discovery's probe results
+        # survive the render. Capabilities ride along when probed.
+        if engine.family:
+            spec["family"] = engine.family
+        if engine.capabilities:
+            spec["capabilities"] = dict(engine.capabilities)
         engines[engine_name(engine)] = spec
     for name, spec in (extra_engines or {}).items():
         # Allow --engines to add prefill_node/xkv to a discovered endpoint.
