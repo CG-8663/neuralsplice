@@ -24,6 +24,7 @@ from hccomposer import (
     hardware,
     host_profile,
     linkprobe,
+    native_draft,
     onboard,
     policy_tune,
     recommend,
@@ -160,6 +161,34 @@ def _profile_host(args: argparse.Namespace) -> int:
 def _draft_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--hf-repo", default="", help="target Hugging Face repo ID for a loose GGUF")
     parser.add_argument("--no-auto-draft", action="store_true", help="skip Hugging Face drafter discovery")
+
+
+def _native_dflash2_running(weights: Path) -> str | None:
+    """First live bus engine that natively drafts this model with DFlash2, or None.
+
+    Only an *advertised* native DFlash2 capability (hccomposer.native_draft)
+    counts: an engine serving the model but advertising nothing never
+    suppresses local drafter discovery, so double speculation stays
+    impossible by default."""
+    stem = weights.stem.lower()
+    for url in discovery.default_endpoint_urls():
+        engine = discovery.probe_endpoint(
+            url, clock=time.monotonic, now=lambda: datetime.now(UTC),
+            timeout_s=discovery.HEALTH_TIMEOUT_S,
+        )
+        if engine.family not in (*native_draft.NATIVE_DRAFT_FAMILIES, "tensorfold"):
+            continue
+        if not engine.healthy or not any(
+            stem and (stem in m.lower() or Path(m).stem.lower() == stem) for m in engine.models
+        ):
+            continue
+        caps = engine.capabilities or {}
+        if "dflash2" not in tuple(caps.get("spec_mechanisms") or ()):
+            continue
+        if not (caps.get("delegation") or {}).get("delegate_speculation"):
+            continue
+        return f"{engine.family} @ {engine.url}"
+    return None
 
 
 def _draft_args(model: Path, args: argparse.Namespace) -> list[str]:
@@ -722,11 +751,21 @@ def _up_model(argv: Sequence[str]) -> int:
     if managed:
         if args.meta_weights or args.tier2_shm:
             parser.error("--draft-spec/--draft-model start managed decode, which replaces Neural Reflex and Conductor")
+        if args.draft_spec or args.draft_model:
+            native = _native_dflash2_running(args.weights)
+            if native:
+                print(f"splice: WARNING {native} natively drafts DFlash2 for this model; "
+                      "--draft-spec/--draft-model stack a second speculator on top of it", file=sys.stderr)
         cmd.extend(managed)
     else:
         cmd.extend(["--metacontroller", "on" if args.meta_weights else "online"])
         if not args.meta_weights and not args.tier2_shm:
-            cmd.extend(_draft_args(args.weights, args))
+            native = _native_dflash2_running(args.weights)
+            if native and not (args.draft_spec or args.draft_model):
+                print(f"splice: {native} natively drafts DFlash2 for this model; skipping local "
+                      "drafter discovery — decoding delegates to its native speculation", file=sys.stderr)
+            else:
+                cmd.extend(_draft_args(args.weights, args))
     if args.meta_weights:
         cmd.extend(["--splice-only", "--meta-weights", args.meta_weights])
     if args.tier2_shm:
