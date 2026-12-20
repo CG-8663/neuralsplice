@@ -40,8 +40,11 @@ def run(args):
   out["models"]=_get(f"{door}/v1/models",args.timeout)
   model=pick_model(door,args.timeout,args.model); out["model"]=model
   out["conductor_advisories"]=conductor_files(args.state_dir)
-  t0=time.perf_counter(); base=_chat(door,{"model":model,"messages":[{"role":"user","content":"hi /no_think"}],"max_tokens":8,"temperature":0},args.timeout)
-  out["buffered_s"]=round(time.perf_counter()-t0,3); out["buffered_len"]=len((base["choices"][0]["message"].get("content") or ""))
+  try:
+    t0=time.perf_counter(); base=_chat(door,{"model":model,"messages":[{"role":"user","content":"hi /no_think"}],"max_tokens":8,"temperature":0},args.timeout)
+    out["buffered_s"]=round(time.perf_counter()-t0,3); out["buffered_len"]=len((base["choices"][0]["message"].get("content") or ""))
+  except urllib.error.HTTPError as err:
+    out["buffered_error"]=err.code; print(json.dumps(out,indent=2)); return 1
   t0=time.perf_counter(); nd,ds=_sse(door,{"model":model,"messages":[{"role":"user","content":"1 2 3 /no_think"}],"max_tokens":12,"temperature":0},args.timeout)
   out["sse"]={"deltas":nd,"wall_s":round(time.perf_counter()-t0,3)}
   thread=[{"role":"user","content":"name NEMO /no_think"},{"role":"assistant","content":"ok"}]
