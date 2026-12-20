@@ -341,30 +341,46 @@ def leg_chat_transport(a):
             "means a stale splice-core binary)"}
 
 
-def leg_short_panel(a):
-    """Wiktor's 12-prompt panel: raw-ID parity, per-position divergence."""
+def plain_arm_ids(a):
+    """The plain arm's answers, VRAM-serial: the caller runs this BEFORE the
+    managed server exists, so the two model copies never coexist on the card
+    (the 15:07 run OOMed: managed worker held 21 GiB while this loaded).
+    Returns {} when --no-plain; None answers stay absent, never nulls."""
+    if not a.plain:
+        return {}
+    prompts = panel_prompts(a)
+    procs, ready_file = start_plain(a, Path(a.out) / "plain-tmp")
+    try:
+        wait_ready(a.plain_port, procs, ready_file=ready_file)
+        conn = http.client.HTTPConnection("127.0.0.1", a.plain_port, timeout=600)
+        plain_ids = {}
+        for pi, pids in enumerate(prompts):
+            t, _ = complete(a.plain_port, a.model_name, pids, conn=conn)
+            plain_ids[f"p{pi:02d}"] = t
+        wd, _ = http_post_json(a.plain_port, "/v1/completions", {
+            "model": a.model_name, "prompt": WATCHDOG_PROBE,
+            "max_tokens": GEN, "temperature": 0.0}, conn=conn)
+        plain_ids["watchdog"] = [int(x) for x in wd["choices"][0]["token_ids"]]
+        conn.close()
+        return plain_ids
+    finally:
+        for p in procs:
+            kill_group(p)
+
+
+def panel_prompts(a):
     prompts = [[int(x) for x in line.split(",")]
                for line in Path(a.prompts).read_text().splitlines() if line.strip()]
     require(len(prompts) == 12, f"the panel is exactly 12 prompts, got {len(prompts)}")
+    return prompts
 
-    plain_ids = None
+
+def leg_short_panel(a, plain_ids):
+    """Managed half of Wiktor's 12-prompt panel: raw-ID parity against the
+    plain answers the caller captured while VRAM was free."""
+    prompts = panel_prompts(a)
     if a.plain:
-        procs, ready_file = start_plain(a, Path(a.out) / "plain-tmp")
-        try:
-            wait_ready(a.plain_port, procs, ready_file=ready_file)
-            conn = http.client.HTTPConnection("127.0.0.1", a.plain_port, timeout=600)
-            plain_ids = {}
-            for pi, pids in enumerate(prompts):
-                t, _ = complete(a.plain_port, a.model_name, pids, conn=conn)
-                plain_ids[f"p{pi:02d}"] = t
-            wd, _ = http_post_json(a.plain_port, "/v1/completions", {
-                "model": a.model_name, "prompt": WATCHDOG_PROBE,
-                "max_tokens": GEN, "temperature": 0.0}, conn=conn)
-            plain_ids["watchdog"] = [int(x) for x in wd["choices"][0]["token_ids"]]
-            conn.close()
-        finally:
-            for p in procs:
-                kill_group(p)
+        require(bool(plain_ids), "plain arm produced no answers to compare")
 
     rows, differing = [], []
     conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=600)
@@ -570,10 +586,16 @@ def main(argv=None):
         print(f"[gate] {name}: {'OK' if r['ok'] else 'FAIL'} "
               f"{r.get('error', '')}", flush=True)
 
+    # VRAM-serial: capture the plain arm's answers before the managed server
+    # loads, so the two full model copies never share the 24 GiB card.
+    plain_ids = {}
+    if "short_panel" in selected and a.plain:
+        plain_ids = plain_arm_ids(a)
+
     runners = {
         "identity_alias": lambda: leg_identity_alias(a),
         "chat_transport": lambda: leg_chat_transport(a),
-        "short_panel": lambda: leg_short_panel(a),
+        "short_panel": lambda: leg_short_panel(a, plain_ids),
         "long_cache": lambda: leg_long_cache(a, stage0, procs),
     }
     # Door-independent legs first: a managed-launch failure still records them.
