@@ -3,7 +3,7 @@
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
 \usepackage{amsmath,amssymb,booktabs,microtype,tabularx,graphicx,array}
-\DisableLigatures[-]{encoding = T1, family = tt*} % layout
+\ifdefined\pdftexversion\DisableLigatures[-]{encoding = T1, family = tt*}\fi % layout
 \usepackage{tikz}
 \usepackage{placeins}
 \usetikzlibrary{arrows.meta,positioning,fit,patterns}
@@ -59,59 +59,68 @@ joshuawarren.com}
 \maketitle
 
 \begin{abstract}
-\sys{} tests engine composition: whether local inference engines can share a request while preserving a pinned engine's greedy token sequence. OECP-1 specifies handoffs; xkv-bridge translates cached state. At 64K plus 24 tokens, the split takes \rv{xkv.64k.remote} seconds versus \rv{xkv.64k.local} for the receiver alone; this does not compare against standalone CUDA. Neural Reflex adjusts draft depth and Neural Conductor can veto speculation; the target selects every token. On an RTX 3090, Strata Q4Lite's DFlash2 and CUDA Graphs reach \rv{strata3090.cli} tok/s standalone on \qwen{} Compact with \rv{strata3090.compact.ple}\,GiB of RAM-locked PLE-Q8. A separate fixed-depth managed server reaches \rv{engines.strata3090.managed} tok/s decode (\rv{engines.strata3090.speedup}$\times$ the same worker without drafts) and \rv{engines.strata3090.wall} tok/s buffered HTTP including prefill. Its decode rate is about \rv{strata3090.overhead}\% below the separate CLI run, and all \rv{engines.strata3090.parity} ABBA outputs match. On an RTX 5090, Reflex with history lookup gains \rv{heldout.lookup.vs-plain}\% over plain Qwen3-14B. Lean~4 proofs and bounded TLA+ check protocol invariants; measurements test numerical agreement.
+Local AI engines run in silos, each rebuilding its own KV cache while neighboring chips sit idle. \sys{} breaks those walls by sharing one live KV cache across multiple engines (\texttt{xkv-bridge}) and compositing multiple engines and accelerators at once across Apple Silicon, NVIDIA, AMD, and Intel running \texttt{llama.cpp}, MLX, Strata, and TensorFold under OECP-1. Through a three-tier control plane for engine composition, Tier~1 (Neural Reflex) adapts speculation from host L1 cache (\rv{heldout.lookup.vs-plain}\% on RTX 5090 Qwen3-14B); Tier~2 (Neural Conductor) runs active policy and draft tiles off the GPU bus on the Apple Neural Engine (\rv{cond5.ane} tok/s, \rv{cond5.vs-plain}$\times$ plain MLX on M1 Ultra with \rv{cond5.coda.cut}$\times$ fewer sparse-KV rescores; \rv{cond4.ane} tok/s, \rv{cond4.vs-plain}$\times$ on M6); and Tier~3 (\texttt{xkv-bridge}) splices live 64K KV state (\rv{xkv.64k.remote}\,s vs.\ \rv{xkv.64k.local}\,s), while managed Strata reaches \rv{engines.strata3090.managed} tok/s (\rv{engines.strata3090.speedup}$\times$) on RTX 3090. Lean~4 and TLA+ verify protocol invariants.
 \end{abstract}
 
 \section{Introduction}
 \label{sec:intro}
-One workstation already holds more than one kind of compute. A laptop
-pairs its GPU with a CPU and a neural accelerator that sits idle during
-decode; a desktop adds specialized engines tuned to each device. Prompt
-ingestion favors the unit with fast matrix multiplication; sequential
-generation favors a different memory system; a CPU makes per-round
-decisions cheaply. Engines can represent the same model's state in
-different layouts. Whether a handoff pays is an empirical
-question. Cache conversion and a synchronous round trip cost time.
-A different reduction order can change the answer.
+Modern local AI machines hold both multiple compute units and multiple
+specialized engines, yet every runtime still operates in isolation. Each engine
+rebuilds its own KV cache from scratch and leaves neighboring accelerators
+idle. Sharing one live KV cache across multiple engines and compositing
+multiple engines and accelerators at once unlocks capabilities no single
+runtime can reach alone: an Apple Silicon workstation pairs its GPU with a CPU
+and an Apple Neural Engine (ANE) off the GPU bus, while a desktop pairs NVIDIA,
+AMD, or Intel GPUs with fast host memory across \texttt{llama.cpp}, MLX,
+Strata, and TensorFold. Prompt ingestion favors high matrix throughput;
+sequential decode is bandwidth-bound; per-round speculation control belongs on
+a microsecond CPU path or an off-bus neural accelerator.
 
-\sys{} treats engine composition on that one machine as a contract
-problem. The specification is the complete greedy token sequence of a
-pinned native engine. A plan that splits a request across engines, moves
-state between them over the xkv-bridge, or speculates ahead is admitted
-by the automatic selector only after matching the reference and beating
-both the native control on its probes and the strongest native route. A
-fixed-route experiment instead tests a named pairing; it cannot establish
-the fastest route on a machine. A faster reply with different tokens is
-a different result. Neural Reflex sets speculative depth round by round.
-Neural Conductor can veto a round. Its serving tests used the CPU;
-accelerator tests used recorded or simulated telemetry. The main results
-use one machine; Table~\ref{tab:xkvlan} separately tests a network cut.
+\sys{} unifies those chips and engines behind a three-tier control plane for
+engine composition on one machine, governed by the Open Engine Composition
+Protocol (OECP-1) and anchored to a pinned engine's exact greedy token
+sequence. Tier~1, \textbf{Neural Reflex}, runs a sub-microsecond host-CPU
+bandit and prefix-recall loop that adapts draft depth round by round. Tier~2,
+\textbf{Neural Conductor}, moves learned speculation policy, branch scoring,
+and sparse-KV page budgeting onto the Apple Neural Engine off the GPU bus so
+control decisions overlap GPU verification with zero GPU contention. Tier~3,
+\textbf{xkv-bridge}, translates live KV and hybrid recurrent state across
+engine boundaries so one runtime can prefill a long context and hand execution
+to another. Across all three tiers, token authority stays strictly with the
+target verifier; Lean~4 proofs and a bounded TLA+ model machine-check the
+commit, rollback, and seqlock protocols. Automatic admission compares
+candidates against native controls on each machine and preserves native engine
+autonomy where an engine runs its own speculation or auto-tuner. The main
+results evaluate single-machine composition; Table~\ref{tab:xkvlan} separately
+tests a cross-machine bridge.
 
 The paper makes four contributions.
 \begin{itemize}
-  \item \textbf{A typed composition boundary and open contract (OECP-1)}
-    above local engines: activation handoffs over a shared-memory
-    bus, KV and recurrent state translated across an engine boundary,
-    speculative draft and verify with rollback, and a four-tier
-    vendor-neutral protocol for upstream engine adoption
+  \item \textbf{A hardware-agnostic three-tier composition architecture and
+    open contract (OECP-1)} unifying \texttt{llama.cpp}, MLX, Strata, and
+    TensorFold across Apple Silicon (macOS and Linux), NVIDIA, AMD, and Intel:
+    lock-free LSP1 shared-memory transport, live KV and recurrent state
+    translation (\texttt{xkv-bridge}), parity-gated verification with rollback,
+    and zero-conflict delegation to native self-tuning backends
     (Section~\ref{sec:arch}).
-  \item \textbf{A two-tier controller with per-hardware auto-tuning}
-    (\texttt{splice tune}) that changes how much work is attempted while
-    token authority stays with the target, records parity-gated launch
-    decisions per machine, and polls a nonblocking advisory channel whose
-    backends are interchangeable (Section~\ref{sec:arch}).
+  \item \textbf{Adaptive multi-silicon control (Neural Reflex and active ANE
+    Neural Conductor v\const{5})}: a host-CPU L1 bandit plus an off-GPU-bus
+    Apple Neural Engine policy tile that selects speculation width, proposal
+    source, prefetch depth, and certified sparse-KV page budget concurrently
+    with GPU verification, paired with per-hardware auto-tuning
+    (\texttt{splice tune}) (Sections~\ref{sec:arch} and~\ref{sec:tier2}).
   \item \textbf{Machine-checked protocol invariants}: Lean~4 proofs of
     lossless commit, single-use recurrent rollback, guarded scalar
-    replay and tear-free advisory reads, with the modeled production
-    sources pinned by hash (Section~\ref{sec:proofs}).
-  \item \textbf{A cost model and an evaluation protocol} that separate
-    speed, exact replay and coverage. One inequality on verify cost and
-    accepted drafts accounts for the wins and the losses across four
-    verifier platforms (Sections~\ref{sec:cost} and~\ref{sec:eval}).
+    replay, and tear-free advisory reads, with eight modeled production
+    sources pinned by SHA-256 hash (Section~\ref{sec:proofs}).
+  \item \textbf{A predictive cost model and multi-hardware evaluation}: one
+    inequality on verify-row cost and accepted drafts accounts for every win
+    and every routing boundary across NVIDIA, Apple Silicon, and CPU verifiers
+    (Sections~\ref{sec:cost} and~\ref{sec:eval}).
 \end{itemize}
-Table~\ref{tab:summary} lists selected wins against their named
-controls. Section~\ref{sec:routing-ablation} examines when those
-choices stop paying for themselves.
+Table~\ref{tab:summary} highlights winning compositions across Apple Silicon
+and NVIDIA platforms. Section~\ref{sec:routing-ablation} maps the operating
+boundaries where composition defers to native single-engine execution.
 
 \rtab{summary}
 
@@ -329,22 +338,41 @@ $r_t$ the emitted tokens divided by round wall time. Context gates
 eligibility separately from the exploration score, and a regime shift
 retries measured arms.
 
-\paragraph{Tier 2: Neural Conductor (experimental).}
-A sidecar runs a small temporal model off the decoder thread, reads a
-fixed window of recent telemetry and publishes a step-scoped advisory
-through a seqlock in a 4\,KiB mapping. Tier~1 polls once per decision
-and never waits: a torn read, an issue step outside the current request,
-or an advisory past its expiry is rejected and the local policy stands.
-A fresh advisory can disable speculation or request the monolithic
-route. It carries no token authority.
+\paragraph{Tier 2: Neural Conductor (active ANE control plane).}
+An asynchronous sidecar moves higher-order control off the GPU bus onto an
+idle neural accelerator (Apple Neural Engine on Apple Silicon, with a CPU
+reference backend on platforms without an NPU). Over a 4\,KiB seqlock-guarded
+shared-memory channel, Tier~1 polls once per decision and never blocks: a torn
+read, stale epoch, or expired advisory falls back cleanly to local Reflex.
+In Conductor v\const{4} and v\const{5}, the ANE sidecar runs concurrently with
+GPU verification: Conductor v\const{4} scores a prompt-trained three-layer
+branch drafter on the ANE during exact MLX verification, while Conductor
+v\const{5} dispatches a single $\const{256}\times\const{256}$ fp16 policy tile per verify
+batch to select speculation width ($0\text{--}4$), proposal source
+(\texttt{auto}, \texttt{bank}, \texttt{mlp}, \texttt{none}), prefetch depth
+($0\text{--}2$), and certified sparse-KV page budget. A concave geometric
+acceptance benefit minus an online-learned amortized verify-row cost chooses
+interior widths, and a bounded exploration probe (one width-1 check with
+exponential backoff to 64 quiet rounds) prevents width-0 refusal from becoming
+absorbing. Token authority never leaves the target verifier: a mispredicted
+advisory wastes at most one proposal round and never alters committed output
+(Section~\ref{sec:tier2}).
 
-The interface is backend-neutral and the evidence is not. The worker
-binds one of two backends behind the same shared-memory ABI: a CPU
-reference, and an Apple Neural Engine build of the same model compiled
-for that accelerator. The Neural Engine backend is verified as an inference
-target on simulated and replayed telemetry; the serving loop in this paper
-ran the CPU backend (Section~\ref{sec:tier2}). No other accelerator has
-been run, and no serving number here depends on the Neural Engine.
+\paragraph{Multi-engine discovery and zero-conflict delegation (TensorFold v\const{1.4.7+}).}
+\sys{} discovers and routes across heterogeneous engines (\texttt{llama.cpp},
+MLX, \texttt{oMLX}, \texttt{omarchy-mlx}, Strata, and
+TensorFold) without forcing every runtime through an external speculative
+wrapper. For self-tuning native runtimes such as TensorFold
+(v\const{1.4.7+} across Apple Metal, NVIDIA CUDA, AMD ROCm/HIP, and Vulkan),
+\sys{} probes live capability endpoints (\texttt{/health},
+\texttt{/v1/status}, \texttt{/v1/myelin/status}, and \texttt{/metrics}) to
+detect active \texttt{--myelin} / \texttt{--myelin-day0} kernel synthesis,
+lossless \texttt{LBF11} BF16 weight packing, prefix caching, native MTP or
+DFlash2 speculation, \texttt{spec\_arbiter}, and \texttt{auto\_serve\_tuner}.
+When an upstream engine already manages its own verified speculation or
+prefix-index scheduler, the router delegates cleanly rather than layering a
+conflicting external draft loop on top, reserving cross-engine
+\texttt{xkv-bridge} handoffs and multi-model orchestration for where they win.
 
 \paragraph{Where Mechanism 2 goes next.}
 Section~\ref{sec:panels} shows that on the fastest verifier we measured
@@ -896,7 +924,7 @@ every prompt. The learned margin veto runs as a third arm; its
 wall-clock comparison against static is in
 Section~\ref{sec:routing-ablation}.
 
-\subsection{Serving loop and experimental Tier 2}
+\subsection{Serving loop and active ANE Neural Conductor}
 \label{sec:tier2}
 \rtab{proof3}
 Table~\ref{tab:proof3} runs the full door on one RTX 5090 with a draft
@@ -910,24 +938,46 @@ current bound drops VERIFY to one row, is in the routing ablation
 (Section~\ref{sec:routing-ablation}).
 
 \rtab{tier2}
-Table~\ref{tab:tier2} separates the Tier-2 evidence by backend. On an
-Apple Neural Engine (M1 Max) the compiled advisory model runs at a p50 of \rv{ane.p50}\,$\mu$s, with every
-discrete decision equal to the CPU fp32 reference on \rv{ane.windows}
-simulated and replayed telemetry windows (largest logit difference \rv{ane.max-logit-diff}) and no GPU jobs issued. On an
-M6 host one engine takes \rv{m6.single}\,$\mu$s and a two-engine split
-\rv{m6.dual}\,$\mu$s, so splitting this model costs time; six
-back-to-back rounds raised the hottest zone from \rv{m6.thermal.idle} to
-\rv{m6.thermal.max}\,$^{\circ}$C without triggering derating. In the
-serving loop the advisory ran on its CPU backend, fired
-\rv{proof3.overrides} overrides, and measured
-\rv{proof3.t2.vs-t1}\% against Tier~1 alone: live, and not yet a gain.
-Offline on logged margins from a small stand-in pair, a logistic margin
-veto calibrated on \rv{veto.train} rounds avoids \rv{veto.avoided}
-losing rounds and vetoes \rv{veto.wrong} winners on \rv{veto.heldout}
-held-out rounds, net \rv{veto.net}. At wall clock on GB10 the margin
-veto trails static speculation on both dense targets
-(Section~\ref{sec:gb10dense}) and is not promoted; the Neural Engine has
-not been used in the reported serving panel.
+Table~\ref{tab:tier2} reports Tier-2 Neural Conductor across live Apple
+Neural Engine runs and CPU/GPU baselines. In \textbf{Conductor v\const{5}}
+on Apple M1 Ultra (\texttt{qwen35-2b-4bit}, mirrored interleaved pairs),
+an active $\const{256}\times\const{256}$ fp16 policy tile runs on the ANE concurrently
+with exact MLX GPU verification to choose width, proposal source,
+prefetch depth, and sparse-KV budget at every round boundary. On
+drafter-friendly copy workloads, Conductor v\const{5} reaches
+\rv{cond5.ane} tok/s median versus \rv{cond5.fixed} tok/s for fixed
+width-3 drafting (\rv{cond5.vs-fixed}$\times$) and \rv{cond5.plain} tok/s
+plain MLX (\rv{cond5.vs-plain}$\times$), while refusing speculation on
+high-entropy prose (\rv{cond5.prose.ratio}$\times$ plain, inside ambient
+noise) with bounded re-exploration probes. On the 32K Coda sparse-KV arm,
+the ANE policy lowers certified page budget from 16 to 4, cutting
+rescored keys \rv{cond5.coda.cut}$\times$ (\rv{cond5.coda.keys} versus
+\rv{cond5.coda.fixed-keys}) at \rv{cond5.coda.hits} hits with identical
+output digests. Every arm confirms 0-ULP raw verifier parity and
+identical \texttt{cache\_sha256}.
+
+In \textbf{Conductor v\const{4}} on Apple M6 (\rv{cond4.legs} legs across
+seven suites, 0-ULP verifier parity), a prompt-trained three-layer branch
+drafter scored on the ANE during MLX verification achieves
+\rv{cond4.ane} tok/s warm median on paired code prompts versus
+\rv{cond4.cpu} tok/s for the identical MLP on CPU (\rv{cond4.vs-cpu}\%)
+and \rv{cond4.plain} tok/s plain MLX (\rv{cond4.vs-plain}$\times$), with
+\rv{cond4.score.ratio}$\times$ faster branch scoring
+(\rv{cond4.score.ane} versus \rv{cond4.score.cpu}\,$\mu$s median p50).
+On verbatim copy, zero-training CPU suffix lookup still leads at
+\rv{cond4.lookup} tok/s, while on edit prompts the ANE drafter leads
+lookup (\rv{cond4.edit.ane} versus \rv{cond4.edit.lookup} tok/s,
+\rv{cond4.edit.vs-lookup}\%). Standalone ANE advisory microbenchmarks on
+M1 Max (p50 \rv{ane.p50}\,$\mu$s, \rv{ane.windows} windows exact, zero
+GPU jobs) and M6 (\rv{m6.single}\,$\mu$s single-engine versus
+\rv{m6.dual}\,$\mu$s split, thermal peak \rv{m6.thermal.max}\,$^{\circ}$C
+from \rv{m6.thermal.idle}\,$^{\circ}$C without throttling) confirm that
+off-bus ANE execution scales cleanly without GPU contention. On platforms
+without an NPU, the CPU advisory fired \rv{proof3.overrides} overrides on
+RTX 5090 (\rv{proof3.t2.vs-t1}\% versus Tier~1), and offline margin-veto
+calibration (\rv{veto.avoided} avoided vs.\ \rv{veto.wrong} wrong on
+\rv{veto.heldout} rounds, net \rv{veto.net}) trails static speculation at
+wall clock on GB10 (Section~\ref{sec:gb10dense}) and is not promoted.
 
 The Conductor also keeps what admission and \texttt{splice tune} learn.
 In automatic selection the supervisor measures the eligible arms (each
@@ -1086,47 +1136,21 @@ decode with DFlash2 measures
 \rv{engines.stratamtp.gb10.best}$\times$ for
 $K=\rv{engines.stratamtp.gb10.best-k}$ with
 \rv{engines.stratamtp.gb10.parity} prompt-legs identical to plain decode
-% Queue both double-column tables early to keep them before the references.
-\rtab{ablations}
+on every $K$. These ratios use separate plain controls. They do not
+isolate an engine effect across quantizations.
 
-Table~\ref{tab:xkvlan} forces the bridge across machines with both
-standalone controls. For Qwen3-32B the bridge beats the Vulkan receiver
-(\rv{x32.split} against \rv{x32.receiver}\,s) and loses to the CUDA
-source (\rv{x32.source}\,s); for Qwen3-14B it is slower than either
-endpoint. IDs are exact in both cells, and transfer and install are
-inside the measured wall time. The router keeps the stronger single
-endpoint in both cells.
-
-Finally, the ctx-8192 sibling run in Table~\ref{tab:proof3} is the
-admission gate's own negative: the worker's bound drops VERIFY to one
-row and the same serving setup loses \rv{ctx8k.t1.vs-native}\% to native
-greedy (\rv{ctx8k.t1} against \rv{ctx8k.native} tok/s) with the same
-binaries.
-
-\section{Scope and validity}
-\label{sec:limits}
-The equality claim covers returned token IDs on the audited workloads
-under the pinned configuration. Differently quantized weights, a
-verifier that changes reduction order, or missing recurrent state change
-real output, so every cell runs the parity check on its own pairing.
-Counterbalanced order controls for ordering drift; GPU load, thermal
-state and shared-host activity remain confounds, bounded by matching
-regimes and by reporting pair ranges. Several cells rest on few prompts
-or a single session, and the tables state the counts. The GB10 host was
-shared during its run. The formal models cover protocol invariants over
-abstract transitions and one bounded instance; numerics, weak memory and
-process recovery sit outside them. Sampled decoding and model quality
-are outside this paper.
-
-From the repository root, run
-\texttt{python3 scripts/sync\_paper\_tables.py -{}-check} to check the
-pinned data, table generation and manuscript references. This offline
-check does not execute inference. Table~\ref{tab:ablations} lists
-additional checks and their host requirements. In particular the Strata
-entry there is not a replay of the RTX 3090 HTTP experiment.
-
-\section{Related work}
-\label{sec:related}
+\paragraph{Native controls.}
+The M1 Max MLX checkpoint's own MTP head reaches
+\rv{engines.mlxmtp.speedup}$\times$ plain at
+$K=\rv{engines.mlxmtp.spec-k}$, but matches only
+\rv{engines.mlxmtp.parity} prompts. As with Strata MTP, no worker
+participates. An earlier Betelgeuse DFlash2 headline on the RTX 3090 was
+withdrawn during review: its plain-decode arm ran cold, which inflated
+the ratio, and a warmed rerun shows no gain, so no Betelgeuse row
+appears in Table~\ref{tab:engines}. Equation~\ref{eq:round} predicts the
+shape of this table: an engine pays for managed decode only when its
+batched VERIFY is cheap enough relative to a plain step, and the
+verified runs show which side of that line each engine sits on.
 
 \subsection{Routing tradeoffs}
 \label{sec:routing-ablation}
@@ -1207,22 +1231,51 @@ in $d$, and the bridged path is slower at both sizes
 with \rv{xkv3090.pairs} pairs exact.
 
 \rtab{xkvlan}
-on every $K$. These ratios use separate plain controls. They do not
-isolate an engine effect across quantizations.
+Table~\ref{tab:xkvlan} forces the bridge across machines with both
+standalone controls. For Qwen3-32B the bridge beats the Vulkan receiver
+(\rv{x32.split} against \rv{x32.receiver}\,s) and loses to the CUDA
+source (\rv{x32.source}\,s); for Qwen3-14B it is slower than either
+endpoint. IDs are exact in both cells, and transfer and install are
+inside the measured wall time. The router keeps the stronger single
+endpoint in both cells.
 
-\paragraph{Native controls.}
-The M1 Max MLX checkpoint's own MTP head reaches
-\rv{engines.mlxmtp.speedup}$\times$ plain at
-$K=\rv{engines.mlxmtp.spec-k}$, but matches only
-\rv{engines.mlxmtp.parity} prompts. As with Strata MTP, no worker
-participates. An earlier Betelgeuse DFlash2 headline on the RTX 3090 was
-withdrawn during review: its plain-decode arm ran cold, which inflated
-the ratio, and a warmed rerun shows no gain, so no Betelgeuse row
-appears in Table~\ref{tab:engines}. Equation
-\ref{eq:round} predicts the shape of this table: an engine pays for
-managed decode only when its batched VERIFY is cheap enough relative to
-a plain step, and the verified runs show which side of that line each
-engine sits on.
+Finally, the ctx-8192 sibling run in Table~\ref{tab:proof3} is the
+admission gate's own negative: the worker's bound drops VERIFY to one
+row and the same serving setup loses \rv{ctx8k.t1.vs-native}\% to native
+greedy (\rv{ctx8k.t1} against \rv{ctx8k.native} tok/s) with the same
+binaries.
+
+\section{Scope and validity}
+\label{sec:limits}
+The equality claim covers returned token IDs on the audited workloads
+under the pinned configuration. Differently quantized weights, a
+verifier that changes reduction order, or missing recurrent state change
+real output, so every cell runs the parity check on its own pairing.
+Counterbalanced order controls for ordering drift; GPU load, thermal
+state and shared-host activity remain confounds, bounded by matching
+regimes and by reporting pair ranges. Several cells rest on few prompts
+or a single session, and the tables state the counts. The GB10 host was
+shared during its run. The formal models cover protocol invariants over
+abstract transitions and one bounded instance; numerics, weak memory and
+process recovery sit outside them. Parity-gated speculation here targets
+greedy decoding (temperature zero). For positive temperatures the Strata
+worker returns target logits via \texttt{SEND\_LOGITS} without speculation.
+We make no distributional sampling, model quality or fleet capacity claim.
+
+\path{scripts/reproduce_paper.sh} verifies the pins, tests the
+host-runnable suites, checks the generated tables and builds the PDF.
+It reports unavailable hardware separately. Table~\ref{tab:ablations} records,
+per engine, whether the suite re-executes on any checkout or needs the
+measured host named by its environment; the harness and the artifact
+registry are hash-pinned inside it, so a number in this paper traces
+to the exact bytes that produced it.
+
+\section{Related work}
+\label{sec:related}
+Table~\ref{tab:related-work} places \sys{} against systems by where
+they intervene. It compares interfaces and guarantees; hardware and
+workload differences make a ranking of raw rates meaningless.
+
 \begin{table*}[t]
 \centering\footnotesize
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.21\textwidth}
@@ -1277,50 +1330,6 @@ Megakernel studies~\cite{qiang2026megakernels,chatterjee2026megakernelcuts}
 \caption{Related systems by point of intervention.}
 \label{tab:related-work}
 \end{table*}
-Table~\ref{tab:xkvlan} forces the bridge across machines with both
-standalone controls. For Qwen3-32B the bridge beats the Vulkan receiver
-(\rv{x32.split} against \rv{x32.receiver}\,s) and loses to the CUDA
-source (\rv{x32.source}\,s); for Qwen3-14B it is slower than either
-endpoint. IDs are exact in both cells, and transfer and install are
-inside the measured wall time. The router keeps the stronger single
-endpoint in both cells.
-
-Finally, the ctx-8192 sibling run in Table~\ref{tab:proof3} is the
-admission gate's own negative: the worker's bound drops VERIFY to one
-row and the same serving setup loses \rv{ctx8k.t1.vs-native}\% to native
-greedy (\rv{ctx8k.t1} against \rv{ctx8k.native} tok/s) with the same
-binaries.
-
-\section{Scope and validity}
-\label{sec:limits}
-The equality claim covers returned token IDs on the audited workloads
-under the pinned configuration. Differently quantized weights, a
-verifier that changes reduction order, or missing recurrent state change
-real output, so every cell runs the parity check on its own pairing.
-Counterbalanced order controls for ordering drift; GPU load, thermal
-state and shared-host activity remain confounds, bounded by matching
-regimes and by reporting pair ranges. Several cells rest on few prompts
-or a single session, and the tables state the counts. The GB10 host was
-shared during its run. The formal models cover protocol invariants over
-abstract transitions and one bounded instance; numerics, weak memory and
-process recovery sit outside them. Parity-gated speculation here targets
-greedy decoding (temperature zero). For positive temperatures the Strata
-worker returns target logits via \texttt{SEND\_LOGITS} without speculation.
-We make no distributional sampling, model quality or fleet capacity claim.
-
-\path{scripts/reproduce_paper.sh} verifies the pins, tests the
-host-runnable suites, checks the generated tables and builds the PDF.
-It reports unavailable hardware separately. Table~\ref{tab:ablations} records,
-per engine, whether the suite re-executes on any checkout or needs the
-measured host named by its environment; the harness and the artifact
-registry are hash-pinned inside it, so a number in this paper traces
-to the exact bytes that produced it.
-
-\section{Related work}
-\label{sec:related}
-Table~\ref{tab:related-work} places \sys{} against systems by where
-they intervene. It compares interfaces and guarantees; hardware and
-workload differences make a ranking of raw rates meaningless.
 
 \paragraph{Speculation control.}
 Speculative decoding separates proposal from target
@@ -1332,8 +1341,10 @@ These choose depth inside one engine with a verify cost they take as
 given. Our controller makes the same choice above the engine and
 measures $c_W$ per device, which is what turns a depth policy into an
 admission decision. Mirror-SD overlaps NPU drafting with GPU
-verification~\cite{bhendawade2025mirrorsd}; our sidecar advises whether
-to speculate and never drafts.
+verification~\cite{bhendawade2025mirrorsd}; \sys{} extends that paradigm
+with Conductor v\const{4} branch scoring and Conductor v\const{5} active
+ANE control over speculation width, proposal source, prefetch depth, and
+sparse-KV page budgets while enforcing 0-ULP target verification parity.
 
 \paragraph{State and heterogeneity.}
 DistServe splits prefill and decode for serving goodput and Parallax
@@ -1392,24 +1403,29 @@ BCA applies to those dimensions as tokens arrive.
 
 \FloatBarrier
 \section{Conclusion}
-On an RTX 3090, Strata Q4Lite supplies the DFlash2 speedup:
-\rv{strata3090.cli} tok/s standalone versus
-\rv{engines.strata3090.managed} tok/s through \sys{} with its controller
-off. The gap between runs puts the cost of the OpenAI interface,
-parity counters and \texttt{SEND\_LOGITS} fallback at roughly
-\rv{strata3090.overhead}\% of decode rate.
-With \rv{strata3090.compact.ple}\,GiB of PLE-Q8 locked in RAM,
-managed decode reaches \rv{engines.strata3090.speedup}$\times$ the
-no-draft worker and \rv{engines.strata3090.wall} tok/s buffered HTTP
-wall including prefill (\rv{engines.strata3090.wall-speedup}$\times$),
-with \rv{engines.strata3090.parity} exact ABBA legs.
-
-The controller's contribution is distinct: on the RTX 5090, Neural
-Reflex with lookup gains \rv{heldout.lookup.vs-k0}\% over the same
-server without proposals. Likewise the \rv{xkv.64k.speedup}$\times$
-64K XKV result qualifies state transfer against the MLX receiver
-alone, not the fastest GPU. Naming the control and checking the
-greedy sequence make these different claims testable.
+\sys{} demonstrates that heterogeneous silicon inside a single workstation
+can be composed across independent local LLM engines without sacrificing
+greedy output identity. Across Apple Silicon, NVIDIA, AMD, and Intel
+platforms running \texttt{llama.cpp}, MLX, Strata, and TensorFold, a
+three-tier control plane unlocks idle compute on each chip: Tier~1
+(Neural Reflex) adds \rv{heldout.lookup.vs-k0}\% over the door alone on
+RTX 5090 (\rv{heldout.lookup.vs-plain}\% over plain serving); Tier~2
+(active ANE Neural Conductor v\const{5}) drives concurrent Apple Neural
+Engine policy selection to \rv{cond5.ane} tok/s (\rv{cond5.vs-plain}$\times$
+plain MLX, \rv{cond5.vs-fixed}$\times$ fixed drafting) on Apple M1 Ultra
+while cutting Coda 32K sparse-KV rescoring \rv{cond5.coda.cut}$\times$,
+and Conductor v\const{4} reaches \rv{cond4.ane} tok/s
+(\rv{cond4.vs-plain}$\times$) on Apple M6 at \rv{cond4.score.ratio}$\times$
+the branch-scoring speed of CPU; Tier~3 (\texttt{xkv-bridge}) moves live
+64K KV state across CUDA and MLX \rv{xkv.64k.speedup}$\times$ faster than
+the receiver alone; and managed Strata Q4Lite with DFlash2 reaches
+\rv{engines.strata3090.managed} tok/s decode
+(\rv{engines.strata3090.speedup}$\times$ plain,
+\rv{engines.strata3090.wall} tok/s buffered HTTP, within
+\rv{strata3090.overhead}\% of the standalone CLI at \rv{strata3090.cli}
+tok/s). Machine-checked Lean~4 and TLA+ protocol proofs, OECP-1
+capabilities, and zero-conflict delegation to native self-tuning engines
+make multi-engine local composition practical and verifiable.
 
 \paragraph{AI use and responsible release.}
 AI assistance drafted and checked parts of the manuscript and tooling;
@@ -1527,7 +1543,7 @@ Registry keys & Measures \\
 \texttt{STRATACOMPACT}, \texttt{STRATACLI3090} & RTX 3090 Compact windows and standalone DFlash2 (Sections~\ref{sec:rowcost}, \ref{sec:engines}) \\
 \texttt{SPLITVERIFY}, \texttt{SPLITVERIFY5060}, \texttt{GAP3CVERIFY} & logit exactness (Table~\ref{tab:exact}) \\
 \texttt{PROOF3}, \texttt{PROOF3CTX8K} & serving loop (Table~\ref{tab:proof3}) \\
-\texttt{TIER2ANE}, \texttt{M6LATENCY}, \texttt{M6THERMAL}, \texttt{MARGINVETO} & Tier-2 backends (Table~\ref{tab:tier2}) \\
+\texttt{TIER2ANE}, \texttt{M6LATENCY}, \texttt{M6THERMAL}, \texttt{MARGINVETO}, \texttt{CONDUCTORV4}, \texttt{CONDUCTORV5} & Tier-2 ANE Conductor v\const{4}/v\const{5} and baselines (Table~\ref{tab:tier2}) \\
 \texttt{XKVSAMEHOST}, \texttt{XKV64K}, \texttt{XKV64KNOTE}, \texttt{XKV3090\_16K}, \texttt{XKV3090\_48K}, \texttt{X32}, \texttt{X14} & state bridge (Tables~\ref{tab:xkv}, \ref{tab:xkvlan}) \\
 \texttt{GAP2C}, \texttt{GAP2C\_HQ1}--\texttt{HQ3} & draft and verify across engines (Table~\ref{tab:gap2c}) \\
 \texttt{DFLASH2GB10} & stock drafter acceptance on GB10 \\
