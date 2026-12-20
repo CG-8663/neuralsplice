@@ -93,11 +93,7 @@ pub fn build(b: *std.Build) void {
     // coherence.zig (Pillar C), telemetry.zig (Pillar A), metacontroller.zig (Pillar B),
     // mailbox/driver/door helpers, and e2e SHM parity/ABBA tests.
     const test_step = b.step("test", "run unit and e2e metacontroller tests");
-    for ([_][]const u8{ "src/trace.zig", "src/splm.zig", "src/coherence.zig", "src/adaptive_k.zig",
-                        "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig",
-                        "src/door.zig", "src/strata_vision.zig", "src/sampling.zig", "src/engine_door.zig", "src/component_router.zig",
-                         "src/component_profiler.zig", "src/tier2_bridge.zig", "src/listen.zig",
-                         "src/prefix_scheduler.zig", "src/helios_cost.zig" }) |src| {
+    for ([_][]const u8{ "src/trace.zig", "src/splm.zig", "src/coherence.zig", "src/adaptive_k.zig", "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig", "src/door.zig", "src/strata_vision.zig", "src/sampling.zig", "src/engine_door.zig", "src/component_router.zig", "src/component_profiler.zig", "src/tier2_bridge.zig", "src/listen.zig", "src/prefix_scheduler.zig", "src/helios_cost.zig" }) |src| {
         const tmod = b.createModule(.{
             .root_source_file = b.path(src),
             .target = target,
@@ -156,4 +152,24 @@ pub fn build(b: *std.Build) void {
         .dest_dir = .{ .override = .{ .custom = "aarch64-linux" } },
     });
     aarch64_linux.dependOn(&cross_install.step);
+
+    // `zig build windows` — ReleaseFast x86_64-windows-gnu cross-compile of
+    // the engine door (engine_door.zig only; other native tools keep POSIX
+    // argv and are not in this step). Artifact lands in zig-out/windows/.
+    const windows_step = b.step("windows", "ReleaseFast x86_64-windows-gnu build of splice-engine-door");
+    const win_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
+    const win_door_mod = b.createModule(.{
+        .root_source_file = b.path("src/engine_door.zig"),
+        .target = win_target,
+        .optimize = .ReleaseFast,
+        .link_libc = true,
+    });
+    const win_door = b.addExecutable(.{
+        .name = "splice-engine-door",
+        .root_module = win_door_mod,
+    });
+    const win_install = b.addInstallArtifact(win_door, .{
+        .dest_dir = .{ .override = .{ .custom = "windows" } },
+    });
+    windows_step.dependOn(&win_install.step);
 }
