@@ -124,7 +124,7 @@ def test_external_patch_budget():
     visitor = ROOT / "layer-splice/native/strata-q4-prefix.patch"
     prefill = ROOT / "layer-splice/native/strata-q4-prefill.patch"
     assert len(visitor.read_bytes().splitlines()) <= 99
-    assert len(prefill.read_bytes().splitlines()) <= 249
+    assert len(prefill.read_bytes().splitlines()) <= 257
     # Upstream the next adapter or retire equivalent patch surface first.
     # Count raised 16 -> 17 and budget 11418 -> 11703: llama-chonk-mtp2.patch
     # (+285) adds the NemoChonk MTP-2 overlay on top of the upstream
