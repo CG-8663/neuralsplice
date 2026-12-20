@@ -518,8 +518,34 @@ const Readiness = struct {
 /// discovery and the Python door use (not every OpenAI server has /health).
 /// An auth-protected engine is only healthy for the probe when the route
 /// configured its credential — otherwise the probe's 401 would report a
-/// healthy backend as down.
+/// healthy backend as down. The probe runs under a wall-clock deadline: a
+/// refused or blackholed engine must answer false, not wedge the caller
+/// (and its thread) for as long as the OS connect retry lasts.
+const PROBE_DEADLINE_US: i128 = 2_000_000;
+
+fn probeThread(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine, result: *std.atomic.Value(bool), done: *std.atomic.Value(bool)) void {
+    result.store(engineAnswersUnbounded(alloc, io, engine), .release);
+    done.store(true, .release);
+}
+
 fn engineAnswers(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine) bool {
+    var result = std.atomic.Value(bool).init(false);
+    var done = std.atomic.Value(bool).init(false);
+    const thread = std.Thread.spawn(.{}, probeThread, .{ alloc, io, engine, &result, &done }) catch
+        return engineAnswersUnbounded(alloc, io, engine);
+    defer thread.detach();
+    const started = nowUs();
+    while (nowUs() - started < PROBE_DEADLINE_US) {
+        if (done.load(.acquire)) return result.load(.acquire);
+        std.Thread.sleep(1_000_000);
+    }
+    // Timed out: the worker may still be blocked in connect; report down and
+    // let it finish (or not) without holding the request thread. Its only
+    // effect is a stray probe response.
+    return false;
+}
+
+fn engineAnswersUnbounded(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine) bool {
     const uri = std.Uri.parse(v1Url(alloc, engine.url, "models") catch return false) catch return false;
     var client: std.http.Client = .{ .io = io, .allocator = alloc };
     defer client.deinit();
@@ -541,8 +567,8 @@ const EngineLive = struct { name: []const u8, model: []const u8, answers: bool }
 /// Every engine that serves a model, with whether it answers right now. A
 /// route entry proves neither; /v1/splice/ready stays config-only because the
 /// watchdog restarts the door on it and a busy engine must not trigger that.
-/// shortcut: no probe timeout (std connect timeouts are unimplemented in Zig
-/// 0.17), same as the relay path; add one when a route names a host that can blackhole.
+/// Each probe is deadline-bounded (PROBE_DEADLINE_US) so a dead engine
+/// reports `answers: false` instead of stalling the response.
 fn probeEngines(alloc: std.mem.Allocator, io: std.Io, engines: *const Engines) ![]EngineLive {
     var live = std.ArrayList(EngineLive).empty;
     for (engines.list) |*e| {
