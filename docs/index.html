@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>NeuralSplice | Local inference across engines</title>
-<meta name="description" content="Share a prompt across compatible inference engines or check several tokens at once on one GPU. Compare worker speed, HTTP time and output tokens." />
+<meta name="description" content="Not another engine — the formally verified control plane above llama.cpp, Strata, MLX, and compatible with engines like TensorFold. xkv-bridge moves KV state across engines, ANE Conductor v5 steers speculation, Lean 4 + TLA+ prove the 0-ULP rollback rules." />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=Mona+Sans:ital,wdth,wght@0,75..125,300..900;1,75..125,300..900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -224,7 +224,11 @@ footer .row { display: flex; justify-content: space-between; gap: 16px; flex-wra
     <span class="label label--ember">v1.0 · Apache-2.0 · Apple Silicon · NVIDIA · AMD · Intel · OpenAI :18092</span>
     <h1 class="nameplate">NeuralSplice</h1>
     <p class="hero__lede">
-      <strong>Share one live KV cache across multiple engines and composite every accelerator in your machine at once.</strong>
+      <strong>Not another engine — the formally verified control plane above llama.cpp, Strata, MLX, and compatible with engines like TensorFold.</strong>
+      NeuralSplice composes local engines on a live request without changing their greedy tokens: Neural Reflex chooses draft depth on the CPU, <a href="https://github.com/joshuawarren/neuralsplice/pull/213">ANE Conductor v5</a> picks speculation width, proposal source, prefetch depth and the certified sparse-KV budget at every verify boundary, and <strong>xkv-bridge</strong> translates live KV state across compatible engines. The rollback rules that keep rejected guesses out of the answer are proven — <a href="https://github.com/joshuawarren/neuralsplice/tree/main/formal/lean">Lean 4 proofs</a> and a <a href="https://github.com/joshuawarren/neuralsplice/blob/main/formal/SpecFabricRollback.tla">TLA+ model</a>, with 0-ULP verifier parity on every recorded leg.
+      Greedy parity held in every recorded single-worker qualification run (12/12 managed-vs-plain and 18/18 cached-vs-fresh on one RTX 3090); the honest cross-engine record includes one tie-flipped greedy token at 48K that resynchronized on the next step (<a href="https://github.com/joshuawarren/neuralsplice/blob/main/docs/xkv-bridge-long-context.md">receipt</a>).
+      On one RTX 3090, Strata Q4Lite with DFlash2 reached <strong>303.79 tok/s</strong> warm decode (within ~2% of 309.89 tok/s bare CLI) and <strong>256.7 tok/s</strong> warm code decode at occupied 240K context in an independent zero-flag retest.
+      <strong>It shares one live KV cache across multiple engines and composites every accelerator in the machine at once.</strong>
       NeuralSplice 1.0 unifies <strong>llama.cpp, MLX, Strata, and TensorFold v1.4.7+</strong> behind a three-tier control plane: Tier&nbsp;1 <strong>Neural Reflex</strong> (0.4&nbsp;µs CPU L1 speculation &amp; prefix recall), Tier&nbsp;2 off-GPU-bus Apple ANE <strong>Neural Conductor v5</strong> (160.3 tok/s on M1 Ultra, 260.3 tok/s on M6, 7.8× fewer 32K sparse-KV rescores), and Tier&nbsp;3 <strong><code>xkv-bridge</code></strong> live KV splicing across engines (7.16× at 64K), plus 2.20×–3.28× managed decode on NVIDIA GPUs — backed by Lean&nbsp;4 and TLA+ protocol proofs.
     </p>
     <div class="hero__actions">
@@ -277,7 +281,7 @@ http-proxy                     your app ──OpenAI API──▶ <span class="h
         <span class="label label--beacon">Tier 2 · active ANE control plane · #213 &amp; #210</span>
         <h3>Neural Conductor v5</h3>
         <div class="spec">Off-GPU-bus ANE · 160.3 tok/s M1 Ultra (1.81×) · 7.8× sparse-KV cut · 260.3 tok/s M6</div>
-        <p>Dispatches a 256×256 fp16 policy tile on the Apple Neural Engine concurrently with GPU verification to pick speculation width (0–4), proposal source, prefetch depth, and certified sparse-KV page budget — cutting 32K Coda rescoring 7.8× (110 vs 855 keys) while hitting 160.3 tok/s on M1 Ultra (+17% vs fixed@3) and 260.3 tok/s on M6 (5.57× faster ANE scoring) at 0-ULP parity.</p>
+        <p><a href="https://github.com/joshuawarren/neuralsplice/pull/213">Conductor v5</a> runs an active control loop beside GPU verify: one prompt-built 256×256 fp16 policy tile on the ANE picks speculation width (0–4), proposal source, prefetch depth and the certified sparse-KV budget at every boundary; the target commits only through <code>verified()</code>, so a wrong decision wastes a proposal and cannot move the committed stream off the greedy path. 0-ULP by construction — identical cache_sha256 across arms. The v4 drafter (<a href="https://github.com/joshuawarren/neuralsplice/pull/210">PR #210</a>) scored branches 5.57× faster than matched CPU batch (539.1 µs vs 3,005.5 µs) at 260.3 tok/s warm median on Apple M6. Opt-in benchmark arms today; the RTX 3090 runs used a fixed draft policy with adaptive control off.</p>
       </div>
     </div>
     <div class="plate">
@@ -350,8 +354,8 @@ http-proxy                     your app ──OpenAI API──▶ <span class="h
     </p>
     <div class="grid-3" style="margin-top:24px">
       <div class="plate">
-        <span class="label label--beacon">ANE Conductor v4 · PR #210</span>
-        <p style="margin-top:10px"><strong>5.57×</strong> faster branch scoring on Apple M6 ANE vs matched batch CPU (539.1 vs 3,005.5 µs), hitting <strong>260.3 tok/s</strong> warm median (+10.2% vs CPU batch, +116.4% vs plain MLX) with <strong>0-ULP</strong> verifier parity. Opt-in benchmark; CPU prompt lookup still leads pure copy (280.0 tok/s) and fresh train+load adds 690.7 ms.</p>
+        <span class="label label--beacon">ANE Conductor v5 · PR #213</span>
+        <p style="margin-top:10px">Active control plane: <strong>1.17×</strong> vs fixed@3 (<strong>160.3</strong> vs 137.1 tok/s, Apple M1 Ultra copy prompt) and auto@0 refusal on high-entropy prose, <strong>0-ULP</strong> by construction — identical cache_sha256 across arms (<a href="https://github.com/joshuawarren/neuralsplice/blob/main/layer-splice/receipts/2026-12-19-conductor-v5-active-control-plane.md">receipt</a>). Built on the v4 drafter (<a href="https://github.com/joshuawarren/neuralsplice/pull/210">PR #210</a>): <strong>5.57×</strong> faster branch scoring on Apple M6 ANE vs matched batch CPU (539.1 vs 3,005.5 µs), <strong>260.3 tok/s</strong> warm median (+10.2% vs CPU batch, +116.4% vs plain MLX) with <strong>0-ULP</strong> verifier parity. Opt-in benchmark; CPU prompt lookup still leads pure copy (280.0 tok/s) and fresh train+load adds 690.7 ms.</p>
       </div>
       <div class="plate">
         <span class="label label--ember">Where it doesn't win yet</span>
