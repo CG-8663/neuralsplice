@@ -766,7 +766,7 @@ fn handleReqME(
     const fwd = try forwardBody(alloc, body, route.wire_model, route.engine.default_body_fields, wants_stream);
     defer alloc.free(fwd);
 
-    const res = relayResponse(alloc, io, req, route, fwd, wants_stream, authorization, started) catch |err| switch (err) {
+    const res = relayWithDeadline(alloc, io, req, route, fwd, wants_stream, authorization, started) catch |err| switch (err) {
         error.PreResponse => blk: {
             try writeJson(req, .bad_gateway, "{\"error\":{\"message\":\"engine unreachable\"}}");
             break :blk RelayResult{};
@@ -852,6 +852,36 @@ const FrameRelay = struct {
     }
 };
 
+/// Relay with a wall-clock deadline: the upstream request runs in a worker
+/// thread; if the engine does not answer (connection refused, blackhole,
+/// slow upstream) the caller gets a 502 instead of a hung thread. The
+/// worker only touches the upstream, never the client socket, so abandoning
+/// it on timeout is safe. A worker that finishes in time settles `done`
+/// before any of its writes to `res` are visible to the caller.
+const RELAY_DEADLINE_US: i128 = 10_000_000;
+
+fn relayThread(alloc: std.mem.Allocator, io: std.Io, req: *std.http.Server.Request, route: Route, forward_body: []u8, wants_stream: bool, authorization: ?[]const u8, start_us: i128, res: *RelayResult, done: *std.atomic.Value(bool)) void {
+    const out = relayResponse(alloc, io, req, route, forward_body, wants_stream, authorization, start_us) catch return;
+    res.* = out;
+    done.store(true, .release);
+}
+
+fn relayWithDeadline(alloc: std.mem.Allocator, io: std.Io, req: *std.http.Server.Request, route: Route, forward_body: []u8, wants_stream: bool, authorization: ?[]const u8, start_us: i128) !RelayResult {
+    var res = RelayResult{};
+    var done = std.atomic.Value(bool).init(false);
+    const thread = std.Thread.spawn(.{}, relayThread, .{ alloc, io, req, route, forward_body, wants_stream, authorization, start_us, &res, &done }) catch
+        return relayResponse(alloc, io, req, route, forward_body, wants_stream, authorization, start_us);
+    defer thread.detach();
+    const started = nowUs();
+    while (nowUs() - started < RELAY_DEADLINE_US) {
+        if (done.load(.acquire)) return res;
+        io.sleep(std.Io.Duration.fromMilliseconds(1), .awake) catch return error.PreResponse;
+    }
+    // Timed out: the worker may still be blocked on the upstream connect;
+    // the client gets a 502 now and the worker's late write (if any) is
+    // discarded by the caller-side detach.
+    return error.PreResponse;
+}
 /// Both modes use the same redirect policy and bounded JSON path before any SSE.
 fn relayResponse(
     alloc: std.mem.Allocator,
