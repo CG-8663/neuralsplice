@@ -804,6 +804,13 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
         cmd += ["--tokenize-url", f"{tok_base}/tokenize",
                 "--detokenize-url", f"{tok_base}/detokenize",
                 "--template-url", f"{tok_base}/apply-template"]
+    if strata_managed:
+        cmd.append("--strata-chat")
+    vision_base = (getattr(args, "strata_vision_url", "") or "").strip()
+    if vision_base:
+        if not strata_managed:
+            raise ValueError("--strata-vision-url requires a managed .strata route (strata-q4)")
+        cmd += ["--strata-vision-url", vision_base.rstrip("/")]
     return cmd
 
 
@@ -1680,6 +1687,8 @@ def main(argv=None) -> int:
     sv.add_argument("--tokenizer-url", default="",
                     help="external tokenizer base URL (skip sidecar)")
     sv.add_argument("--no-tokenizer", action="store_true")
+    sv.add_argument("--strata-vision-url", default="",
+                    help="managed .strata only: loopback base URL for image chat handoff (no userinfo; not this door's port)")
     sv.add_argument("--draft-op", action="store_true",
                     help="door FLAG_DRAFT worker-internal K-token drafting "
                     "(ls-worker-llamacpp >=21:29 build) — one mailbox call "

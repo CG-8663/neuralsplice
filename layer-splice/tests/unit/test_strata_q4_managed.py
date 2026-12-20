@@ -141,8 +141,10 @@ def test_strata_door_cmd_defaults_managed_decode_zero_env(tmp_path: Path):
         no_tokenizer=False,
         splice_only=False,
         hot_experts=0,
+        strata_vision_url="",
     )
     cmd = splice_cli.build_door_cmd("/fake/splice-core", plan, route, args, tok_port=18193)
+    assert "--strata-chat" in cmd
     assert cmd[cmd.index("--n-ctx") + 1] == "262144"
     assert "drv2a:u32:1x262144" in cmd[cmd.index("--chans") + 1]
     assert "--managed-decode" in cmd
@@ -151,6 +153,101 @@ def test_strata_door_cmd_defaults_managed_decode_zero_env(tmp_path: Path):
     assert cmd[cmd.index("--metacontroller") + 1] == "off"
     assert cmd[cmd.index("--tokenize-url") + 1] == "http://127.0.0.1:18193/tokenize"
     assert splice_cli.native_commands(args) == []
+
+
+def test_strata_managed_always_arms_strata_chat_without_vision_url(tmp_path: Path):
+    pack = _make_fake_strata(tmp_path)
+    prof = auto_router.profile_model(str(pack))
+    route = auto_router.Route(
+        mode="monolith",
+        engine="strata-q4",
+        serve={"in": "drv2a", "out": "b2drv"},
+        verify=True,
+    )
+    plan = auto_router.emit_plan(prof, route, "s-vision")
+    base = dict(
+        model=str(pack),
+        port=18192,
+        metacontroller="online",
+        timeout=300,
+        respawn_wait=120.0,
+        n_ctx=auto_router.default_context(prof),
+        spec_k=0,
+        draft_spec="",
+        draft_model="",
+        mc_state="",
+        meta_trace="",
+        component_profile="",
+        router_state="",
+        host_profile="",
+        meta_weights="",
+        tokenizer_url="",
+        meta_max_k=None,
+        tier2_shm="",
+        no_tokenizer=False,
+        splice_only=False,
+        hot_experts=0,
+        strata_vision_url="",
+    )
+    cmd = splice_cli.build_door_cmd("/fake/splice-core", plan, route, SimpleNamespace(**base), None)
+    assert "--strata-chat" in cmd
+    assert "--strata-vision-url" not in cmd
+
+
+def test_strata_vision_url_only_on_strata_route(tmp_path: Path):
+    pack = _make_fake_strata(tmp_path)
+    prof = auto_router.profile_model(str(pack))
+    llama = auto_router.Route(mode="monolith", engine="llamacpp", serve={"in": "drv2a", "out": "b2drv"}, verify=True)
+    plan = auto_router.emit_plan(prof, llama, "s-gguf")
+    args = SimpleNamespace(
+        model=str(pack), port=8080, metacontroller="on", timeout=300, respawn_wait=120.0,
+        n_ctx=8192, spec_k=0, draft_spec="", draft_model="", mc_state="", meta_trace="",
+        component_profile="", router_state="", host_profile="", meta_weights="",
+        models_root="", tokenizer_url="", meta_max_k=None, tier2_shm="", no_tokenizer=False,
+        splice_only=False, hot_experts=0, strata_vision_url="http://127.0.0.1:1",
+    )
+    with pytest.raises(ValueError, match="strata-q4"):
+        splice_cli.build_door_cmd("/fake/splice-core", plan, llama, args, None)
+
+
+def test_strata_chat_door_passes_loopback_vision_url(tmp_path: Path):
+    pack = _make_fake_strata(tmp_path)
+    prof = auto_router.profile_model(str(pack))
+    route = auto_router.Route(
+        mode="monolith",
+        engine="strata-q4",
+        serve={"in": "drv2a", "out": "b2drv"},
+        verify=True,
+    )
+    plan = auto_router.emit_plan(prof, route, "s-vision2")
+    args = SimpleNamespace(
+        model=str(pack),
+        port=18192,
+        metacontroller="online",
+        timeout=300,
+        respawn_wait=120.0,
+        n_ctx=auto_router.default_context(prof),
+        spec_k=0,
+        draft_spec="",
+        draft_model="",
+        mc_state="",
+        meta_trace="",
+        component_profile="",
+        router_state="",
+        host_profile="",
+        meta_weights="",
+        tokenizer_url="",
+        meta_max_k=None,
+        tier2_shm="",
+        no_tokenizer=False,
+        splice_only=False,
+        hot_experts=0,
+        strata_vision_url="http://127.0.0.1:18092/",
+    )
+    cmd = splice_cli.build_door_cmd("/fake/splice-core", plan, route, args, None)
+    assert "--strata-chat" in cmd
+    i = cmd.index("--strata-vision-url")
+    assert cmd[i + 1] == "http://127.0.0.1:18092"
 
 
 def test_strata_tokenizer_bpe_and_http(tmp_path: Path):
@@ -163,7 +260,9 @@ def test_strata_tokenizer_bpe_and_http(tmp_path: Path):
     assert ids == [20, 6, 12, 18, 21]
     assert tok.detokenize(ids) == "<|im_start|>hello world_k<|im_end|>"
     prompt = tok.apply_template([{"role": "user", "content": "hi"}], add_generation_prompt=True, enable_thinking=True)
-    assert prompt == "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>\n"
+    assert prompt.endswith("<|im_start|>assistant\n<think>")
+    assert "<|im_start|>user\nhi<|im_end|>\n" in prompt
+    assert "Reasoning effort is set to high." in prompt
 
     srv = _ThreadingServer(("127.0.0.1", 0), make_handler(tok))
     port = srv.server_address[1]

@@ -23,6 +23,7 @@ const coherence = @import("coherence.zig");
 const metacontroller = @import("metacontroller.zig");
 const component_router = @import("component_router.zig");
 const sampling = @import("sampling.zig");
+const strata_vision = @import("strata_vision.zig");
 const NativeFloor = @import("component_profiler.zig").NativeFloor;
 const Channel = mailbox.Channel;
 
@@ -40,6 +41,8 @@ pub const Config = struct {
     /// The engine whose worker the door drives (adapters.SPECS key, e.g. mlx-lm);
     /// stats and health name it so each engine's mode and counters are attributable.
     engine_name: []const u8 = "",
+    strata_chat: bool = false,
+    strata_vision_url: ?[]const u8 = null,
     /// Wall-clock cap per generation request; 0 = no limit.
     timeout_s: f64 = 300,
     /// Enable the coherence watchdog.
@@ -74,6 +77,8 @@ const ChatReq = struct {
     messages: ?std.json.Value = null,
     tools: ?std.json.Value = null,
     tool_choice: ?std.json.Value = null,
+    reasoning_effort: ?[]const u8 = null,
+    chat_template_kwargs: ?std.json.Value = null,
     prompt: ?std.json.Value = null, // string or [int]
     prompt_token_ids: ?[]const u32 = null,
     max_tokens: ?usize = null,
@@ -111,6 +116,8 @@ fn templatePayload(alloc: std.mem.Allocator, req: ChatReq, reply: ?[]const u8) !
     try b.writer.print("{{\"messages\":{f}", .{std.json.fmt(req.messages.?, .{})});
     if (req.tools) |tools| try b.writer.print(",\"tools\":{f}", .{std.json.fmt(tools, .{})});
     if (req.tool_choice) |choice| try b.writer.print(",\"tool_choice\":{f}", .{std.json.fmt(choice, .{})});
+    if (req.reasoning_effort) |effort| try b.writer.print(",\"reasoning_effort\":{f}", .{std.json.fmt(effort, .{})});
+    if (req.chat_template_kwargs) |kw| try b.writer.print(",\"chat_template_kwargs\":{f}", .{std.json.fmt(kw, .{})});
     if (reply) |text| try b.writer.print(",\"content\":{f}", .{std.json.fmt(text, .{})});
     try b.writer.writeAll("}");
     return b.written();
@@ -272,7 +279,8 @@ fn parseChat(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg
     const payload = templatePayload(alloc, req, reply) catch return null;
     const body = postJson(alloc, io, client, url, payload) catch return null;
     const parsed = std.json.parseFromSliceLeaky(struct { message: std.json.Value }, alloc, body, .{ .ignore_unknown_fields = true }) catch return null;
-    return if (toolCalls(parsed.message) != 0) parsed.message else null;
+    if (parsed.message != .object) return null;
+    return if (cfg.strata_chat or toolCalls(parsed.message) != 0) parsed.message else null;
 }
 
 /// /parse-chat lives beside /apply-template on the tokenizer service.
@@ -294,6 +302,22 @@ fn detokenize(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cf
     const body = try postJson(alloc, io, client, url, payload.written());
     const parsed = try std.json.parseFromSliceLeaky(struct { content: []const u8 }, alloc, body, .{ .ignore_unknown_fields = true });
     return parsed.content;
+}
+
+const EncodedChat = struct {
+    token_ids: []u32,
+    template_meta: struct { thinking_prefilled_open: bool },
+};
+
+// Tokenize protocol delimiters separately from untrusted message text. A flat
+// prompt would interpret literal special-token spellings in tool results as roles.
+fn encodeStrataChat(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, req: ChatReq) !EncodedChat {
+    const url = cfg.template_url orelse return error.NoTokenizer;
+    const suffix = "/apply-template";
+    if (!std.mem.endsWith(u8, url, suffix)) return error.NoTokenizer;
+    const endpoint = try std.mem.concat(alloc, u8, &.{ url[0 .. url.len - suffix.len], "/encode-chat" });
+    const body = try postJson(alloc, io, client, endpoint, try templatePayload(alloc, req, null));
+    return std.json.parseFromSliceLeaky(EncodedChat, alloc, body, .{ .ignore_unknown_fields = true });
 }
 
 fn chatIds(alloc: std.mem.Allocator, io: std.Io, client: *std.http.Client, cfg: *const Config, req: ChatReq) ![]u32 {
@@ -791,6 +815,11 @@ const TextSink = struct {
     /// Keep the text back from the stream: a reply that may be a tool call is
     /// sent once, parsed, when it is complete.
     hold: bool = false,
+    // For a tool-free Strata stream only. Keep a delimiter prefix between
+    // token pieces, not an ever-growing copy of a long reasoning trace.
+    reasoning: ?bool = null,
+    prefix_checked: bool = false,
+    writing_reasoning: bool = false,
     /// The client's connection: a reply nobody waits for stops decoding.
     peer: ?std.posix.socket_t = null,
     /// Sampled requests read full logits and ignore worker pieces.
@@ -855,7 +884,7 @@ const TextSink = struct {
             }
         }
         try self.flush(end);
-        if (self.bw != null and !self.hold and end == self.text.items.len) {
+        if (self.bw != null and !self.hold and self.sent == self.text.items.len) {
             self.text.clearRetainingCapacity();
             self.sent = 0;
         }
@@ -868,10 +897,48 @@ const TextSink = struct {
             try self.text.appendSlice(self.alloc, "\u{fffd}");
         }
         try self.flush(self.text.items.len);
+        if (self.bw != null and self.reasoning != null and self.sent < self.text.items.len) {
+            try self.emitField(self.text.items[self.sent..], self.reasoning.?);
+            self.sent = self.text.items.len;
+        }
+    }
+
+    fn emitField(self: *TextSink, data: []const u8, reasoning: bool) !void {
+        if (data.len == 0) return;
+        self.writing_reasoning = reasoning;
+        defer self.writing_reasoning = false;
+        self.streamed = true;
+        self.chunk(data, null, null) catch return error.Stop;
     }
 
     fn flush(self: *TextSink, end: usize) !void {
         if (self.hold) return;
+        if (self.bw != null and self.reasoning != null) {
+            // A few models repeat the opener even when the prompt prefills it.
+            const opener = "<think>";
+            var data = self.text.items[self.sent..end];
+            if (!self.prefix_checked) {
+                if (data.len < opener.len and std.mem.startsWith(u8, opener, data)) return;
+                self.prefix_checked = true;
+                if (std.mem.startsWith(u8, data, opener)) {
+                    self.reasoning = true;
+                    self.sent += opener.len;
+                    data = data[opener.len..];
+                }
+            }
+            if (self.reasoning.?) {
+                const close = "</think>";
+                const b = boundary(data, &.{close});
+                try self.emitField(data[0..b.len], true);
+                self.sent += b.len;
+                if (!b.stop) return;
+                self.reasoning = false;
+                self.sent += close.len;
+            }
+            try self.emitField(self.text.items[self.sent..end], false);
+            self.sent = end;
+            return;
+        }
         const delta = self.text.items[self.sent..end];
         self.sent = end;
         if (self.bw == null or delta.len == 0) return;
@@ -902,7 +969,7 @@ const TextSink = struct {
         } else if (message) |m| {
             try w.print("\"delta\":{f}", .{std.json.fmt(m, .{})});
         } else if (delta) |content| {
-            try w.print("\"delta\":{{\"content\":{f}}}", .{std.json.fmt(content, .{})});
+            try w.print("\"delta\":{{\"{s}\":{f}}}", .{ if (self.writing_reasoning) "reasoning_content" else "content", std.json.fmt(content, .{}) });
         } else {
             try w.writeAll(if (reason == null) "\"delta\":{\"role\":\"assistant\"}" else "\"delta\":{}");
         }
@@ -1485,13 +1552,34 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     const parsed = std.json.parseFromSliceLeaky(ChatReq, alloc, body, .{ .ignore_unknown_fields = true }) catch
         return writeJson(req, .bad_request, "{\"error\":\"bad json\"}");
 
+    if (is_chat and cfg.strata_chat) {
+        switch (strata_vision.classifyMessages(parsed.messages)) {
+            .unsupported_media => return writeJson(req, .bad_request, "{\"error\":\"unsupported multimodal content (video/audio); only image_url handoff is supported\"}"),
+            .image => {
+                strata_vision.handoffVision(alloc, io, cfg.strata_vision_url, cfg.listen, cfg.port, req, body, parsed.stream) catch |e| switch (e) {
+                    error.VisionNotConfigured => return writeJson(req, .bad_request, "{\"error\":\"strata vision handoff not configured; pass --strata-vision-url to a loopback endpoint\"}"),
+                    error.BadVisionUrl, error.RemoteVisionUrl, error.VisionRecursion => return writeJson(req, .bad_request, "{\"error\":\"invalid --strata-vision-url\"}"),
+                    error.VisionRelayFailed, error.WriteFailed => return writeJson(req, .bad_gateway, "{\"error\":\"strata vision handoff failed\"}"),
+                    error.OutOfMemory => return writeJson(req, .internal_server_error, "{\"error\":\"out of memory\"}"),
+                };
+                return;
+            },
+            .text_only => {},
+        }
+    }
+
     if (parsed.n != 1) return writeJson(req, .bad_request, "{\"error\":\"n must be 1\"}");
     if (!sampling.Params.valid(parsed.temperature, parsed.top_p))
         return writeJson(req, .bad_request, "{\"error\":\"temperature must be in [0, 2] and top_p in (0, 1]\"}");
     const stops = parseStops(alloc, parsed.stop) catch
         return writeJson(req, .bad_request, "{\"error\":\"stop must be one to four non-empty strings\"}");
     const started = nowUs();
-    const ids = chatIds(alloc, io, client, cfg, parsed) catch
+    const structured = cfg.strata_chat and is_chat and parsed.messages != null;
+    if (structured and (parsed.prompt != null or parsed.prompt_token_ids != null))
+        return writeJson(req, .bad_request, "{\"error\":\"send messages or prompt tokens, not both\"}");
+    const encoded: ?EncodedChat = if (structured) encodeStrataChat(alloc, io, client, cfg, parsed) catch
+        return writeJson(req, .bad_request, "{\"error\":\"invalid Strata chat request or unavailable tokenizer\"}") else null;
+    const ids = if (encoded) |enc| enc.token_ids else chatIds(alloc, io, client, cfg, parsed) catch
         return writeJson(req, .bad_request, "{\"error\":\"cannot resolve prompt to token ids (send prompt_token_ids or configure --tokenize-url)\"}");
     const n_asked = asked(parsed);
     const req_id = epochSec();
@@ -1535,6 +1623,9 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     const root_ev: ?*RootEvidence = if (root != null) &rev else null;
     var sink = TextSink{ .alloc = alloc, .io = io, .client = client, .cfg = cfg, .stops = stops, .id = req_id, .is_chat = is_chat, .peer = peer, .sampled = sampled != null };
     const tools: ?ChatReq = if (is_chat and parsed.messages != null and offersTools(parsed)) parsed else null;
+    if (parsed.stream and tools == null) {
+        if (encoded) |enc| sink.reasoning = enc.template_meta.thinking_prefilled_open;
+    }
     if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root, tools, sampled);
 
     door.mu.lockUncancelable(io);
@@ -1555,7 +1646,8 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         "";
     const visible = if (stops.len > 0) res.tokens[0..sink.ends.items.len] else res.tokens;
     const returned = try tokenIds(alloc, visible, res.stats.terminal_id);
-    const message: ?std.json.Value = if (tools) |t| parseChat(alloc, io, client, cfg, t, text) else null;
+    const message: ?std.json.Value = if (structured) parseChat(alloc, io, client, cfg, parsed, text) orelse
+        return writeJson(req, .bad_gateway, "{\"error\":\"Strata response parser failed\"}") else if (tools) |t| parseChat(alloc, io, client, cfg, t, text) else null;
     var out = std.Io.Writer.Allocating.init(alloc);
     try sink.beginChoice(&out.writer);
     if (message) |m|
@@ -1609,6 +1701,19 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
     var message: ?std.json.Value = null;
     if (tools) |t| {
         message = parseChat(alloc, io, sink.client, cfg, t, sink.text.items);
+        if (cfg.strata_chat and message == null) {
+            try bw.writer.writeAll("data: {\"error\":{\"message\":\"Strata response parser failed\"}}\n\ndata: [DONE]\n\n");
+            try bw.end();
+            return;
+        }
+        // OpenAI stream deltas identify parallel calls by index, unlike buffered messages.
+        if (cfg.strata_chat) if (message) |m| {
+            if (m.object.get("tool_calls")) |calls| {
+                if (calls == .array) for (calls.array.items, 0..) |*call, i| {
+                    if (call.* == .object) try call.object.put(alloc, "index", .{ .integer = @intCast(i) });
+                };
+            }
+        };
         sink.hold = false;
         if (message) |m| sink.frame(null, m, null, null) catch return else try sink.flush(sink.text.items.len);
     }
