@@ -102,6 +102,20 @@ def test_managed_uses_the_same_binaries_and_tokenizer_as_plain(tmp_path, monkeyp
     assert {key: env[key] for key in paths} == {key: str(Path(p).resolve()) for key, p in paths.items()}
 
 
+def test_plain_matches_managed_context_and_vram_reserve(tmp_path, monkeypatch):
+    args = _ns(plain_port=28292, tok_port=28193, tokenizer="tok", repo=tmp_path,
+               venv_python="python", splice_core="core", worker_bin="worker", out=tmp_path)
+    monkeypatch.setattr(gate.subprocess, "Popen", lambda argv, **kwargs: argv)
+    monkeypatch.setattr(gate, "http_get_json", lambda *a, **kw: (200, {}))
+    monkeypatch.setattr(gate.time, "sleep", lambda _: None)
+    (worker, door, _), _ = gate.start_plain(args, tmp_path)
+    assert door[door.index("--n-ctx") + 1] == "262144"
+    assert worker[worker.index("--n-ctx") + 1] == "262144"
+    assert "drv2a:u32:1x262144;" in door[door.index("--chans") + 1]
+    assert worker[worker.index("--vram-reserve-mib") + 1] == "4000"
+    assert "--no-draft" in worker
+
+
 def test_watchdog_probe_is_text():
     assert "400" in gate.WATCHDOG_PROBE
     assert not gate.WATCHDOG_PROBE.strip().startswith("[")
@@ -161,7 +175,8 @@ def _fake_launch(monkeypatch, row="prefill pos=240000 reused=0 ms=1.0\n"):
 
 def _run_panel(tmp_path, monkeypatch, prompts, legs, expected):
     def get(port, path, **kwargs):
-        return 200, {"mode": "managed-decode", "engine": "strata", "data": [{"id": "m"}], "spec": {"offered": 42}}
+        return 200, {"mode": "managed-decode", "engine": "strata", "data": [{"id": "m"}],
+                     "spec": {"offered": 42, "accepted": 19}}
 
     monkeypatch.setattr(gate, "http_get_json", get)
     argv = ["--legs", legs, "--out", str(tmp_path), "--model-name", "m", "--prompts", str(prompts)]
@@ -175,11 +190,26 @@ def _run_panel(tmp_path, monkeypatch, prompts, legs, expected):
 def test_short_panel_reports_missing_token_on_either_arm(monkeypatch, plain, managed):
     key = "watchdog-probe"
     monkeypatch.setattr(gate, "collect_panel", lambda *args: {key: managed})
-    monkeypatch.setattr(gate, "http_get_json", lambda *args: (200, {"spec": {"offered": 1}}))
+    monkeypatch.setattr(gate, "http_get_json", lambda *args: (200, {"spec": {"offered": 1, "accepted": 1}}))
     result = gate.leg_short_panel(_ns(), [], {key: plain})
     assert result["differing"] == [{"prompt": key, "first_divergence": 1,
                                    "plain_token": 2 if len(plain) == 2 else None,
                                    "managed_token": 2 if len(managed) == 2 else None}]
+
+
+@pytest.mark.parametrize("spec, valid", [
+    ({"offered": 1, "accepted": 1}, True),
+    ({"offered": 2, "accepted": 0}, False),
+    ({"offered": 2, "accepted": 3}, False),
+    ({"offered": 1}, False),
+    ({"accepted": 1}, False),
+])
+def test_short_panel_needs_real_draft_acceptance(monkeypatch, spec, valid):
+    ids = {"watchdog-probe": list(range(gate.GEN))}
+    monkeypatch.setattr(gate, "collect_panel", lambda *args: ids)
+    monkeypatch.setattr(gate, "http_get_json", lambda *args: (200, {"spec": spec}))
+    result = gate.leg_short_panel(_ns(), [], ids)
+    assert (result["error"] == "") is valid
 
 
 def test_plain_failure_does_not_skip_long_cache(tmp_path, monkeypatch):

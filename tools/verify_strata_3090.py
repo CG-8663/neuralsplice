@@ -20,14 +20,10 @@ Legs:
   short_panel       live managed door (`splice up`, no tuning overrides) plus an optional
                     plain arm (splice-core + ls-worker-strata-q4 --no-draft,
                     no watchdog/intervene -- a clean decode reference):
-                    Wiktor's 12-prompt greedy panel over prompt_token_ids, raw
-                    ids compared position by position with the first
-                    divergence index reported ("idx 51"/"idx 131" granularity),
-                    per-prompt FNV-64 checked against the strata-q4-lite
-                    reference hashes, and a repetition-inducing watchdog probe
-                    prompt included so a managed-door rollback that desyncs
-                    door text from committed worker KV has a prompt that can
-                    fire it.
+                    Compare raw IDs on the published 12-prompt panel and
+                    the watchdog probe. Report the first divergent index,
+                    check the 12 strata-q4-lite reference hashes and require
+                    real draft acceptance.
   long_cache        240K-token resident-prefix leg on the same managed
                     instance: --hits follow-ups, each requiring the worker's
                     `prefill pos=… reused=…` log to report reused>0 — STRICT:
@@ -215,6 +211,8 @@ def start_managed(a, tmp, tag="warm"):
 
 def start_plain(a, tmp):
     """Arm A: the same worker through the same door shape, --no-draft serial."""
+    from layersplice.adapters import STRATA_CONTEXT
+
     session = f"gate{os.getpid()}"
     ready_file = tmp / "plain.ready"
     for ch in ("drv2a", "b2drv"):
@@ -236,11 +234,11 @@ def start_plain(a, tmp):
 
     door_argv = [str(a.splice_core), "serve",
                  "--session", session, "--in", "drv2a", "--out", "b2drv",
-                 "--chans", "drv2a:u32:1x8192;b2drv:u32:1x1x248320",
+                 "--chans", f"drv2a:u32:1x{STRATA_CONTEXT};b2drv:u32:1x1x248320",
                  "--listen", f"127.0.0.1:{a.plain_port}",
                  "--model", a.model_name, "--engine", "strata",
                  "--metacontroller", "off",
-                 "--timeout", "300", "--respawn-wait", "120.0", "--n-ctx", "8192",
+                 "--timeout", "300", "--respawn-wait", "120.0", "--n-ctx", str(STRATA_CONTEXT),
                  "--tokenize-url", f"http://127.0.0.1:{a.tok_port}/tokenize",
                  "--detokenize-url", f"http://127.0.0.1:{a.tok_port}/detokenize",
                  "--template-url", f"http://127.0.0.1:{a.tok_port}/apply-template"]
@@ -252,6 +250,7 @@ def start_plain(a, tmp):
                    "--model", str(a.model), "--layers", "0:40",
                    "--session", session, "--chan-in", "drv2a", "--chan-out", "b2drv",
                    "--parts", "all", "--first", "--last", "--no-draft",
+                   "--n-ctx", str(STRATA_CONTEXT), "--vram-reserve-mib", "4000",
                    "--ready-file", str(ready_file), "--tokenizer", str(a.tokenizer)]
     p_worker = subprocess.Popen(worker_argv, env=clean_env(),
                               stdout=(Path(a.out) / "worker-plain.log").open("wb"),
@@ -366,10 +365,9 @@ def plain_reference(a, prompts):
                 kill_group(p)
 
 
-def leg_short_panel(a, prompts, plain_ids):
-    """Wiktor's 12-prompt panel: raw-ID parity, per-position divergence."""
+def compare_panel(managed, plain_ids):
+    """Compare raw IDs and the published 12-prompt hashes independently."""
     rows, differing = [], []
-    managed = collect_panel(a.port, a.model_name, prompts)
     for pi, (name, ids) in enumerate(managed.items()):
         row = {"prompt": name, "n": len(ids), "fnv64": fnv64_strata(ids)}
         if plain_ids is not None:
@@ -387,18 +385,22 @@ def leg_short_panel(a, prompts, plain_ids):
                 differing.append({"prompt": name, "fnv64": row["fnv64"],
                                   "note": "managed output != strata-q4-lite reference"})
         rows.append(row)
+    return rows, differing
 
+
+def leg_short_panel(a, prompts, plain_ids):
+    rows, differing = compare_panel(collect_panel(a.port, a.model_name, prompts), plain_ids)
     _, stats = http_get_json(a.port, "/v1/splice/stats")
-    offered = stats.get("spec", {}).get("offered", 0)
-    if not offered:
-        differing.append({"prompt": "<stats>", "note": "managed door offered no drafts"})
+    spec = stats.get("spec", {})
+    offered, accepted = spec.get("offered", 0), spec.get("accepted", 0)
+    error = f"raw-ID divergence on {len(differing)} prompt(s): {differing[:4]}" if differing else ""
+    if not error and not 0 < accepted <= offered:
+        error = f"invalid draft counts: accepted={accepted}, offered={offered}"
 
     fnv_hits = sum(1 for r in rows[:12] if r.get("pr198_match"))
     return {"panel": rows, "differing": differing,
             "cross_binary_fnv64": f"{fnv_hits}/12",
-            "spec_offered": offered,
-            "error": "" if not differing else
-            f"raw-ID divergence on {len(differing)} prompt(s): {differing[:4]}"}
+            "spec_offered": offered, "spec_accepted": accepted, "error": error}
 
 
 def restart_managed(a, procs):
