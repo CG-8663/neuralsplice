@@ -189,7 +189,7 @@ struct Q4LiteWorkerAdapter {
         struct sysinfo si;
         if (sysinfo(&si) == 0 && si.mem_unit > 0) {
             const size_t free_ram = static_cast<size_t>(si.freeram) * si.mem_unit;
-            return std::max(free_ram / 2, size_t{1} << 30);
+            return free_ram / 2;
         }
 #endif
         return size_t{16} << 30;
@@ -209,15 +209,23 @@ struct Q4LiteWorkerAdapter {
     template<class Apply>
     bool snapshot_restore(const int32_t* ids, int n, int chunk, int& reused, int& next,
                           Apply&& apply, bool* attempted) {
+        // Pick the longest eligible candidate across both tiers before
+        // copying — restore() also accepts short chunk-aligned boundary
+        // matches, so a device-resident ancestor must not shadow a
+        // longer host snapshot. Device wins only on equal length.
+        const int dev_len = images.match_len(ids, n, chunk);
+        const int host_len = host_images.match_len(ids, n, chunk);
+        auto& first_tier = host_len > dev_len ? host_images : images;
+        auto& second_tier = host_len > dev_len ? images : host_images;
         bool att = false;
-        if (images.restore(ids, n, chunk, reused, next, apply, &att)) {
+        if (first_tier.restore(ids, n, chunk, reused, next, apply, &att)) {
             if (attempted) *attempted = att;
             return true;
         }
-        const bool att_dev = att;
+        const bool att_first = att;
         att = false;
-        const bool ok = host_images.restore(ids, n, chunk, reused, next, apply, &att);
-        if (attempted) *attempted = att_dev || att;
+        const bool ok = second_tier.restore(ids, n, chunk, reused, next, apply, &att);
+        if (attempted) *attempted = att_first || att;
         return ok;
     }
 
@@ -244,6 +252,16 @@ struct Q4LiteWorkerAdapter {
         }
         const bool on_device = bytes <= images.byte_limit();
         auto& store = on_device ? images : host_images;
+        // Evict before the closure allocates: save() admits the fresh
+        // image after capture runs, so without reserve() the pinned or
+        // device peak is old_bytes + new_bytes — up to 2x the budget
+        // on consecutive large saves.
+        if (!store.reserve(bytes)) {
+            ++snap_stats.rejected;
+            fprintf(stderr, "ls-worker-strata-q4: snap n=%d bytes=%zu tier=%s rejected=headroom\n",
+                    n, bytes, on_device ? "device" : "host");
+            return false;
+        }
         const bool saved = store.save(ids, n, first, boundary, [&](LsQ4CudaImage& image, size_t limit) {
             if (bytes > limit) return false;
             uint8_t* allocation = nullptr;

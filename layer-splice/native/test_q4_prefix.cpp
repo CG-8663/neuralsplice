@@ -32,15 +32,21 @@ struct CpuQ4Engine {
     template<class Apply>
     bool snapshot_restore(const int32_t* ids, int n, int ch, int& reused, int& next,
                           Apply&& apply, bool* attempted) {
+        // Longest eligible candidate across both tiers wins; device only
+        // on a tie (mirrors the CUDA adapter).
+        const int dev_len = images.match_len(ids, n, ch);
+        const int host_len = host_images.match_len(ids, n, ch);
+        auto& first_tier = host_len > dev_len ? host_images : images;
+        auto& second_tier = host_len > dev_len ? images : host_images;
         bool att = false;
-        if (images.restore(ids, n, ch, reused, next, apply, &att)) {
+        if (first_tier.restore(ids, n, ch, reused, next, apply, &att)) {
             if (attempted) *attempted = att;
             return true;
         }
-        const bool att_dev = att;
+        const bool att_first = att;
         att = false;
-        const bool ok = host_images.restore(ids, n, ch, reused, next, apply, &att);
-        if (attempted) *attempted = att_dev || att;
+        const bool ok = second_tier.restore(ids, n, ch, reused, next, apply, &att);
+        if (attempted) *attempted = att_first || att;
         return ok;
     }
     bool prefill(const int32_t* ids, int n, std::vector<float>*, int& next, std::string&) {
@@ -49,12 +55,16 @@ struct CpuQ4Engine {
         next = state.back() * 17 + 3;
         return true;
     }
+    size_t save_peak = 0; // observed byte_count + new bytes inside capture
     bool save_prefix(const int32_t* ids, int n, int first, bool boundary) {
         // Same tier pick as the CUDA adapter: device budget first, host
-        // spill for everything bigger.
+        // spill for everything bigger; reserve() evicts before capture
+        // allocates so the peak stays inside the tier budget.
         const size_t bytes = state.size() * sizeof(int32_t);
         auto& store = bytes <= images.byte_limit() ? images : host_images;
+        if (!store.reserve(bytes)) return false;
         return store.save(ids, n, first, boundary, [&](LsQ4HostImage& image, size_t cap) {
+            save_peak = std::max(save_peak, store.byte_count() + bytes);
             if (state.size() != static_cast<size_t>(n) || bytes > cap ||
                 !std::equal(state.begin(), state.end(), ids)) return false;
             image.bytes.resize(bytes);
@@ -270,11 +280,66 @@ static void test_snapshot_spills_to_host_tier() {
     p.clear_owner();
 }
 
+static void test_longest_match_across_tiers() {
+    // A short device-resident ancestor must not shadow a longer host
+    // snapshot — the restore picks the longest eligible candidate
+    // across both tiers.
+    CpuQ4Engine e;
+    LsQ4Prefix p;
+    int next = 0, reused = 0;
+    e.images.set_byte_limit(4 * sizeof(int32_t)); // device tier: 16 B
+    std::vector<int32_t> big;
+    for (int i = 0; i < 24; ++i) big.push_back(i + 1);
+    run_prefix(p, e, big, next, reused);            // 96 B -> host tier
+    const std::vector<int32_t> short_ids{1, 2, 3, 4};
+    e.reset();
+    run_prefix(p, e, short_ids, next, reused);      // 16 B -> device tier
+    assert(e.images.size() == 1 && e.host_images.size() == 1);
+
+    e.reset();
+    const int calls_before = e.calls;
+    run_prefix(p, e, big, next, reused);
+    assert(reused == 24 && e.calls == calls_before); // exact host entry, no recompute
+
+    // A longer host boundary also beats a short device ancestor.
+    CpuQ4Engine e2;
+    LsQ4Prefix p2;
+    e2.images.set_byte_limit(4 * sizeof(int32_t));
+    std::vector<int32_t> mid(big.begin(), big.begin() + 20); // 80 B -> host
+    run_prefix(p2, e2, mid, next, reused);
+    e2.reset();
+    run_prefix(p2, e2, short_ids, next, reused);             // 16 B -> device
+    e2.reset();
+    const int calls2 = e2.calls;
+    run_prefix(p2, e2, big, next, reused);
+    assert(reused == 20 && e2.calls == calls2 + 1); // host boundary + 4-token suffix
+}
+
+static void test_save_peak_stays_in_budget() {
+    // save() admits the fresh image inside its capture callback, before
+    // evicting — reserve() must evict first so the transient pinned
+    // peak never exceeds the tier budget on replacement saves.
+    CpuQ4Engine e;
+    LsQ4Prefix p;
+    int next = 0, reused = 0;
+    e.images.set_byte_limit(4 * sizeof(int32_t));      // device: 16 B
+    e.host_images.set_byte_limit(40 * sizeof(int32_t)); // host: 160 B
+    std::vector<int32_t> a, b;
+    for (int i = 0; i < 24; ++i) { a.push_back(i + 1); b.push_back(i + 100); }
+    run_prefix(p, e, a, next, reused);  // 96 B -> host
+    run_prefix(p, e, b, next, reused);  // 96 B -> host, evicts a first
+    assert(e.save_peak <= e.host_images.byte_limit());
+    assert(e.host_images.size() == 1 && !e.host_images.has_exact(a.data(), 24)
+           && e.host_images.has_exact(b.data(), 24));
+}
+
 int main() {
     test_short_and_chunk_replay();
     test_owner_epoch_and_root_aba();
     test_restore_failure_and_budget();
     test_lru_slots_and_byte_budget();
     test_snapshot_spills_to_host_tier();
+    test_longest_match_across_tiers();
+    test_save_peak_stays_in_budget();
     std::cout << "Q4 prefix cache behavior: ok\n";
 }

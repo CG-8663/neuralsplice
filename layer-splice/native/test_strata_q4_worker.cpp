@@ -78,21 +78,26 @@ struct FakeQ4Engine {
     template<class Apply>
     bool snapshot_restore(const int32_t* ids, int n, int ch, int& reused, int& next,
                           Apply&& apply, bool* attempted) {
+        const int dev_len = images.match_len(ids, n, ch);
+        const int host_len = host_images.match_len(ids, n, ch);
+        auto& first_tier = host_len > dev_len ? host_images : images;
+        auto& second_tier = host_len > dev_len ? images : host_images;
         bool att = false;
-        if (images.restore(ids, n, ch, reused, next, apply, &att)) {
+        if (first_tier.restore(ids, n, ch, reused, next, apply, &att)) {
             if (attempted) *attempted = att;
             return true;
         }
-        const bool att_dev = att;
+        const bool att_first = att;
         att = false;
-        const bool ok = host_images.restore(ids, n, ch, reused, next, apply, &att);
-        if (attempted) *attempted = att_dev || att;
+        const bool ok = second_tier.restore(ids, n, ch, reused, next, apply, &att);
+        if (attempted) *attempted = att_first || att;
         return ok;
     }
     bool save_prefix(const int32_t* ids, int n, int first, bool boundary) {
         saved_pos = n;
         const size_t bytes = history.size() * sizeof(int32_t);
         auto& store = bytes <= images.byte_limit() ? images : host_images;
+        if (!store.reserve(bytes)) return false;
         return store.save(ids, n, first, boundary, [&](LsQ4HostImage& image, size_t cap) {
             if (history.size() != static_cast<size_t>(n) || bytes > cap ||
                 !std::equal(history.begin(), history.end(), ids)) return false;
