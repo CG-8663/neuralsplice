@@ -1,6 +1,6 @@
 """The slot relay serves a llama-server's --slot-save-path to a router on another host.
 
-GET /slots/<name> sends a composer slot file once: the request that deletes the file sends it, and a request that
+GET /slots/<name> sends a composer slot file once: the request that renames the file sends it, and a request that
 finds it gone gets 404. The relay serves no other file, and on every slot request it deletes composer slot files
 older than STALE_S, which covers a router that saved a slot and never fetched it. Slot files hold prompt-derived
 state, so the relay answers only loopback peers and the addresses it was told to allow (403 for any other); bound
@@ -13,7 +13,9 @@ import os
 import re
 import shutil
 import time
+import uuid
 from collections.abc import Collection, Mapping
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -25,12 +27,19 @@ STALE_S = 600.0
 
 
 def _sweep(slot_dir: Path, now: float) -> None:
-    for path in slot_dir.glob("composer-*.bin"):
+    for path in slot_dir.glob("composer-*"):
+        claimed = re.fullmatch(r"composer-[0-9a-f]{32}\.claimed-[0-9a-f]{32}", path.name)
+        if not claimed and not NAME.fullmatch(path.name):
+            continue
         try:
-            if NAME.fullmatch(path.name) and now - path.stat().st_mtime > STALE_S:
+            if now - path.stat().st_mtime > STALE_S:
                 path.unlink(missing_ok=True)
         except FileNotFoundError:
             pass  # a concurrent request took it
+        except PermissionError:
+            if not claimed:
+                raise
+            # Windows can still have a slow transfer open. Retry on the next sweep.
 
 
 def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -65,14 +74,12 @@ def make_relay(slot_dir: Path, bind: str, port: int, allow: Collection[str] = ()
                 return
             _sweep(slot_dir, time.time())
             path = slot_dir / name
-            try:
-                file = path.open("rb")
-            except FileNotFoundError:
-                self._json(404, {"error": f"no slot file {name}"})
-                return
-            with file:
+            claimed = path.with_suffix(f".claimed-{uuid.uuid4().hex}")
+            with ExitStack() as stack:
                 try:
-                    path.unlink()  # the claim: of concurrent requests, only the one that deletes the file sends it
+                    path.rename(claimed)
+                    stack.callback(claimed.unlink, missing_ok=True)
+                    file = stack.enter_context(claimed.open("rb"))
                 except FileNotFoundError:
                     self._json(404, {"error": f"no slot file {name}"})
                     return

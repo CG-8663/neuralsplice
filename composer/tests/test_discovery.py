@@ -290,6 +290,27 @@ def test_refresh_health_failover(live):
     assert stale.engines[0].family == "openai"  # identity kept from the healthy probe
 
 
+def test_discovery_and_refresh_overlap_probes_but_keep_input_order(monkeypatch):
+    import time
+
+    urls = ("http://127.0.0.1:1234", "http://127.0.0.1:8080")
+    second = threading.Event()
+
+    def probe(url, **kwargs):
+        if url == urls[0]:
+            assert second.wait(timeout=2), "second probe never started"
+        else:
+            second.set()
+        return discovery.DiscoveredEngine(url, "openai", (url,), True, 0.1, NOW().isoformat())
+
+    monkeypatch.setattr(discovery, "probe_endpoint", probe)
+    snap = discovery.discover(urls, host=HOST, clock=time.perf_counter, nonce=lambda: "0")
+    assert tuple(engine.url for engine in snap.engines) == urls
+    second.clear()
+    fresh = discovery.refresh_health(snap, clock=time.perf_counter)
+    assert tuple(engine.url for engine in fresh.engines) == urls
+
+
 def test_to_plan_dict(live):
     snap = discovery.discover([live], clock=__import__("time").perf_counter,
                             nonce=lambda: "00", now=NOW, host=HOST)

@@ -12,8 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from hccomposer import service
-from hccomposer import tensorfold
+from hccomposer import service, tensorfold
 from hccomposer.discovery import DiscoveredEngine, TopologySnapshot
 from hccomposer.hardware import HostInventory
 from hccomposer.linkprobe import LinkMeasurement
@@ -22,7 +21,7 @@ from hccomposer.planfile import identity_fingerprint, load_modes
 from hccomposer.planner import EngineCost
 from hccomposer.router import _endpoint, load_router
 from hccomposer.splice_server import HttpSpecExecutor, Splice, load_splice
-from test_router import lab, serving  # noqa: F401
+from test_router import lab as lab
 from test_splice import FakeSpec
 
 PROBED = "2026-12-10T19:00:00+00:00"
@@ -592,7 +591,8 @@ def native_door(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.discovery, "DEFAULT_STATE", tmp_path / "topology.json")
     monkeypatch.setattr(cli.service, "DEFAULT_SERVICE_STATE", tmp_path / "svc")
     monkeypatch.setenv("PATH", str(tmp_path))
-    (tmp_path / "splice-engine-door").symlink_to("/bin/true")
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli, "_engine_door", lambda: str(tmp_path / "splice-engine-door"))
     monkeypatch.setattr(os, "execv", lambda path, argv: launched.append(argv))
     return launched
 
@@ -830,7 +830,7 @@ def test_up_dry_run_renders_but_does_not_serve(tmp_path, monkeypatch, capsys):
 def test_install_linux_places_units_and_enables_the_door(tmp_path):
     deploy = tmp_path / "deploy"
     deploy.mkdir()
-    for name in service.SYSTEMD_UNITS + ("splice-healthcheck.sh",):
+    for name in (*service.SYSTEMD_UNITS, "splice-healthcheck.sh"):
         (deploy / name).write_text(f"# {name}\n")
     home = tmp_path / "home"
     ran = []
@@ -846,10 +846,15 @@ def test_install_linux_places_units_and_enables_the_door(tmp_path):
             "splice-frontdoor-healthcheck.timer"] in ran
 
 
-def test_install_darwin_places_plists_and_bootstraps(tmp_path):
+@pytest.mark.parametrize("uid", [501, None])
+def test_install_darwin_places_plists_and_bootstraps(tmp_path, monkeypatch, uid):
+    if uid is None:
+        monkeypatch.delattr(os, "getuid", raising=False)
+    else:
+        monkeypatch.setattr(os, "getuid", lambda: uid, raising=False)
     deploy = tmp_path / "deploy"
     deploy.mkdir()
-    for name in service.LAUNCHD_PLISTS + ("splice-healthcheck.sh",):
+    for name in (*service.LAUNCHD_PLISTS, "splice-healthcheck.sh"):
         (deploy / name).write_text(f"<!-- {name} -->\n")
     home = tmp_path / "home"
     ran = []
@@ -860,7 +865,7 @@ def test_install_darwin_places_plists_and_bootstraps(tmp_path):
         plist = home / "Library/LaunchAgents" / name
         assert plist.is_file()
         bootstraps = [a for a in ran if a[:2] == ["launchctl", "bootstrap"]]
-        assert ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)] in bootstraps
+        assert ["launchctl", "bootstrap", f"gui/{uid or 0}", str(plist)] in bootstraps
 
 
 def test_install_reports_every_failure_instead_of_stopping(tmp_path):

@@ -52,7 +52,8 @@ M_5060_ADAPTIVE = Measured(
     "llamacpp", "RTX 5060 Ti", "adaptive draft depth, Qwen3-4B Q4_K_M", 1.446, "ENGADAPT5060",
     "receipts/2026-12-16-5060ti-adaptive-k-mixed/README.md")
 M_3090_STRATA_MANAGED = Measured(
-    "strata", "RTX 3090", "Strata Q4Lite + DFlash2 managed decode, Qwen4-35B-A3B Compact (303.79 tok/s decode; 280.35 HTTP wall)",
+    "strata", "RTX 3090", "Strata Q4Lite + DFlash2 managed decode, Qwen4-35B-A3B Compact "
+    "(303.79 tok/s decode; 280.35 HTTP wall)",
     2.20, "ENGSTRATA3090",
     "receipts/2026-12-19-rtx3090-strata-e2e-managed/receipt.json")
 M_STRATA_OWN = Measured(
@@ -107,7 +108,8 @@ _YASAKANI_NOTE = (
 PAIRS: dict[str, tuple[Pair, ...]] = {
     "nvidia-cuda": (
         Pair("strata", "Strata runs the Qwen4 MoE packs on its own CUDA engine with built-in MTP speculation",
-             "receipt", families=("qwen4exp",), measured=(M_3090_STRATA_MANAGED, M_3090_DFLASH, M_5060_NGRAM, M_STRATA_OWN),
+             "receipt", families=("qwen4exp",),
+             measured=(M_3090_STRATA_MANAGED, M_3090_DFLASH, M_5060_NGRAM, M_STRATA_OWN),
              model_note="Strata reads its own .strata packs (Qwen4-35B-A3B on the strata-engine Hugging Face "
                         "repository, with published SHA256SUMS); it cannot load a GGUF. Keep the GGUF for llama.cpp."),
         Pair("tqllm", "tqLLM is the second engine that decodes PTQ1_0 ternary weights on CUDA", "upstream",
@@ -171,6 +173,7 @@ BINARIES: dict[str, tuple[str, ...]] = {
     "tensorfold": ("tensorfold",),
     "yasakani": ("yasakani",),
     "ollama": ("ollama",),
+    "lmstudio": ("lms",),
     "sushi": ("sushi",),
 }
 
@@ -213,12 +216,14 @@ def _off_path(family: str, build_dirs: Sequence[str]) -> str | None:
     """An executable of `family` in a conventional build directory (llama.cpp only), else None."""
     if family != PORTABLE:
         return None
+    suffixes = (".exe", ".cmd", ".bat") if sys.platform == "win32" else ("",)
     for pattern in build_dirs:
         for directory in sorted(glob.glob(os.path.expanduser(pattern))):
             for name in BINARIES[family]:
-                candidate = os.path.join(directory, name)
-                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                    return candidate
+                for suffix in suffixes:
+                    candidate = os.path.join(directory, name + suffix)
+                    if os.path.isfile(candidate) and (suffix or os.access(candidate, os.X_OK)):
+                        return candidate
     return None
 
 
@@ -242,8 +247,7 @@ def detect_engines(which: Which = _which, probe: Probe | None = None,
             found[family] = "installed"
     probe = probe or (lambda url: discovery.probe_endpoint(
         url, clock=time.perf_counter, now=lambda: datetime.now(UTC)))
-    for url in discovery.default_endpoint_urls():
-        engine = probe(url)
+    for engine in discovery.probe_all(discovery.default_endpoint_urls(), probe):
         if engine.healthy and engine.family in recommend.ENGINE_CATALOG:
             found[engine.family] = "running"
     return found

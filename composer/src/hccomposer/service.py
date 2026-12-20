@@ -519,7 +519,7 @@ def install(
     elif system == "Darwin":
         target = home / "Library/LaunchAgents"
         share = home / ".local/share/splice/deploy"
-        uid = os.getuid()
+        uid = os.getuid() if hasattr(os, "getuid") else 0
         steps = [
             ("copy", deploy / name, target / name) for name in LAUNCHD_PLISTS
         ]

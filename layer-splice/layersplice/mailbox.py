@@ -7,12 +7,15 @@ futex syscall pair supplies the release/acquire edge for the payload.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import mmap
 import os
+import platform
 import struct
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 
@@ -59,19 +62,18 @@ FLAG_DRAFT_ADAPTIVE = 1 << 31
 _SPIN_NS = 20_000
 
 _DARWIN = sys.platform == "darwin"
-_SHM_DIR = os.environ.get(
-    "LSP1_SHM_DIR", "/tmp" if _DARWIN else "/dev/shm"
-)
+_WINDOWS = sys.platform == "win32"
+_SHM_DIR = os.environ.get("LSP1_SHM_DIR", tempfile.gettempdir() if _WINDOWS else "/tmp" if _DARWIN else "/dev/shm")
 FUTEX_WAIT = 0
 FUTEX_WAKE = 1
 FUTEX_PRIVATE = 128
 _SYS_FUTEX = (
     -1
-    if _DARWIN
-    else {"x86_64": 202, "aarch64": 98, "arm64": 98}.get(os.uname().machine, -1)
+    if _DARWIN or _WINDOWS
+    else {"x86_64": 202, "aarch64": 98, "arm64": 98}.get(platform.machine(), -1)
 )
 
-_libc = ctypes.CDLL(None, use_errno=True)
+_libc = None if _WINDOWS else ctypes.CDLL(None, use_errno=True)
 
 
 def _build_atomics():
@@ -85,7 +87,9 @@ def _build_atomics():
     x86_64 (already acquire/release under TSO) — in a W^X-flipped thunk page,
     so no toolchain is needed. Returns (load_fn, store_fn) or None.
     """
-    mach = os.uname().machine
+    if _libc is None:
+        return None
+    mach = platform.machine()
     if mach in ("aarch64", "arm64"):
         code = (
             bytes.fromhex("00fcdf88") + bytes.fromhex("c0035fd6")  # ldar w0,[x0]; ret
@@ -159,6 +163,8 @@ def _ulock_timeout_us(timeout_ns: int | None) -> int:
 
 
 def _futex(uaddr: int, op: int, val: int, timeout_ns: int | None = None) -> int:
+    if _libc is None:
+        raise OSError(errno.ENOSYS, "Shared-memory mailboxes require Linux or macOS")
     if _DARWIN:
         if op == FUTEX_WAKE:
             rc = _ulock_wake(_UL_WAIT_SHARED | _UL_WAKE_ALL, uaddr, 0)
@@ -296,14 +302,14 @@ class ChannelWriter:
         self._seq = view.load_acq(_OFF_WRITE_SEQ)
 
     @classmethod
-    def attach(cls, session: str, name: str, timeout_s: float = 30.0) -> "ChannelWriter":
+    def attach(cls, session: str, name: str, timeout_s: float = 30.0) -> ChannelWriter:
         """Open an existing channel as the producer (the channel file was
         created by the planner/driver)."""
         view, shape, cap = _open_view(session, name, timeout_s)
         return cls(view, ChannelInfo(name, tuple(shape), view.u32(_OFF_DTYPE), cap))
 
     @classmethod
-    def create(cls, session: str, name: str, shape: tuple[int, ...], dtype: str) -> "ChannelWriter":
+    def create(cls, session: str, name: str, shape: tuple[int, ...], dtype: str) -> ChannelWriter:
         dt = DTYPE_CODE[dtype]
         cap = _capacity(shape, dt)
         os.makedirs(session_dir(session), mode=0o700, exist_ok=True)
@@ -412,7 +418,7 @@ class ChannelReader:
 
     @classmethod
     def open(cls, session: str, name: str, timeout_s: float = 30.0,
-             *, skip_existing: bool = False) -> "ChannelReader":
+             *, skip_existing: bool = False) -> ChannelReader:
         """Open an existing channel as the consumer. With skip_existing the
         consumer cursor starts at the live write_seq — records produced before
         this open are never delivered (used by a stage that takes over a
@@ -510,10 +516,8 @@ def destroy(session: str, name: str | None = None) -> None:
     """Remove channel files (and the session dir if empty/name is None)."""
     d = session_dir(session)
     if name is not None:
-        try:
+        with contextlib.suppress(FileNotFoundError):
             os.unlink(channel_path(session, name))
-        except FileNotFoundError:
-            pass
         return
     if not os.path.isdir(d):
         return

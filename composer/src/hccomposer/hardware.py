@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -384,6 +385,24 @@ def _darwin_free_memory(run: CommandRunner) -> int | None:
     return pages * page
 
 
+def _windows_memory() -> tuple[int | None, int | None]:
+    """Total and available physical bytes from Win32 MEMORYSTATUSEX."""
+    class MemoryStatusEx(ctypes.Structure):
+        _fields_ = [
+            ("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+            ("total", ctypes.c_uint64), ("available", ctypes.c_uint64),
+            ("pagefile_and_virtual", ctypes.c_uint64 * 5),
+        ]
+
+    status = MemoryStatusEx(ctypes.sizeof(MemoryStatusEx))
+    try:
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status.total, status.available
+    except (AttributeError, OSError):
+        pass
+    return None, None
+
+
 def free_model_memory(
     *, system: str | None = None, root: Path = Path("/"), run: CommandRunner = run_command
 ) -> int | None:
@@ -392,12 +411,12 @@ def free_model_memory(
     NVIDIA with its own memory: the emptiest GPU. Other dedicated-VRAM cards
     (AMD and friends): the roomiest sysfs pool. No GPU memory pool (CPU only,
     or a unified-memory GPU that prints [N/A], as GB10 does): MemAvailable on
-    Linux, reclaimable pages on macOS.
+    Linux, available physical memory on Windows, reclaimable pages on macOS.
     """
     system = system or platform.system().lower()
     if system == "darwin":
         return _darwin_free_memory(run)
-    if system != "linux":
+    if system not in ("linux", "windows"):
         return None
     try:
         rows = run(("nvidia-smi", *NVIDIA_SMI_FREE)).split()
@@ -407,6 +426,8 @@ def free_model_memory(
         return None
     if rows and all(row.isdigit() for row in rows):
         return max(map(int, rows)) * 2**20
+    if system == "windows":
+        return _windows_memory()[1] if all(row == "[N/A]" for row in rows) else None
     vram = _sysfs_vram_free(root)
     if vram is not None:
         return vram
@@ -429,6 +450,11 @@ def probe_host(
     notes: list[str] = []
     if system == "linux":
         cpu, ram, accelerators = _cpu_model(root), _meminfo_ram(root), _linux_accelerators(root, run, notes)
+    elif system == "windows":
+        cpu = platform.processor() or os.environ.get("PROCESSOR_IDENTIFIER")
+        ram, _ = _windows_memory()
+        accelerators = []
+        _add_nvidia_smi(accelerators, run, notes)
     elif system == "darwin":
         cpu = _run_tool(run, notes, "sysctl", "-n", "machdep.cpu.brand_string").strip() or None
         memsize = _run_tool(run, notes, "sysctl", "-n", "hw.memsize").strip()

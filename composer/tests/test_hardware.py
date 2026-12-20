@@ -290,6 +290,45 @@ def free_memory(root: Path, outputs, system: str = "linux", meminfo: str = MEMIN
     return free_model_memory(system=system, root=root, run=fake_run(outputs))
 
 
+def test_windows_inventory_and_free_memory(tmp_path, monkeypatch):
+    import ctypes
+    import platform
+    from types import SimpleNamespace
+
+    from hccomposer.hardware import NVIDIA_SMI_CC, NVIDIA_SMI_QUERY
+
+    def memory_status(ptr):
+        assert ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint32))[0] == 64
+        fields = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint64))
+        fields[1], fields[2] = 32 << 30, 13 << 30
+        return 1
+
+    kernel = SimpleNamespace(GlobalMemoryStatusEx=memory_status)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel), raising=False)
+    monkeypatch.setattr(platform, "processor", lambda: "Ryzen")
+    outputs = {
+        ("nvidia-smi", *NVIDIA_SMI_QUERY): "00000000:01:00.0, NVIDIA GeForce RTX 4070 Ti, 12288, 576.02",
+        ("nvidia-smi", *NVIDIA_SMI_CC): "00000000:01:00.0, 8.9",
+        NVIDIA_FREE: "4096\n8192\n",
+    }
+    host = probe(tmp_path, outputs, "windows")
+    assert host.cpu_model == "Ryzen" and host.ram_bytes == 32 << 30
+    gpu, = host.accelerators
+    assert gpu.name == "NVIDIA GeForce RTX 4070 Ti" and gpu.compute_capability == "8.9"
+    assert gpu.dedicated_memory_bytes == 12 << 30
+    assert free_model_memory(system="windows", run=fake_run(outputs)) == 8 << 30
+    for rows in ({}, {NVIDIA_FREE: "[N/A]"}):
+        assert free_model_memory(system="windows", run=fake_run(rows)) == 13 << 30
+
+    assert free_model_memory(system="windows", run=fake_run({NVIDIA_FREE: "256 ERR"})) is None
+    kernel.GlobalMemoryStatusEx = lambda ptr: 0
+    monkeypatch.setattr(platform, "processor", lambda: "")
+    monkeypatch.setenv("PROCESSOR_IDENTIFIER", "AMD64")
+    fallback = probe(tmp_path, {}, "windows")
+    assert fallback.ram_bytes is None and fallback.cpu_model == "AMD64"
+    assert free_model_memory(system="windows", run=fake_run({})) is None
+
+
 def test_free_memory_without_a_gpu_is_mem_available(tmp_path: Path):
     assert free_memory(tmp_path, {}) == 8388608 * 1024
 

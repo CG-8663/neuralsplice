@@ -186,6 +186,29 @@ def test_detect_engines_reads_path_env_and_running_servers():
                                   env={"LS_LLAMA_SERVER_BIN": "/opt/llama-server"}) == {"llamacpp": "installed"}
 
 
+def test_detect_engines_probes_concurrently_in_endpoint_order(monkeypatch):
+    from threading import Event
+
+    urls = ("http://127.0.0.1:8080", "http://127.0.0.1:8002", "http://127.0.0.1:8003")
+    second = Event()
+
+    def probe(url, **kwargs):
+        if url == urls[0]:
+            assert second.wait(timeout=2), "second probe never started"
+            family = "llamacpp"
+        elif url == urls[1]:
+            second.set()
+            family = "omlx"
+        else:
+            family = "unknown"
+        return onboard.discovery.DiscoveredEngine(url, family, (), True, 0.1, NOW)
+
+    monkeypatch.setattr(onboard.discovery, "default_endpoint_urls", lambda: urls)
+    monkeypatch.setattr(onboard.discovery, "probe_endpoint", probe)
+    found = onboard.detect_engines(lambda name: None, env={}, build_dirs=[])
+    assert list(found.items()) == [("llamacpp", "running"), ("omlx", "running")]
+
+
 def test_running_beats_installed():
     probe = lambda url: type("E", (), {"healthy": url.endswith(":8080"), "family": "llamacpp"})()  # noqa: E731
     assert onboard.detect_engines(lambda n: "/bin/x" if n == "llama-server" else None, probe, env={}) == {
@@ -462,6 +485,30 @@ def test_a_directory_without_an_executable_llama_server_is_not_found(tmp_path):
     nothing = lambda url: type("E", (), {"healthy": False, "family": "x"})()  # noqa: E731
     assert onboard.detect_engines(lambda n: None, nothing, env={},
                                   build_dirs=[str(tmp_path / "*" / "build" / "bin"), "/no/such/dir/*"]) == {}
+
+
+def test_lmstudio_counts_installed_through_lms():
+    nothing = lambda url: type("E", (), {"healthy": False, "family": "x"})()  # noqa: E731
+    found = onboard.detect_engines(lambda n: "/bin/lms" if n == "lms" else None, nothing, env={}, build_dirs=[])
+    assert found == {"lmstudio": "installed"}
+
+
+def test_windows_build_dirs_find_exe_cmd_and_bat(monkeypatch, tmp_path):
+    """On Windows the exec bit says nothing (os.access(X_OK) is existence),
+    so the launcher extension decides: .exe/.cmd/.bat count, anything else
+    does not."""
+    monkeypatch.setattr(onboard.sys, "platform", "win32")
+    nothing = lambda url: type("E", (), {"healthy": False, "family": "x"})()  # noqa: E731
+    dirs = [str(tmp_path)]
+    for name in ("llama-server.exe", "llama-server.cmd", "llama-server.bat"):
+        (tmp_path / name).write_text("binary")
+        assert onboard.detect_engines(
+            lambda n: None, nothing, env={}, build_dirs=dirs) == {"llamacpp": "installed"}
+        (tmp_path / name).unlink()
+    (tmp_path / "llama-server.txt").write_text("not an engine")
+    (tmp_path / "llama-server").write_text("not an engine")
+    (tmp_path / "llama-server").chmod(0o755)
+    assert onboard.detect_engines(lambda n: None, nothing, env={}, build_dirs=dirs) == {}
 
 
 def test_off_path_binary_is_named_and_used_in_the_launch_line(tmp_path):
