@@ -238,7 +238,11 @@ def start_plain(a, tmp):
                  "--chans", "drv2a:u32:1x8192;b2drv:u32:1x1x248320",
                  "--listen", f"127.0.0.1:{a.plain_port}",
                  "--model", a.model_name, "--engine", "strata",
-                 "--watchdog", "--intervene", "--metacontroller", "off",
+                 # No --watchdog/--intervene on the reference arm: managed
+                 # decode never arms them (#232), and a plain-only rollback
+                 # made the parity arms diverge on the watchdog probe (idx 36)
+                 # by safety design, not decode.
+                 "--metacontroller", "off",
                  "--timeout", "300", "--respawn-wait", "120.0", "--n-ctx", "8192",
                  "--tokenize-url", f"http://127.0.0.1:{a.tok_port}/tokenize",
                  "--detokenize-url", f"http://127.0.0.1:{a.tok_port}/detokenize",
