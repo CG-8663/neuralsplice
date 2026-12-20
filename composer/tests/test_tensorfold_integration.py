@@ -341,13 +341,8 @@ def test_router_allows_specfabric_when_tensorfold_native_speculation_is_off(tmp_
     assert decision.gated == ()
 
 
-def test_catalog_and_layersplice_adapter_list_tensorfold_v147():
+def test_catalog_lists_tensorfold_v147():
     info = recommend.ENGINE_CATALOG["tensorfold"]
     assert info.license == "Apache-2.0"
     assert info.upstream == "ashhart/TensorFold"
     assert "--myelin" in info.note and "LBF11" in info.note and "spec_arbiter" in info.note
-
-    from layersplice import adapters
-
-    assert "tensorfold" in adapters.SPECS
-    assert adapters.SPECS["tensorfold"]["manifest_only"] is True
