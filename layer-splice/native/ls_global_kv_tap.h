@@ -12,14 +12,15 @@
 //      [0, committed_length // kv_compress_ratio). When the committed bound fits in
 //      k_sel the selector takes every slot; otherwise it emits a bounded
 //      sink + strided + recent subset — first `sink_tokens` slots, a linear
-//      (torch.linspace/.long(), truncation) stride over the middle, and the last
-//      `recent_tokens` committed slots. A provided sparse-indexer index list is
-//      reused instead, masked to committed slots.
+//      (FP32 torch.linspace/.long() CPU kernel, truncation) stride over the
+//      middle, and the last `recent_tokens` committed slots. A provided
+//      sparse-indexer index list is reused instead, masked to committed slots.
 //   2. The FP32 per-head `attn_sink` logit appended to the tapped softmax as a
 //      virtual zero-value token: it shares the denominator but contributes no
 //      value, so it only renormalizes attention.
 //   3. The zero-initialized low-rank `o_up` bridge: x_out = x + o_low @ o_up^T in
-//      FP32. Exact zero-init gives 0-ULP step-0 parity (x_out == x bitwise).
+//      FP32. A zero delta skips the add, so exact zero-init gives 0-ULP step-0
+//      parity (x_out == x bitwise), signed zeros included.
 
 #include <cmath>
 #include <cstdint>
@@ -54,7 +55,9 @@ inline int tap_width(int k_sel, int n_slots) {
 // request; `out` has room for `width` indices; returns the written count.
 // Ordering matches the reference: [0..lim) when lim <= width, else
 // [0..n_sink) + linspace(n_sink, lim-n_recent-1, n_mid) + [lim-n_recent..lim).
-// Strided middle indices truncate toward zero exactly like Tensor.long().
+// The middle stride follows PyTorch's CPU linspace kernel for a float32
+// tensor: a float32 step, the first half as start + step*i, the second half
+// as end - step*(steps-i-1), then Tensor.long() truncates toward zero.
 inline int select_committed_indices(int lim, int width, int sink_tokens,
                                     int recent_tokens, int32_t *out) {
     if (width <= 0 || lim <= 0) return 0;
@@ -72,11 +75,21 @@ inline int select_committed_indices(int lim, int width, int sink_tokens,
     const int mid_start = n_sink;
     const int mid_end = lim - n_recent; // exclusive stride bound
     if (n_mid > 0 && mid_end > mid_start) {
-        // torch.linspace(mid_start, mid_end - 1, n_mid).long()
-        const double lo = mid_start, hi = mid_end - 1.0;
-        for (int i = 0; i < n_mid; ++i) {
-            const double t = n_mid > 1 ? lo + (hi - lo) * i / (n_mid - 1) : lo;
-            out[n++] = static_cast<int32_t>(t);
+        // torch.linspace(mid_start, mid_end - 1, n_mid).long() on CPU: the
+        // step and both branches are float32, matching RangeFactoriesKernel.
+        const float lo = static_cast<float>(mid_start);
+        const float hi = static_cast<float>(mid_end - 1);
+        if (n_mid == 1) {
+            out[n++] = static_cast<int32_t>(lo);
+        } else {
+            const float step = (hi - lo) / static_cast<float>(n_mid - 1);
+            const int halfway = n_mid / 2;
+            for (int i = 0; i < n_mid; ++i) {
+                const float t = i < halfway
+                                    ? lo + step * static_cast<float>(i)
+                                    : hi - step * static_cast<float>(n_mid - i - 1);
+                out[n++] = static_cast<int32_t>(t);
+            }
         }
     }
     for (int i = 0; i < n_recent; ++i) out[n++] = lim - n_recent + i;
@@ -102,6 +115,7 @@ inline std::vector<int32_t> select_committed(int64_t committed_length,
                                              const TapParams &params, int n_slots) {
     const int lim = committed_bound(committed_length, params.kv_compress_ratio, n_slots);
     const int width = tap_width(params.k_sel, n_slots);
+    if (width <= 0) return {};  // nonpositive k_sel/n_slots: nothing to select
     std::vector<int32_t> out(static_cast<size_t>(width));
     const int n = select_committed_indices(lim, width, params.sink_tokens,
                                            params.recent_tokens, out.data());
@@ -140,7 +154,8 @@ inline void attend_with_sink(const float *scores, const bool *valid, int n,
 
 // Low-rank output bridge: x[i][:] += o_low[i][:] @ o_up^T, FP32 throughout.
 // x is m x D row-major, o_low is m x r, o_up is D x r (the [D, r_o] weight).
-// With o_up zero-initialized the added term is exactly zero: 0-ULP step-0 parity.
+// A zero delta skips the add, so zero-initialized o_up leaves x bitwise
+// unchanged (0-ULP step-0 parity), including -0.0f inputs.
 inline void apply_o_up(float *x, const float *o_low, const float *o_up,
                        int m, int r, int dim) {
     for (int i = 0; i < m; ++i) {
@@ -150,7 +165,7 @@ inline void apply_o_up(float *x, const float *o_low, const float *o_up,
             const float *up = o_up + static_cast<size_t>(d) * r;
             float delta = 0.0f;
             for (int j = 0; j < r; ++j) delta += low[j] * up[j];
-            row[d] += delta;
+            if (delta != 0.0f) row[d] += delta;
         }
     }
 }

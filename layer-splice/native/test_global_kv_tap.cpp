@@ -36,12 +36,14 @@ int main() {
         CHECK(idx.size() == 512);
         for (int i = 0; i < 16; ++i) CHECK(idx[i] == i);          // sink
         for (int i = 0; i < 256; ++i) CHECK(idx[256 + i] == 9744 + i); // recent tail
-        // Strided middle: linspace(16, 9743, 240) truncated to int.
-        const int n_mid = 512 - 16 - 256;
-        for (int i = 0; i < n_mid; ++i) {
-            const double t = 16.0 + (9743.0 - 16.0) * i / (n_mid - 1);
-            CHECK(idx[16 + i] == static_cast<int32_t>(t));
-        }
+        // Strided middle: reference FP32 torch.linspace(16, 9743, 240).long()
+        // samples at CPU (no formula duplication here).
+        CHECK(idx[16] == 16);
+        CHECK(idx[17] == 56);
+        CHECK(idx[76] == 2457);
+        CHECK(idx[136] == 4899);
+        CHECK(idx[183] == 6812);
+        CHECK(idx[255] == 9743);
         // Monotone non-decreasing, in-bounds, deterministic across calls.
         for (size_t i = 1; i < idx.size(); ++i) CHECK(idx[i] >= idx[i - 1]);
         CHECK(idx.back() == 9999);
@@ -65,10 +67,47 @@ int main() {
         for (int i = 0; i < 8; ++i) CHECK(idx[i] == i);
     }
 
+    // Reference-derived golden at committed_length == n_slots == 262144:
+    // torch.linspace(16, 261887, 240).long()[167] is 182997 on CPU (FP32),
+    // where double interpolation would give 182996.
+    {
+        TapParams p; // k_sel=512, sink=16, recent=256
+        auto idx = select_committed(262144, p, 262144);
+        CHECK(idx.size() == 512);
+        for (int i = 0; i < 16; ++i) CHECK(idx[i] == i);
+        CHECK(idx[17] == 1111);
+        CHECK(idx[76] == 65757);
+        CHECK(idx[136] == 131499);
+        CHECK(idx[183] == 182997);
+        CHECK(idx[219] == 222442);
+        CHECK(idx[255] == 261887);
+        for (int i = 0; i < 256; ++i) CHECK(idx[256 + i] == 261888 + i);
+        CHECK(idx.back() == 262143);
+    }
+
+    // Same reference at committed_length=65536 covers the symmetric second
+    // half (end - step*(steps-i-1)), which differs from start + step*i here.
+    {
+        TapParams p;
+        auto idx = select_committed(65536, p, 65536);
+        CHECK(idx.size() == 512);
+        CHECK(idx[240] == 61182);
+    }
+
     // No committed tokens: empty selection.
     {
         TapParams p;
         CHECK(select_committed(0, p, 65536).empty());
+    }
+
+    // Nonpositive width / k_sel: empty, never a size_t allocation error.
+    {
+        TapParams neg; neg.k_sel = -1;
+        CHECK(select_committed(100, neg, 4096).empty());
+        CHECK(select_committed(0, neg, 4096).empty());
+        TapParams d;
+        CHECK(select_committed(100, d, 0).empty());
+        CHECK(select_committed(100, d, -5).empty());
     }
 
     // Sparse-indexer reuse: -1 pads, >= lim and >= n_slots invalidate.
@@ -120,11 +159,12 @@ int main() {
         const float o_up[4][2] = {}; // zero-init, [D=4, r=2]
         apply_o_up(&x[0][0], &o_low[0][0], &o_up[0][0], 2, 2, 4);
         CHECK(std::memcmp(x, ref, sizeof(x)) == 0);
-        // -0.0 input: delta is exactly 0 so the sum stays at zero (x + 0 may
-        // canonicalize the sign, matching the reference torch add).
+        // -0.0 input: zero delta skips the add, preserving every input bit.
         x[0][1] = -0.0f;
+        std::memcpy(ref, x, sizeof(x));
         apply_o_up(&x[0][0], &o_low[0][0], &o_up[0][0], 2, 2, 4);
-        CHECK(x[0][1] == 0.0f);
+        CHECK(std::memcmp(x, ref, sizeof(x)) == 0);
+        CHECK(std::signbit(x[0][1]));
     }
 
     // o_up: non-zero weights add o_low @ o_up^T.

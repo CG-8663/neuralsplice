@@ -408,7 +408,9 @@ pub fn bestRoundCost(
         }
     } else if (costs) |ct| {
         for (catalog) |bucket| {
+            if (bucket.batch > request_slots or bucket.batch > MAX_BATCH) continue;
             for (bucket.widths) |width| {
+                if (width > MAX_WIDTH) continue;
                 const ns = ct.speculativeDuration(spec_bin, bucket.batch, width) orelse continue;
                 const served = @min(n_streams, bucket.batch);
                 const per_lane = expectedAt(prefixes.get(prefixes.ctx, bucket.batch), max_drafts, @floatFromInt(width));
@@ -595,6 +597,21 @@ test "catalog fallback prices exact graphs when nothing packed is measured" {
     const c = bestRoundCost(empty[0..], &catalog, &ct, 0, 64, 1, &rems, prefixes, 32).?;
     try std.testing.expectEqual(@as(usize, 2), c.batch);
     try std.testing.expectEqual(@as(usize, 8), c.width);
+}
+
+test "catalog fallback rejects a bucket above request_slots" {
+    var ct = CostTable{};
+    ct.observe(.{ .batch = 2, .drafts = 7, .tokens = 8, .packed_rows = 16 }, 0, 6_000_000);
+    var empty: [0]RoundShape = .{};
+    const widths = [_]usize{8};
+    const catalog = [_]CatalogBucket{.{ .batch = 2, .widths = &widths }};
+    var prefix_buf: [MAX_DEPTH + 1]f64 = undefined;
+    _ = geometricPrefix(0.8, &prefix_buf);
+    const prefixes = PrefixMap{ .ctx = &prefix_buf, .get = testPrefix };
+    const rems = [_]usize{64};
+    // The packed branch refuses batch=2 at request_slots=1; the catalog
+    // fallback must refuse it too instead of selecting the only candidate.
+    try std.testing.expect(bestRoundCost(empty[0..], &catalog, &ct, 0, 1, 1, &rems, prefixes, 32) == null);
 }
 
 test "expectedAt interpolates between draft counts" {
