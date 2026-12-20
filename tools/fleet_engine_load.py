@@ -112,7 +112,7 @@ def run(args: argparse.Namespace) -> int:
     out["multiturn"] = mt
 
     print(json.dumps(out, indent=2))
-    mt_ok = all(x is not None for x in mt) if mt else False
+    mt_ok = all(x is not None for x in mt) if mt else args.multiturn == 0
     return 0 if out["sequential"]["ok"] and mt_ok else 1
 
 
