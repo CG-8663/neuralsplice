@@ -124,11 +124,22 @@ def is_yasakani_health(health_reply: Mapping[str, Any]) -> bool:
     )
 
 
-def is_yasakani_models_reply(models_reply: Mapping[str, Any]) -> bool:
-    """True when /v1/models entries carry YASAKANI's shape.
+# Entry keys only yasakani's model_json emits (server.py): extraction
+# (pointer capabilities), steer (steer-spec list) and the loop_* looped-
+# pass block. `context_length`/`vision`/`owned_by` are generic OpenAI
+# shapes — several engines emit them, so they never fingerprint alone.
+_MODEL_MARKERS = ("extraction", "steer", "loop_passes", "loop_omega",
+                  "loop_think_only")
 
-    owned_by is "local" upstream (weak alone), so the YASAKANI-only fields —
-    a `vision` bool plus `extraction`/loop/steer markers — must also appear.
+
+def is_yasakani_models_reply(models_reply: Mapping[str, Any]) -> bool:
+    """True when /v1/models entries carry a YASAKANI-only marker.
+
+    owned_by is "local" upstream and vision/context_length are generic —
+    the entry must also carry an engine-specific marker (extraction,
+    steer, loop_*) for this to fingerprint. A bare yasakani models reply
+    is not identifiable here; /health is the primary fingerprint and is
+    emitted unconditionally by the engine.
     """
     if "yasakani" in str(models_reply.get("served_by", "")).lower():
         return True
@@ -139,11 +150,7 @@ def is_yasakani_models_reply(models_reply: Mapping[str, Any]) -> bool:
         isinstance(entry, Mapping)
         and entry.get("object") == "model"
         and isinstance(entry.get("vision"), bool)
-        and (
-            "extraction" in entry
-            or "loop_passes" in entry
-            or "context_length" in entry
-        )
+        and any(marker in entry for marker in _MODEL_MARKERS)
         for entry in data
     )
 
@@ -156,8 +163,15 @@ class YasakaniCapabilities:
     `kv_format_bits`, `dynamic_vmm_kv`, `api_surface`, `backends` and
     `spec_mechanisms` are upstream-documented engine constants (see module
     docstring); they are metadata, not live measurements.
+
+    `probed` separates evidence from documentation: it is True only when
+    a live fingerprint identified the endpoint (a matching /health or
+    /v1/models reply, or yasakani_* metric names). Everything downstream —
+    especially speculation delegation — keys on observed activation, not
+    on documented support.
     """
 
+    probed: bool = False
     version: str | None = None
     model_id: str | None = None
     loaded: bool = False
@@ -179,12 +193,22 @@ class YasakaniCapabilities:
     source_only: bool = True  # Apache-2.0 source builds only; no prebuilt DLLs
 
     @property
-    def native_speculation(self) -> bool:
-        """Draft telemetry is wired whenever the field exists in /health."""
-        return self.draft_accept_rate is not None or bool(self.spec_mechanisms)
+    def native_speculation(self) -> bool | None:
+        """Whether this instance's own DFlash2/specx speculation is wired.
+
+        `spec_mechanisms` documents that the engine *supports* native
+        speculation; activation is only observable by identifying a live
+        endpoint. True when the endpoint was identified by a fingerprint
+        probe — yasakani builds wire the machinery unconditionally, even
+        when draft_accept_rate legitimately reads null (zero drafts
+        proposed). None when unprobed: support is documented, activation
+        is unknown.
+        """
+        return True if self.probed else None
 
     def as_dict(self) -> dict[str, Any]:
         return {
+            "probed": self.probed,
             "version": self.version,
             "model_id": self.model_id,
             "loaded": self.loaded,
@@ -216,6 +240,7 @@ class YasakaniCapabilities:
             return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
         return cls(
+            probed=bool(data.get("probed", False)),
             version=_opt_str("version"),
             model_id=_opt_str("model_id"),
             loaded=bool(data.get("loaded", False)),
@@ -272,16 +297,20 @@ def delegation_policy(caps: YasakaniCapabilities) -> YasakaniDelegationPolicy:
       VMM mapping (YSKN_Q4_DYNAMIC_KV), not external KV management.
     """
     reasons: list[str] = []
-    delegate_spec = caps.native_speculation
+    delegate_spec = caps.native_speculation is True
     if delegate_spec:
         rate = (
             f"accept_rate={caps.draft_accept_rate:.3f}"
             if isinstance(caps.draft_accept_rate, (int, float))
-            else "accept telemetry wired"
+            else "accept telemetry idle"
         )
         mechs = "/".join(caps.spec_mechanisms) if caps.spec_mechanisms else "native"
         reasons.append(
             f"yasakani native speculation active ({mechs}, {rate}); delegating to prevent double-speculation"
+        )
+    else:
+        reasons.append(
+            "yasakani endpoint unprobed; native speculation support is documented but activation is unobserved — not delegating"
         )
     preserve_prefix = caps.conv_cache or (
         isinstance(caps.cached_tokens_total, (int, float))
@@ -370,7 +399,16 @@ def probe_capabilities(
         # metrics fallback: yasakani_draft_accept_rate or *_ratio gauges
         draft_accept = metrics.get("yasakani_draft_accept_rate")
 
+    # identified only when a live fingerprint matched: the health schema,
+    # a yasakani-only models marker, or the engine's own metric prefix
+    identified = (
+        is_yasakani_health(health)
+        or is_yasakani_models_reply(models)
+        or any(name.startswith("yasakani_") for name in metrics)
+    )
+
     return YasakaniCapabilities(
+        probed=identified,
         version=(
             str(health["version"]) if isinstance(health.get("version"), str) else None
         ),

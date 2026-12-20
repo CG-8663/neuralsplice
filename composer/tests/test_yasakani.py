@@ -41,13 +41,40 @@ def test_is_yasakani_health_rejects_other_engines():
 def test_is_yasakani_models_reply():
     reply = {"object": "list", "data": [
         {"id": "qwen4-35b-a3b", "object": "model", "owned_by": "local",
-         "vision": False, "context_length": 262144},
+         "vision": False, "context_length": 262144,
+         "extraction": {"q4": True, "spec": "dflash2"}},
     ]}
     assert yasakani.is_yasakani_models_reply(reply)
 
 
+def test_is_yasakani_models_reply_accepts_engine_markers():
+    base = {"id": "qwen3.8-27b", "object": "model", "owned_by": "local",
+            "vision": False}
+    for marker in ({"extraction": {"q4": True}},
+                   {"steer": [{"layers": [1, 2]}]},
+                   {"loop_passes": 2, "loop_omega": 0.9},
+                   {"loop_think_only": True}):
+        reply = {"object": "list", "data": [dict(base, **marker)]}
+        assert yasakani.is_yasakani_models_reply(reply), marker
+
+
+def test_is_yasakani_models_reply_rejects_generic_shape():
+    """wB repro: a generic OpenAI-compatible reply with object=model,
+    vision=false and context_length must NOT fingerprint as yasakani —
+    none of those fields is YASAKANI-specific."""
+    assert not yasakani.is_yasakani_models_reply(
+        {"object": "list", "data": [
+            {"id": "x", "object": "model", "owned_by": "other",
+             "vision": False, "context_length": 4096}]})
+    # same generic shape even with owned_by=local
+    assert not yasakani.is_yasakani_models_reply(
+        {"object": "list", "data": [
+            {"id": "x", "object": "model", "owned_by": "local",
+             "vision": False, "context_length": 262144}]})
+
+
 def test_is_yasakani_models_reply_rejects_plain_openai():
-    # a generic OpenAI server: no vision/context markers -> not yasakani
+    # a generic OpenAI server: no vision/marker fields -> not yasakani
     assert not yasakani.is_yasakani_models_reply(
         {"object": "list", "data": [{"id": "x", "object": "model",
                                      "owned_by": "local"}]})
@@ -88,6 +115,8 @@ def test_probe_capabilities_full():
     assert caps.conv_cache is True
     assert caps.parallel == 1
     assert caps.vision is True
+    assert caps.probed is True
+    assert caps.native_speculation is True
     # documented engine metadata, not probed:
     assert caps.kv_format == "rotg4" and caps.kv_format_bits == 4
     assert caps.dynamic_vmm_kv == "opt-in"
@@ -102,6 +131,9 @@ def test_probe_capabilities_degrades_when_health_is_down():
         get_text=lambda *_: (_ for _ in ()).throw(OSError("down")))
     assert caps.version is None and caps.loaded is False
     assert caps.draft_accept_rate is None
+    # no live fingerprint observed -> not identified -> speculation unknown
+    assert caps.probed is False
+    assert caps.native_speculation is None
     # static metadata still describes the engine family
     assert caps.kv_format == "rotg4"
 
@@ -125,16 +157,46 @@ def test_probe_capabilities_metrics_fallback_for_accept_rate():
 
 def test_delegation_policy_delegates_speculation():
     pol = yasakani.delegation_policy(yasakani.YasakaniCapabilities(
-        draft_accept_rate=0.6, cached_tokens_total=100))
+        probed=True, draft_accept_rate=0.6, cached_tokens_total=100))
     assert pol.delegate_speculation is True
     assert pol.preserve_prefix_cache is True
     assert pol.respect_dynamic_kv is True
     assert any("double-speculation" in r for r in pol.reasons)
 
 
+def test_native_speculation_unknown_without_probe():
+    """wB repro: documented spec_mechanisms is engine *support*, not
+    observed *activation* — a capabilities object with no probe evidence
+    must leave native_speculation unknown, not claim it."""
+    assert yasakani.YasakaniCapabilities().native_speculation is None
+    # even populated fields do not prove the endpoint was probed
+    assert yasakani.YasakaniCapabilities(
+        draft_accept_rate=0.6).native_speculation is None
+
+
+def test_native_speculation_true_when_probed():
+    # the fingerprint itself proves the build wires DFlash2/specx; the
+    # accept-rate field may legitimately read null (zero drafts proposed)
+    assert yasakani.YasakaniCapabilities(probed=True).native_speculation is True
+    assert yasakani.YasakaniCapabilities(
+        probed=True, draft_accept_rate=0.6).native_speculation is True
+
+
+def test_delegation_policy_no_delegate_when_unprobed():
+    """Unprobed caps must not suppress SpecFabric — delegating on
+    undocumented evidence was the bug."""
+    pol = yasakani.delegation_policy(yasakani.YasakaniCapabilities())
+    assert pol.delegate_speculation is False
+    assert any("unprobed" in r or "unobserved" in r for r in pol.reasons)
+    # populated but unprobed: same refusal
+    pol2 = yasakani.delegation_policy(
+        yasakani.YasakaniCapabilities(draft_accept_rate=0.6))
+    assert pol2.delegate_speculation is False
+
+
 def test_delegation_from_mapping_roundtrip():
     caps = yasakani.YasakaniCapabilities(
-        version="0.7.8", loaded=True, draft_accept_rate=0.5,
+        version="0.7.8", loaded=True, probed=True, draft_accept_rate=0.5,
         conv_cache=True)
     deleg = yasakani.delegation_policy(caps)
     serialized = {**caps.as_dict(), "delegation": deleg.as_dict()}
@@ -185,13 +247,25 @@ def test_router_delegates_specfabric_to_yasakani(tmp_path):
     """A yasakani-family target advertising delegated speculation must gate
     the SpecFabric mode out — running tree-8 speculation on top of the
     engine's in-engine DFlash2/specx would double-speculate."""
-    caps = yasakani.YasakaniCapabilities(draft_accept_rate=0.6,
+    caps = yasakani.YasakaniCapabilities(probed=True, draft_accept_rate=0.6,
                                          conv_cache=True)
     deleg = yasakani.delegation_policy(caps)
     mapping = {**caps.as_dict(), "delegation": deleg.as_dict()}
     router, mode = _specfabric_router(tmp_path, mapping)
     gap = router._executor_gap(mode)
     assert gap is not None and "speculation" in gap
+
+
+def test_router_allows_specfabric_on_unprobed_caps(tmp_path):
+    """End-to-end for the wB fix: an endpoint carrying yasakani-family
+    capabilities that were never probed (probed=false on the wire) must
+    keep SpecFabric eligible — delegation needs observed activation."""
+    caps = yasakani.YasakaniCapabilities(draft_accept_rate=0.6)
+    deleg = yasakani.delegation_policy(caps)
+    assert deleg.delegate_speculation is False
+    mapping = {**caps.as_dict(), "delegation": deleg.as_dict()}
+    router, mode = _specfabric_router(tmp_path, mapping)
+    assert router._executor_gap(mode) is None
 
 
 def test_router_allows_specfabric_when_unprobed(tmp_path):
