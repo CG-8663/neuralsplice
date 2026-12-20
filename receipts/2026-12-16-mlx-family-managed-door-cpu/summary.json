@@ -1,6 +1,6 @@
 {
   "gate": "layer-splice/tests/test_managed_engines_live.py",
-  "host": "omp-studio-local, x86_64 AMD EPYC 7443P, Linux, CPU only (load average ~200 from other lanes)",
+  "host": "x86_64 AMD EPYC 7443P, Linux, CPU only",
   "stack": {"mlx": "0.32.5 (upstream wheel, cpu)", "mlx-lm": "0.32.2", "mlx-vlm": "0.8.5", "transformers": "5.27.1",
             "omlx": "jundot/omlx 7b4b044faf479d4206658399c001d1980df6f55d (OMLX_SRC)",
             "splice-core": "this branch, zig 0.17.1 ReleaseFast"},

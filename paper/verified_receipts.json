@@ -198,7 +198,7 @@
   "ENGMLXCPU": {
     "note": "Managed decode through mlx-lm and oMLX workers on CPU: 144/144 ids token-exact each; speed deliberately unmeasured",
     "path": "receipts/2026-12-16-mlx-family-managed-door-cpu/summary.json",
-    "sha256": "72f7c9bd5c17cdb38d38d39f335f79d89f4cec627e6a1c49d41fe7daaebf41e0"
+    "sha256": "e4744ea54cdfb4fe7895c6c8dddabe1d1262f6c5f5ca94942a191107dac54ff3"
   },
   "ENGNG5060": {
     "note": "ngram-simple managed decode on RTX 5060 Ti: 1.057x plain, 84/84 legs token-exact incl. 48 managed drive legs (#130)",

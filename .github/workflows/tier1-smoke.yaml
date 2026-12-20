@@ -44,6 +44,10 @@ jobs:
           if [ -n "$ENDPOINTS_OVERRIDE" ]; then
             export SPLICE_TIER1_ENDPOINTS="$ENDPOINTS_OVERRIDE"
           fi
+          if [ -z "$SPLICE_TIER1_ENDPOINTS" ]; then
+            echo "SPLICE_TIER1_ENDPOINTS is unset: live smoke skipped cleanly (no endpoints configured on this runner)"
+            exit 0
+          fi
           python3 tools/tier1_smoke.py \
             --require llamacpp --require omarchy-mlx \
             --json tier1-report.json

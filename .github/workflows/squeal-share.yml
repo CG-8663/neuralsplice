@@ -87,7 +87,12 @@ jobs:
         # `squeal export` writes the worktree's passing results: a test file
         # with a failure is left out, so a red main still publishes what it
         # proved and the files it did not stay on every PR's run list.
+        # It exits 1 when no test file has only passes and skips stored
+        # (cold runner, first push, or a red suite), so tolerate that:
+        # publish stays skipped below and the final step fails the job on
+        # the record step's rc instead.
         if: always()
+        continue-on-error: true
         run: node "$SQUEAL_CLI" export --out "squeal-results-${GITHUB_SHA::8}.json.gz"
       - name: publish to refs/squeal
         if: always()
