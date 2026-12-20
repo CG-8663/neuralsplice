@@ -55,11 +55,11 @@ splice doctor
 
 NeuralSplice runs on every OS and accelerator family it targets, with no engine changes:
 
-| Platform | OS / Architecture | Engines & Backends | Service Model |
-| :--- | :--- | :--- | :--- |
-| **Linux** | x86_64 and ARM64 | CUDA, ROCm, Vulkan, Intel Arc, Apple Silicon under Linux | `systemd` |
-| **macOS** | Apple Silicon M1 through M6 | MLX, Metal, ANE Neural Conductor | `launchd` |
-| **Windows** | Windows via WSL2 | OpenAI-compatible HTTP engine routing | Native Windows service planned |
+| Platform | OS / Architecture | Engines & Backends | Service Model | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Linux** | x86_64 and ARM64 | CUDA, ROCm, Vulkan, Intel Arc, Apple Silicon under Linux | `systemd` | Verified on real hardware |
+| **macOS** | Apple Silicon M1 through M6 | MLX, Metal, ANE Neural Conductor | `launchd` | Verified on real hardware |
+| **Windows** | Windows via WSL2 | OpenAI-compatible HTTP engine routing | Native Windows service planned | Untested (live testing planned; native Windows planned) |
 
 ---
 
