@@ -57,7 +57,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import adapters, admission, auto_router, persist_state
+from . import adapters, admission, auto_router, persist_state, release_models
 from .checkout import LS_ROOT
 
 XKV = LS_ROOT.parent / "xkv-bridge"
@@ -694,8 +694,9 @@ def alternate_env(p: auto_router.ModelProfile, r: auto_router.Route, available: 
         raise ValueError("--alt-target requires two available full-model llama.cpp GGUF workers")
     # Match llama_model_rope_type. Hybrid, MLA and model-dependent RoPE
     # cannot be proven compatible by the v1 KV descriptor: replay on switch.
-    if p.arch in {"qwen3next", "qwen35", "qwen35moe", "qwen4exp", "glm4", "glm4moe",
-                  "glm-dsa", "kimi-linear", "inkling2", "inkling2_loop", "deepseek2", "deepseek32", "deepseek4"}:
+    if p.arch in release_models.FAMILIES or p.arch in {
+            "qwen3next", "qwen35", "qwen35moe", "qwen4exp", "glm4", "glm4moe", "glm5_next",
+            "glm-dsa", "kimi-linear", "inkling2", "inkling2_loop", "deepseek2", "deepseek32", "deepseek4"}:
         return {"SPLICE_SPECHASH_PRIMARY": "0", "SPLICE_SPECHASH_ALT": "0"}
     if p.arch in {"llama", "llama4", "mistral3", "deepseek"}:
         style = "interleaved"
@@ -854,7 +855,7 @@ def collect_draft_candidates(args, roots, arch: str) -> list[tuple[str, str]]:
     if managed_flags(args) or args.draft or args.alt_target:
         return []
     pairs = getattr(args, "draft_candidate", ())
-    if os.environ.get("LS_DFLASH2_DRAFT") or (not pairs and arch == "qwen4exp"):
+    if os.environ.get("LS_DFLASH2_DRAFT") or (not pairs and arch in DFLASH2_TARGETS):
         path = find_dflash2_draft(args.model, roots)
         return [("draft-dflash2", path)] if path else []
 
@@ -870,35 +871,68 @@ def collect_draft_candidates(args, roots, arch: str) -> list[tuple[str, str]]:
     return list(candidates)
 
 
-def find_dflash2_draft(model, roots):
-    """A DFlash2 block drafter GGUF for this target, if one is on disk.
+# A DFlash2 block drafter consumes target-specific hidden taps. This is
+# deliberately separate from the same-tokenizer, smaller-model draft scan.
+DFLASH2_TARGETS = {
+    "qwen4exp": r"qwen[-_ ]?4(?!\d)",
+    "inkling2": r"inkling[-_ ]?2(?!\d)",
+    "muse_glimmer": r"muse[-_ ]?glimmer",
+    "nemochonk": r"nemo[-_ ]?chonk",
+    "glm5_next": r"glm[-_ ]?5(?!\d)",
+}
 
-    The drafter is target-specific (arch `dflash`, it reads the trunk's
-    hidden-state taps), so it cannot come from the same-vocab draft scan.
-    Convention: `dflash2-*.gguf` in the model's own directory or a models
-    root; LS_DFLASH2_DRAFT overrides. Only qwen4exp uses this filename fallback.
+
+def _matches_dflash2(path, target):
+    if not path.is_file() or path.samefile(target.path):
+        return False
+    meta = auto_router.read_gguf_meta(str(path))
+    arch = meta.get("general.architecture")
+    if arch not in ("dflash", "dflash2"):
+        return False
+    declared = meta.get(f"{arch}.target_architecture")
+    if declared and release_models.canonical(declared) != target.arch:
+        return False
+    label = f"{path.name} {meta.get('general.name', '')}"
+    if any(family != target.arch and re.search(pattern, label, re.I)
+           for family, pattern in DFLASH2_TARGETS.items()):
+        return False
+    taps = meta.get(f"{arch}.target_layers")
+    depth = meta.get(f"{arch}.block_count", 0)
+    width = meta.get(f"{arch}.target_hidden_size", meta.get(f"{arch}.embedding_length"))
+    vocab = meta.get(f"{arch}.vocab_size_unpadded") or meta.get(f"{arch}.vocab_size") or meta["_token_count"]
+    if target.tokenizer_fp and meta["_token_map"] and target.tokenizer_fp != meta["_token_map"]:
+        return False
+    return (type(depth) is int and 0 < depth < target.n_layers and (target.arch != "muse_glimmer" or depth == 5)
+            and width == target.hidden and (not vocab or vocab == target.vocab)
+            and isinstance(taps, list) and bool(taps)
+            and all(type(i) is int and 0 <= i < target.n_layers for i in taps))
+
+
+def find_dflash2_draft(model, roots):
+    """Return the first compatible local or models-root GGUF, preferring Q8_0.
+
+    LS_DFLASH2_DRAFT pins the only candidate, not an exemption from checks.
+    The serve path passes its existing profile to avoid rereading the target.
     """
-    env = os.environ.get("LS_DFLASH2_DRAFT")
-    if env:
-        return env if os.path.isfile(env) else ""
-    mp = Path(model)
-    dirs = [mp if mp.is_dir() else mp.parent]
-    dirs += [Path(r) for r in roots if r]
-    cands = []
-    seen = set()
-    for d in dirs:
-        if d in seen or not d.is_dir():
-            continue
-        seen.add(d)
-        try:
-            cands += [p for p in d.glob("*.gguf")
-                      if "dflash2" in p.name.lower()]
-        except OSError:
-            continue
-    if not cands:
+    target = auto_router.profile_model(str(model)) if isinstance(model, (str, os.PathLike)) else model
+    if target.arch not in DFLASH2_TARGETS or target.fmt != "gguf":
         return ""
-    cands.sort(key=lambda p: ("q8_0" not in p.name.lower(), p.name))
-    return str(cands[0])
+    env = os.environ.get("LS_DFLASH2_DRAFT")
+    candidates = []
+    if env:
+        candidates.append(Path(env))
+    else:
+        dirs = [Path(target.path).parent, *(Path(r) for r in roots if r)]
+        for directory in dict.fromkeys(dirs):
+            with suppress(OSError):
+                candidates.extend(p for p in directory.glob("*.gguf")
+                                  if re.search(r"dflash[-_]?2(?!\d)", p.name, re.I))
+        candidates.sort(key=lambda p: ("q8_0" not in p.name.lower(), p.name))
+    for path in candidates:
+        with suppress(OSError, ValueError, struct.error, OverflowError):
+            if _matches_dflash2(path, target):
+                return str(path)
+    return ""
 
 
 def native_commands(args, draft="", *, embedded_mtp=False, candidates=()):
@@ -1324,7 +1358,11 @@ def serve(args) -> int:
         signal.signal(signal.SIGINT, teardown)
         signal.signal(signal.SIGTERM, teardown)
 
-    p = auto_router.profile_model(args.model)
+    try:
+        p = auto_router.profile_model(args.model)
+    except (ValueError, OSError, struct.error) as exc:
+        print(f"[splice] invalid model: {exc}", file=sys.stderr)
+        return 2
     if args.n_ctx is None:
         args.n_ctx = auto_router.default_context(p)
     if getattr(args, "chonk_cache_mib", None) is not None and args.n_ctx < 259:
@@ -1354,7 +1392,14 @@ def serve(args) -> int:
                   "slots per layer must fit the expert count and total slots must fit --n-ctx", file=sys.stderr)
             return 2
         engines = {"llamacpp-cpu": engines["llamacpp-cpu"]}
-    r = auto_router.decide(p, engines, draft, args.budget_gb, args.spec_k)
+    try:
+        r = auto_router.decide(p, engines, draft, args.budget_gb, args.spec_k)
+    except ValueError as exc:
+        print(f"[splice] {exc}", file=sys.stderr)
+        return 2
+    if not r.engine and p.profile_only:
+        print(f"[splice] {p.profile_only}", file=sys.stderr)
+        return 2
     if getattr(args, "chonk_cache_mib", None) is not None:
         if (r.mode != "monolith" or r.engine != "llamacpp" or p.fmt != "gguf"
                 or p.arch != "nemochonk" or not p.is_moe or p.nextn_layers):
@@ -1396,7 +1441,9 @@ def serve(args) -> int:
     except ValueError as exc:
         print(f"[splice] {exc}", file=sys.stderr)
         return 2
-    commands = native_commands(args, draft, embedded_mtp=p.arch == "qwen4exp" and p.nextn_layers == 1,
+    embedded_mtp = ((p.arch == "qwen4exp" and p.nextn_layers == 1)
+                    or (p.arch == "nemochonk" and p.nextn_layers in (1, 2)))
+    commands = native_commands(args, draft, embedded_mtp=embedded_mtp,
                                candidates=candidates)
     if r.engine and not r.verify:
         # The door must never send drafts to a worker that cannot verify them.

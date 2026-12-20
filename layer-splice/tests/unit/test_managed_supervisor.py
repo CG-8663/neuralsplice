@@ -3,6 +3,7 @@ managed decode. The worker hosts the drafter (ls_managed.h) and the door
 drives one MANAGED record per round (--managed-decode); this file pins the
 command lines the supervisor builds for both, and what it refuses."""
 import json
+import re
 import sys
 
 import pytest
@@ -11,6 +12,21 @@ from test_auto_router import _mk_gguf
 from layersplice import splice_cli
 
 TOKENS = [("tokenizer.ggml.tokens", 9, (b"a", b"b", b"c"))]
+# The 72-slot Nano hybrid layout (release_models.NANO_PATTERN); llama.cpp
+# fuses [-E] into the preceding mixer, so a GGUF carries 40 blocks, one per
+# mixer, plus one appended NextN block per nextn layer.
+NANO_PATTERN = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-"
+
+
+def _mk_nemochonk(path, nextn, extra=TOKENS):
+    """A NemoChonk GGUF whose per-layer vectors match release_models.gguf_fields."""
+    blocks = re.findall(r"[M*][-E]?", NANO_PATTERN) + ["*E"] * nextn
+    _mk_gguf(path, "nemochonk", len(blocks), 3072, 262144, 512, 10, 16,
+             [int("*" in b) for b in blocks], [12288 if "-" in b else 0 for b in blocks],
+             [("nemochonk.nextn_predict_layers", 4, nextn), ("nemochonk.attention.key_length", 4, 256),
+              ("nemochonk.expert_feed_forward_length", 4, [4096 if "E" in b else 0 for b in blocks]),
+              ("nemochonk.moe_latent_size", 4, 768), ("nemochonk.expert_shared_count", 4, 1),
+              ("nemochonk.attention.indexer.top_k", 4, 2048), ("general.file_type", 4, 38), *extra])
 
 
 @pytest.fixture
@@ -65,8 +81,8 @@ def test_draft_model_and_depth_reach_the_worker_and_the_door(target, capsys):
 @pytest.fixture
 def chonk(target):
     head = target.with_name("mtp.gguf")
-    _mk_gguf(target, arch="nemochonk", experts=128, topk=8)
-    _mk_gguf(head, arch="nemochonk", extra=[("nemochonk.nextn_predict_layers", 4, 1)])
+    _mk_nemochonk(target, nextn=0)
+    _mk_nemochonk(head, nextn=1)
     return ["--model", str(target), "--draft-model", str(head), "--chonk-cache-mib", "4096"]
 
 

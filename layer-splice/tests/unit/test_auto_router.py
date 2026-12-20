@@ -58,7 +58,9 @@ def _mk_gguf(path, arch="qwen3", n_layers=28, hidden=2048, vocab=151936,
         kvs += [(f"{arch}.expert_count", 4, experts),
                 (f"{arch}.expert_used_count", 4, topk),
                 (f"{arch}.expert_feed_forward_length", 4, 768)]
-    kvs.extend(extra)
+    # A fixture may override a default scalar with a per-layer vector.
+    # Real GGUFs cannot contain duplicate metadata keys.
+    kvs = {row[0]: row for row in (*kvs, *extra)}.values()
     body = struct.pack("<IIQQ", 0x46554747, 3, 0, len(kvs))
     for key, ty, val in kvs:
         body += struct.pack("<Q", len(key)) + key.encode()

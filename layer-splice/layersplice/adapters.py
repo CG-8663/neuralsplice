@@ -60,6 +60,16 @@ def _xdg_venv_python(*parts):
     return path if os.path.isfile(path) else None
 
 
+# New layouts must delegate the full forward to the model implementation.
+# worker_mlx reconstructs individual layers with a shared attention mask;
+# it cannot stand in for a per-layer SWA, GDP or Mamba-2 implementation.
+# These are candidates only: the installed engine must still load the pack.
+WHOLE_MODEL_WORKERS = {
+    "gguf": {"llamacpp", "llamacpp-cpu"},
+    "hf": {"omlx"},
+}
+
+
 SPECS = {
     # --- mlx family: same lsp1 worker script, engine = interpreter env ---
     # Each of these needs the interpreter of ITS pinned mlx build; the

@@ -1,0 +1,237 @@
+"""Text-trunk layouts whose mixer and FFN slots aren't interchangeable.
+
+Canonical IDs are for routing only. GGUF keys retain the producer's prefix;
+HF class names and the original model files are never rewritten.
+"""
+import re
+
+
+NANO = {"mistral5", "nemochonk"}
+FAMILIES = NANO | {"muse_glimmer", "nemotron_cascade3"}
+NANO_PATTERN = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-"
+CASCADE_PATTERN = "MEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEMEM*EMEMEMEME"
+
+
+def canonical(model_type, name=""):
+    if not isinstance(model_type, str):
+        raise ValueError("expected a string model type")
+    key = model_type.lower().replace("-", "_").removesuffix("_text")
+    if key in FAMILIES or key == "glm5_next":
+        return key
+    # Ordinary Nemotron-H models use the same HF class and GGUF prefix.
+    if key in {"nemotron_h", "nemotron_h_moe"} and re.search(r"cascade[-_ ]?3(?!\d)", name, re.I):
+        return "nemotron_cascade3"
+    return model_type
+
+
+def normalize_hf(cfg, path):
+    """Handle the native Mistral params.json dialect as well as HF text configs."""
+    architectures = cfg.get("architectures") or [""]
+    if not isinstance(architectures, list) or not isinstance(architectures[0], str):
+        raise ValueError("expected a list of architecture names")
+    arch = architectures[0]
+    kind = cfg.get("model_type") or {
+        "MuseGlimmerForConditionalGeneration": "muse_glimmer",
+        "MuseGlimmerForCausalLM": "muse_glimmer",
+        "Mistral5ForCausalLM": "mistral5",
+        "Mistral5ForConditionalGeneration": "mistral5",
+        "NemoChonkForCausalLM": "nemochonk",
+        "NemoChonkForConditionalGeneration": "nemochonk",
+        "NemotronHForCausalLM": "nemotron_h",
+        "NemotronCascade3ForCausalLM": "nemotron_cascade3",
+    }.get(arch, "")
+    if not kind and all(k in cfg for k in ("hybrid_layer_pattern", "gdp", "moe", "dsa")):
+        kind = "mistral5" if re.search(r"mistral[-_ ]?5(?!\d)", str(path), re.I) else "nemochonk"
+    family = canonical(kind, f"{path} {cfg.get('_name_or_path', '')}")
+    if family not in FAMILIES:
+        return cfg
+    cfg = {**cfg, "model_type": family}
+    if family not in NANO:
+        return cfg
+    moe = cfg.get("moe", {})
+    mtp = cfg.get("mtp") or {}
+    if not isinstance(moe, dict) or not isinstance(mtp, dict):
+        raise ValueError("invalid Nano expert or MTP config")
+    aliases = {
+        "hidden_size": cfg.get("dim"), "num_attention_heads": cfg.get("n_heads"),
+        "num_key_value_heads": cfg.get("n_kv_heads"), "intermediate_size": cfg.get("hidden_dim"),
+        "tie_word_embeddings": cfg.get("tied_embeddings"), "num_experts": moe.get("num_experts"),
+        "num_experts_per_tok": moe.get("num_experts_per_tok"), "moe_intermediate_size": moe.get("expert_hidden_dim"),
+        "n_shared_experts": moe.get("num_shared_experts"), "expert_latent_dim": moe.get("expert_latent_dim"),
+    }
+    for key, value in aliases.items():
+        if value is not None and cfg.setdefault(key, value) != value:
+            raise ValueError(f"conflicting Nano {key} fields")
+    # The native 72 slots become 40 transformer blocks (one per mixer).
+    pattern = cfg.get("hybrid_layer_pattern", NANO_PATTERN)
+    if not isinstance(pattern, str) or cfg.get("n_layers", len(pattern)) != len(pattern):
+        raise ValueError("invalid Nano hybrid_layer_pattern length")
+    if "num_hidden_layers" not in cfg and "n_layers" not in cfg:
+        raise ValueError("missing Nano layer count")
+    if cfg.get("num_hidden_layers", len(pattern)) == len(pattern):
+        cfg["num_hidden_layers"] = pattern.count("M") + pattern.count("*")
+    cfg["nextn_layers"] = mtp.get("n_layers", cfg.get("num_nextn_predict_layers", 0))
+    return cfg
+
+
+def gguf_fields(family, fields, count, nextn):
+    """Validate the mixed layer vectors before reducing them to scalar widths."""
+    if not 0 < count <= 128 or not 0 <= nextn < count:
+        raise ValueError(f"invalid {family} block count")
+    extra = {"model_type": family, "nextn_layers": nextn}
+    fields.setdefault("attention.key_length", 256 if family in NANO else 128)
+    if fields.get("attention.value_length", fields["attention.key_length"]) != fields["attention.key_length"]:
+        raise ValueError(f"inconsistent {family} key/value widths")
+    if family != "muse_glimmer":
+        fields.setdefault("expert_shared_count", 1)
+    masks = {}
+    if family == "muse_glimmer":
+        pattern = fields.get("attention.sliding_window_pattern", 4)
+        if pattern != 4 and pattern != [1, 1, 1, 0] * 13:
+            raise ValueError("invalid Muse-Glimmer sliding window pattern")
+        extra["sliding_window"] = fields.get("attention.sliding_window", 2048)
+    elif family == "nemotron_cascade3":
+        masks = {"attention.head_count_kv": [c == "*" for c in CASCADE_PATTERN],
+                 "feed_forward_length": [c == "E" for c in CASCADE_PATTERN]}
+        if "expert_shared_feed_forward_length" in fields:
+            extra["moe_shared_expert_intermediate_size"] = fields["expert_shared_feed_forward_length"]
+    elif family in NANO:
+        pattern = fields.get("hybrid_layer_pattern", NANO_PATTERN)
+        dwarfstar = family == "mistral5" and "hybrid_layer_pattern" in fields
+        # DwarfStar counts four standalone dense blocks and excludes MTP;
+        # llama.cpp folds dense FFNs into mixers and includes NextN.
+        if not dwarfstar:
+            blocks = re.findall(r"[M*][-E]?", NANO_PATTERN) + ["*E"] * nextn
+            masks = {"attention.head_count_kv": ["*" in b for b in blocks],
+                     "feed_forward_length": ["-" in b for b in blocks],
+                     "expert_feed_forward_length": ["E" in b for b in blocks]}
+        if dwarfstar:
+            extra["gdp"] = {
+                "n_qk_heads": fields.get("gdp.qk_head_count", 24),
+                "n_v_heads": fields.get("gdp.v_head_count", 24),
+                "qk_head_dim": fields.get("gdp.qk_head_dim", 128),
+                "v_head_dim": fields.get("gdp.v_head_dim", 64),
+                "num_householder": fields.get("gdp.num_householder", 3),
+            }
+        extra.update(dwarfstar=dwarfstar, hybrid_layer_pattern=pattern,
+                     expert_latent_dim=fields.get("moe_latent_size", fields.get("expert_latent_dim", 768)),
+                     dsa={"topk": fields.get("attention.indexer.top_k", fields.get("dsa.top_k", 2048))})
+    for key in ("attention.head_count", "attention.head_count_kv", "feed_forward_length",
+                "expert_feed_forward_length"):
+        values = fields.get(key)
+        if not isinstance(values, list):
+            continue
+        widths = set(values) - {0}
+        if (len(values) != count or len(widths) != 1
+                or list(map(bool, values)) != masks.get(key, [True] * count)):
+            raise ValueError(f"invalid {family} {key} vector")
+        fields[key] = widths.pop()
+    return extra
+
+
+def _positive(cfg, key, default=None):
+    value = cfg.get(key, default)
+    if type(value) is not int or value <= 0:
+        raise ValueError(f"invalid {key}: expected a positive integer")
+    return value
+
+
+def _muse(cfg, layers):
+    types = (["sliding_attention"] * 3 + ["full_attention"]) * 13
+    expert_keys = ("num_experts", "n_routed_experts", "num_local_experts", "num_experts_per_tok")
+    if layers != 52 or cfg.get("layer_types", types) != types or any(cfg.get(k) for k in expert_keys):
+        raise ValueError("Muse-Glimmer requires 39 sliding and 13 global attention layers")
+    _positive(cfg, "sliding_window", 2048)
+    if "layer_rope_theta" in cfg:
+        theta = cfg["layer_rope_theta"]
+        if not isinstance(theta, list) or len(theta) != layers or any(
+                not isinstance(v, (int, float)) or not (v == 0 if i % 4 == 3 else v > 0)
+                for i, v in enumerate(theta)):
+            raise ValueError("Muse-Glimmer global attention must be NoPE")
+
+
+def _nano(cfg, layers, kv):
+    pattern = cfg.get("hybrid_layer_pattern", NANO_PATTERN)
+    if (layers != (44 if cfg.get("dwarfstar") else 40) or pattern != NANO_PATTERN
+            or kv != 1 or cfg.get("nope", "nope") not in ("nope", True)
+            or cfg.get("ffn_type", "squared_relu") not in ("squared_relu", "relu2")):
+        raise ValueError("invalid Nano GDP/MQA/NoPE or squared-ReLU layout")
+    dsa = cfg.get("dsa", {})
+    gdp = cfg.get("gdp", {})
+    if not isinstance(dsa, dict) or not isinstance(gdp, dict):
+        raise ValueError("invalid Nano DSA/GDP config")
+    sharing = ",".join("full" if c == "*" else "off" for c in pattern)
+    if (dsa.get("sharing", sharing) != sharing or dsa.get("rope_head_dim", 0)
+            or not dsa.get("match_nope", True)):
+        raise ValueError("invalid Nano DSA sharing or positional encoding")
+    topk = _positive(dsa, "topk", 2048)
+    nq = _positive(gdp, "n_qk_heads", 24)
+    nv = _positive(gdp, "n_v_heads", 24)
+    q = nq * _positive(gdp, "qk_head_dim", 128)
+    v = nv * _positive(gdp, "v_head_dim", 64)
+    r = _positive(gdp, "num_householder", 3)
+    if nq != nv or r != 3:
+        raise ValueError("invalid Nano GDP head or update count")
+    # Q, repeated K/V, output, output gate, alpha and beta projections.
+    return topk, q + r * (q + v) + 2 * v + nq * (1 + r)
+
+
+def estimate(cfg):
+    """Estimate the language trunk only (no vision projector or prediction head)."""
+    family = cfg["model_type"]
+    layers = _positive(cfg, "num_hidden_layers")
+    h = _positive(cfg, "hidden_size")
+    vocab = _positive(cfg, "vocab_size")
+    heads = _positive(cfg, "num_attention_heads")
+    kv = _positive(cfg, "num_key_value_heads")
+    hd = _positive(cfg, "head_dim", 256 if family in NANO else 128)
+    inter = _positive(cfg, "intermediate_size")
+    nextn = cfg.get("nextn_layers", 0)
+    if heads % kv or type(nextn) is not int or not 0 <= nextn <= (2 if family in NANO else 0):
+        raise ValueError(f"invalid {family} KV or NextN geometry")
+    common = h * vocab * (1 if cfg.get("tie_word_embeddings", False) else 2)
+    attn = 2 * h * (heads + kv) * hd
+    sliding = recurrent = moe = experts = top_k = width = shared = dsa = 0
+    routed = 0
+    if family == "muse_glimmer":
+        _muse(cfg, layers)
+        attention, sliding = layers, 39
+        # In addition to Q/K/V/O, every layer gates the attention output.
+        common += layers * h * (3 * inter + heads * hd)
+    else:
+        experts = _positive(cfg, "num_experts", cfg.get("n_routed_experts", cfg.get("num_local_experts")))
+        top_k = _positive(cfg, "num_experts_per_tok", cfg.get("num_experts_per_token"))
+        if top_k > experts:
+            raise ValueError("more selected experts than routed experts")
+        width = _positive(cfg, "moe_intermediate_size", inter)
+        shared_count = _positive(cfg, "n_shared_experts", 1)
+        shared = _positive(cfg, "moe_shared_expert_intermediate_size", width * shared_count)
+        if family in NANO:
+            dsa, projections = _nano(cfg, layers, kv)
+            attention, recurrent, moe = (NANO_PATTERN.count(c) for c in "*ME")
+            latent = _positive(cfg, "expert_latent_dim", 768)
+            if latent > h:
+                raise ValueError("Nano expert latent exceeds trunk width")
+            common += recurrent * h * projections + NANO_PATTERN.count("-") * 2 * h * inter + moe * 2 * h * latent
+        else:
+            pattern = cfg.get("hybrid_override_pattern", CASCADE_PATTERN)
+            if layers != 52 or pattern != CASCADE_PATTERN:
+                raise ValueError("invalid Cascade-3 Mamba/attention/MoE pattern")
+            attention, recurrent, moe = pattern.count("*"), pattern.count("M"), pattern.count("E")
+            # Mamba-2 input (gate, x, B, C, dt) and output projections.
+            m = _positive(cfg, "mamba_num_heads", 64)
+            inner = m * _positive(cfg, "mamba_head_dim", 64)
+            state = _positive(cfg, "n_groups", 8) * _positive(cfg, "ssm_state_size", 128)
+            common += recurrent * h * (3 * inner + 2 * state + m)
+            latent = h
+        # Squared ReLU uses up/down, not a third gate matrix. Shared experts
+        # always run at trunk width; only the routed Nano experts are latent.
+        common += moe * h * (experts + 2 * shared)
+        routed = moe * 2 * latent * width
+    common += attention * attn
+    return dict(n_layers=layers, hidden=h, vocab=vocab, n_kv=kv, head_dim=hd, head_dim_v=hd,
+                intermediate=inter, attention_layers=attention, sliding_layers=sliding,
+                recurrent_layers=recurrent, moe_layers=moe, dsa_top_k=dsa, nextn_layers=nextn,
+                is_moe=bool(moe), num_experts=experts, top_k=top_k, moe_intermediate=width,
+                shared_intermediate=shared, params_total=(common + routed * experts) / 1e9,
+                params_active=(common + routed * top_k) / 1e9)

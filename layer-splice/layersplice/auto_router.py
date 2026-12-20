@@ -36,7 +36,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, asdict
 
-from . import adapters, checkout, stage_plan
+from . import adapters, checkout, release_models, stage_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LS_ROOT = str(checkout.LS_ROOT)
@@ -76,6 +76,12 @@ class ModelProfile:
     head_dim_v: int = 0
     rope_theta: float = 0.0
     nextn_layers: int = 0
+    attention_layers: int = 0
+    sliding_layers: int = 0
+    recurrent_layers: int = 0
+    moe_layers: int = 0
+    dsa_top_k: int = 0
+    profile_only: str = ""
 
     def to_json(self):
         d = asdict(self)
@@ -94,6 +100,8 @@ def _first(d: dict, keys, default=0):
 def estimate_params(cfg: dict) -> dict:
     """Dense/MoE param arithmetic from HF-style config fields. Returns the
     populated fields of ModelProfile (not path/fmt)."""
+    if cfg.get("model_type") in release_models.FAMILIES:
+        return release_models.estimate(cfg)
     L = int(cfg.get("num_hidden_layers") or cfg.get("n_layer") or 0)
     H = int(cfg.get("hidden_size") or cfg.get("n_embd") or 0)
     V = int(cfg.get("vocab_size") or 0)
@@ -163,7 +171,7 @@ def estimate_params(cfg: dict) -> dict:
 
 def _tok_fp(path: str) -> str:
     """Tokenizer fingerprint for draft-vocab matching."""
-    for name in ("tokenizer.json", "tokenizer.model"):
+    for name in ("tokenizer.json", "tokenizer.model", "tekken.json"):
         p = os.path.join(path, name)
         if os.path.isfile(p):
             h = hashlib.sha1()
@@ -176,13 +184,22 @@ def _tok_fp(path: str) -> str:
 
 def profile_hf(path: str) -> ModelProfile:
     cfg_p = os.path.join(path, "config.json")
+    params_only = not os.path.isfile(cfg_p)
+    if params_only:
+        cfg_p = os.path.join(path, "params.json")
     with open(cfg_p) as f:
         cfg = json.load(f)
+    if not isinstance(cfg, dict):
+        raise ValueError("expected a model config object")
     # composite configs (VLM wrappers etc.) carry the LM under text_config
     if isinstance(cfg.get("text_config"), dict):
         cfg = {**cfg, **cfg["text_config"]}
+    cfg = release_models.normalize_hf(cfg, path)
+    if params_only and cfg.get("model_type") not in release_models.NANO:
+        raise ValueError("unsupported params.json layout")
     p = ModelProfile(path=path, fmt="hf",
-                     arch=(cfg.get("architectures") or [""])[0],
+                     arch=(cfg.get("architectures") or [cfg.get("model_type", "")])[0],
+                     profile_only="native params.json needs a compatible conversion" if params_only else "",
                      model_type=cfg.get("model_type", ""),
                      size_bytes=sum(os.path.getsize(g)
                                     for g in glob.glob(
@@ -192,7 +209,14 @@ def profile_hf(path: str) -> ModelProfile:
     for k, v in estimate_params(cfg).items():
         setattr(p, k, v)
     qc = cfg.get("quantization_config") or {}
-    p.quant_bits = float(qc.get("bits") or qc.get("w_bit") or 0)
+    if p.model_type in release_models.NANO:
+        qc = qc or cfg.get("quantization") or {}
+        if not isinstance(qc, dict):
+            raise ValueError("invalid Nano quantization config")
+        if (cfg.get("moe", {}).get("experts_fake_quant") == "mxfp4"
+                or qc.get("quant_method") == "mxfp4"):
+            p.quant_bits = 4
+    p.quant_bits = float(qc.get("bits") or qc.get("w_bit") or p.quant_bits)
     return p
 
 
@@ -208,7 +232,7 @@ def _gguf_str(f):
 
 
 def read_gguf_meta(path: str, want_arrays: bool = False) -> dict:
-    """Summarize token IDs and uniform attention shapes without retaining large lists."""
+    """Hash the tokenizer and keep small layout vectors, not full token arrays."""
     out = {}
     token_map = None
     token_count = 0
@@ -242,16 +266,17 @@ def read_gguf_meta(path: str, want_arrays: bool = False) -> dict:
                 elif ety in _GGUF_SCALARS:
                     sz = struct.calcsize(_GGUF_SCALARS[ety])
                     data = f.read(cnt * sz)
-                    if want_arrays or key.endswith((".attention.head_count", ".attention.head_count_kv")):
-                        values = struct.unpack(f"<{cnt}{_GGUF_SCALARS[ety]}", data)
-                        if want_arrays:
-                            out[key] = list(values)
-                        elif values and len(set(values)) == 1:
-                            out[key] = values[0]
+                    layout = key.endswith((".attention.head_count", ".attention.head_count_kv",
+                                           ".attention.sliding_window_pattern", ".feed_forward_length",
+                                           ".expert_feed_forward_length", ".target_layers"))
+                    if want_arrays or layout:
+                        out[key] = list(struct.unpack(f"<{cnt}{_GGUF_SCALARS[ety]}", data))
                 else:
                     raise ValueError(f"gguf array elem type {ety}")
             elif ty == 8:
                 out[key] = _gguf_str(f)
+            elif ty not in _GGUF_SCALARS:
+                raise ValueError(f"unknown GGUF metadata type {ty}")
             else:
                 out[key] = struct.unpack(
                     "<" + _GGUF_SCALARS[ty], f.read(
@@ -266,18 +291,28 @@ def read_gguf_meta(path: str, want_arrays: bool = False) -> dict:
 
 def profile_gguf(path: str) -> ModelProfile:
     meta = read_gguf_meta(path)
-    arch = meta.get("general.architecture", "")
-    pfx = f"{arch}." if arch else ""
+    raw_arch = meta.get("general.architecture", "")
+    arch = release_models.canonical(raw_arch, f"{meta.get('general.name', '')} {path}")
+    pfx = f"{raw_arch}." if raw_arch else ""
+    fields = {k[len(pfx):]: v for k, v in meta.items() if k.startswith(pfx)}
 
     def g(k, default=0):
-        return int(meta.get(pfx + k) or meta.get(k) or default)
+        value = fields.get(k, meta.get(k))
+        if isinstance(value, list):
+            # Unrecognized heterogeneous layouts have no scalar geometry.
+            return value[0] if value and len(set(value)) == 1 else default
+        return int(value or default)
 
     # llama_model_n_layer excludes auxiliary prediction blocks.
     nextn = g("nextn_predict_layers")
     if not 0 <= nextn <= g("block_count"):
         raise ValueError("invalid NextN layer count")
+    extra = {}
+    if arch in release_models.FAMILIES:
+        extra = release_models.gguf_fields(arch, fields, g("block_count"), nextn)
     cfg = {
-        "num_hidden_layers": g("block_count") - nextn,
+        **extra,
+        "num_hidden_layers": g("block_count") - (0 if extra.get("dwarfstar") else nextn),
         "hidden_size": g("embedding_length"),
         "num_attention_heads": g("attention.head_count"),
         "num_key_value_heads": g("attention.head_count_kv"),
@@ -292,6 +327,10 @@ def profile_gguf(path: str) -> ModelProfile:
     }
     p = ModelProfile(path=path, fmt="gguf", arch=arch, model_type=arch,
                      size_bytes=os.path.getsize(path), tokenizer_fp=meta["_token_map"], nextn_layers=nextn)
+    if extra.get("dwarfstar"):
+        if meta.get("tokenizer.ggml.pre", "tekken") != "tekken":
+            raise ValueError("Mistral 5 Nano requires Tekken pre-tokenization")
+        p.profile_only = "DwarfStar mistral5 layout needs a DwarfStar worker"
     for k, v in estimate_params(cfg).items():
         setattr(p, k, v)
     if arch == "inkling2_loop":
@@ -305,9 +344,9 @@ def profile_gguf(path: str) -> ModelProfile:
     if p.params_total <= 0 and p.size_bytes and cfg["num_hidden_layers"]:
         # last resort: infer weights size at ~2 bits slack-free lower bound
         pass
-    ftype = meta.get("general.file_type", 0)
+    ftype = meta.get("general.file_type")
     p.quant_bits = {0: 32, 1: 16, 7: 8, 10: 4.5, 12: 5, 14: 6,
-                    15: 4, 18: 8, 19: 6, 20: 4, 24: 4.5}.get(ftype, 0)
+                    15: 4, 18: 8, 19: 6, 20: 4, 24: 4.5, 38: 4}.get(ftype, 0)
     return p
 
 
@@ -359,9 +398,11 @@ def _family(arch: str) -> str:
 
 
 def compatible_draft(target: ModelProfile, draft: ModelProfile) -> bool:
-    return (draft.fmt == target.fmt and draft.n_layers > 0 and draft.vocab > 0 and draft.vocab == target.vocab
-            and _family(draft.arch) == _family(target.arch)
-            and (target.fmt != "gguf" or bool(target.tokenizer_fp))
+    release = target.model_type in release_models.FAMILIES or draft.model_type in release_models.FAMILIES
+    return (not draft.profile_only and draft.fmt == target.fmt and draft.n_layers > 0
+            and draft.vocab > 0 and draft.vocab == target.vocab
+            and (draft.model_type == target.model_type if release else _family(draft.arch) == _family(target.arch))
+            and (bool(target.tokenizer_fp) or (not release and target.fmt != "gguf"))
             and target.tokenizer_fp == draft.tokenizer_fp)
 
 
@@ -565,11 +606,18 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
     engines can actually spawn here."""
     spawn = [e for e, i in engines.items() if i["spawnable"]]
     r = Route(mode="monolith")
+    if p.profile_only:
+        r.reasons.append(p.profile_only)
+        return r
+    whole_only = p.model_type in release_models.FAMILIES
     # drop engines whose spec pins a model_types set the pack fails — the
     # worker would spawn, die on parse, and leave requests hanging
     keep = []
     for e in spawn:
         spec = adapters.SPECS.get(e, {})
+        if whole_only and e not in adapters.WHOLE_MODEL_WORKERS.get(p.fmt, ()):
+            r.reasons.append(f"{e} skipped: no whole-model adapter for {p.model_type} ({p.fmt})")
+            continue
         mts = spec.get("model_types")
         if mts and p.model_type and p.model_type not in mts:
             r.reasons.append(
@@ -612,6 +660,8 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
     w_gb = _weight_gb(p)
 
     if budget_gb and w_gb > budget_gb:
+        if whole_only:
+            raise ValueError(f"{p.model_type}: over budget and no qualified layer-range split")
         r.mode = "split"
         r.cut = max(1, p.n_layers // 2)
         r.reasons.append(
@@ -775,7 +825,10 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
-    p = profile_model(args.model)
+    try:
+        p = profile_model(args.model)
+    except (ValueError, OSError, struct.error) as exc:
+        ap.error(str(exc))
     engines = probe_engines()
 
     roots = []
@@ -788,9 +841,9 @@ def main(argv=None) -> int:
 
     try:
         draft = discover_draft(p, roots, args.draft)
+        r = decide(p, engines, draft, args.budget_gb, args.spec_k)
     except (ValueError, OSError) as exc:
         ap.error(str(exc))
-    r = decide(p, engines, draft, args.budget_gb, args.spec_k)
 
     plan = emit_plan(p, r, args.session, args.n_ctx) if r.engine else None
 

@@ -29,7 +29,7 @@ def served(tmp_path, monkeypatch):
     model = tmp_path / "qwen4exp.gguf"
     _mk_gguf(model, arch="qwen4exp", n_layers=40, vocab=3, extra=TOKENS)
     drafter = tmp_path / "dflash2-Q8_0.gguf"
-    drafter.write_bytes(b"GGUF")
+    _mk_gguf(drafter, arch="dflash", n_layers=5, vocab=3, extra=[("dflash.target_layers", 4, [0, 30])])
     for key in ("SPLICE_CORE_BIN", "LS_LLAMACPP_BIN", "LS_LLAMA_SERVER_BIN"):
         monkeypatch.setenv(key, sys.executable)
     monkeypatch.delenv("LS_DFLASH2_DRAFT", raising=False)
