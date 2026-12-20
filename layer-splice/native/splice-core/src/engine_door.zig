@@ -858,7 +858,7 @@ const FrameRelay = struct {
 /// worker only touches the upstream, never the client socket, so abandoning
 /// it on timeout is safe. A worker that finishes in time settles `done`
 /// before any of its writes to `res` are visible to the caller.
-const RELAY_DEADLINE_US: i128 = 10_000_000;
+const RELAY_DEADLINE_US: i128 = 2_000_000;
 
 fn relayThread(alloc: std.mem.Allocator, io: std.Io, req: *std.http.Server.Request, route: Route, forward_body: []u8, wants_stream: bool, authorization: ?[]const u8, start_us: i128, res: *RelayResult, done: *std.atomic.Value(bool)) void {
     const out = relayResponse(alloc, io, req, route, forward_body, wants_stream, authorization, start_us) catch return;
