@@ -1,6 +1,5 @@
 """Unit tests for the I/O-aware cost-pruned speculative tree (spec_tree.py)."""
 
-import math
 import unittest
 
 from specfabric.protocol import ProtocolError, VocabFingerprint
@@ -160,7 +159,7 @@ class TestBuildSpecTree(unittest.TestCase):
 
 
 class TestTreePrunedDraft(unittest.TestCase):
-    def test_emits_best_chain_as_sampled_step(self):
+    def test_emits_best_chain_as_greedy_step(self):
         oracle = Oracle({
             (): ((7, 0.6), (8, 0.4)),
             # top-1 dies into a flat table; runner-up continues strongly
@@ -173,25 +172,74 @@ class TestTreePrunedDraft(unittest.TestCase):
         step = draft.propose(context=[0], depth=4, step_id=3)
         self.assertEqual(step.tokens, (8, 12))
         self.assertEqual(step.engine, draft.name)
-        # committed q is the renormalized oracle table: 8 carries 0.4,
-        # 12 carries 0.9 — the branch rescue route, not the greedy top-1
-        self.assertAlmostEqual(math.exp(step.selected_logprobs[0]), 0.4)
-        self.assertAlmostEqual(math.exp(step.selected_logprobs[1]), 0.9 / 1.0)
-        self.assertTrue(step.is_sampled)
-        self.assertEqual(len(step.topk), 2)
+        # deterministic emit => delta q: greedy mode carries no tables —
+        # reporting the oracle's 0.4/0.9 table probs as q would mislabel
+        # a selection probability of 1 (wB review finding on #228)
+        self.assertIsNone(step.selected_logprobs)
+        self.assertIsNone(step.topk)
+        self.assertFalse(step.is_sampled)
 
-    def test_committed_topk_sorted_desc(self):
+    def test_committed_tables_stay_on_the_tree(self):
+        """The oracle's committed tables remain auditable on the
+        PrunedTree even though they do not travel the emitted step."""
         oracle = Oracle({
             (): ((8, 0.3), (7, 0.7)),
             (7,): ((2, 0.5), (1, 0.5)),
         })
+        tree = build_spec_tree(oracle, cost=_cheap(TreeCost(max_expansions=4)))
+        chain = tree.best_chain()
+        # every kept node's parent was expanded, so its table is recorded
+        for idx in chain:
+            self.assertIn(tree.nodes[idx].parent, tree.tables)
+        self.assertEqual(dict(tree.tables[0]), {8: 0.3, 7: 0.7})
+
+    def test_propose_is_deterministic_delta_q(self):
+        """End-to-end distribution check (wB on #228): the proposal's
+        actual selection rule must equal the q the wire reports. A
+        deterministic best_chain emits the same chain on every call —
+        selection probability 1 — and the step reports that honestly as
+        a greedy-mode delta, not as a table probability."""
+        tables = {
+            (): ((7, 0.6), (8, 0.4)),
+            (8,): ((12, 0.9), (13, 0.1)),
+        }
         draft = TreePrunedDraft(
-            lambda full_ctx: oracle(full_ctx[1:]),
-            vocab=_vocab(), cost=_cheap(TreeCost(max_expansions=4)))
+            lambda full_ctx: Oracle(tables)(full_ctx[1:]),
+            vocab=_vocab(), cost=_cheap(TreeCost(max_expansions=8)))
+        steps = [draft.propose(context=[0], depth=4, step_id=i)
+                 for i in range(1, 6)]
+        self.assertEqual({s.tokens for s in steps}, {(8, 12)})
+        for step in steps:
+            self.assertFalse(step.is_sampled)
+
+    def test_greedy_verdict_reproduces_target_stream(self):
+        """End-to-end losslessness: composed greedy-verify output equals
+        what the target would have emitted alone — the delta-q contract
+        the emitted step claims."""
+        from specfabric.sampling import emitted_tokens, verify_greedy
+
+        tables = {
+            (): ((7, 0.6), (8, 0.4)),
+            (8,): ((12, 0.9), (13, 0.1)),
+        }
+        draft = TreePrunedDraft(
+            lambda full_ctx: Oracle(tables)(full_ctx[1:]),
+            vocab=_vocab(), cost=_cheap(TreeCost(max_expansions=8)))
         step = draft.propose(context=[0], depth=4, step_id=1)
-        first = step.topk[0]
-        self.assertEqual(first[0][0], 7)  # highest-prob entry first
-        self.assertGreater(first[0][1], first[1][1])  # log probs sorted desc
+
+        # target argmax agrees with the draft at both positions: kept
+        # tokens plus the bonus equal the target's own greedy stream
+        verdict = verify_greedy(step.step_id, step.vocab,
+                                target_argmax=[8, 12, 5], draft_tokens=step.tokens)
+        self.assertEqual(verdict.n_accept, 2)
+        self.assertEqual(emitted_tokens(step.tokens, verdict), (8, 12, 5))
+
+        # target argmax disagrees at position 1: the emitted stream is
+        # still exactly the target's greedy continuation
+        verdict = verify_greedy(step.step_id, step.vocab,
+                                target_argmax=[8, 4, 9], draft_tokens=step.tokens)
+        self.assertEqual(verdict.n_accept, 1)
+        self.assertEqual(emitted_tokens(step.tokens, verdict), (8, 4))
 
     def test_no_table_raises(self):
         draft = TreePrunedDraft(lambda _: (), vocab=_vocab())
@@ -225,13 +273,9 @@ class TestTreePrunedDraft(unittest.TestCase):
         step = draft.propose(context=[0], depth=4, step_id=9)
         back = decode_draft_step(encode_draft_step(step))
         self.assertEqual(back.tokens, step.tokens)
-        self.assertEqual(back.selected_logprobs, step.selected_logprobs)
-        # the wire quantizes committed logprobs — compare within precision
-        self.assertEqual(len(back.topk), len(step.topk))
-        for got, want in zip(back.topk, step.topk):
-            self.assertEqual([t for t, _ in got], [t for t, _ in want])
-            for (_, lp_g), (_, lp_w) in zip(got, want):
-                self.assertAlmostEqual(lp_g, lp_w, places=5)
+        self.assertIsNone(back.selected_logprobs)
+        self.assertIsNone(back.topk)
+        self.assertFalse(back.is_sampled)
         self.assertEqual(back.step_id, 9)
 
 

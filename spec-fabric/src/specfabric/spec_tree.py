@@ -276,15 +276,25 @@ def _prefix_tokens(nodes: list[TreeNode], idx: int) -> tuple[int, ...]:
 
 class TreePrunedDraft:
     """A DraftEngine-shaped proposer that emits the pruned tree's best
-    chain as a linear sampled DraftStep.
+    chain as a linear greedy DraftStep.
 
     `oracle(context)` returns the drafter's next-token distribution
     conditioned on that exact token sequence — the conditional-query seam
     every I/O-aware cost lives behind. A remote drafter implements it as
     a `cache_prompt`-amortized `/completion` call; an in-process drafter
     forwards one position; the tests implement it as a lookup. Raw oracle
-    probs drive path-mass ranking; the *emitted* step renormalizes each
-    chain table into the committed q the sampled wire contract expects.
+    probs drive path-mass ranking.
+
+    The emitted step is greedy mode: `best_chain` selects its tokens
+    deterministically, so the proposal's true q is the degenerate delta
+    on each emitted token — which the SF1 contract expresses as
+    `selected_logprobs=None` and `topk=None` (see DraftStep). Carrying
+    the oracle's table values on the wire would mislabel a selection
+    probability of 1 as the table probability and bias any sampled p/q
+    verifier that read it. The committed tables stay on
+    `PrunedTree.tables` for audit; a sampled-mode variant of this
+    adapter must ancestral-sample the emitted chain from those tables,
+    never emit `best_chain` with table q.
     """
 
     def __init__(
@@ -307,28 +317,9 @@ class TreePrunedDraft:
         chain = tree.best_chain()
         if not chain:
             raise ProtocolError("spec tree produced no draft tokens")
-        tokens: list[int] = []
-        selected: list[float] = []
-        tables: list[tuple[tuple[int, float], ...]] = []
-        for idx in chain:
-            node = tree.nodes[idx]
-            raw = dict(tree.tables[node.parent])
-            norm = math.fsum(raw.values())
-            if norm <= 0.0:
-                raise ProtocolError("oracle table has no probability mass")
-            committed = {t: p / norm for t, p in raw.items()}
-            if node.token not in committed:
-                raise ProtocolError("kept node missing from its parent table")
-            tokens.append(node.token)
-            selected.append(math.log(committed[node.token]))
-            tables.append(tuple(sorted(
-                ((t, math.log(p)) for t, p in committed.items()),
-                key=lambda kv: (-kv[1], kv[0]))))
         return DraftStep(
             step_id=step_id,
             vocab=self.vocab,
-            tokens=tuple(tokens),
-            selected_logprobs=tuple(selected),
-            topk=tuple(tables),
+            tokens=tuple(tree.nodes[idx].token for idx in chain),
             engine=self.name,
         )
