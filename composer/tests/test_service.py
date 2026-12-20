@@ -28,8 +28,10 @@ from test_splice import FakeSpec
 PROBED = "2026-12-10T19:00:00+00:00"
 
 
-def _engine(url, family="llamacpp", healthy=True, cost=None, models=("qwen3-4b",), vocab=None):
-    return DiscoveredEngine(url, family, models, healthy, 0.001, PROBED, None, cost, vocab)
+def _engine(url, family="llamacpp", healthy=True, cost=None, models=("qwen3-4b",), vocab=None,
+            model_aliases=None):
+    return DiscoveredEngine(url, family, models, healthy, 0.001, PROBED, None, cost, vocab,
+                            model_aliases=model_aliases)
 
 
 def _cost(name, decode_s=(0.05, 0.0)):
@@ -318,7 +320,8 @@ def test_render_route_carries_backend_model_aliases():
     alias in route.json — the native door already reads "aliases", and the
     router must serve it instead of 404ing 'unknown model'."""
     engine = _engine("http://127.0.0.1:8200", family="strata",
-                     models=("qwen4-35b-a3b-ud-iq4-xs", "qwen4-35b-a3b"))
+                     models=("qwen4-35b-a3b-ud-iq4-xs", "qwen4-35b-a3b"),
+                     model_aliases={"qwen4-35b-a3b": "qwen4-35b-a3b-ud-iq4-xs"})
     route = service.render_route(_snapshot(engine))
     [spec] = route["engines"].values()
     assert spec["model"] == "qwen4-35b-a3b-ud-iq4-xs"
@@ -341,15 +344,28 @@ def test_render_route_never_collapses_distinct_model_ids():
     assert ep.aliases == () and "model-b" not in ep.aliases
 
 
-def test_render_route_strata_alias_first_keeps_order():
-    """Strata may advertise the short alias before the full id — canonical is
-    still models[0] (the wire id), the rest become aliases in order."""
+def test_render_route_strata_alias_first_uses_declared_target():
+    """wB round 2 on #231: Strata may list the short alias first. The wire
+    id must be the declared alias_of target — never the first advertised
+    id — or even a canonical request would be rewritten to the alias."""
     engine = _engine("http://127.0.0.1:8200", family="strata",
-                     models=("qwen4-35b-a3b", "qwen4-35b-a3b-ud-iq4-xs"))
+                     models=("qwen4-35b-a3b", "qwen4-35b-a3b-ud-iq4-xs"),
+                     model_aliases={"qwen4-35b-a3b": "qwen4-35b-a3b-ud-iq4-xs"})
     route = service.render_route(_snapshot(engine))
     [spec] = route["engines"].values()
-    assert spec["model"] == "qwen4-35b-a3b"
-    assert spec["aliases"] == ["qwen4-35b-a3b-ud-iq4-xs"]
+    assert spec["model"] == "qwen4-35b-a3b-ud-iq4-xs"
+    assert spec["aliases"] == ["qwen4-35b-a3b"]
+
+
+def test_render_route_strata_without_alias_markers_keeps_advertised_order():
+    """A Strata whose entries carry no alias_of falls back to order:
+    models[0] is the wire id, the rest are aliases."""
+    engine = _engine("http://127.0.0.1:8200", family="strata",
+                     models=("qwen4-35b-a3b-ud-iq4-xs", "qwen4-35b-a3b"))
+    route = service.render_route(_snapshot(engine))
+    [spec] = route["engines"].values()
+    assert spec["model"] == "qwen4-35b-a3b-ud-iq4-xs"
+    assert spec["aliases"] == ["qwen4-35b-a3b"]
 
 
 def test_render_route_omits_aliases_for_single_model_engines():

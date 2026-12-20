@@ -366,11 +366,18 @@ def render_route(
         # Strata (llama.cpp-derived, single loaded model) advertises extra ids
         # that are aliases of the canonical one — emit them as route.json
         # "aliases" so they route here while the wire model stays canonical.
-        # Other families' extra ids may be distinct models; collapsing them
-        # would silently serve the wrong model on the wire, so they stay
-        # unserved rather than rewritten.
+        # The canonical id is the declared alias_of target when one is
+        # listed, else the first id that is not itself an alias entry — an
+        # alias advertised first must never hijack the wire id. Other
+        # families' extra ids may be distinct models; collapsing them would
+        # silently serve the wrong model, so they stay unserved.
         if len(models) > 1 and engine.family == "strata":
-            spec["aliases"] = models[1:]
+            alias_map = dict(engine.model_aliases or {})
+            canonical = next((m for m in models if m in alias_map.values()), None)
+            if canonical is None:
+                canonical = next((m for m in models if m not in alias_map), models[0])
+            spec["model"] = canonical
+            spec["aliases"] = [m for m in models if m != canonical]
         # The router consumes family/capabilities from the route file
         # (router._endpoint -> _executor_gap), so the TensorFold zero-conflict
         # delegation gate only fires end-to-end when discovery's probe results

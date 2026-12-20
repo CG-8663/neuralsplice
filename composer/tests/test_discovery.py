@@ -30,7 +30,7 @@ HOST = HostInventory(
 
 def _server(models=("test-model",), props: dict | None = None, down: bool = False,
             owned_by: str | None = None, telemetry: dict | None = None,
-            health: dict | None = None):
+            health: dict | None = None, alias_of: dict | None = None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             reply: Any = None
@@ -42,6 +42,9 @@ def _server(models=("test-model",), props: dict | None = None, down: bool = Fals
                 if owned_by is not None:
                     for e in entries:
                         e["owned_by"] = owned_by
+                for e in entries:
+                    if alias_of and e["id"] in alias_of:
+                        e["alias_of"] = alias_of[e["id"]]
                 reply = {"data": entries}
             elif self.path == "/props" and props is not None:
                 reply = props
@@ -157,13 +160,15 @@ def test_mtplx_port_watched():
     assert "http://127.0.0.1:8000" in discovery.default_endpoint_urls()
 @pytest.fixture
 def strata():
-    """Strata answers /props exactly like llama.cpp and stamps
-    service='strata' on /health plus owned_by='strata' on its models."""
+    """Strata answers /props exactly like llama.cpp, stamps service='strata'
+    on /health and owned_by='strata' on its models, and declares the short
+    alias with alias_of on the canonical entry."""
     yield from _server(
         models=("qwen4-35b-a3b-ud-iq4-xs", "qwen4-35b-a3b"),
         props={"default_generation_settings": {"n_predict": 128}},
         owned_by="strata",
         health={"status": "ok", "service": "strata"},
+        alias_of={"qwen4-35b-a3b": "qwen4-35b-a3b-ud-iq4-xs"},
     )
 
 
@@ -172,6 +177,25 @@ def test_detect_family_strata_beats_llamacpp_props(strata):
     llama.cpp shape was labeled llamacpp. Its own markers must win."""
     engine = discovery.probe_endpoint(strata, clock=__import__("time").perf_counter, now=NOW)
     assert engine.family == "strata"
+
+
+def test_probe_endpoint_keeps_the_alias_of_relationship(strata):
+    engine = discovery.probe_endpoint(strata, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.models == ("qwen4-35b-a3b-ud-iq4-xs", "qwen4-35b-a3b")
+    assert engine.model_aliases == {"qwen4-35b-a3b": "qwen4-35b-a3b-ud-iq4-xs"}
+
+
+def test_probe_endpoint_alias_first_order_keeps_explicit_target():
+    """Strata may list the short alias before the canonical entry — the
+    alias_of marker, not the list order, names the wire id."""
+    for url in _server(
+        models=("qwen4-35b-a3b", "qwen4-35b-a3b-ud-iq4-xs"),
+        owned_by="strata",
+        alias_of={"qwen4-35b-a3b": "qwen4-35b-a3b-ud-iq4-xs"},
+    ):
+        engine = discovery.probe_endpoint(url, clock=__import__("time").perf_counter, now=NOW)
+        assert engine.models == ("qwen4-35b-a3b", "qwen4-35b-a3b-ud-iq4-xs")
+        assert engine.model_aliases == {"qwen4-35b-a3b": "qwen4-35b-a3b-ud-iq4-xs"}
 
 
 def test_strata_port_watched():
