@@ -119,14 +119,38 @@ def _get_text(url: str, timeout_s: float) -> str:
         return response.read().decode("utf-8", "replace")
 
 
-def _model_ids(models_reply: Mapping[str, Any]) -> tuple[str, ...]:
+def _model_entries(models_reply: Mapping[str, Any]) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Ordered advertised ids plus the alias→canonical map the backend
+    declares. An entry may stamp `alias_of` with the canonical id it is an
+    alias of (Strata lists both the full id and short aliases); entries
+    without the marker are ids in their own right."""
     data = models_reply.get("data")
     if not isinstance(data, list):
-        return ()
-    return tuple(
-        m["id"]
+        return (), {}
+    ids, aliases = [], {}
+    for entry in data:
+        if not (isinstance(entry, Mapping) and isinstance(entry.get("id"), str)
+                and entry["id"].strip()):
+            continue
+        ids.append(entry["id"])
+        canonical = entry.get("alias_of")
+        if isinstance(canonical, str) and canonical.strip() and canonical != entry["id"]:
+            aliases[entry["id"]] = canonical
+    return tuple(ids), aliases
+
+
+def _model_ids(models_reply: Mapping[str, Any]) -> tuple[str, ...]:
+    return _model_entries(models_reply)[0]
+
+
+def _owned_by_has(models_reply: Mapping[str, Any], needle: str) -> bool:
+    """Any /v1/models entry stamps `owned_by` containing the family token."""
+    data = models_reply.get("data")
+    if not isinstance(data, list):
+        return False
+    return any(
+        isinstance(m, Mapping) and needle in str(m.get("owned_by", "")).lower()
         for m in data
-        if isinstance(m, Mapping) and isinstance(m.get("id"), str) and m["id"].strip()
     )
 
 
@@ -153,6 +177,18 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
                     return "betelgeuse"
             except (OSError, ValueError, urllib.error.URLError):
                 pass
+            # Strata keeps the same llama.cpp /props surface, so the generic
+            # match would label it llamacpp. Its own markers win: /v1/models
+            # entries carry owned_by "strata" and /health answers
+            # service "strata" — checked before the llamacpp fallback.
+            if _owned_by_has(models_reply, "strata"):
+                return "strata"
+            try:
+                health = get(f"{root}/health", timeout_s)
+                if isinstance(health, Mapping) and str(health.get("service", "")).lower() == "strata":
+                    return "strata"
+            except (OSError, ValueError, urllib.error.URLError):
+                pass
             return "llamacpp"
         if props.get("role") == "omarchy-ane" or "ane" in str(props.get("device", "")).lower():
             return "omarchy-ane"
@@ -162,13 +198,12 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
     for family in ENGINE_PORTS:
         if family.replace("-", "") in served_by.replace("-", ""):
             return family
-    # MTPLX stamps `owned_by: "mtplx"` on each /v1/models entry (jit_router).
-    data = models_reply.get("data")
-    if isinstance(data, list) and any(
-        isinstance(m, Mapping) and "mtplx" in str(m.get("owned_by", "")).lower()
-        for m in data
-    ):
-        return "mtplx"
+    # MTPLX stamps `owned_by: "mtplx"` on each /v1/models entry (jit_router);
+    # Strata stamps `owned_by: "strata"` the same way — that marker decides a
+    # Strata whose /props did not match the llama.cpp shape either.
+    for owned in ("mtplx", "strata"):
+        if _owned_by_has(models_reply, owned):
+            return owned
     # TensorFold stamps `owned_by: "tensorfold"` on /v1/models, and exposes
     # /v1/myelin/status plus its native /health schema.
     if tensorfold.is_tensorfold_models_reply(models_reply):
@@ -220,6 +255,10 @@ class DiscoveredEngine:
     # Optional probed engine capabilities + delegation policy (e.g. TensorFold
     # v1.4.7+ --myelin, LBF11, native MTP/DFlash2, spec_arbiter, prefix cache).
     capabilities: Mapping[str, Any] | None = None
+    # alias→canonical map the backend declares on /v1/models entries
+    # (`alias_of`): keeps the explicit target so a short alias listed first
+    # can never hijack the canonical wire id.
+    model_aliases: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -314,7 +353,7 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
             return DiscoveredEngine(
                 base, family, (), False, latency, now().isoformat(),
                 "malformed /v1/models reply: data is not a list")
-        models = _model_ids(reply)
+        models, model_aliases = _model_entries(reply)
         if not models:
             return DiscoveredEngine(
                 base, family, (), False, latency, now().isoformat(),
@@ -339,7 +378,8 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
             capabilities = {**yk_caps.as_dict(), "delegation": yk_deleg.as_dict()}
         return DiscoveredEngine(base, family, models, True, latency, now().isoformat(),
                                 vocab=_probe_vocab(base, get=get),
-                                capabilities=capabilities)
+                                capabilities=capabilities,
+                                model_aliases=model_aliases or None)
     except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
         return DiscoveredEngine(
             base, "unknown", (), False, None, now().isoformat(), f"{type(error).__name__}: {error}"
@@ -459,6 +499,7 @@ class TopologyStore:
                     ) if e.get("cost") else None,
                     vocab=tuple(e["vocab"]) if e.get("vocab") else None,
                     capabilities=dict(e["capabilities"]) if isinstance(e.get("capabilities"), Mapping) else None,
+                    model_aliases=dict(e["model_aliases"]) if isinstance(e.get("model_aliases"), Mapping) else None,
                 )
                 for e in data["engines"]
             ),
