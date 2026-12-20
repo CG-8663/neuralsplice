@@ -158,6 +158,13 @@ def detect_weight_format(path: str | Path | None) -> WeightFormat:
             return WeightFormat("strata", "Strata checkpoint manifest in config.json",
                                 str(cfg))
 
+    # A sealed Sushi pack carries upstream's .sushi-pull.json manifest —
+    # checked before the safetensors rules because packs hold safetensors
+    # weights inside a layout only the Sushi runtime decodes.
+    if any(n == ".sushi-pull.json" for n in names):
+        return WeightFormat("sushi-stq", "sealed Sushi pack (.sushi-pull.json) on disk",
+                            str(p))
+
     if any(n == "strata.json" or n == "checkpoint.strata" or n.endswith(".strata") for n in names):
         return WeightFormat("strata", "Strata checkpoint file on disk", str(p))
 
@@ -208,6 +215,15 @@ _FORMAT_RANK: dict[str, tuple[FormatFit, ...]] = {
             hw=("nvidia-cuda",),
         ),
     ),
+    "sushi-stq": (
+        FormatFit(
+            "sushi",
+            "a sealed Sushi STQ/EXL3 pack runs only on the Sushi Cooler "
+            "runtime — its pull manifest + pack layout is not GGUF/MLX",
+            "upstream",
+            hw=("apple-silicon",),
+        ),
+    ),
     "mlx": (
         FormatFit(
             "mlx-serve",
@@ -227,6 +243,12 @@ _FORMAT_RANK: dict[str, tuple[FormatFit, ...]] = {
             "llamacpp",
             "GGUF is llama.cpp's native container — zero-copy load, every backend",
             "tier1",
+        ),
+        FormatFit(
+            "ik-llamacpp",
+            "ik_llama.cpp is a llama.cpp fork that serves the same GGUF "
+            "container with its own CUDA/CPU quant paths",
+            "upstream",
         ),
     ),
     "safetensors": (
@@ -273,6 +295,36 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         ),
         ("*",), note="portable baseline on every backend",
     ),
+    "ollama": EngineInfo(
+        "ollama", "Ollama", "MIT", "ollama/ollama",
+        InstallSpec(
+            kind="brew",
+            commands=(("brew", "install", "ollama"),),
+            launch="ollama serve",
+            verify_port=11434,
+            notes="brew formula covers macOS and Linuxbrew; elsewhere "
+                  "https://ollama.com/install.sh. `ollama pull MODEL` fetches "
+                  "weights into Ollama's own store — it does not serve a GGUF path",
+        ),
+        ("*",),
+        note="llama.cpp + MLX cores behind an OpenAI-compatible API on :11434",
+    ),
+    "ik-llamacpp": EngineInfo(
+        "ik-llamacpp", "ik_llama.cpp", "MIT", "ikawrakow/ik_llama.cpp",
+        InstallSpec(
+            kind="manual",
+            manual_steps=(
+                "git clone https://github.com/ikawrakow/ik_llama.cpp && cd ik_llama.cpp",
+                "cmake -B build -DGGML_CUDA=ON && cmake --build build -j "
+                "(CUDA; -DGGML_VULKAN=ON for Vulkan, or no flag for CPU)",
+                "serve: ./build/bin/llama-server -m MODEL.gguf --port 8080",
+            ),
+            verify_port=8080,
+        ),
+        ("*",),
+        note="llama.cpp fork focused on CPU/CUDA inference of GGUF quants "
+             "(IQ/K-quants); its /props answers like llama.cpp",
+    ),
     "omlx": EngineInfo(
         "omlx", "oMLX", "MIT", "jundot/omlx",
         InstallSpec(
@@ -310,17 +362,39 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
     "mlx-serve": EngineInfo(
         "mlx-serve", "mlx-serve", "MIT", "ddalcu/mlx-serve",
         InstallSpec(
-            kind="manual",
-            manual_steps=(
-                "zig build ls-worker via native/mlx-serve-ls.patch @ 1b323d5f",
-                "serve: mlx-serve --model MODEL --port 8080",
+            kind="brew",
+            commands=(
+                ("brew", "tap", "ddalcu/mlx-serve", "https://github.com/ddalcu/mlx-serve"),
+                ("brew", "trust", "ddalcu/mlx-serve"),
+                ("brew", "install", "mlx-serve"),
             ),
+            launch="mlx-serve --model MODEL --serve --port 8080",
             verify_port=8080,
+            notes="brew formula covers the macOS CLI server (`--cask mlx-serve` "
+                  "for the app); Linux/Windows ship release binaries — see "
+                  "docs/building.md upstream",
         ),
         ("qwen3", "qwen35", "qwen3-next", "qwen4exp", "deepseek_v41"),
         note="Tier-1 native Metal; family plugin table serves the Qwen lines + "
              "DeepSeek-V4.1 (ddalcu lossless pack: FP4 experts, FP8 trunk, "
              "288 GB resident + 189 GB Engram streamed from internal SSD; 512 GB Mac)",
+    ),
+    "sushi": EngineInfo(
+        "sushi", "Sushi", "MIT", "beamivalice/sushi",
+        InstallSpec(
+            kind="brew",
+            commands=(("brew", "install", "beamivalice/tap/sushi"),),
+            launch="sushi serve --model PACK",
+            verify_port=12345,
+            notes="Apple Silicon M1+, macOS 26.2+ only — the brew tap is the "
+                  "only packaged install. `sushi pull <alias>` fetches STQ/EXL3 "
+                  "packs into ~/.sushi/models; it does not serve GGUF or "
+                  "safetensors",
+        ),
+        ("*",),
+        note="Zig/Metal Sushi Cooler engine (mlx-serve fork) for low-bit STQ "
+             "packs; OpenAI-compatible on :12345 — the sealed-pack format fit, "
+             "not the model family, is what gates it",
     ),
     "vllm": EngineInfo(
         "vllm", "vLLM", "Apache-2.0", "vllm-project/vllm",
@@ -337,7 +411,7 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         InstallSpec(
             kind="pip",
             commands=(("pipx", "install", "sglang[all]"),),
-            launch="python -m sglang.launch_server --model MODEL --port 8000",
+            launch="sglang serve --model-path MODEL --port 8000",
             verify_port=8000,
         ),
         ("*",), note="radix-cached serving; Tier-1 CUDA adapter",

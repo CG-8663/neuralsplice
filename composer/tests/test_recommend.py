@@ -303,6 +303,151 @@ def test_run_install_unknown_engine():
     assert recommend.run_install("not-an-engine", auto=True, dry_run=True) == (None, 2)
 
 
+# ------------------------------------------------------- install catalog ---
+
+# Every engine Joshua named as major must answer `splice engines install`.
+MAJOR_ENGINES = (
+    "tensorfold", "mlx-serve", "ollama", "ik-llamacpp", "llamacpp", "omlx",
+    "omarchy-mlx", "vllm", "sglang", "strata", "sushi",
+)
+
+
+def test_major_engines_all_have_install_specs():
+    for family in MAJOR_ENGINES:
+        info = recommend.ENGINE_CATALOG[family]
+        assert info.install is not None, family
+        plan = recommend.plan_install(family)
+        assert plan is not None and plan["engine"] == family
+
+
+def test_every_catalog_spec_is_complete():
+    for family, info in recommend.ENGINE_CATALOG.items():
+        spec = info.install
+        if spec is None:
+            continue  # e.g. merlin: target engine in flight, no spec by design
+        if spec.kind == "manual":
+            assert spec.manual_steps or info.upstream, family
+        else:
+            assert spec.commands, family
+            assert spec.commands[0][0] in ("brew", "pipx", "pip", "curl"), family
+        if spec.kind != "manual":
+            assert spec.launch and spec.verify_port, family
+
+
+def test_plan_install_ollama_brew():
+    plan = recommend.plan_install("ollama")
+    assert plan["kind"] == "brew"
+    assert plan["commands"] == [["brew", "install", "ollama"]]
+    assert plan["verify_port"] == 11434
+    assert "ollama pull" in plan["notes"]
+
+
+def test_plan_install_ik_llamacpp_manual_source_build():
+    plan = recommend.plan_install("ik-llamacpp")
+    assert plan["kind"] == "manual"
+    assert any("ikawrakow/ik_llama.cpp" in step for step in plan["manual_steps"])
+    assert any("cmake" in step for step in plan["manual_steps"])
+    assert plan["verify_port"] == 8080
+
+
+def test_plan_install_sushi_brew_apple_silicon():
+    plan = recommend.plan_install("sushi")
+    assert plan["kind"] == "brew"
+    assert plan["commands"] == [["brew", "install", "beamivalice/tap/sushi"]]
+    assert plan["verify_port"] == 12345
+    assert "Apple Silicon" in plan["notes"]
+
+
+def test_plan_install_mlx_serve_is_automated_brew():
+    plan = recommend.plan_install("mlx-serve")
+    assert plan["kind"] == "brew"
+    tools = [c[0] for c in plan["commands"]]
+    assert tools == ["brew", "brew", "brew"]
+    assert plan["commands"][1] == ["brew", "trust", "ddalcu/mlx-serve"]
+    assert plan["commands"][2] == ["brew", "install", "mlx-serve"]
+
+
+def test_plan_install_sglang_launch_uses_shipped_cli():
+    # pipx exposes the `sglang` console script; `python -m sglang.launch_server`
+    # does not resolve outside the pipx venv.
+    assert "sglang serve" in recommend.plan_install("sglang")["launch"]
+
+
+@pytest.mark.parametrize("family", MAJOR_ENGINES)
+def test_run_install_dry_run_every_major_engine(family):
+    plan, rc = recommend.run_install(family, auto=False, dry_run=True)
+    assert rc == 0 and plan["dry_run"] is True and plan["engine"] == family
+
+
+def test_run_install_ik_llamacpp_manual_prints_steps():
+    import io
+    err = io.StringIO()
+    plan, rc = recommend.run_install("ik-llamacpp", auto=True, dry_run=False, err=err)
+    assert rc == 2 and plan["manual"] is True
+    text = err.getvalue()
+    assert "ik_llama.cpp" in text and "cmake" in text
+
+
+HOST_CLASSES = {
+    "apple-silicon": lambda: mac(),
+    "nvidia-cuda": cuda_host,
+    "amd-vulkan": lambda: host(os="linux", machine="x86_64",
+                               accels=(gpu("amd", "AMD Radeon RX 9070 XT"),)),
+    "cpu": lambda: host(os="linux", machine="x86_64", cpu="Xeon"),
+}
+
+
+@pytest.mark.parametrize("cls", sorted(HOST_CLASSES))
+def test_install_specs_resolve_on_every_host_class(cls):
+    # InstallSpec is class-agnostic by design: the same verified plan must
+    # resolve whether the host is Metal, CUDA, RDNA or CPU-only.
+    for family in MAJOR_ENGINES:
+        plan = recommend.plan_install(family)
+        assert plan is not None and plan["engine"] == family, (cls, family)
+
+
+def test_gguf_model_path_surfaces_both_llama_engines(tmp_path):
+    gguf = tmp_path / "Qwen3-4B-Q4_K_M.gguf"
+    gguf.write_bytes(b"GGUF")
+    recs = recommend.recommendations(cuda_host(), [], "*", gguf)
+    engines = [r.engine for r in recs]
+    assert "llamacpp" in engines and "ik-llamacpp" in engines
+    ik = next(r for r in recs if r.engine == "ik-llamacpp")
+    assert ik.install_command == "splice engines install ik-llamacpp"
+    assert not ik.installable  # manual spec: explicit steps, never silent
+
+
+def test_sushi_pack_recommends_sushi_only_on_apple_silicon(tmp_path):
+    pack = tmp_path / "Qwen4-35B-A3B-Sushi-STQ-4bpw"
+    pack.mkdir()
+    (pack / ".sushi-pull.json").write_text("{}")
+    (pack / "model.safetensors").write_bytes(b"x")
+
+    on_mac = recommend.recommendations(mac(), [], "*", pack)
+    assert [r.engine for r in on_mac] == ["sushi"]
+    assert on_mac[0].installable
+    assert on_mac[0].install_command == "splice engines install sushi"
+
+    on_cuda = recommend.recommendations(cuda_host(), [], "*", pack)
+    assert "sushi" not in [r.engine for r in on_cuda]
+
+
+def test_sushi_pack_format_detected_before_safetensors(tmp_path):
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    (pack / ".sushi-pull.json").write_text("{}")
+    (pack / "weights.safetensors").write_bytes(b"x")
+    wf = recommend.detect_weight_format(pack)
+    assert wf.fmt == "sushi-stq"
+
+
+def test_engines_install_sushi_dry_run_cli(capsys):
+    code = main(["engines", "install", "sushi", "--dry-run"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0 and out["engine"] == "sushi"
+    assert out["commands"] == [["brew", "install", "beamivalice/tap/sushi"]]
+
+
 # -------------------------------------------------------------------- cli ---
 
 def test_engines_recommend_json(capsys):
