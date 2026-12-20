@@ -1,4 +1,4 @@
-"""Parity: I/O-cost pruning must not move the accepted-token distribution (directive #15144).
+"""Parity: I/O-cost pruning must not move the accepted-token distribution (Joshua directive).
 
 Speculative decoding's contract: whatever the draft proposes, the verifier's
 accept rule makes the output sequence exactly the target's own sequence. So the

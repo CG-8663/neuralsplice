@@ -1,7 +1,7 @@
 """I/O-cost-aware speculative tree pruning and draft-driven async expert prefetch.
 
 Two upgrades for partial-residency MoE on unified-memory Macs, specified by
-Joshua directive #15144 and inspired by Workbook #164. Clean-room: every rule
+Joshua directive and inspired by Workbook #164. Clean-room: every rule
 here comes from the directive text, not from any external tree.
 
 1. Pruning — each candidate branch of the draft tree (a DFlash2 or MTP

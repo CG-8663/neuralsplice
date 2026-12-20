@@ -1,4 +1,4 @@
-"""The spec_io pricing, pruning and prefetch units (directive #15144)."""
+"""The spec_io pricing, pruning and prefetch units (Joshua directive)."""
 
 import pytest
 
