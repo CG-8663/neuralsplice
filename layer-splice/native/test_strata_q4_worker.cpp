@@ -61,13 +61,39 @@ struct FakeQ4Engine {
     int restored = 0;
     std::atomic<int> processed{0};
     std::vector<int32_t> history;
-    LsQ4Images<LsQ4HostImage> images;
+    LsQ4Images<LsQ4HostImage> images, host_images;
 
     int chunk_size() const { return 4; }
+    void snapshots_set_owner(const std::array<uint8_t, 32>& id, uint64_t e) {
+        images.set_owner(id, e);
+        host_images.set_owner(id, e);
+    }
+    void snapshots_clear_owner() {
+        images.clear_owner();
+        host_images.clear_owner();
+    }
+    bool snapshot_has_exact(const int32_t* ids, int n) const {
+        return images.has_exact(ids, n) || host_images.has_exact(ids, n);
+    }
+    template<class Apply>
+    bool snapshot_restore(const int32_t* ids, int n, int ch, int& reused, int& next,
+                          Apply&& apply, bool* attempted) {
+        bool att = false;
+        if (images.restore(ids, n, ch, reused, next, apply, &att)) {
+            if (attempted) *attempted = att;
+            return true;
+        }
+        const bool att_dev = att;
+        att = false;
+        const bool ok = host_images.restore(ids, n, ch, reused, next, apply, &att);
+        if (attempted) *attempted = att_dev || att;
+        return ok;
+    }
     bool save_prefix(const int32_t* ids, int n, int first, bool boundary) {
         saved_pos = n;
-        return images.save(ids, n, first, boundary, [&](LsQ4HostImage& image, size_t cap) {
-            const size_t bytes = history.size() * sizeof(int32_t);
+        const size_t bytes = history.size() * sizeof(int32_t);
+        auto& store = bytes <= images.byte_limit() ? images : host_images;
+        return store.save(ids, n, first, boundary, [&](LsQ4HostImage& image, size_t cap) {
             if (history.size() != static_cast<size_t>(n) || bytes > cap ||
                 !std::equal(history.begin(), history.end(), ids)) return false;
             image.bytes.resize(bytes);
@@ -86,6 +112,8 @@ struct FakeQ4Engine {
     }
     bool restore_prefix_exact(const int32_t* ids, int n, int& first) {
         return images.restore_exact(ids, n, first, [&](const LsQ4HostImage& image, int saved_n) {
+            return restore_prefix(ids, saved_n, image);
+        }) || host_images.restore_exact(ids, n, first, [&](const LsQ4HostImage& image, int saved_n) {
             return restore_prefix(ids, saved_n, image);
         });
     }

@@ -7,7 +7,7 @@
 #include <vector>
 
 struct CpuQ4Engine {
-    LsQ4Images<LsQ4HostImage> images;
+    LsQ4Images<LsQ4HostImage> images, host_images;
     std::vector<int32_t> state;
     int calls = 0;
     int restored = 0;
@@ -18,6 +18,31 @@ struct CpuQ4Engine {
     int chunk_size() const { return chunk; }
     void reset() { state.clear(); }
     void reset_suffix(const int32_t*, int) {}
+    void snapshots_set_owner(const std::array<uint8_t, 32>& id, uint64_t e) {
+        images.set_owner(id, e);
+        host_images.set_owner(id, e);
+    }
+    void snapshots_clear_owner() {
+        images.clear_owner();
+        host_images.clear_owner();
+    }
+    bool snapshot_has_exact(const int32_t* ids, int n) const {
+        return images.has_exact(ids, n) || host_images.has_exact(ids, n);
+    }
+    template<class Apply>
+    bool snapshot_restore(const int32_t* ids, int n, int ch, int& reused, int& next,
+                          Apply&& apply, bool* attempted) {
+        bool att = false;
+        if (images.restore(ids, n, ch, reused, next, apply, &att)) {
+            if (attempted) *attempted = att;
+            return true;
+        }
+        const bool att_dev = att;
+        att = false;
+        const bool ok = host_images.restore(ids, n, ch, reused, next, apply, &att);
+        if (attempted) *attempted = att_dev || att;
+        return ok;
+    }
     bool prefill(const int32_t* ids, int n, std::vector<float>*, int& next, std::string&) {
         ++calls;
         state.insert(state.end(), ids, ids + n);
@@ -25,8 +50,11 @@ struct CpuQ4Engine {
         return true;
     }
     bool save_prefix(const int32_t* ids, int n, int first, bool boundary) {
-        return images.save(ids, n, first, boundary, [&](LsQ4HostImage& image, size_t cap) {
-            const size_t bytes = state.size() * sizeof(int32_t);
+        // Same tier pick as the CUDA adapter: device budget first, host
+        // spill for everything bigger.
+        const size_t bytes = state.size() * sizeof(int32_t);
+        auto& store = bytes <= images.byte_limit() ? images : host_images;
+        return store.save(ids, n, first, boundary, [&](LsQ4HostImage& image, size_t cap) {
             if (state.size() != static_cast<size_t>(n) || bytes > cap ||
                 !std::equal(state.begin(), state.end(), ids)) return false;
             image.bytes.resize(bytes);
@@ -45,6 +73,8 @@ struct CpuQ4Engine {
     }
     bool restore_prefix_exact(const int32_t* ids, int n, int& first) {
         return images.restore_exact(ids, n, first, [&](const LsQ4HostImage& image, int saved_n) {
+            return restore_prefix(ids, saved_n, image);
+        }) || host_images.restore_exact(ids, n, first, [&](const LsQ4HostImage& image, int saved_n) {
             return restore_prefix(ids, saved_n, image);
         });
     }
@@ -145,6 +175,7 @@ static void test_restore_failure_and_budget() {
     const std::vector<int32_t> ids{10, 11, 12, 13, 14, 15, 16, 17};
     run_prefix(p, e, ids, next, reused);
     e.images.set_byte_limit(0);
+    e.host_images.set_byte_limit(0); // every tier full: nothing may cache
     e.reset();
     e.fail_restores = 2; // reject exact and shorter aligned candidates
     const int calls_before = e.calls;
@@ -152,6 +183,7 @@ static void test_restore_failure_and_budget() {
     assert(e.calls == calls_before + 1 && e.state == ids && e.images.size() == 0);
 
     e.images.set_byte_limit(4 * sizeof(int32_t));
+    e.host_images.set_byte_limit(4 * sizeof(int32_t));
     const std::vector<int32_t> tiny{1};
     e.reset();
     run_prefix(p, e, tiny, next, reused);
@@ -201,10 +233,48 @@ static void test_lru_slots_and_byte_budget() {
     assert(bytes.byte_count() == 8 && bytes.has_exact(&id1, 1) && bytes.has_exact(&id3, 1));
 }
 
+static void test_snapshot_spills_to_host_tier() {
+    // A snapshot over the device budget must park on the host tier and
+    // still restore — the multi-turn 240K reuse case the VRAM cap ate.
+    CpuQ4Engine e;
+    LsQ4Prefix p;
+    int next = 0, reused = 0;
+    e.images.set_byte_limit(4 * sizeof(int32_t)); // device tier: 16 B
+    std::vector<int32_t> big;
+    for (int i = 0; i < 24; ++i) big.push_back(i + 1); // snapshot = 96 B
+    run_prefix(p, e, big, next, reused);
+    assert(reused == 0 && e.images.size() == 0 && e.host_images.size() == 1);
+
+    e.reset();
+    const int calls_before = e.calls;
+    run_prefix(p, e, big, next, reused);
+    assert(reused == 24 && e.calls == calls_before); // replayed from host, no recompute
+
+    e.reset();
+    std::vector<int32_t> longer = big;
+    longer.push_back(40);
+    longer.push_back(41);
+    run_prefix(p, e, longer, next, reused);
+    assert(reused == 24); // host image reused at its boundary, suffix fed
+
+    // Host images restore exactly through the leased-root path too.
+    std::array<uint8_t, 32> a{};
+    a[0] = 0xA1;
+    p.set_owner(a, 9);
+    e.reset();
+    run_prefix(p, e, big, next, reused);
+    assert(p.root(e, LSP1_ROOT_SNAP) == 0);
+    e.reset();
+    assert(p.root(e, LSP1_ROOT_RESTORE) == 0);
+    assert(e.pos() == 24 && e.state == big);
+    p.clear_owner();
+}
+
 int main() {
     test_short_and_chunk_replay();
     test_owner_epoch_and_root_aba();
     test_restore_failure_and_budget();
     test_lru_slots_and_byte_budget();
+    test_snapshot_spills_to_host_tier();
     std::cout << "Q4 prefix cache behavior: ok\n";
 }
