@@ -531,6 +531,25 @@ const PROBE_DEADLINE_US: i128 = 2_000_000;
 var in_flight_workers = std.atomic.Value(u32).init(0);
 const MAX_IN_FLIGHT_WORKERS: u32 = 64;
 
+/// The heap the probe/relay handoff frames come from: page_allocator in
+/// production (a detached worker frees the frame from its own thread, so a
+/// scoped allocator is wrong there). Tests swap in a failing allocator to
+/// pin the setup-failure paths; it must go back to page_allocator before the
+/// test ends or a still-detached worker frees through the wrong heap.
+var shared_frame_alloc: std.mem.Allocator = std.heap.page_allocator;
+
+/// Reserve one worker slot atomically: compare-and-swap, not load-then-add,
+/// so threads racing past a near-full cap cannot overshoot it. False = the
+/// cap is hit; every true reservation pairs with exactly one fetchSub at
+/// worker exit or on the caller's setup failure.
+fn reserveWorkerSlot() bool {
+    while (true) {
+        const cur = in_flight_workers.load(.monotonic);
+        if (cur >= MAX_IN_FLIGHT_WORKERS) return false;
+        if (in_flight_workers.cmpxchgWeak(cur, cur + 1, .monotonic, .monotonic) == null) return true;
+    }
+}
+
 /// Heap-owned probe handoff: a timed-out caller's stack frame dies while
 /// the worker is still running, so nothing the worker writes may live
 /// there — result/done move off the caller's stack into refcounted state.
@@ -540,7 +559,7 @@ const ProbeShared = struct {
     refs: std.atomic.Value(u32) = .init(2),
 
     fn release(self: *ProbeShared) void {
-        if (self.refs.fetchSub(1, .acq_rel) == 1) std.heap.page_allocator.destroy(self);
+        if (self.refs.fetchSub(1, .acq_rel) == 1) shared_frame_alloc.destroy(self);
     }
 };
 
@@ -552,16 +571,22 @@ fn probeThread(io: std.Io, engine: *const Engine, shared: *ProbeShared) void {
 }
 
 fn engineAnswers(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine) bool {
-    if (in_flight_workers.load(.monotonic) >= MAX_IN_FLIGHT_WORKERS) return false;
-    const shared = std.heap.page_allocator.create(ProbeShared) catch
-        return engineAnswersUnbounded(alloc, io, engine);
+    // Fail closed: the sync fallback is unbounded (engineAnswersUnbounded has
+    // no deadline), so a blackholed engine would stall the response — the
+    // exact stall this thread+budget exists to prevent. Down is the honest
+    // answer when we cannot afford the probe.
+    _ = alloc;
+    if (!reserveWorkerSlot()) return false;
+    const shared = shared_frame_alloc.create(ProbeShared) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        return false;
+    };
     shared.* = .{};
-    _ = in_flight_workers.fetchAdd(1, .monotonic);
     const thread = std.Thread.spawn(.{}, probeThread, .{ io, engine, shared }) catch {
         _ = in_flight_workers.fetchSub(1, .monotonic);
         shared.release();
         shared.release();
-        return engineAnswersUnbounded(alloc, io, engine);
+        return false;
     };
     defer shared.release();
     const started = nowUs();
@@ -922,7 +947,7 @@ const RelayShared = struct {
 
     fn release(self: *RelayShared) void {
         if (self.refs.fetchSub(1, .acq_rel) == 1) {
-            const gpa = std.heap.page_allocator;
+            const gpa = shared_frame_alloc;
             if (self.url.len > 0) gpa.free(self.url);
             if (self.body.len > 0) gpa.free(self.body);
             if (self.authorization) |a| gpa.free(a);
@@ -956,34 +981,43 @@ fn relayThread(io: std.Io, req: *std.http.Server.Request, shared: *RelayShared, 
 }
 
 fn relayWithDeadline(alloc: std.mem.Allocator, io: std.Io, req: *std.http.Server.Request, route: Route, forward_body: []u8, wants_stream: bool, authorization: ?[]const u8, start_us: i128) !RelayResult {
-    const gpa = std.heap.page_allocator;
-    if (in_flight_workers.load(.monotonic) >= MAX_IN_FLIGHT_WORKERS) return error.PreResponse;
-    const shared = gpa.create(RelayShared) catch
-        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+    // Fail closed (error.PreResponse -> the caller's 502): the sync fallback
+    // relayResponse is unbounded, and a setup failure under memory pressure
+    // must not turn into an unkillable request. The slot reservation is
+    // first, so every path below owns exactly one slot to drop.
+    _ = alloc;
+    if (!reserveWorkerSlot()) return error.PreResponse;
+    const gpa = shared_frame_alloc;
+    const shared = gpa.create(RelayShared) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        return error.PreResponse;
+    };
     shared.* = .{};
     // refs=2 covers caller+worker upfront; on pre-spawn failure both are
-    // dropped here and the sync fallback runs.
+    // dropped here and the request fails closed.
     shared.url = gpa.dupe(u8, route.url) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
         shared.release();
         shared.release();
-        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+        return error.PreResponse;
     };
     shared.body = gpa.dupe(u8, forward_body) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
         shared.release();
         shared.release();
-        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+        return error.PreResponse;
     };
     shared.authorization = if (authorization) |a| (gpa.dupe(u8, a) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
         shared.release();
         shared.release();
-        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+        return error.PreResponse;
     }) else null;
-    _ = in_flight_workers.fetchAdd(1, .monotonic);
     const thread = std.Thread.spawn(.{}, relayThread, .{ io, req, shared, wants_stream, start_us }) catch {
         _ = in_flight_workers.fetchSub(1, .monotonic);
         shared.release();
         shared.release();
-        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+        return error.PreResponse;
     };
     defer shared.release();
     const started = nowUs();
@@ -1140,6 +1174,41 @@ fn relayResponse(
     const counted: f64 = @floatFromInt(if (result.completion_toks > 0) result.completion_toks else relay.frames);
     if (decode_s > 0 and counted > 0) result.decode_tok_s = counted / decode_s;
     return result;
+}
+
+test "probe fails closed when the shared frame cannot be allocated" {
+    var failing = std.testing.FailingAllocator.init(std.heap.page_allocator, .{ .fail_index = 0 });
+    const old_alloc = shared_frame_alloc;
+    shared_frame_alloc = failing.allocator();
+    defer shared_frame_alloc = old_alloc;
+    const engine = Engine{ .name = "t", .url = "http://127.0.0.1:9", .model = "m" };
+    // No upstream call: the allocation fails before spawn or socket work.
+    try std.testing.expectEqual(false, engineAnswers(std.testing.allocator, std.testing.io, &engine));
+    try std.testing.expectEqual(@as(u32, 0), in_flight_workers.load(.monotonic));
+}
+
+test "relay fails closed on shared allocation failure and drops its slot" {
+    var failing = std.testing.FailingAllocator.init(std.heap.page_allocator, .{ .fail_index = 0 });
+    const old_alloc = shared_frame_alloc;
+    shared_frame_alloc = failing.allocator();
+    defer shared_frame_alloc = old_alloc;
+    const engine = Engine{ .name = "t", .url = "http://127.0.0.1:9", .model = "m" };
+    const route = Route{ .engine_name = "t", .url = engine.url, .wire_model = "m", .engine = &engine };
+    const body = try std.testing.allocator.alloc(u8, 0);
+    defer std.testing.allocator.free(body);
+    // req is never touched on this path: the allocation fails first.
+    try std.testing.expectError(error.PreResponse, relayWithDeadline(
+        std.testing.allocator, std.testing.io, undefined, route, body, false, null, 0));
+    try std.testing.expectEqual(@as(u32, 0), in_flight_workers.load(.monotonic));
+}
+
+test "worker slots reserve atomically and saturate exactly at the cap" {
+    var reserved: u32 = 0;
+    while (reserveWorkerSlot()) reserved += 1;
+    try std.testing.expectEqual(MAX_IN_FLIGHT_WORKERS, reserved);
+    try std.testing.expectEqual(MAX_IN_FLIGHT_WORKERS, in_flight_workers.load(.monotonic));
+    while (reserved > 0) : (reserved -= 1) _ = in_flight_workers.fetchSub(1, .monotonic);
+    try std.testing.expectEqual(@as(u32, 0), in_flight_workers.load(.monotonic));
 }
 
 pub fn main(init: std.process.Init) !void {
