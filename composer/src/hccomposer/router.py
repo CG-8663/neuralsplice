@@ -50,6 +50,7 @@ from hccomposer.parity import ParityLedger
 from hccomposer.planfile import load_modes
 from hccomposer.planner import Estimate, Mode, Request, Single, SpecFabric, XKVBridge, choose, estimate
 from hccomposer import tensorfold
+from hccomposer import yasakani
 
 AUTO = "composer"
 TIMEOUT_S = 600.0  # one engine call
@@ -404,6 +405,13 @@ class Router:
                         return next(
                             (r for r in deleg.reasons if "speculation" in r),
                             "tensorfold native speculation active; delegating to prevent double-speculation",
+                        )
+                if target_ep.family == "yasakani":
+                    deleg = yasakani.delegation_from_mapping(target_ep.capabilities)
+                    if deleg is not None and deleg.delegate_speculation:
+                        return next(
+                            (r for r in deleg.reasons if "speculation" in r),
+                            "yasakani native speculation active; delegating to prevent double-speculation",
                         )
                 return None
             case _:

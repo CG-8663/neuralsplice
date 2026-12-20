@@ -362,9 +362,18 @@ pub const MetaDecision = struct {
 /// True when the served model self-drafts in-engine (SoloSpec LoRA+LiteTree
 /// today; the flag itself is engine-agnostic and an MTPLX native-MTP lane
 /// can arm it the same way): the door must stand down its own draft arms.
-/// Matches the composer discovery rule (`"solospec" in model id`,
+/// Matches the composer discovery rule (`"solospec"` in model id,
 /// case-insensitive) so both layers agree on which engines self-draft.
+/// YASAKANI self-drafts too (Q8 DFlash2 tree-8 / specx wide-copy): its
+/// served ids carry the engine or `.yskn` pack name — the composer layer
+/// fingerprints it by /health schema, this layer can only fold on names.
 pub fn servesSelfDraft(model_name: []const u8, model_id: ?[]const u8) bool {
+    if (containsFold(model_name, "yasakani") or containsFold(model_name, "yskn"))
+        return true;
+    if (model_id) |id| {
+        if (containsFold(id, "yasakani") or containsFold(id, "yskn"))
+            return true;
+    }
     return containsFold(model_name, "solospec") or
         (if (model_id) |id| containsFold(id, "solospec") else false);
 }
@@ -2449,6 +2458,9 @@ test "self-draft match mirrors the composer discovery rule" {
     try std.testing.expect(!servesSelfDraft("splice", null));
     try std.testing.expect(!servesSelfDraft("llama", "meta/Llama-3-8B"));
     try std.testing.expect(!servesSelfDraft("engine", "vllm/qwen"));
+    try std.testing.expect(servesSelfDraft("qwen4-35b-a3b.yskn", null));
+    try std.testing.expect(servesSelfDraft("serve", "yasakani/qwen3.8-27b"));
+    try std.testing.expect(!servesSelfDraft("qwen4-35b-a3b", "local/qwen4-35b-a3b"));
 }
 
 test "Shadow mode preserves static baseline action while logging policy decision" {

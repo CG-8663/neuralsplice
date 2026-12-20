@@ -209,6 +209,17 @@ SPECS = {
         # handles Qwen3.5 Metal layer cuts when built with TF_SRC.
         "manifest_only": True,
     },
+    "yasakani": {
+        # YASAKANI (yasakani-dev/yasakani, Apache-2.0 — source builds only;
+        # the prebuilt Windows DLLs are never fetched): single-GPU C++/CUDA
+        # engine for Qwen3.8-27B / Qwen4-35B-A3B (Inkling-2 Mini and Gemma 4
+        # 31B experimentally), OpenAI+Anthropic API on 127.0.0.1:8765 with
+        # 4-bit RotG4 KV and opt-in CUDA VMM page mapping
+        # (YSKN_Q4_DYNAMIC_KV). Discovery/catalog only: an HTTP endpoint, not
+        # a spawnable LSP1 worker, and speculation stays in-engine (Q8
+        # DFlash2 tree-8 drafter / specx wide-copy — no external draft seam).
+        "manifest_only": True,
+    },
 }
 
 

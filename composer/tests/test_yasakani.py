@@ -1,0 +1,211 @@
+"""Unit tests for the YASAKANI discovery/probe module (hccomposer.yasakani)."""
+
+from hccomposer import yasakani
+
+
+# ------------------------------------------------------------- fingerprints
+
+def _health(**over):
+    body = {
+        "status": "ok",
+        "loaded": True,
+        "version": "0.7.8",
+        "model": "qwen4-35b-a3b",
+        "requests_total": 42,
+        "cached_tokens_total": 12345,
+        "draft_accept_rate": 0.61,
+        "max_context_tokens": 262144,
+        "thinking_budget": 0,
+    }
+    body.update(over)
+    return body
+
+
+def test_is_yasakani_health_full_schema():
+    assert yasakani.is_yasakani_health(_health())
+
+
+def test_is_yasakani_health_loading_state():
+    assert yasakani.is_yasakani_health(_health(status="loading", loaded=False))
+
+
+def test_is_yasakani_health_rejects_other_engines():
+    # llama.cpp /props and tensorfold /health don't carry draft_accept_rate
+    assert not yasakani.is_yasakani_health({"status": "ok", "loaded": True})
+    assert not yasakani.is_yasakani_health(_health(draft_accept_rate=None))
+    assert not yasakani.is_yasakani_health({"engine": "tensorfold", "backend": "metal"})
+    assert not yasakani.is_yasakani_health(None)
+    assert not yasakani.is_yasakani_health("ok")
+
+
+def test_is_yasakani_models_reply():
+    reply = {"object": "list", "data": [
+        {"id": "qwen4-35b-a3b", "object": "model", "owned_by": "local",
+         "vision": False, "context_length": 262144},
+    ]}
+    assert yasakani.is_yasakani_models_reply(reply)
+
+
+def test_is_yasakani_models_reply_rejects_plain_openai():
+    # a generic OpenAI server: no vision/context markers -> not yasakani
+    assert not yasakani.is_yasakani_models_reply(
+        {"object": "list", "data": [{"id": "x", "object": "model",
+                                     "owned_by": "local"}]})
+    assert not yasakani.is_yasakani_models_reply({"data": []})
+    assert not yasakani.is_yasakani_models_reply({})
+
+
+# ------------------------------------------------------------------- probe
+
+def _stub_get_json(replies):
+    def get_json(url, timeout_s):
+        for suffix, body in replies.items():
+            if url.endswith(suffix):
+                return body
+        raise OSError("no route")
+    return get_json
+
+
+def test_probe_capabilities_full():
+    get_json = _stub_get_json({
+        "/health": _health(
+            parallel=1,
+            conv_cache={"hits": 3, "saved_mib": 12.5},
+        ),
+        "/v1/models": {"object": "list", "data": [
+            {"id": "qwen4-35b-a3b", "object": "model", "owned_by": "local",
+             "vision": True, "context_length": 262144}]},
+    })
+    caps = yasakani.probe_capabilities(
+        "http://127.0.0.1:8765/v1", get_json=get_json,
+        get_text=lambda *_: (_ for _ in ()).throw(OSError("down")))
+    assert caps.version == "0.7.8"
+    assert caps.model_id == "qwen4-35b-a3b"
+    assert caps.loaded is True
+    assert caps.max_context_tokens == 262144
+    assert caps.draft_accept_rate == 0.61
+    assert caps.cached_tokens_total == 12345
+    assert caps.conv_cache is True
+    assert caps.parallel == 1
+    assert caps.vision is True
+    # documented engine metadata, not probed:
+    assert caps.kv_format == "rotg4" and caps.kv_format_bits == 4
+    assert caps.dynamic_vmm_kv == "opt-in"
+    assert "openai" in caps.api_surface and "anthropic" in caps.api_surface
+    assert caps.source_only is True
+
+
+def test_probe_capabilities_degrades_when_health_is_down():
+    caps = yasakani.probe_capabilities(
+        "http://127.0.0.1:8765/v1",
+        get_json=lambda *_: (_ for _ in ()).throw(OSError("down")),
+        get_text=lambda *_: (_ for _ in ()).throw(OSError("down")))
+    assert caps.version is None and caps.loaded is False
+    assert caps.draft_accept_rate is None
+    # static metadata still describes the engine family
+    assert caps.kv_format == "rotg4"
+
+
+def test_probe_capabilities_metrics_fallback_for_accept_rate():
+    get_json = _stub_get_json({"/health": _health(draft_accept_rate=None)})
+    # drop the field entirely so the metrics fallback engages
+    def gj(url, t):
+        body = get_json(url, t)
+        if url.endswith("/health"):
+            body = dict(body)
+            body.pop("draft_accept_rate", None)
+        return body
+    caps = yasakani.probe_capabilities(
+        "http://127.0.0.1:8765/v1", get_json=gj,
+        get_text=lambda *_: "yasakani_draft_accept_rate 0.55\n# comment\n")
+    assert caps.draft_accept_rate == 0.55
+
+
+# -------------------------------------------------------------- delegation
+
+def test_delegation_policy_delegates_speculation():
+    pol = yasakani.delegation_policy(yasakani.YasakaniCapabilities(
+        draft_accept_rate=0.6, cached_tokens_total=100))
+    assert pol.delegate_speculation is True
+    assert pol.preserve_prefix_cache is True
+    assert pol.respect_dynamic_kv is True
+    assert any("double-speculation" in r for r in pol.reasons)
+
+
+def test_delegation_from_mapping_roundtrip():
+    caps = yasakani.YasakaniCapabilities(
+        version="0.7.8", loaded=True, draft_accept_rate=0.5,
+        conv_cache=True)
+    deleg = yasakani.delegation_policy(caps)
+    serialized = {**caps.as_dict(), "delegation": deleg.as_dict()}
+    restored = yasakani.delegation_from_mapping(serialized)
+    assert restored is not None
+    assert restored.delegate_speculation is True
+    assert restored.preserve_prefix_cache is True
+    assert restored.reasons == deleg.reasons
+
+
+def test_delegation_from_mapping_rejects_garbage():
+    assert yasakani.delegation_from_mapping(None) is None
+    assert yasakani.delegation_from_mapping("nope") is None
+
+
+def test_capabilities_serialization_roundtrip():
+    caps = yasakani.YasakaniCapabilities(
+        version="0.7.8", model_id="qwen3.8-27b", loaded=True,
+        draft_accept_rate=0.4, vision=False)
+    back = yasakani.YasakaniCapabilities.from_dict(caps.as_dict())
+    assert back == caps
+
+
+# ------------------------------------------------------------- router gate
+
+def _specfabric_router(tmp_path, capabilities, family="yasakani"):
+    from hccomposer.parity import ParityLedger
+    from hccomposer.planner import EngineCost, LinkCost, SpecFabric
+    from hccomposer.router import Endpoint, Router
+
+    draft = EngineCost("drafter", (0, 0.001, 0), (0.01, 0), "given")
+    target = EngineCost("target", (0, 0.001, 0), (0.02, 0), "given")
+    mode = SpecFabric(draft=draft, target=target,
+                      link=LinkCost("shm", 0.0, 1e12),
+                      acceptance=0.5, scoring="batched")
+    endpoints = {
+        "drafter": Endpoint(url="http://127.0.0.1:1/v1", model="draft-m"),
+        "target": Endpoint(url="http://127.0.0.1:8765/v1",
+                           model="qwen4-35b-a3b", family=family,
+                           capabilities=capabilities),
+    }
+    router = Router(modes=[(mode, None)], endpoints=endpoints,
+                    ledger=ParityLedger(tmp_path), specfabric_executor=True)
+    return router, mode
+
+
+def test_router_delegates_specfabric_to_yasakani(tmp_path):
+    """A yasakani-family target advertising delegated speculation must gate
+    the SpecFabric mode out — running tree-8 speculation on top of the
+    engine's in-engine DFlash2/specx would double-speculate."""
+    caps = yasakani.YasakaniCapabilities(draft_accept_rate=0.6,
+                                         conv_cache=True)
+    deleg = yasakani.delegation_policy(caps)
+    mapping = {**caps.as_dict(), "delegation": deleg.as_dict()}
+    router, mode = _specfabric_router(tmp_path, mapping)
+    gap = router._executor_gap(mode)
+    assert gap is not None and "speculation" in gap
+
+
+def test_router_allows_specfabric_when_unprobed(tmp_path):
+    """An endpoint registered by URL only (no capability probe ran, so
+    capabilities is None) keeps the SpecFabric mode eligible — the gate
+    needs the family signal, not just a lucky port number."""
+    router, mode = _specfabric_router(tmp_path, None)
+    assert router._executor_gap(mode) is None
+
+
+def test_router_gate_scoped_to_yasakani_family(tmp_path):
+    """Delegation metadata on a non-yasakani endpoint is ignored."""
+    caps = yasakani.YasakaniCapabilities(draft_accept_rate=0.6)
+    deleg = yasakani.delegation_policy(caps)
+    mapping = {**caps.as_dict(), "delegation": deleg.as_dict()}
+    router, mode = _specfabric_router(tmp_path, mapping, family="llamacpp")
+    assert router._executor_gap(mode) is None

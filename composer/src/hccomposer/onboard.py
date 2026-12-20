@@ -99,6 +99,11 @@ _TENSORFOLD_NOTE = (
     "TensorFold pulls its own checkpoints (`tensorfold pull`); `tensorfold models` lists the ones that fit this "
     "machine. Its supported-models table, not this one, decides which model runs on which card.")
 
+_YASAKANI_NOTE = (
+    "YASAKANI reads its own `.yskn`/quickstart model packs (the START.sh wizard downloads and verifies them); "
+    "it cannot load GGUF. It builds from Apache-2.0 source only — the prebuilt Windows DLLs are not an install "
+    "path here. `yasakani report` runs the per-GPU wide-copy check that decides which edit widths your card keeps.")
+
 PAIRS: dict[str, tuple[Pair, ...]] = {
     "nvidia-cuda": (
         Pair("strata", "Strata runs the Qwen4 MoE packs on its own CUDA engine with built-in MTP speculation",
@@ -109,6 +114,10 @@ PAIRS: dict[str, tuple[Pair, ...]] = {
              managed="prism", formats=("ptq1-ternary",), measured=(M_PRISM_PARITY,)),
         Pair("tensorfold", "TensorFold is a single Zig binary with CUDA kernels; its docs list an RTX 3090, "
              "RTX PRO 6000, RTX A4500 and GB10 as checked", "upstream", model_note=_TENSORFOLD_NOTE),
+        Pair("yasakani", "YASAKANI serves its own Qwen3.8-27B / Qwen4-35B-A3B packs with in-engine DFlash2 "
+             "speculation and 4-bit RotG4 KV on one RTX card; developer-tested on RTX 5090, community-verified "
+             "on RTX 3090/4090", "upstream",
+             families=("qwen4exp", "qwen4", "qwen38", "inkling", "gemma"), model_note=_YASAKANI_NOTE),
         Pair("vllm", "vLLM serves safetensors checkpoints with paged continuous batching on CUDA", "upstream",
              measured=(M_3090_DFLASH, M_5060_NGRAM, M_5060_ADAPTIVE),
              model_note="vLLM reads Hugging Face safetensors checkpoints; llama.cpp reads GGUF."),
@@ -137,6 +146,10 @@ PAIRS: dict[str, tuple[Pair, ...]] = {
              model_note=_APPLE_LINUX_NOTE),
         Pair("plasm", "Plasm ships bare-metal kernels for RDNA4 (gfx1201) and Strix Halo (gfx1151) over /dev/kfd",
              "upstream", gens=("rdna4", "rdna3.5"), families=("qwen3", "qwen4")),
+        Pair("yasakani", "YASAKANI's source tree carries experimental Wave32 HIP kernels for RDNA3/RDNA4 "
+             "(gfx1100/gfx1200/gfx1201/gfx1151) with community reports on R9700 and RX 9070 XT; upstream "
+             "marks them compile-verified, not developer-run", "upstream",
+             gens=("rdna4", "rdna3", "rdna3.5"), families=("qwen4exp", "qwen38"), model_note=_YASAKANI_NOTE),
     ),
     "intel-xe": (
         Pair("omarchy-mlx", "omarchy-mlx runs on other Vulkan 1.3 GPUs only as a documented development path "
@@ -156,6 +169,7 @@ BINARIES: dict[str, tuple[str, ...]] = {
     "vllm": ("vllm",),
     "tqllm": ("tqllm",),
     "tensorfold": ("tensorfold",),
+    "yasakani": ("yasakani",),
 }
 
 # Engines with an automated install on one hardware class only (the catalog entry is the class-agnostic manual one).

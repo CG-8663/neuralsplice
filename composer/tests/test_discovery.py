@@ -29,7 +29,8 @@ HOST = HostInventory(
 
 
 def _server(models=("test-model",), props: dict | None = None, down: bool = False,
-            owned_by: str | None = None, telemetry: dict | None = None):
+            owned_by: str | None = None, telemetry: dict | None = None,
+            health: dict | None = None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             reply: Any = None
@@ -46,6 +47,8 @@ def _server(models=("test-model",), props: dict | None = None, down: bool = Fals
                 reply = props
             elif self.path == "/betelgeuse/telemetry" and telemetry is not None:
                 reply = telemetry
+            elif self.path == "/health" and health is not None:
+                reply = health
             else:
                 self.send_error(404)
                 return
@@ -157,6 +160,35 @@ def test_detect_family_solospec(solospec):
 
 def test_solospec_port_watched():
     assert discovery.ENGINE_PORTS["solospec"] == (30000,)
+
+
+@pytest.fixture
+def yasakani():
+    yield from _server(
+        models=("qwen4-35b-a3b",),
+        health={"status": "ok", "loaded": True, "version": "0.7.8",
+                "model": "qwen4-35b-a3b", "requests_total": 3,
+                "cached_tokens_total": 512, "draft_accept_rate": 0.55,
+                "max_context_tokens": 262144},
+    )
+
+
+def test_detect_family_yasakani(yasakani):
+    """YASAKANI's /health schema (loaded+version+model+draft_accept_rate+
+    cached_tokens_total) is the fingerprint; :8765 is only where it
+    usually listens."""
+    engine = discovery.probe_endpoint(yasakani, clock=__import__("time").perf_counter, now=NOW)
+    assert engine.family == "yasakani"
+    assert engine.healthy and engine.models == ("qwen4-35b-a3b",)
+    # the probe stores caps + the delegation policy for the router gate
+    assert engine.capabilities["draft_accept_rate"] == 0.55
+    assert engine.capabilities["kv_format"] == "rotg4"
+    assert engine.capabilities["delegation"]["delegate_speculation"] is True
+
+
+def test_yasakani_port_watched():
+    assert discovery.ENGINE_PORTS["yasakani"] == (8765,)
+    assert "http://127.0.0.1:8765" in discovery.default_endpoint_urls()
 
 
 def test_default_endpoints_cover_bus():

@@ -158,11 +158,22 @@ def _bootstrap() -> None:
             engine_id, family, caps(DRAFT, VERIFY), "planned", gap=gap,
         ), _unavailable_factory)
 
-    for engine_id in ("tensorfold", "strata"):
+    for engine_id, family, gap2 in (
+        ("tensorfold", "tensorfold",
+         "upstream serving API not yet mapped onto the bus; research + first "
+         "round trip pending"),
+        ("strata", "strata",
+         "upstream serving API not yet mapped onto the bus; research + first "
+         "round trip pending"),
+        ("yasakani", "YASAKANI",
+         "OpenAI-compatible HTTP endpoint on :8765 (composer 'yasakani' family "
+         "probes it live); speculation runs in-engine (Q8 DFlash2 tree-8 "
+         "drafter / specx wide-copy) with no external draft seam — a native "
+         "LSP1 worker is the missing wire before draft/verify roles flip live"),
+    ):
         register(EngineDescriptor(
-            engine_id, engine_id, caps(DRAFT, VERIFY, PREFILL, DECODE), "planned",
-            gap="upstream serving API not yet mapped onto the bus; research + first "
-                "round trip pending",
+            engine_id, family, caps(DRAFT, VERIFY, PREFILL, DECODE), "planned",
+            gap=gap2,
         ), _unavailable_factory)
 
     register(EngineDescriptor(

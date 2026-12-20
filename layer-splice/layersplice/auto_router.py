@@ -557,7 +557,8 @@ def manifests(root: str, engines: list) -> dict:
                 "oMLX": "omlx", "vLLM": "vllm", "SGLang": "sglang",
                 "emmy": "emmy", "Phosphene": "phosphene",
                 "TensorFold": "tensorfold", "Strata": "strata",
-                "splash": "splash", "nanoattention": "nanoattention"}
+                "splash": "splash", "nanoattention": "nanoattention",
+                "yasakani": "yasakani"}
     mans = {}
     for _row, eng_key, _rel, probe in vc.adapters(root):
         canon = name2eng.get(eng_key)

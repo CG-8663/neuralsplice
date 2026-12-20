@@ -467,6 +467,27 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
              "host-backed NVFP4 KV, DFlash2 MXFP4 draft (sagittarius-a) for Qwen4-35B-A3B; "
              "release binary is SM86-only, other SKUs compile-only",
     ),
+    "yasakani": EngineInfo(
+        "yasakani", "YASAKANI", "Apache-2.0", "yasakani-dev/yasakani",
+        InstallSpec(
+            kind="manual",
+            manual_steps=(
+                "Source build only — NeuralSplice never fetches the prebuilt Windows DLLs. "
+                "git clone https://github.com/yasakani-dev/yasakani && cd yasakani, then follow "
+                "BUILDING.md: Linux CUDA (sm_70/86/89/120/120a), experimental HIP (gfx1100/1200/1151), "
+                "or Vulkan; the browser quickstart (`./START.sh`) downloads a yasakani-format model",
+                "serve: python -m yasakani serve binds the OpenAI+Anthropic API on 127.0.0.1:8765 "
+                "(one request at a time; `--device N` picks the GPU, `--max-ctx` sizes the RotG4 KV)",
+            ),
+            verify_port=8765,
+        ),
+        ("qwen4exp", "qwen4", "qwen38", "inkling", "gemma"),
+        note="single-GPU C++/CUDA engine for Qwen3.8-27B / Qwen4-35B-A3B (Inkling-2 Mini, Gemma 4 31B "
+             "experimental): 4-bit RotG4 KV + opt-in CUDA VMM dynamic KV (YSKN_Q4_DYNAMIC_KV), in-engine "
+             "Q8 DFlash2 tree-8 / specx wide-copy speculation, OpenAI+Anthropic API on :8765 with live "
+             "draft_accept_rate telemetry in /health. NeuralSplice delegates speculation to it "
+             "(double-speculation guard); a native LSP1 worker is still the missing wire",
+    ),
 }
 
 # ---------------------------------------------------------------- matrix ----

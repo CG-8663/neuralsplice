@@ -485,6 +485,12 @@ def adapters(root: str) -> list:
         (20, "solospec",
          "external SGLang+SoloSpec patch (composer discovery 'solospec')",
          none_probe),
+        # yasakani is an external OpenAI-compatible HTTP engine reached via
+        # composer discovery (hccomposer 'yasakani' family, :8765); no in-tree
+        # adapter or manifest exists, so the probe reports none.
+        (21, "yasakani",
+         "external HTTP engine (composer discovery 'yasakani')",
+         none_probe),
         ("—", "lsp1-conformance-stub", "native/ls_engine_stub.c", stub_probe),
     ]
 
