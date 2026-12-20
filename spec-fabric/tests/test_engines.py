@@ -15,7 +15,7 @@ class TestRoster(unittest.TestCase):
     ROSTER = {"llamacpp", "mlx-local", "omarchy-mlx", "omlx", "mlx-serve", "vllm", "sglang",
               "tensorfold", "strata", "aurora-lily", "omarchy-ane",
               "ollama", "ik-llamacpp", "mistralrs", "tensorrt-llm", "exllamav3",
-              "ktransformers", "magnitude", "aurora-lily", "vane"}
+              "ktransformers", "magnitude", "aurora-lily", "vane", "yasakani"}
 
     def test_full_watched_roster_registered(self):
         self.assertEqual({e.engine_id for e in roster()}, self.ROSTER)
@@ -68,6 +68,17 @@ class TestRoster(unittest.TestCase):
             lookup("vane", Role.PREFILL, Transport.LOCAL)  # planned: not usable yet
         with self.assertRaises(EngineNotAvailable):
             adapter("vane").open_draft("x", Transport.LOCAL, 1, 1)
+
+    def test_yasakani_routing_metadata(self):
+        d = next(e for e in roster() if e.engine_id == "yasakani")
+        self.assertEqual(d.wire_status, "planned")
+        self.assertIn("LSP1", d.gap)
+        for role in (Role.DRAFT, Role.VERIFY, Role.PREFILL, Role.DECODE):
+            self.assertIn(role, d.caps.roles)
+        with self.assertRaises(EngineNotAvailable):
+            lookup("yasakani", Role.DRAFT, Transport.HTTP)
+        with self.assertRaises(EngineNotAvailable):
+            adapter("yasakani").open_draft("x", Transport.HTTP, 1, 1)
 
     def test_role_and_transport_gates(self):
         with self.assertRaises(EngineNotAvailable):

@@ -48,5 +48,5 @@ These files hold requirements, plans and research notes for the people building 
 
 - [Requirements](SPLICE-REQUIREMENTS.md), [roadmap](ROADMAP.md) and [backlog](BACKLOG.md).
 - [Prior-art survey](prior-art-survey-2026-12-07.md).
-- Engine notes: [MTPLX](mtplx-mtp-note.md), [SoloSpec](solospec-note.md), [Merlin](target-engine-merlin.md).
+- Engine notes: [MTPLX](mtplx-mtp-note.md), [SoloSpec](solospec-note.md), [YASAKANI](yasakani-note.md), [Merlin](target-engine-merlin.md).
 - [CloudRift fast stage](cloudrift-fast-stage.md).

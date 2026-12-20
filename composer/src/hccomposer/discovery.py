@@ -40,6 +40,7 @@ from hccomposer.linkprobe import (
 from hccomposer.planner import EngineCost
 from hccomposer.system import Clock, run_command
 from hccomposer import tensorfold
+from hccomposer import yasakani
 
 GetJson = Callable[[str, float], Mapping[str, Any]]
 GetText = Callable[[str, float], str]
@@ -81,6 +82,12 @@ ENGINE_PORTS: dict[str, tuple[int, ...]] = {
     # llama.cpp — per-URL identity via /betelgeuse/telemetry, never the
     # port alone.
     "betelgeuse": (8080,),
+    # YASAKANI (yasakani-dev/yasakani, Apache-2.0, source builds only — its
+    # prebuilt DLLs are never fetched): single-GPU CUDA/HIP/Vulkan engine for
+    # Qwen3.8-27B / Qwen4-35B-A3B, OpenAI+Anthropic API on :8765. Per-URL
+    # identity via the /health schema (draft_accept_rate et al.), never the
+    # port alone.
+    "yasakani": (yasakani.DEFAULT_PORT,),
 }
 
 
@@ -178,6 +185,15 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
             return "tensorfold"
     except (OSError, ValueError, urllib.error.URLError):
         pass
+    # YASAKANI: /health's draft_accept_rate/loaded/version/model schema is
+    # the fingerprint; the models reply is the secondary check.
+    try:
+        if yasakani.is_yasakani_health(get(f"{root}/health", timeout_s)):
+            return "yasakani"
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    if yasakani.is_yasakani_models_reply(models_reply):
+        return "yasakani"
     for m in _model_ids(models_reply):
         if "solospec" in m.lower():
             return "solospec"
@@ -314,6 +330,13 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
             )
             tf_deleg = tensorfold.delegation_policy(tf_caps)
             capabilities = {**tf_caps.as_dict(), "delegation": tf_deleg.as_dict()}
+        elif family == "yasakani":
+            yk_caps = yasakani.probe_capabilities(
+                base, get_json=get, get_text=get_text,
+                timeout_s=min(timeout_s, HEALTH_TIMEOUT_S)
+            )
+            yk_deleg = yasakani.delegation_policy(yk_caps)
+            capabilities = {**yk_caps.as_dict(), "delegation": yk_deleg.as_dict()}
         return DiscoveredEngine(base, family, models, True, latency, now().isoformat(),
                                 vocab=_probe_vocab(base, get=get),
                                 capabilities=capabilities)

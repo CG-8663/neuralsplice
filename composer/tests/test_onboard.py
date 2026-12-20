@@ -136,7 +136,8 @@ def test_ternary_on_amd_has_one_engine_and_says_so(tmp_path):
 def test_macos_deepseek_pairs_with_mlx_serve_and_amd_rdna4_lists_plasm():
     assert plan_for("macos-apple-silicon", model="DeepSeek-V4.1-flash")["pair"]["partner"] == "mlx-serve"
     alts = plan_for("amd-rdna4", model="Qwen3-14B-Q4")["alternatives"]
-    assert [(a["partner"], a["fits_this_model"]) for a in alts] == [("omarchy-mlx", True), ("plasm", True)]
+    assert [(a["partner"], a["fits_this_model"]) for a in alts] == [
+        ("omarchy-mlx", True), ("plasm", True), ("yasakani", False)]
 
 
 # ----------------------------------------------------- install, no hunting ---
