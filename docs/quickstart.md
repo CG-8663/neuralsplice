@@ -55,7 +55,7 @@ The pair is a managed-decode engine (`llama.cpp` for GGUF, or Strata Q4Lite for 
 
 `splice init --partner ENGINE` pairs llama.cpp with any engine the table lists for your hardware (TensorFold is `--partner tensorfold`), and refuses with the list of engines it does have when you name one it does not.
 
-The table ranks by evidence strength, not speed. `splice init` prints each pair's pinned results, including losses, and marks unmeasured combinations. Managed-decode measurements cover llama.cpp, Strata Q4Lite and PrismML; the measured Strata Q4Lite run reached 256.7 tok/s warm code decode at occupied 240K context on an RTX 3090. On your machine, `splice up MODEL.gguf` keeps managed decode only when its text matches the standalone server's and its median is lower. These results do not guarantee a gain on another machine. See [measured speedups and run data](../README.md#measured-speedups).
+The table ranks by evidence strength, not speed. `splice init` prints each pair's pinned results, including losses, and marks unmeasured combinations. Managed-decode measurements cover llama.cpp, Strata Q4Lite and PrismML; the measured Strata Q4Lite run reached 256.7 tok/s warm code decode at occupied 240K context on an RTX 3090. On your machine, `splice up MODEL.gguf` keeps managed decode only when its text matches the standalone server's and its median is lower. These results do not guarantee a gain on another machine. See [measured speedups and run data](../README.md#measured-results-across-hardware).
 
 Each engine reads its own weight format: GGUF for llama.cpp, MLX directories for oMLX and omarchy-mlx, `.strata` packs for Strata. Keep one copy of the model per engine. NeuralSplice never downloads weights for you.
 
@@ -99,7 +99,7 @@ Nothing changes in the client. When a second engine appears, `splice up` measure
 
 ## Using a coding agent
 
-Paste the block from the [repository README](../README.md#paste-this-into-your-coding-agent) into your agent, or point it at the [agent runbook](../AGENTS.md). Both walk the same steps and end with a before and after summary.
+Point your coding agent at the [agent runbook](../AGENTS.md), which walks the same steps and ends with a before and after summary.
 
 ## Where to go next
 
