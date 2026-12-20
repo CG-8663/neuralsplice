@@ -1033,7 +1033,7 @@ fn runPipelineHooked(
         .sink = sink,
         .stop_on_eog = true,
         .watch = if (wd) |*w| w else null,
-        .intervene = cfg.intervene,
+        .intervene = interveneOk(cfg, session),
         .deadline_us = if (cfg.timeout_s > 0) deadline_us else null,
         .cancel = cancel,
     };
@@ -1954,6 +1954,18 @@ fn pipePath(cfg: *const Config, s: anytype) PipePath {
     return .plain;
 }
 
+/// Rollback intervention rewrites emitted tokens and then trims the worker's
+/// KV with a COMMIT record. Managed rounds commit KV inside the worker and
+/// the managed wire op has no verify-then-trim phase: the strata-q4 loop
+/// cannot rewind committed KV at all, and the NextN worker only within its
+/// last window. On the managed path the watchdog still observes (and can
+/// still price out a losing drafter via disable_spec_shortcut), but it must
+/// never roll back — a rewind the worker cannot honor leaves door text and
+/// worker KV permanently diverged.
+fn interveneOk(cfg: *const Config, s: anytype) bool {
+    return cfg.intervene and pipePath(cfg, s) != .managed;
+}
+
 fn modeLabel(p: PipePath) []const u8 {
     // The acceleration label is only honest when the door actually
     // takes a spec path, so it is derived from the path, not from one input.
@@ -2004,6 +2016,22 @@ test "serve mode follows actual steering" {
     try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &plain_session));
     try std.testing.expectEqualStrings("managed-decode", modeLabel(pipePath(&managed_cfg, &plain_session)));
     try std.testing.expectEqual(PipePath.managed, pipePath(&managed_cfg, &mc_session));
+
+    // Watchdog rollback intervention needs a worker that honors mid-sequence
+    // COMMIT trims; managed workers commit KV in-round and cannot rewind.
+    // --intervene on a managed door must never arm emitBatch's rewind, or a
+    // repetition-loop fire silently desyncs door text from worker KV.
+    const intervene_managed = Config{ .managed = true, .intervene = true };
+    const intervene_fixed = Config{ .spec_k = 4, .intervene = true };
+    const intervene_plain = Config{ .intervene = true };
+    try std.testing.expect(!interveneOk(&intervene_managed, &plain_session));
+    try std.testing.expect(!interveneOk(&intervene_managed, &mc_session));
+    try std.testing.expect(!interveneOk(&intervene_managed, &off_session));
+    try std.testing.expect(interveneOk(&intervene_fixed, &plain_session));
+    try std.testing.expect(interveneOk(&intervene_plain, &plain_session));
+    // No --intervene: nothing arms on any path.
+    try std.testing.expect(!interveneOk(&managed_cfg, &plain_session));
+    try std.testing.expect(!interveneOk(&plain_cfg, &plain_session));
 
     // agent #102: /health printed mc_on|spec_k>0 while stats printed pipePath —
     // managed + spec_k=0 disagreed. Both now print modeLabel(pipePath(...)),

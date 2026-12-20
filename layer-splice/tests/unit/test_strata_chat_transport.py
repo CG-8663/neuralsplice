@@ -16,7 +16,22 @@ from layersplice import mailbox as mb
 from layersplice.strata_tokenizer_srv import StrataTokenizer, _build_byte_tables, _ThreadingServer, make_handler
 
 CORE = Path(__file__).resolve().parents[2] / "native/splice-core/zig-out/bin/splice-core"
-pytestmark = pytest.mark.skipif(not CORE.is_file(), reason="build splice-core before the wire gate")
+
+
+def _supports_strata_chat() -> bool:
+    # A zig-out binary that predates the chat transport exits on
+    # "unknown arg --strata-chat"; probe it so a stale build skips instead
+    # of failing both cases.
+    probe = subprocess.run([CORE, "serve", "--strata-chat", "--probe-unknown-arg"],
+                           capture_output=True, text=True, timeout=15)
+    return "--strata-chat" not in probe.stderr
+
+
+pytestmark = [
+    pytest.mark.skipif(not CORE.is_file(), reason="build splice-core before the wire gate"),
+    pytest.mark.skipif(CORE.is_file() and not _supports_strata_chat(),
+                       reason="rebuild splice-core: this zig-out binary predates --strata-chat"),
+]
 TOOL = {"type": "function", "function": {"name": "read_code", "parameters": {"type": "object"}}}
 CALL = "<tool_call>\n<function=read_code>\n</function>\n</tool_call>"
 
