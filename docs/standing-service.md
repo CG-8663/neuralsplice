@@ -69,7 +69,20 @@ instead, pass `--draft-spec draft-dflash2 --draft-model DRAFT.gguf`.
 ### Serve Qwen4 Compact on an RTX 3090
 
 Set `STRATA` to a clean Strata checkout at `5a08db6123e230a898198923ce5bdb55b9fc3b84`.
-Build the SDK and worker together. Older SDK archives lack the prefix interface.
+`splice install strata` detects whether each patch is already applied,
+applies the missing ones, and rebuilds the SDK and worker — no manual
+`git apply` or `cmake` steps. Older SDK archives lack the prefix interface.
+
+```sh
+splice install strata            # patches + q4lite + ls-worker-strata-q4 + splice-core
+splice install strata --dry-run  # report patch state and build commands only
+splice install strata --no-build # apply the patches only
+splice up Qwen4-35B-A3B-Compact.strata
+```
+
+The command resolves the checkout from `--strata-src` or `$STRATA`, verifies
+the pinned revision, and picks `Q4LITE_CUDA_ARCH` from `nvidia-smi` (override
+with `--cuda-arch`). It expands to exactly these steps:
 
 ```sh
 git -C "$STRATA" apply "$PWD/receipts/2026-12-19-rtx3090-strata-e2e-managed/strata-rtx3090-e2e-defaults.diff"
@@ -80,7 +93,6 @@ cmake -S "$STRATA/engine/src/q4lite" -B "$STRATA/build" -DCMAKE_BUILD_TYPE=Relea
 cmake --build "$STRATA/build" --target q4lite_gpu q4lite_core strata_zstd_dec -j8
 make -B -C layer-splice/native ls-worker-strata-q4 STRATA_SRC="$STRATA/engine" STRATA_Q4_BUILD="$STRATA/build"
 (cd layer-splice/native/splice-core && zig build -Doptimize=ReleaseFast)
-splice up Qwen4-35B-A3B-Compact.strata
 ```
 
 If you already applied the first three patches, apply only the parity patch,
