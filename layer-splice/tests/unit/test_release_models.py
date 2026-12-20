@@ -206,6 +206,10 @@ def test_dflash2_rejects_conflicting_target_and_token_maps(tmp_path, monkeypatch
 def test_serve_discovery_is_bound_to_target(tmp_path, monkeypatch, capsys, family, label):
     for key in ("SPLICE_CORE_BIN", "LS_LLAMACPP_BIN", "LS_LLAMA_SERVER_BIN"):
         monkeypatch.setenv(key, sys.executable)
+    # A real llama-server on PATH (macstudio) would emit a second,
+    # byte-identical candidate arm; the test pins draft selection, not
+    # server enumeration, so hide PATH discovery.
+    monkeypatch.setattr("shutil.which", lambda name: None)
     monkeypatch.delenv("LS_DFLASH2_DRAFT", raising=False)
     model = tmp_path / "model.gguf"
     if family in {"nemochonk", "muse_glimmer"}:
