@@ -888,13 +888,16 @@ const FrameRelay = struct {
 };
 
 /// Relay with a wall-clock deadline on the *pre-response* phase only:
-/// upstream connect + sendBodyComplete + receiveHead. While the engine
-/// stays silent the worker only touches the upstream socket, so the
-/// caller may answer 502 and abandon it; the worker re-checks
-/// `abandoned` before its first client-socket write, so a late head is
-/// dropped rather than double-written. Once the head arrives inside the
-/// deadline the caller joins the worker for the rest of the exchange —
-/// buffered bodies and SSE streams legitimately run far past 2s.
+/// upstream connect + sendBodyComplete + receiveHead. Client-socket
+/// ownership is decided by a single CAS: worker pending→head_ready vs
+/// caller pending→abandoned — the loser never writes to req, so the
+/// client always gets exactly one response. While the engine stays
+/// silent the worker only touches the upstream socket, so the caller
+/// may answer 502 and abandon it; a late head is dropped. Once the
+/// head wins, the caller joins the worker for the rest of the exchange
+/// — buffered bodies and SSE streams legitimately run far past 2s —
+/// and the worker answers its own post-head failure (502 if it wrote
+/// nothing yet, else the exchange just closes).
 ///
 /// All caller↔worker shared state lives in a heap RelayShared: on
 /// abandonment the caller's frame and request arena die while the
@@ -908,6 +911,10 @@ const RelayPhase = enum(u8) { pending, head_ready, done, failed, abandoned };
 const RelayShared = struct {
     res: RelayResult = .{},
     phase: std.atomic.Value(RelayPhase) = .init(.pending),
+    // Set by the worker right before its first write to req. An error
+    // after head_ready but before this lets the worker answer a clean
+    // 502 itself; after it, the exchange is committed and only closed.
+    client_opened: std.atomic.Value(bool) = .init(false),
     refs: std.atomic.Value(u32) = .init(2), // caller + worker
     url: []u8 = "",
     body: []u8 = "",
@@ -929,7 +936,19 @@ fn relayThread(io: std.Io, req: *std.http.Server.Request, shared: *RelayShared, 
     defer _ = in_flight_workers.fetchSub(1, .monotonic);
     const out = relayResponse(std.heap.page_allocator, io, req, shared.url, shared.body, wants_stream, shared.authorization, start_us, shared) catch |err| {
         if (err == error.Abandoned) return;
-        if (shared.phase.load(.seq_cst) == .pending) shared.phase.store(.failed, .seq_cst);
+        switch (shared.phase.load(.seq_cst)) {
+            .pending => shared.phase.store(.failed, .seq_cst),
+            // The worker won the socket: the caller joins on head_ready and
+            // never writes, so the failure must be answered here — a clean
+            // 502 if nothing went out yet, else the stream stays truncated.
+            .head_ready => {
+                if (!shared.client_opened.load(.seq_cst)) {
+                    writeJson(req, .bad_gateway, "{\"error\":{\"message\":\"engine unreachable\"}}") catch {};
+                }
+                shared.phase.store(.done, .seq_cst);
+            },
+            else => {},
+        }
         return;
     };
     shared.res = out;
@@ -1054,6 +1073,7 @@ fn relayResponse(
     if (!wants_stream or resp.head.status.class() != .success) {
         const limit: usize = if (resp.head.status.class() == .success) 8 << 20 else 1 << 20;
         const body = up_reader.allocRemaining(alloc, .limited(limit)) catch return error.PreResponse;
+        if (shared) |s| s.client_opened.store(true, .seq_cst);
         try writeJson(req, resp.head.status, body);
         // upstream-reported tokens + rate preferred over wall math
         result.completion_toks = scanJsonInt(body, "completion_tokens")
@@ -1074,6 +1094,7 @@ fn relayResponse(
     // past this point the SSE response is committed; any failure closes
     // the stream with an error frame + [DONE] (never a bare drop)
     var sbuf: [8 * 1024]u8 = undefined;
+    if (shared) |s| s.client_opened.store(true, .seq_cst);
     var bw = req.respondStreaming(&sbuf, .{ .respond_options = .{
         .extra_headers = &.{
             .{ .name = "content-type", .value = "text/event-stream" },
