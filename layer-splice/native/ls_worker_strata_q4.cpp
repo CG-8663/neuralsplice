@@ -24,6 +24,7 @@
 #include <csignal>
 
 #include <filesystem>
+#include <fstream>
 #include <memory>
 
 /* SIGTERM/SIGINT are the supervisor's stop order: remember it and let the
@@ -167,7 +168,7 @@ struct Q4LiteWorkerAdapter {
     LsQ4SampleScratch sampling{};
     LsQ4Images<LsQ4CudaImage> images;
     // Host tier: snapshots over the device budget are parked in pinned
-    // host RAM instead of being dropped. Bound by half of free RAM
+    // host RAM instead of being dropped. Bound by half of available RAM
     // (fallback 16 GiB) — cold copies must not starve the box either.
     LsQ4Images<LsQ4CudaImage> host_images;
     struct SnapStats {
@@ -185,14 +186,15 @@ struct Q4LiteWorkerAdapter {
     }
 
     static size_t host_snap_limit() {
+        size_t limit = size_t{16} << 30;
 #if defined(__linux__)
         struct sysinfo si;
-        if (sysinfo(&si) == 0 && si.mem_unit > 0) {
-            const size_t free_ram = static_cast<size_t>(si.freeram) * si.mem_unit;
-            return free_ram / 2;
-        }
+        if (sysinfo(&si) == 0 && si.mem_unit > 0)
+            limit = static_cast<size_t>(si.freeram) * si.mem_unit / 2;
+        std::ifstream meminfo("/proc/meminfo");
+        limit = ls_q4_host_snap_limit(meminfo, limit);
 #endif
-        return size_t{16} << 30;
+        return limit;
     }
 
     void snapshots_set_owner(const std::array<uint8_t, 32>& id, uint64_t e) {

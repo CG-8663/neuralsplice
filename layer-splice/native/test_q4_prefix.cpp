@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -333,6 +334,24 @@ static void test_save_peak_stays_in_budget() {
            && e.host_images.has_exact(b.data(), 24));
 }
 
+static void test_host_snapshot_budget() {
+    const size_t free_bytes = 2470000000ULL;
+    std::istringstream vm("MemTotal: 32000000 kB\nMemFree: 2412109 kB\nMemAvailable: 19472656 kB\n");
+    LsQ4Images<> host;
+    host.set_byte_limit(ls_q4_host_snap_limit(vm, free_bytes / 2));
+    assert(host.byte_limit() == 19472656ULL * 512);
+    assert(host.reserve(5400000000ULL));
+    assert(!host.reserve(host.byte_limit() + 1));
+
+    std::istringstream empty("MemAvailable: 0 kB\n");
+    assert(ls_q4_host_snap_limit(empty, free_bytes / 2) == 0);
+    for (const auto* text : {"", "MemFree: 99 kB\n", "MemAvailable: -1 kB\n",
+                             "MemAvailable: 123 MB\n", "MemAvailable: 18446744073709551615 kB\n"}) {
+        std::istringstream bad(text);
+        assert(ls_q4_host_snap_limit(bad, free_bytes / 2) == free_bytes / 2);
+    }
+}
+
 int main() {
     test_short_and_chunk_replay();
     test_owner_epoch_and_root_aba();
@@ -341,5 +360,6 @@ int main() {
     test_snapshot_spills_to_host_tier();
     test_longest_match_across_tiers();
     test_save_peak_stays_in_budget();
+    test_host_snapshot_budget();
     std::cout << "Q4 prefix cache behavior: ok\n";
 }
