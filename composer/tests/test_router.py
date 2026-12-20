@@ -914,6 +914,21 @@ def test_the_relay_serves_only_composer_slot_files_once_and_sweeps_stale_ones(tm
     assert sorted(path.name for path in tmp_path.iterdir()) == ["composer-keep.bin", "keep.bin"]
 
 
+def test_relay_returns_404_if_claim_disappears_before_open(tmp_path, monkeypatch):
+    slot = tmp_path / f"composer-{'a' * 32}.bin"
+    slot.write_bytes(b"state")
+    rename = Path.rename
+
+    def claim_then_sweep(self, target):
+        rename(self, target)
+        target.unlink()
+
+    monkeypatch.setattr(Path, "rename", claim_then_sweep)
+    with serving(make_relay(tmp_path, "127.0.0.1", 0)) as relay, pytest.raises(urllib.error.HTTPError, match="404"):
+        urllib.request.urlopen(f"{relay}/slots/{slot.name}", timeout=5)
+    assert not list(tmp_path.iterdir())
+
+
 def test_two_requests_for_one_slot_file_send_it_once(tmp_path, monkeypatch):
     name = f"composer-{'d' * 32}.bin"
     (tmp_path / name).write_bytes(b"state")

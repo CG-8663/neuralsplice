@@ -186,6 +186,29 @@ def test_detect_engines_reads_path_env_and_running_servers():
                                   env={"LS_LLAMA_SERVER_BIN": "/opt/llama-server"}) == {"llamacpp": "installed"}
 
 
+def test_detect_engines_probes_concurrently_in_endpoint_order(monkeypatch):
+    from threading import Event
+
+    urls = ("http://127.0.0.1:8080", "http://127.0.0.1:8002", "http://127.0.0.1:8003")
+    second = Event()
+
+    def probe(url, **kwargs):
+        if url == urls[0]:
+            assert second.wait(timeout=2), "second probe never started"
+            family = "llamacpp"
+        elif url == urls[1]:
+            second.set()
+            family = "omlx"
+        else:
+            family = "unknown"
+        return onboard.discovery.DiscoveredEngine(url, family, (), True, 0.1, NOW)
+
+    monkeypatch.setattr(onboard.discovery, "default_endpoint_urls", lambda: urls)
+    monkeypatch.setattr(onboard.discovery, "probe_endpoint", probe)
+    found = onboard.detect_engines(lambda name: None, env={}, build_dirs=[])
+    assert list(found.items()) == [("llamacpp", "running"), ("omlx", "running")]
+
+
 def test_running_beats_installed():
     probe = lambda url: type("E", (), {"healthy": url.endswith(":8080"), "family": "llamacpp"})()  # noqa: E731
     assert onboard.detect_engines(lambda n: "/bin/x" if n == "llama-server" else None, probe, env={}) == {

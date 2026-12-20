@@ -390,9 +390,8 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
         )
 
 
-def _probe_all(urls: Sequence[str], get: GetJson, clock: Clock,
-               now: Callable[[], datetime]) -> tuple[DiscoveredEngine, ...]:
-    probe = partial(probe_endpoint, get=get, clock=clock, now=now)
+def probe_all(urls: Sequence[str], probe: Callable[[str], DiscoveredEngine]) -> tuple[DiscoveredEngine, ...]:
+    """Overlap endpoint timeouts while keeping results in URL order."""
     with ThreadPoolExecutor(max_workers=min(max(1, len(urls)), 24)) as pool:
         return tuple(pool.map(probe, urls))
 
@@ -418,9 +417,10 @@ def discover(
     inventory = host or probe_host()
     urls = tuple(endpoints) if endpoints else default_endpoint_urls()
     hints = {url.rstrip("/"): family for url, family in (families or {}).items()}
+    probe = partial(probe_endpoint, get=get, clock=clock, now=now)
     engines = tuple(
         replace(engine, family=hints[engine.url]) if engine.url in hints else engine
-        for engine in _probe_all(urls, get, clock, now)
+        for engine in probe_all(urls, probe)
     )
     links = []
     for peer in peers:
@@ -444,7 +444,8 @@ def refresh_health(snapshot: TopologySnapshot, *, get: GetJson = _get_json, cloc
     """Re-probe every engine's health; costs and links carry over unchanged. A newly dead engine stays listed
     (family/models kept, healthy=False) so the failover surface is visible."""
     engines = []
-    probes = _probe_all([e.url for e in snapshot.engines], get, clock, now)
+    probe = partial(probe_endpoint, get=get, clock=clock, now=now)
+    probes = probe_all([e.url for e in snapshot.engines], probe)
     for engine, fresh in zip(snapshot.engines, probes, strict=True):
         engines.append(replace(fresh, family=fresh.family if fresh.healthy else engine.family,
                                models=fresh.models if fresh.healthy else engine.models,

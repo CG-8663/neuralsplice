@@ -247,8 +247,7 @@ def detect_engines(which: Which = _which, probe: Probe | None = None,
             found[family] = "installed"
     probe = probe or (lambda url: discovery.probe_endpoint(
         url, clock=time.perf_counter, now=lambda: datetime.now(UTC)))
-    for url in discovery.default_endpoint_urls():
-        engine = probe(url)
+    for engine in discovery.probe_all(discovery.default_endpoint_urls(), probe):
         if engine.healthy and engine.family in recommend.ENGINE_CATALOG:
             found[engine.family] = "running"
     return found

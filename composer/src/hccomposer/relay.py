@@ -15,6 +15,7 @@ import shutil
 import time
 import uuid
 from collections.abc import Collection, Mapping
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -74,20 +75,19 @@ def make_relay(slot_dir: Path, bind: str, port: int, allow: Collection[str] = ()
             _sweep(slot_dir, time.time())
             path = slot_dir / name
             claimed = path.with_suffix(f".claimed-{uuid.uuid4().hex}")
-            try:
-                path.rename(claimed)
-            except FileNotFoundError:
-                self._json(404, {"error": f"no slot file {name}"})
-                return
-            try:
-                with claimed.open("rb") as file:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header("Content-Length", str(os.fstat(file.fileno()).st_size))
-                    self.end_headers()
-                    shutil.copyfileobj(file, self.wfile, 1 << 22)
-            finally:
-                claimed.unlink(missing_ok=True)
+            with ExitStack() as stack:
+                try:
+                    path.rename(claimed)
+                    stack.callback(claimed.unlink, missing_ok=True)
+                    file = stack.enter_context(claimed.open("rb"))
+                except FileNotFoundError:
+                    self._json(404, {"error": f"no slot file {name}"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(os.fstat(file.fileno()).st_size))
+                self.end_headers()
+                shutil.copyfileobj(file, self.wfile, 1 << 22)
 
         def _json(self, status: int, payload: Mapping[str, Any]) -> None:
             data = json.dumps(payload).encode()
