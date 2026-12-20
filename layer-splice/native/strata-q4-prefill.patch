@@ -7,7 +7,8 @@
 -    __half qh[16][QS];
 -    __half ql[16][QS];
 +    // Supply the eight zero MMA rows in registers so two FP16 blocks fit on an sm_86 SM.
-+    static constexpr int QROWS = KV_MODE == 0 && G == 8 ? 8 : 16;
++    // 8 rows fit when G == 8; 12 real + 4 register-fed zeros when G == 12; else all 16 from smem.
++    static constexpr int QROWS = KV_MODE == 0 ? (G == 8 ? 8 : G == 12 ? 12 : 16) : 16;
 +    __half qh[QROWS][QS];
 +    __half ql[QROWS][QS];
      // int8 K/V (mode 1): K is read only by the scores and V only by p.v, so they share one buffer - V is stored over K
@@ -47,7 +48,7 @@
      };
      if constexpr (PREFETCH) fetch(0);
  
-+    constexpr bool PIPE = STRATA_PA_SM80 && QROWS == 8 && CH == 32;
++    constexpr bool PIPE = STRATA_PA_SM80 && QROWS != 16 && CH == 32;
 +    // Eight rows per warp, one aligned 16-byte piece per lane. Use the same page for K and V.
 +    long long row;
 +    auto stage = [&](int base, bool key) {
@@ -91,8 +92,15 @@
 -                    al[1] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig]);
                      al[2] = *reinterpret_cast<const uint32_t*>(&S.ql[gid][k0 + 2 * tig + 8]);
 -                    al[3] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig + 8]);
-+                    if constexpr (QROWS == 8) {
-+                        ah[1] = ah[3] = al[1] = al[3] = 0;
++                    if constexpr (QROWS != 16) {
++                        if (gid + 8 < QROWS) {
++                            ah[1] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig]);
++                            ah[3] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig + 8]);
++                            al[1] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig]);
++                            al[3] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig + 8]);
++                        } else {
++                            ah[1] = ah[3] = al[1] = al[3] = 0;
++                        }
 +                    } else {
 +                        ah[1] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig]);
 +                        ah[3] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig + 8]);
