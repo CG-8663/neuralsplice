@@ -327,6 +327,31 @@ def test_render_route_carries_backend_model_aliases():
     assert ep.model == "qwen4-35b-a3b-ud-iq4-xs" and ep.aliases == ("qwen4-35b-a3b",)
 
 
+def test_render_route_never_collapses_distinct_model_ids():
+    """wB's review on #231: /v1/models can list distinct models, not only
+    alternate names. Collapsing B into an alias of A would accept a request
+    for B and forward model A on the wire — a silent wrong-model reply.
+    Only Strata (single loaded model) may emit aliases."""
+    engine = _engine("http://127.0.0.1:8080", models=("model-a", "model-b"))
+    route = service.render_route(_snapshot(engine))
+    [spec] = route["engines"].values()
+    assert spec["model"] == "model-a"
+    assert "aliases" not in spec
+    ep = _endpoint(spec)
+    assert ep.aliases == () and "model-b" not in ep.aliases
+
+
+def test_render_route_strata_alias_first_keeps_order():
+    """Strata may advertise the short alias before the full id — canonical is
+    still models[0] (the wire id), the rest become aliases in order."""
+    engine = _engine("http://127.0.0.1:8200", family="strata",
+                     models=("qwen4-35b-a3b", "qwen4-35b-a3b-ud-iq4-xs"))
+    route = service.render_route(_snapshot(engine))
+    [spec] = route["engines"].values()
+    assert spec["model"] == "qwen4-35b-a3b"
+    assert spec["aliases"] == ["qwen4-35b-a3b-ud-iq4-xs"]
+
+
 def test_render_route_omits_aliases_for_single_model_engines():
     spec = service.render_route(_snapshot(_engine("http://127.0.0.1:8080")))["engines"]
     [entry] = spec.values()

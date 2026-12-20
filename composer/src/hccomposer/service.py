@@ -363,10 +363,13 @@ def render_route(
     for engine in snapshot.engines:
         models = [m for m in dict.fromkeys(engine.models) if m]
         spec: dict[str, Any] = {"url": engine.url, "model": models[0] if models else ""}
-        # Every further id the backend advertises is a caller-facing alias
-        # (route.json "aliases"): it routes here while the wire model stays
-        # the canonical id — the native door parses the same key.
-        if len(models) > 1:
+        # Strata (llama.cpp-derived, single loaded model) advertises extra ids
+        # that are aliases of the canonical one — emit them as route.json
+        # "aliases" so they route here while the wire model stays canonical.
+        # Other families' extra ids may be distinct models; collapsing them
+        # would silently serve the wrong model on the wire, so they stay
+        # unserved rather than rewritten.
+        if len(models) > 1 and engine.family == "strata":
             spec["aliases"] = models[1:]
         # The router consumes family/capabilities from the route file
         # (router._endpoint -> _executor_gap), so the TensorFold zero-conflict
