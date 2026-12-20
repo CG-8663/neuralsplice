@@ -18,7 +18,8 @@ Legs:
                     errors==0. A stale zig-out binary makes that file skip —
                     a skip is a launch miss, not a pass.
   short_panel       live managed door (zero-env `splice up`) plus an optional
-                    plain arm (splice-core + ls-worker-strata-q4 --no-draft):
+                    plain arm (splice-core + ls-worker-strata-q4 --no-draft,
+                    no watchdog/intervene -- a clean decode reference):
                     Wiktor's 12-prompt greedy panel over prompt_token_ids, raw
                     ids compared position by position with the first
                     divergence index reported ("idx 51"/"idx 131" granularity),
@@ -85,7 +86,13 @@ OPT_IN_VARS = ("STRATA_NV_Q4", "STRATA_BW_Q4", "STRATA_BW_Q4_EXACT",
 # A greedy prompt that drives the repetition watchdog's rollback path: the
 # model enumerates mechanically and loops, which is exactly where a managed
 # rollback desyncs door text from committed worker KV (Wiktor's idx-51 /
-# idx-131 divergence shape).
+# idx-131 divergence shape). The plain reference arm runs WITHOUT
+# --watchdog/--intervene on purpose: post-#232 a managed door never arms
+# rollback while a plain one legitimately can, so an armed reference would
+# divergence-check the intended asymmetry rather than a real desync. A
+# clean reference asserts both that managed spec decode is lossless and
+# that no rollback fired on the managed path -- a rollback there rewrites
+# emitted tokens, which cannot equal uninterrupted plain decode.
 WATCHDOG_PROBE = (
     "Enumerate every test fixture in a large repository, numbered, one per "
     "line, until you reach item 400."
@@ -237,7 +244,7 @@ def start_plain(a, tmp):
                  "--chans", "drv2a:u32:1x8192;b2drv:u32:1x1x248320",
                  "--listen", f"127.0.0.1:{a.plain_port}",
                  "--model", a.model_name, "--engine", "strata",
-                 "--watchdog", "--intervene", "--metacontroller", "off",
+                 "--metacontroller", "off",
                  "--timeout", "300", "--respawn-wait", "120.0", "--n-ctx", "8192",
                  "--tokenize-url", f"http://127.0.0.1:{a.tok_port}/tokenize",
                  "--detokenize-url", f"http://127.0.0.1:{a.tok_port}/detokenize",
