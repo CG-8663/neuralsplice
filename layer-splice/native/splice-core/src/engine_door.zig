@@ -523,25 +523,60 @@ const Readiness = struct {
 /// (and its thread) for as long as the OS connect retry lasts.
 const PROBE_DEADLINE_US: i128 = 2_000_000;
 
-fn probeThread(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine, result: *std.atomic.Value(bool), done: *std.atomic.Value(bool)) void {
-    result.store(engineAnswersUnbounded(alloc, io, engine), .release);
-    done.store(true, .release);
+/// Workers still running after their caller gave up on them (a probe or
+/// relay blocked in the OS connect retry, unbounded on a blackholed host).
+/// The spawn cap bounds thread accumulation under a dead engine: past it,
+/// new probes/relays fail fast instead of spawning another stuck worker.
+/// Incremented before spawn, decremented unconditionally at worker exit.
+var in_flight_workers = std.atomic.Value(u32).init(0);
+const MAX_IN_FLIGHT_WORKERS: u32 = 64;
+
+/// Heap-owned probe handoff: a timed-out caller's stack frame dies while
+/// the worker is still running, so nothing the worker writes may live
+/// there — result/done move off the caller's stack into refcounted state.
+const ProbeShared = struct {
+    result: std.atomic.Value(bool) = .init(false),
+    done: std.atomic.Value(bool) = .init(false),
+    refs: std.atomic.Value(u32) = .init(2),
+
+    fn release(self: *ProbeShared) void {
+        if (self.refs.fetchSub(1, .acq_rel) == 1) std.heap.page_allocator.destroy(self);
+    }
+};
+
+fn probeThread(io: std.Io, engine: *const Engine, shared: *ProbeShared) void {
+    defer shared.release();
+    defer _ = in_flight_workers.fetchSub(1, .monotonic);
+    shared.result.store(engineAnswersUnbounded(std.heap.page_allocator, io, engine), .release);
+    shared.done.store(true, .release);
 }
 
 fn engineAnswers(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine) bool {
-    var result = std.atomic.Value(bool).init(false);
-    var done = std.atomic.Value(bool).init(false);
-    const thread = std.Thread.spawn(.{}, probeThread, .{ alloc, io, engine, &result, &done }) catch
+    if (in_flight_workers.load(.monotonic) >= MAX_IN_FLIGHT_WORKERS) return false;
+    const shared = std.heap.page_allocator.create(ProbeShared) catch
         return engineAnswersUnbounded(alloc, io, engine);
-    defer thread.detach();
+    shared.* = .{};
+    _ = in_flight_workers.fetchAdd(1, .monotonic);
+    const thread = std.Thread.spawn(.{}, probeThread, .{ io, engine, shared }) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        shared.release();
+        shared.release();
+        return engineAnswersUnbounded(alloc, io, engine);
+    };
+    defer shared.release();
     const started = nowUs();
     while (nowUs() - started < PROBE_DEADLINE_US) {
-        if (done.load(.acquire)) return result.load(.acquire);
-        io.sleep(std.Io.Duration.fromMilliseconds(1), .awake) catch return false;
+        if (shared.done.load(.acquire)) {
+            thread.join();
+            return shared.result.load(.acquire);
+        }
+        io.sleep(std.Io.Duration.fromMilliseconds(1), .awake) catch break;
     }
     // Timed out: the worker may still be blocked in connect; report down and
-    // let it finish (or not) without holding the request thread. Its only
-    // effect is a stray probe response.
+    // let it finish (or not) without holding the request thread. It writes
+    // only its heap ProbeShared — nothing of the caller's — and exits as
+    // soon as the OS connect retry returns.
+    thread.detach();
     return false;
 }
 
@@ -852,46 +887,137 @@ const FrameRelay = struct {
     }
 };
 
-/// Relay with a wall-clock deadline: the upstream request runs in a worker
-/// thread; if the engine does not answer (connection refused, blackhole,
-/// slow upstream) the caller gets a 502 instead of a hung thread. The
-/// worker only touches the upstream, never the client socket, so abandoning
-/// it on timeout is safe. A worker that finishes in time settles `done`
-/// before any of its writes to `res` are visible to the caller.
+/// Relay with a wall-clock deadline on the *pre-response* phase only:
+/// upstream connect + sendBodyComplete + receiveHead. While the engine
+/// stays silent the worker only touches the upstream socket, so the
+/// caller may answer 502 and abandon it; the worker re-checks
+/// `abandoned` before its first client-socket write, so a late head is
+/// dropped rather than double-written. Once the head arrives inside the
+/// deadline the caller joins the worker for the rest of the exchange —
+/// buffered bodies and SSE streams legitimately run far past 2s.
+///
+/// All caller↔worker shared state lives in a heap RelayShared: on
+/// abandonment the caller's frame and request arena die while the
+/// worker is still running, so url/body/authorization are worker-owned
+/// copies. `req` is the one caller-owned object the worker uses — only
+/// after head_ready, which the caller can only observe while joined.
 const RELAY_DEADLINE_US: i128 = 2_000_000;
 
-fn relayThread(alloc: std.mem.Allocator, io: std.Io, req: *std.http.Server.Request, route: Route, forward_body: []u8, wants_stream: bool, authorization: ?[]const u8, start_us: i128, res: *RelayResult, done: *std.atomic.Value(bool)) void {
-    const out = relayResponse(alloc, io, req, route, forward_body, wants_stream, authorization, start_us) catch return;
-    res.* = out;
-    done.store(true, .release);
+const RelayPhase = enum(u8) { pending, head_ready, done, failed, abandoned };
+
+const RelayShared = struct {
+    res: RelayResult = .{},
+    phase: std.atomic.Value(RelayPhase) = .init(.pending),
+    refs: std.atomic.Value(u32) = .init(2), // caller + worker
+    url: []u8 = "",
+    body: []u8 = "",
+    authorization: ?[]u8 = null,
+
+    fn release(self: *RelayShared) void {
+        if (self.refs.fetchSub(1, .acq_rel) == 1) {
+            const gpa = std.heap.page_allocator;
+            if (self.url.len > 0) gpa.free(self.url);
+            if (self.body.len > 0) gpa.free(self.body);
+            if (self.authorization) |a| gpa.free(a);
+            gpa.destroy(self);
+        }
+    }
+};
+
+fn relayThread(io: std.Io, req: *std.http.Server.Request, shared: *RelayShared, wants_stream: bool, start_us: i128) void {
+    defer shared.release();
+    defer _ = in_flight_workers.fetchSub(1, .monotonic);
+    const out = relayResponse(std.heap.page_allocator, io, req, shared.url, shared.body, wants_stream, shared.authorization, start_us, shared) catch |err| {
+        if (err == error.Abandoned) return;
+        if (shared.phase.load(.seq_cst) == .pending) shared.phase.store(.failed, .seq_cst);
+        return;
+    };
+    shared.res = out;
+    shared.phase.store(.done, .seq_cst);
 }
 
 fn relayWithDeadline(alloc: std.mem.Allocator, io: std.Io, req: *std.http.Server.Request, route: Route, forward_body: []u8, wants_stream: bool, authorization: ?[]const u8, start_us: i128) !RelayResult {
-    var res = RelayResult{};
-    var done = std.atomic.Value(bool).init(false);
-    const thread = std.Thread.spawn(.{}, relayThread, .{ alloc, io, req, route, forward_body, wants_stream, authorization, start_us, &res, &done }) catch
-        return relayResponse(alloc, io, req, route, forward_body, wants_stream, authorization, start_us);
-    defer thread.detach();
+    const gpa = std.heap.page_allocator;
+    if (in_flight_workers.load(.monotonic) >= MAX_IN_FLIGHT_WORKERS) return error.PreResponse;
+    const shared = gpa.create(RelayShared) catch
+        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+    shared.* = .{};
+    // refs=2 covers caller+worker upfront; on pre-spawn failure both are
+    // dropped here and the sync fallback runs.
+    shared.url = gpa.dupe(u8, route.url) catch {
+        shared.release();
+        shared.release();
+        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+    };
+    shared.body = gpa.dupe(u8, forward_body) catch {
+        shared.release();
+        shared.release();
+        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+    };
+    shared.authorization = if (authorization) |a| (gpa.dupe(u8, a) catch {
+        shared.release();
+        shared.release();
+        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+    }) else null;
+    _ = in_flight_workers.fetchAdd(1, .monotonic);
+    const thread = std.Thread.spawn(.{}, relayThread, .{ io, req, shared, wants_stream, start_us }) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        shared.release();
+        shared.release();
+        return relayResponse(alloc, io, req, route.url, forward_body, wants_stream, authorization, start_us, null);
+    };
+    defer shared.release();
     const started = nowUs();
     while (nowUs() - started < RELAY_DEADLINE_US) {
-        if (done.load(.acquire)) return res;
-        io.sleep(std.Io.Duration.fromMilliseconds(1), .awake) catch return error.PreResponse;
+        switch (shared.phase.load(.seq_cst)) {
+            .pending => {},
+            // head means the worker's client writes are legitimate: the
+            // caller joins and takes the full exchange, however long.
+            .head_ready, .done => {
+                thread.join();
+                return shared.res;
+            },
+            .failed => {
+                thread.join();
+                return error.PreResponse;
+            },
+            // Only this function stores .abandoned — after the poll loop.
+            .abandoned => unreachable,
+        }
+        io.sleep(std.Io.Duration.fromMilliseconds(1), .awake) catch break;
     }
-    // Timed out: the worker may still be blocked on the upstream connect;
-    // the client gets a 502 now and the worker's late write (if any) is
-    // discarded by the caller-side detach.
-    return error.PreResponse;
+    // Deadline reached with the engine still silent. CAS pending→abandoned:
+    // exactly one side wins this transition — if the worker already
+    // signaled head_ready it owns the client writes, so join it and keep
+    // the response rather than double-writing a 502 over the live stream.
+    const prev = shared.phase.cmpxchgStrong(.pending, .abandoned, .seq_cst, .seq_cst);
+    if (prev == null) {
+        thread.detach();
+        return error.PreResponse;
+    }
+    switch (prev.?) {
+        .head_ready, .done => {
+            thread.join();
+            return shared.res;
+        },
+        .failed => {
+            thread.join();
+            return error.PreResponse;
+        },
+        .pending, .abandoned => unreachable,
+    }
 }
 /// Both modes use the same redirect policy and bounded JSON path before any SSE.
 fn relayResponse(
     alloc: std.mem.Allocator,
     io: std.Io,
     req: *std.http.Server.Request,
-    route: Route,
+    url: []const u8,
     forward_body: []u8,
     wants_stream: bool,
     authorization: ?[]const u8,
     start_us: i128,
+    shared: ?*RelayShared,
 ) !RelayResult {
     var result = RelayResult{};
     // errors before respondStreaming carry error.PreResponse (the caller
@@ -900,7 +1026,7 @@ fn relayResponse(
     var client: std.http.Client = .{ .io = io, .allocator = alloc };
     defer client.deinit();
 
-    const uri = std.Uri.parse(route.url) catch return error.PreResponse;
+    const uri = std.Uri.parse(url) catch return error.PreResponse;
     var up_req = client.request(.POST, uri, .{
         .headers = .{
             .content_type = .{ .override = "application/json" },
@@ -916,6 +1042,13 @@ fn relayResponse(
     result.ttft_us = nowUs() - start_us;
     const up_status: u16 = @intFromEnum(resp.head.status);
     result.status = up_status;
+    if (shared) |s| {
+        // CAS pending→head_ready so exactly one side owns the client
+        // socket from here on: if the caller already timed out and took
+        // .abandoned, this worker must never write to it (w7W on #227).
+        if (s.phase.cmpxchgStrong(.pending, .head_ready, .seq_cst, .seq_cst) != null)
+            return error.Abandoned;
+    }
     var transfer_buffer: [16 * 1024]u8 = undefined;
     const up_reader = resp.reader(&transfer_buffer);
     if (!wants_stream or resp.head.status.class() != .success) {
