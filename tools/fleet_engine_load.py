@@ -101,14 +101,19 @@ def run(args: argparse.Namespace) -> int:
         req = urllib.request.Request(chat, data=json.dumps({
             "model": model, "messages": list(msgs), "max_tokens": 8, "temperature": 0}).encode(),
             headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=args.timeout) as resp:
-            payload = json.loads(resp.read())
+        try:
+            with urllib.request.urlopen(req, timeout=args.timeout) as resp:
+                payload = json.loads(resp.read())
+        except urllib.error.HTTPError:
+            mt.append(None)
+            break
         msgs.append(payload["choices"][0]["message"])
         mt.append(round(time.perf_counter() - t1, 2))
     out["multiturn"] = mt
 
     print(json.dumps(out, indent=2))
-    return 0 if out["sequential"]["ok"] else 1
+    mt_ok = all(x is not None for x in mt) if mt else False
+    return 0 if out["sequential"]["ok"] and mt_ok else 1
 
 
 def main() -> int:
