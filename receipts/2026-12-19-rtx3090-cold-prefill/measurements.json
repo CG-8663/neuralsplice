@@ -1,0 +1,253 @@
+{
+  "neuralsplice_base": "f3a804f365431499a746ef9c21268539e43235e3",
+  "strata_base": "5a08db6123e230a898198923ce5bdb55b9fc3b84",
+  "device": "RTX 3090, sm_86, 82 SM, 350 W",
+  "nvcc": "12.0.140",
+  "nsys": "2022.4.2.50",
+  "model": "Qwen4-35B-A3B-Compact.strata",
+  "ple": "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+  "ple_io": "ram",
+  "kv": "fp16",
+  "max_ctx": 262144,
+  "max_tokens": 4096,
+  "chunks": 59,
+  "last_chunk": 2432,
+  "prompt_tokens": 240000,
+  "reused": 0,
+  "generated": 192,
+  "prompt_source": "bench_strata_q4_prefix.py; strata-prompts.txt; StrataTokenizer (Python BPE)",
+  "prompt_sha256_u32le": "14febe0bb4f236ad08bf25aba5e3202200452e4d0a4c307207ea02c46357b17b",
+  "all_baseline_outputs_sha256_u32le": "c6102e2b02e3f5f388df1b3ee4e8623f1fb0bb6d637d7942aafd6e53984800f3",
+  "timing": "Worker prefill log or native prompt 0 prefill. Excludes model load, tokenization and decode. One cold request per process.",
+  "native_args": "--max-tokens 4096 --max-ctx 262144 --kv fp16 --ple-io ram --vram-reserve 4000 --gen 192 --prompts <ids.csv>",
+  "native_seconds": 83.6,
+  "managed_seconds": 83.650379,
+  "trace_seconds": 83.489037,
+  "optimized_240k_seconds": null,
+  "under_60s": null,
+  "profiling": "Baseline. NVTX marks at stage ends; match kernels by CUDA API correlation ID. Stage sums include concurrency. GPU busy uses the union of kernel, copy and memset intervals. PLE exposure excludes concurrent kernels. Copy kinds: 1 H2D, 2 D2H, 8 D2D.",
+  "trace_sha256": "9fa019256081fcdf49c891e4602da11f675ceb62084b17de4b2f170c717850d1",
+  "nsight": {
+    "markers": {
+      "cold_begin": 1,
+      "staging": 59,
+      "embed": 59,
+      "ple": 2360,
+      "hc_pre": 4720,
+      "gdn": 1770,
+      "router_shared": 2360,
+      "moe_routed": 2360,
+      "combine": 2360,
+      "attn": 590,
+      "hc_final": 59,
+      "head_sync": 59,
+      "cold_end": 1
+    },
+    "duration_ns": 83489042072,
+    "kernel_ns": 84145137166,
+    "kernel_union_ns": 82789910395,
+    "gpu_busy_ns": 82975013738,
+    "gpu_idle_ns": 514028334,
+    "streams": {
+      "16": 82088790579,
+      "17": 2056346587
+    },
+    "graph_nodes": 0,
+    "class_ns": {
+      "embed": 9719257,
+      "hc_pre": 10731513492,
+      "gdn": 14258433483,
+      "router_shared": 4713490342,
+      "moe_routed": 13432482870,
+      "combine": 1545433313,
+      "ple": 343930133,
+      "attn": 38974807901,
+      "hc_final": 109567385,
+      "staging": 22185499,
+      "cold_end": 3573491
+    },
+    "kernel_top_ns": {
+      "prompt_attn_kernel": 24612901784,
+      "k_tc8": 11950178355,
+      "k_bw_dense_qp": 10475067196,
+      "k_tc8_dense": 7873036574,
+      "block_scores_tc_kernel": 6698426188,
+      "k_bw_block_topk_256k": 2948747489,
+      "k_split_act_i8": 2699930901,
+      "gemv_f32_rows_kernel": 2592395652,
+      "k_hc_norm_rot_vec": 2273923928,
+      "hc_mix_kernel": 1673382052,
+      "moe_merge_inject_n_kernel": 1545433313,
+      "gdn_tc_scan_kernel": 1311222659,
+      "block_topk_wide_kernel": 1215456199,
+      "hc_inject_kernel": 853586164,
+      "fwht128_kernel": 805933862,
+      "k_s8_rows_tok": 785155674,
+      "k_act": 770306206,
+      "conv_l2_kernel": 649799426,
+      "out_norm_kernel": 421344547,
+      "gdn_tc_prep_kernel": 402409336,
+      "route_topk_kernel": 397456005,
+      "k_route": 232729803,
+      "norm_rope_kernel": 209099421,
+      "gemv_f32_kernel": 144702846
+    },
+    "transfers": {
+      "1": {
+        "calls": 176,
+        "ns": 183816379,
+        "bytes": 1967990272
+      },
+      "8": {
+        "calls": 162,
+        "ns": 687370,
+        "bytes": 104730796
+      },
+      "2": {
+        "calls": 2,
+        "ns": 3488,
+        "bytes": 8
+      }
+    },
+    "ple_gather_ns": 507747389,
+    "ple_exposed_ns": 699110,
+    "api_ns": {
+      "cudaLaunchKernel": 49515826031,
+      "cudaStreamSynchronize": 31101734684,
+      "cudaMemcpyAsync": 1231603241,
+      "cuMemSetAccess": 198195329,
+      "cuMemCreate": 77454409,
+      "cudaEventRecord": 18492057,
+      "cudaStreamWaitEvent": 16439464,
+      "cuMemMap": 12003175,
+      "cudaFree": 8898919,
+      "cudaMemGetInfo": 5474908,
+      "cudaMalloc": 5050629,
+      "cudaMemset": 3158961
+    },
+    "graph_launches": 0,
+    "runtime_launches": 177677,
+    "chunks": 59
+  },
+  "coreglass_sm86": {
+    "kernel": "prompt_attn_kernel<0,false>",
+    "block_threads": 128,
+    "baseline": {
+      "registers": 71,
+      "dynamic_shared_bytes": 54288,
+      "active_blocks_per_sm": 1
+    },
+    "optimized": {
+      "registers": 80,
+      "dynamic_shared_bytes": 45840,
+      "active_blocks_per_sm": 2
+    }
+  },
+  "controls_8192": {
+    "key": "cN: baseline with N-token chunks. iq4: baseline with 4096-token chunks and PLE-Q4. proto: optimized prototype before final page lookup reuse and allocation error handling.",
+    "logits_count_fp16": 248077,
+    "prompt_sha256_u32le": "a7867f7fffa041aecabb777f96a2946f64cbf16e99c758d32affb04b16500acb",
+    "runs": [
+      {
+        "tag": "c4096",
+        "ple": "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+        "seconds": 2.372692,
+        "logits_sha256": "069796de98ea6d19e090c18c6093d5bf9222f602801bccf21dfdd1f6c8ba0741"
+      },
+      {
+        "tag": "c2048",
+        "ple": "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+        "seconds": 2.417826,
+        "logits_sha256": "d741436cf67363ef578d6b5ce97d5830053148b5528a6ce325b118a232dc0966"
+      },
+      {
+        "tag": "c1024",
+        "ple": "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+        "seconds": 2.593226,
+        "logits_sha256": "a63c965afeacb28c655c2f81a9ef1149ebdd477765f0bdf046f15b5e26054200"
+      },
+      {
+        "tag": "iq4",
+        "ple": "Qwen4-35B-A3B-PLE-Q4.gguf",
+        "seconds": 2.349676,
+        "logits_sha256": "1725b7a3d33010f19b4c3c40739e7acef305609f2dfe715e16d43a88674fc077"
+      },
+      {
+        "tag": "proto",
+        "ple": "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+        "seconds": 1.8490920000000002,
+        "logits_sha256": "069796de98ea6d19e090c18c6093d5bf9222f602801bccf21dfdd1f6c8ba0741"
+      }
+    ]
+  },
+  "prototype_fp32_parity": {
+    "attention": {
+      "count": 16777216,
+      "sha256": "0cfd94997cbe9b0c4ea56849501d35c85bd21413a9a92b86a19fdfdfa61d16ef",
+      "selection_widths": [
+        1,
+        2,
+        7,
+        8,
+        15,
+        16,
+        17,
+        31,
+        32,
+        33,
+        63,
+        64,
+        65,
+        127,
+        255,
+        511,
+        1023,
+        2047,
+        2048,
+        2049,
+        2050,
+        2051
+      ],
+      "missing_pages": true
+    },
+    "s6": {
+      "rows_tokens": [
+        [
+          8192,
+          4096
+        ],
+        [
+          4096,
+          2432
+        ],
+        [
+          2048,
+          1024
+        ],
+        [
+          2051,
+          1051
+        ],
+        [
+          2047,
+          1023
+        ]
+      ],
+      "sha256": "9496fdcffcda50a8e993524fca8aa28ca8fc50be02bcd3f43b52b193d7fd29d5"
+    },
+    "packed_dense": {
+      "rows": [
+        8192,
+        2048,
+        256,
+        512,
+        510
+      ],
+      "sha256": "a073bdf5736d7d9dd2eb5c2b8c10a151d8bfaa2132bbde3cdf28ca5b4a4bc6b0"
+    },
+    "selector_tf32": {
+      "queries": 1023,
+      "sha256": "18a7cf47e3a52054db06a07ee46720577c95b0f20529fadcd263b8f23150d5bd"
+    }
+  }
+}

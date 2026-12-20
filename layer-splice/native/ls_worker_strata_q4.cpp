@@ -390,6 +390,10 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     if (cudaSetDevice(device) != cudaSuccess) die("cudaSetDevice failed");
     const auto & bwp = bw::device_profile(device);
     if (!max_tokens) max_tokens = bwp.sku == bw::BwSku::Rtx3090Class ? 4096 : 1024;
+    // Select only the matching three-product TF32 scorer, not the other NV8211 paths.
+    if (bwp.enabled && bwp.exact && bwp.sku == bw::BwSku::Rtx3090Class &&
+        !std::getenv("STRATA_NV8211") && !std::getenv("STRATA_SM86_PERF"))
+        setenv("STRATA_SELECT_TC_V2", "1", 0);
     strata::spec::SuffixDrafter::set_v2_default(bwp.enabled);
 
     std::string err;

@@ -1,0 +1,257 @@
+--- a/engine/src/kernels/cuda/qsa_prompt_attn.cu
++++ b/engine/src/kernels/cuda/qsa_prompt_attn.cu
+@@ -123,8 +123,11 @@
+     static constexpr int KROW = (KV_MODE == 0 || KV_MODE == 5) ? HD + 8 : HD + 16;   // elements; 16-byte aligned rows, banks spread
+     static constexpr int VROW = (KV_MODE == 1 || KV_MODE == 4) ? HD + 16 : HD + 8;
+     static constexpr int NG = KV_MODE == 4 ? HD / QK4_0 : 4;      // scale groups per row (q4_0: 8 of 32, else 4 of 64)
+-    __half qh[16][QS];
+-    __half ql[16][QS];
++    // Supply the eight zero MMA rows in registers so two FP16 blocks fit on an sm_86 SM.
++    // 8 rows fit when G == 8; 12 real + 4 register-fed zeros when G == 12; else all 16 from smem.
++    static constexpr int QROWS = KV_MODE == 0 ? (G == 8 ? 8 : G == 12 ? 12 : 16) : 16;
++    __half qh[QROWS][QS];
++    __half ql[QROWS][QS];
+     // int8 K/V (mode 1): K is read only by the scores and V only by p.v, so they share one buffer - V is stored over K
+     // after the scores (prompt_attn_kernel).  37.9 -> 29.2 KB: two blocks fit an SM's 64 KB on Turing instead of one.
+     struct Rows { KElem k[CH][KROW]; VElem v[CH][VROW]; };
+@@ -140,6 +142,10 @@
+     long long row[CH];
+ };
+ 
++__device__ __forceinline__ void cp_async16(void*, const void*, bool);
++__device__ __forceinline__ void cp_async_commit();
++__device__ __forceinline__ void cp_async_wait1();
++
+ template <int KV_MODE, bool PF = false>
+ __global__ void __launch_bounds__(THREADS) prompt_attn_kernel(const float* __restrict__ q, QsaAttnPools p,
+                                                               const int32_t* __restrict__ ids,
+@@ -157,7 +163,7 @@
+     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+     const int gid = lane >> 2, tig = lane & 3;
+ 
+-    // q: 12 heads + 4 zero rows, scaled by a power of two that puts its largest value near 2^14 (exact, and the
++    // q: G heads plus zero padding, scaled by a power of two that puts the largest value near 2^14 (exact, and the
+     // lo halves stay out of FP16's subnormal range), then split into hi + lo halves
+     float qm = 0.0f;
+     for (int i = t; i < G * HD; i += THREADS) qm = fmaxf(qm, fabsf(q[i]));
+@@ -169,7 +175,8 @@
+     int qe = 0;
+     if (qm > 0.0f) frexpf(qm, &qe);                 // qm < 2^qe
+     const float qup = ldexpf(1.0f, 14 - qe), qdown = ldexpf(scale_log2, qe - 14);
+-    for (int i = t; i < 16 * HD; i += THREADS) {
++    constexpr int QROWS = Smem<KV_MODE, PF>::QROWS;
++    for (int i = t; i < QROWS * HD; i += THREADS) {
+         const int h = i / HD, d = i % HD;
+         const float x = h < G ? q[(size_t) h * HD + d] * qup : 0.0f;
+         const __half hi = __float2half_rn(x);
+@@ -214,9 +221,35 @@
+     };
+     if constexpr (PREFETCH) fetch(0);
+ 
++    constexpr bool PIPE = STRATA_PA_SM80 && QROWS != 16 && CH == 32;
++    // Eight rows per warp, one aligned 16-byte piece per lane. Use the same page for K and V.
++    long long row;
++    auto stage = [&](int base, bool key) {
++        if constexpr (PIPE) {
++            const int c = warp * 8 + (lane & 7);
++            if (key) row = row_of(base, c);
++            else S.ks[c][lane >> 3] = S.vs[c][lane >> 3] = row >= 0 ? 1.0f : 0.0f;
++#pragma unroll
++            for (int j = 0; j < 8; ++j) {
++                const long long src = __shfl_sync(0xffffffffu, row, j);
++                auto* dst = key ? &S.kv.k[warp * 8 + j][lane * 8] : &S.kv.v[warp * 8 + j][lane * 8];
++                const auto* pool = key ? p.k_pool : p.v_pool;
++                cp_async16(dst, pool + (src >= 0 ? src * HD : 0) + lane * 8, src >= 0);
++            }
++            cp_async_commit();
++        }
++    };
++    if constexpr (PIPE) {
++        if (n > 0) stage(0, true);
++    }
+     for (int c0 = 0; c0 < n; c0 += CH) {
+         const int nh = min(CH, n - c0);
+-        if constexpr (PREFETCH) {
++        if constexpr (PIPE) {
++            __syncthreads();  // the previous p.v no longer reads V
++            stage(c0, false);
++            cp_async_wait1();  // K is ready; overlap V with q.k
++            __syncthreads();
++        } else if constexpr (PREFETCH) {
+             __syncthreads();   // the previous chunk's p.v is done with k, v, s
+ #pragma unroll
+             for (int j = 0; j < PPT; ++j) {
+@@ -358,13 +391,24 @@
+                     const int k0 = (g * KPG + kk) * 16;
+                     uint32_t ah[4], al[4], b[2];
+                     ah[0] = *reinterpret_cast<const uint32_t*>(&S.qh[gid][k0 + 2 * tig]);
+-                    ah[1] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig]);
+                     ah[2] = *reinterpret_cast<const uint32_t*>(&S.qh[gid][k0 + 2 * tig + 8]);
+-                    ah[3] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig + 8]);
+                     al[0] = *reinterpret_cast<const uint32_t*>(&S.ql[gid][k0 + 2 * tig]);
+-                    al[1] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig]);
+                     al[2] = *reinterpret_cast<const uint32_t*>(&S.ql[gid][k0 + 2 * tig + 8]);
+-                    al[3] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig + 8]);
++                    if constexpr (QROWS != 16) {
++                        if (gid + 8 < QROWS) {
++                            ah[1] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig]);
++                            ah[3] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig + 8]);
++                            al[1] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig]);
++                            al[3] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig + 8]);
++                        } else {
++                            ah[1] = ah[3] = al[1] = al[3] = 0;
++                        }
++                    } else {
++                        ah[1] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig]);
++                        ah[3] = *reinterpret_cast<const uint32_t*>(&S.qh[gid + 8][k0 + 2 * tig + 8]);
++                        al[1] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig]);
++                        al[3] = *reinterpret_cast<const uint32_t*>(&S.ql[gid + 8][k0 + 2 * tig + 8]);
++                    }
+                     if constexpr (KV_MODE != 0 && KV_MODE != 5) {   // modes 1 and 3: the K side is INT8 codes
+                         b[0] = i8x2_to_h2(*reinterpret_cast<const uint16_t*>(&S.kv.k[cb + gid][k0 + 2 * tig]));
+                         b[1] = i8x2_to_h2(*reinterpret_cast<const uint16_t*>(&S.kv.k[cb + gid][k0 + 2 * tig + 8]));
+@@ -390,6 +427,11 @@
+             S.s[gid + 8][c + 1] = c + 1 < nh ? sc[3] * qdown : -INFINITY;
+         }
+         __syncthreads();
++        if constexpr (PIPE) {
++            if (c0 + CH < n) stage(c0 + CH, true);
++            else cp_async_commit();
++            cp_async_wait1();  // V is ready at the softmax barrier; overlap the next K with p.v
++        }
+         if constexpr (PREFETCH) {   // the scores are done with K: V goes over it (read after the softmax's barrier)
+ #pragma unroll
+             for (int j = 0; j < PPT; ++j) {
+--- a/engine/src/q4lite/q4_prefill_bw.cu
++++ b/engine/src/q4lite/q4_prefill_bw.cu
+@@ -92,7 +92,7 @@
+     return main > ep ? main : ep;
+ }
+ 
+-template <int NS, int TN>
++template <int NS, int TN, bool Full = false>
+ __global__ void __launch_bounds__(128)
+ k_bw_dense_qp(const int8_t* __restrict__ qp, const float* __restrict__ ep,
+               int rows, int K, int N,
+@@ -115,7 +115,7 @@
+     const int lane = tid & 31;
+     const int row0 = static_cast<int>(blockIdx.x) * kBwM;
+     const int tok0 = static_cast<int>(blockIdx.y) * TN;
+-    const int nt   = min(TN, N - tok0);
++    const int nt   = Full ? TN : min(TN, N - tok0);
+     if (nt <= 0) return;
+ 
+     const int ngr  = K >> 6;
+@@ -127,8 +127,8 @@
+     const int tq = lane & 3;
+     const int rA = warp * 16 + gq;
+     const int rB = rA + 8;
+-    const bool okA = (row0 + rA < rows);
+-    const bool okB = (row0 + rB < rows);
++    const bool okA = Full || (row0 + rA < rows);
++    const bool okB = Full || (row0 + rB < rows);
+     const int grA = okA ? (row0 + rA) : row0;
+     const int grB = okB ? (row0 + rB) : row0;
+ 
+@@ -136,8 +136,8 @@
+     const int w_col16 = (tid & 3) * 16;
+     const int w_r0    = tid >> 2;         // 0..31
+     const int w_r1    = w_r0 + 32;        // 32..63
+-    const int gr0     = (row0 + w_r0 < rows) ? (row0 + w_r0) : row0;
+-    const int gr1     = (row0 + w_r1 < rows) ? (row0 + w_r1) : row0;
++    const int gr0     = (Full || row0 + w_r0 < rows) ? (row0 + w_r0) : row0;
++    const int gr1     = (Full || row0 + w_r1 < rows) ? (row0 + w_r1) : row0;
+ 
+     // Activation tile: 128 threads x 8B -> 16 rows x 64B per iteration (NQ iterations)
+     const int xc8 = (tid & 7) * 8;
+@@ -300,6 +300,9 @@
+                   float* out, int out_stride, size_t zstride, int nz, cudaStream_t s) {
+     constexpr size_t smem = bw_qp_smem_bytes<NS, TN>();
+     auto kern = k_bw_dense_qp<NS, TN>;
++    if constexpr (NS == 2 && TN == 64) {
++        if (rows % kBwM == 0 && N % TN == 0) kern = k_bw_dense_qp<NS, TN, true>;
++    }
+     cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(smem));
+     const dim3 grid(static_cast<unsigned>((rows + kBwM - 1) / kBwM),
+                     static_cast<unsigned>((N + TN - 1) / TN),
+--- a/engine/src/q4lite/q4_moe.cu
++++ b/engine/src/q4lite/q4_moe.cu
+@@ -1947,10 +1947,38 @@
+     }
+ }
+ 
++// Decode each S6_K superblock once per projection, not once per 64-token tile.
++// Keep tc8_body's exact signed bytes and FP32 scales, including the factor of 1/2.
++__global__ void pack_s6_tiles(const uint8_t* W, size_t blocks, int8_t* q, float* scales) {
++    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++    const size_t sb = i >> 5;
++    if (sb >= blocks) return;
++    const uint8_t* blk = W + sb * sb_bytes(6);
++    const int lane = threadIdx.x & 31;
++    uint32_t a, b;
++    unpack8<6, 0>(blk, lane, nullptr, a, b);
++    reinterpret_cast<uint2*>(q)[i] = i8_decode8<6>(a, b);
++    if (lane < 4) {
++        const float d = __half2float(__ushort_as_half(static_cast<unsigned short>(ld16(blk))));
++        scales[sb * 4 + lane] = d * div255(blk[2 + lane]) * 0.5f;
++    }
++}
++
+ struct DenseWs {
+     GroupWork g;   // only the pre-split activation buffers are used
+     float* part = nullptr;
+     size_t part_cap = 0;
++
++    cudaError_t reserve(size_t need) {
++        if (need <= part_cap) return cudaSuccess;
++        const auto released = cudaFree(part);
++        if (released != cudaSuccess) return released;
++        part = nullptr;
++        part_cap = 0;
++        const auto err = cudaMalloc(reinterpret_cast<void**>(&part), need * sizeof(float));
++        if (err == cudaSuccess) part_cap = need;
++        return err;
++    }
+ };
+ std::mutex g_dw_mu;
+ std::map<cudaStream_t, DenseWs>& dense_map() {
+@@ -2044,6 +2072,24 @@
+         if (bw_dense_gemm_cublaslt_fp8(W, code, qp, ep, rows, K, x, N, out, out_stride, dev, s)) return true;
+     }
+     if (i8 ? !tc8_split(ws->g, x, static_cast<size_t>(N), K, i8, s) : !tc_split(ws->g, x, static_cast<size_t>(N), K, mode, s)) return false;
++    // At least 512 output tiles: neither path splits K, so the split-K scratch is free.
++    if (code == 6 && i8 == 2 && rows >= 2048 && N >= 1024 && bw::pf_i8_bw_on(dev) &&
++        bw::device_profile(dev).sku == bw::BwSku::Rtx3090Class && bw::device_profile(dev).exact) {
++        const size_t n = static_cast<size_t>(rows) * K;
++        const auto err = ws->reserve(n / sizeof(float) + n / 64);
++        if (err == cudaSuccess) {
++            auto* q = reinterpret_cast<int8_t*>(ws->part);
++            float* scales = ws->part + n / sizeof(float);
++            pack_s6_tiles<<<(n / 256 + 3) / 4, 128, 0, s>>>(W, n / 256, q, scales);
++            if (bw_dense_gemm_qp(q, scales, rows, K, N, i8, reinterpret_cast<const int8_t*>(ws->g.xh),
++                                 reinterpret_cast<const int8_t*>(ws->g.xl), ws->g.xs, out, out_stride, dev, s))
++                return true;
++        } else if (err == cudaErrorMemoryAllocation) {
++            cudaGetLastError();  // The original tiled decoder needs no expanded weights.
++        } else {
++            return false;
++        }
++    }
+     if (i8 && bw::pf_i8_bw_on(dev) && code == 8 && qp && ep && N >= 16) {
+         if (bw_dense_gemm_qp(qp, ep, rows, K, N, i8, reinterpret_cast<const int8_t*>(ws->g.xh),
+                              reinterpret_cast<const int8_t*>(ws->g.xl), ws->g.xs, out, out_stride, dev, s)) {
+@@ -2082,13 +2128,7 @@
+     size_t zstride = 0;
+     if (nz > 1) {
+         const size_t need = static_cast<size_t>(nz) * N * rows;
+-        if (need > ws->part_cap) {
+-            cudaFree(ws->part);
+-            ws->part = nullptr;
+-            ws->part_cap = 0;
+-            if (cudaMalloc(reinterpret_cast<void**>(&ws->part), need * 4) != cudaSuccess) { ws->part = nullptr; return false; }
+-            ws->part_cap = need;
+-        }
++        if (ws->reserve(need) != cudaSuccess) return false;
+         dst = ws->part;
+         stride = rows;
+         zstride = static_cast<size_t>(N) * rows;
