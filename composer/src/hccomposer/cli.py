@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from hccomposer import discovery, drafters, hardware, host_profile, linkprobe, onboard, policy_tune, recommend, service
+from hccomposer import discovery, drafters, hardware, host_profile, linkprobe, onboard, policy_tune, recommend, service, strata_sdk
 from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff
 from hccomposer.hardware import probe_host
 from hccomposer.parity import ParityLedger, run_parity_gate
@@ -856,7 +856,26 @@ def _up(args: argparse.Namespace) -> int:
 
 def _install(args: argparse.Namespace) -> int:
     """The same prepare, then the platform service files: systemd user
-    units on Linux, launchd agents on macOS. --dry-run prints the plan."""
+    units on Linux, launchd agents on macOS. --dry-run prints the plan.
+    `splice install strata` instead patches and builds the Strata SDK for
+    the managed-decode worker (docs/standing-service.md without the manual
+    git apply + cmake steps)."""
+    if getattr(args, "target", None) == "strata":
+        src = getattr(args, "strata_src", None) or os.environ.get("STRATA")
+        if not src:
+            print("splice install strata: pass --strata-src or set STRATA to a clean "
+                  "Strata checkout", file=sys.stderr)
+            return 2
+        plan, rc = strata_sdk.install(
+            Path(src),
+            cuda_arch_arg=getattr(args, "cuda_arch", None),
+            jobs=args.jobs,
+            no_build=args.no_build,
+            dry_run=args.dry_run,
+        )
+        if plan is not None:
+            _emit(plan)
+        return rc
     deploy = service.deploy_dir(args.deploy)
     if deploy is None:
         print(
@@ -1396,6 +1415,24 @@ def _parser() -> argparse.ArgumentParser:
     command = commands.add_parser(
         "install",
         help="the same prepare, then the platform service: systemd user units on Linux, launchd on macOS",
+    )
+    command.add_argument(
+        "target",
+        nargs="?",
+        choices=("strata",),
+        help="strata: detect+apply the Strata SDK patches and rebuild the managed-decode worker "
+        "(no manual git apply / cmake steps)",
+    )
+    command.add_argument(
+        "--strata-src", type=Path, help="Strata checkout root (default: $STRATA); "
+        "verified against " + strata_sdk.STRATA_PINNED[:12],
+    )
+    command.add_argument(
+        "--cuda-arch", help="Q4LITE_CUDA_ARCH (default: the GPU's compute capability, else 86)",
+    )
+    command.add_argument("--jobs", type=int, default=8, help="parallel build jobs (default: 8)")
+    command.add_argument(
+        "--no-build", action="store_true", help="apply the patches only; skip the cmake/make/zig builds",
     )
     command.add_argument(
         "--deploy", type=Path, help="the service-template dir; default is the packaged hccomposer/deploy"
