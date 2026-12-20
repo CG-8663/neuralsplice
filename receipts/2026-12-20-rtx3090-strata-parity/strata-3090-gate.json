@@ -1,0 +1,131 @@
+{
+ "started": "2026-12-20T21:27:43Z",
+ "legs": {
+  "short_panel": {
+   "panel": [
+    {
+     "prompt": "p00",
+     "n": 192,
+     "fnv64": "3891037fff8d638c",
+     "plain_fnv64": "3891037fff8d638c",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p01",
+     "n": 192,
+     "fnv64": "6be71a5b1735b70a",
+     "plain_fnv64": "6be71a5b1735b70a",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p02",
+     "n": 192,
+     "fnv64": "2311e71cd3dd198f",
+     "plain_fnv64": "2311e71cd3dd198f",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p03",
+     "n": 192,
+     "fnv64": "71efa5cca0eeeb53",
+     "plain_fnv64": "71efa5cca0eeeb53",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p04",
+     "n": 192,
+     "fnv64": "d76286650adac7de",
+     "plain_fnv64": "d76286650adac7de",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p05",
+     "n": 192,
+     "fnv64": "e46302adb3ef8115",
+     "plain_fnv64": "e46302adb3ef8115",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p06",
+     "n": 192,
+     "fnv64": "808691adc75b8df6",
+     "plain_fnv64": "808691adc75b8df6",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p07",
+     "n": 192,
+     "fnv64": "fc6572aef748b273",
+     "plain_fnv64": "fc6572aef748b273",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p08",
+     "n": 192,
+     "fnv64": "55ca1671a33dc189",
+     "plain_fnv64": "55ca1671a33dc189",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p09",
+     "n": 192,
+     "fnv64": "aee499a8aa7c0bd9",
+     "plain_fnv64": "aee499a8aa7c0bd9",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p10",
+     "n": 192,
+     "fnv64": "776ceaf634d7f1fe",
+     "plain_fnv64": "776ceaf634d7f1fe",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "p11",
+     "n": 192,
+     "fnv64": "9e24ab1def8de463",
+     "plain_fnv64": "9e24ab1def8de463",
+     "first_divergence": null,
+     "pr198_match": true
+    },
+    {
+     "prompt": "watchdog-probe",
+     "n": 192,
+     "fnv64": "e5d52a7f3867a899",
+     "plain_fnv64": "e5d52a7f3867a899",
+     "first_divergence": null
+    }
+   ],
+   "differing": [],
+   "cross_binary_fnv64": "12/12",
+   "spec_offered": 8174,
+   "spec_accepted": 3448,
+   "error": "",
+   "ok": true
+  }
+ },
+ "managed": {
+  "ready_s": 43.17,
+  "health": {
+   "status": "ok",
+   "mode": "managed-decode",
+   "engine": "strata",
+   "respawn_fails": 0
+  },
+  "models": [
+   "Qwen4-35B-A3B-Compact"
+  ]
+ },
+ "ok": true
+}

@@ -82,7 +82,7 @@ static void print_capabilities() {
     printf("cap=sample %s\n",             eng ? "argmax (strictly-greater, ties keep lowest index) + SEND_LOGITS [1,1,V] fp16" : "stub");
     printf("cap=routed_experts %s\n",     eng ? "supported (VRAM-resident Compact tier)" : "stub");
     printf("cap=draft %s\n",              eng ? "supported (in-worker DFlash2 Tree8 CUDA Graph; receipt receipts/2026-12-19-rtx3090-strata-e2e-managed/receipt.json)" : "stub");
-    printf("cap=verify %s\n",             eng ? "supported (exact NS=3 m16n8k32 verify widths 2..8)" : "stub");
+    printf("cap=verify %s\n",             eng ? "supported (DFlash2 tree verify widths 2..8)" : "stub");
     printf("cap=commit_trim %s\n",        eng ? "commit boundary + RESET only (mid-sequence trims refused)" : "stub");
     printf("cap=root %s\n",               eng ? "supported (worker-local prefix LRU)" : "stub");
     printf("cap=pieces %s\n",             "supported (inline LSP1_HAS_PIECES with --tokenizer)");
@@ -495,7 +495,7 @@ static bool parse_opts_and_run(int argc, char ** argv) {
 
     const std::vector<int32_t> eog_ids = parse_csv_ids(eog_csv.c_str());
 
-    // Query device profile early (activates sm_86 RTX 3090 default-ON + EXACT NS=3 automatically!)
+    // Query the device profile before selecting the RTX 3090 defaults.
     if (cudaSetDevice(device) != cudaSuccess) die("cudaSetDevice failed");
     const auto & bwp = bw::device_profile(device);
     if (!max_tokens) max_tokens = bwp.sku == bw::BwSku::Rtx3090Class ? 4096 : 1024;

@@ -75,12 +75,20 @@ Build the SDK and worker together. Older SDK archives lack the prefix interface.
 git -C "$STRATA" apply "$PWD/receipts/2026-12-19-rtx3090-strata-e2e-managed/strata-rtx3090-e2e-defaults.diff"
 git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-prefix.patch"
 git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-prefill.patch"
+git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-parity.patch"
 cmake -S "$STRATA/engine/src/q4lite" -B "$STRATA/build" -DCMAKE_BUILD_TYPE=Release -DQ4LITE_BW_Q4=ON -DQ4LITE_CUDA_ARCH=86
 cmake --build "$STRATA/build" --target q4lite_gpu q4lite_core strata_zstd_dec -j8
 make -B -C layer-splice/native ls-worker-strata-q4 STRATA_SRC="$STRATA/engine" STRATA_Q4_BUILD="$STRATA/build"
 (cd layer-splice/native/splice-core && zig build -Doptimize=ReleaseFast)
 splice up Qwen4-35B-A3B-Compact.strata
 ```
+
+If you already applied the first three patches, apply only the parity patch,
+then rebuild the SDK and relink the worker. Tree8 still drafts and verifies
+multiple tokens. Exact mode now matches the serial GDN activation and
+shared-expert reduction order. Leave `STRATA_BW_Q4_WIN_TC_EXACT` unset:
+forcing tensor-core verification can change greedy tokens on the 3090.
+This trades some verification throughput for parity.
 
 Keep the PLE GGUF, DFlash2 pack and `tokenizer.json` beside the model.
 The 3090 build uses the optimized cold prefill path by default. It keeps FP16 KV

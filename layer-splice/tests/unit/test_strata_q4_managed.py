@@ -349,7 +349,7 @@ def test_probe_engines_rejects_actual_sdk_free_strata_q4_binary(tmp_path: Path, 
         "#!/bin/sh\n"
         "echo 'engine=strata'\n"
         "echo 'engine_bind=linked (q4lite)'\n"
-        "echo 'cap=verify supported (exact NS=3 m16n8k32 verify widths 2..8)'\n",
+        "echo 'cap=verify supported (DFlash2 tree verify widths 2..8)'\n",
         encoding="utf-8",
     )
     linked_bin.chmod(0o755)

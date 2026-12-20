@@ -115,8 +115,7 @@ SPECS = {
     },
     "strata-q4": {
         # Strata Q4Lite (.strata packs + RAM-locked PLE engrams + in-worker
-        # DFlash2 Tree8 single-graph CUDA Graph speculation, default-ON exact
-        # NS=3 on sm_86 RTX 3090 with zero opt-in flags).
+        # DFlash2 Tree8 CUDA Graph speculation, default-ON exact mode on RTX 3090).
         "bin": "ls-worker-strata-q4",
         "extra": ["--n-ctx", str(STRATA_CONTEXT)],
         "verify": True,
