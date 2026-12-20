@@ -326,7 +326,7 @@ fn realUs() i128 {
         var ft: w32.FILETIME = undefined;
         GetSystemTimeAsFileTime(&ft);
         const ticks: i128 = (@as(i128, ft.dwHighDateTime) << 32) | @as(i128, ft.dwLowDateTime);
-        return @divTrunc(ticks - 116_444_736_000_000_000, 1000);
+        return @divTrunc(ticks - 116_444_736_000_000_000, 10);
     }
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.REALTIME, &ts);
@@ -339,12 +339,13 @@ extern "kernel32" fn QueryPerformanceCounter(lpPerformanceCount: *w32.LARGE_INTE
 extern "kernel32" fn QueryPerformanceFrequency(lpFrequency: *w32.LARGE_INTEGER) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
 extern "kernel32" fn GetSystemTimeAsFileTime(lpSystemTimeAsFileTime: *w32.FILETIME) callconv(.{ .x86_64_win = .{} }) void;
 
-extern "ws2_32" fn send(
-    s: w32.SOCKET,
-    buf: [*]const u8,
-    len: w32.DWORD,
-    flags: w32.DWORD,
-) callconv(.{ .x86_64_win = .{} }) w32.DWORD;
+extern "kernel32" fn WriteFile(
+    hFile: w32.HANDLE,
+    lpBuffer: [*]const u8,
+    nNumberOfBytesToWrite: w32.DWORD,
+    lpNumberOfBytesWritten: ?*w32.DWORD,
+    lpOverlapped: ?*anyopaque,
+) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
 
 extern "ws2_32" fn setsockopt(
     s: w32.SOCKET,
@@ -403,7 +404,8 @@ fn printAccess(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, telem_fd
             if (total <= buf.len) {
                 @memcpy(buf[0..json.len], json);
                 buf[json.len] = nl[0];
-                _ = send(@intCast(@intFromPtr(fd)), &buf, @intCast(total), 0);
+                var written: w32.DWORD = 0;
+                _ = WriteFile(fd, &buf, @intCast(total), &written, null);
             }
         } else {
             var bufs = [_]std.posix.iovec_const{
@@ -1333,14 +1335,12 @@ pub fn main(init: std.process.Init) !void {
     // (quote-aware on Windows) into UTF-8 args — collect the ones we use.
     var argv_buf: [8][:0]const u8 = undefined;
     var argv: []const [:0]const u8 = argv_buf[0..0];
-    {
-        var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, alloc);
-        defer it.deinit();
-        while (it.next()) |a| {
-            if (argv.len == argv_buf.len) break;
-            argv_buf[argv.len] = a;
-            argv = argv_buf[0 .. argv.len + 1];
-        }
+    var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, alloc);
+    defer it.deinit();
+    while (it.next()) |a| {
+        if (argv.len == argv_buf.len) break;
+        argv_buf[argv.len] = a;
+        argv = argv_buf[0 .. argv.len + 1];
     }
     if (argv.len < 4) {
         std.Io.File.stderr().writeStreamingAll(io, "usage: splice-engine-door <route.json> <listen> <port> [--telemetry <path.jsonl>]\n") catch {};
