@@ -29,6 +29,7 @@
 //! route.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const listen = @import("listen.zig");
 
 const Engine = struct {
@@ -189,8 +190,7 @@ test "find_by_model empty string matches nothing" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const engines = try loadEngines(alloc,
-        "{\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"\"}}}");
+    const engines = try loadEngines(alloc, "{\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"\"}}}");
     try std.testing.expect(engines.find_by_model("") == null);
 }
 
@@ -198,8 +198,7 @@ test "aliases route to the engine while wire_model stays the backend id" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const engines = try loadEngines(alloc,
-        "{\"engines\": {\"dh\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\"," ++
+    const engines = try loadEngines(alloc, "{\"engines\": {\"dh\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\"," ++
         " \"aliases\": [\"darkhorse/assistant\", \"dh-alt\"]}}}");
     const r = try resolveRoute(alloc, &engines, "darkhorse/assistant", true);
     try std.testing.expectEqualStrings("dh", r.engine_name);
@@ -213,8 +212,7 @@ test "loadEngines parses default_body_fields into the engine" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const engines = try loadEngines(alloc,
-        "{\"engines\": {\"dh\": {\"url\": \"http://x\", \"model\": \"m\"," ++
+    const engines = try loadEngines(alloc, "{\"engines\": {\"dh\": {\"url\": \"http://x\", \"model\": \"m\"," ++
         " \"default_body_fields\": {\"enable_thinking\": false, \"temperature\": 0.1}}," ++
         " \"plain\": {\"url\": \"http://y\", \"model\": \"n\"}}}");
     const dh = engines.find_by_model("m").?;
@@ -308,16 +306,72 @@ fn writeJson(req: *std.http.Server.Request, status: std.http.Status, body: []con
 }
 
 fn nowUs() i128 {
+    if (builtin.os.tag == .windows) {
+        // QueryPerformanceCounter: monotonic, ~100 ns resolution
+        var qpc: w32.LARGE_INTEGER = undefined;
+        _ = QueryPerformanceCounter(&qpc);
+        var freq: w32.LARGE_INTEGER = undefined;
+        _ = QueryPerformanceFrequency(&freq);
+        const f: i128 = @intCast(freq);
+        return @divTrunc(@as(i128, qpc) * 1_000_000, f);
+    }
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.MONOTONIC, &ts);
     return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
 }
 
 fn realUs() i128 {
+    if (builtin.os.tag == .windows) {
+        // Unix epoch via FILETIME (1601-based, 100 ns ticks)
+        var ft: w32.FILETIME = undefined;
+        GetSystemTimeAsFileTime(&ft);
+        const ticks: i128 = (@as(i128, ft.dwHighDateTime) << 32) | @as(i128, ft.dwLowDateTime);
+        return @divTrunc(ticks - 116_444_736_000_000_000, 10);
+    }
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.REALTIME, &ts);
     return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
 }
+
+extern "kernel32" fn CloseHandle(hObject: w32.HANDLE) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
+
+extern "kernel32" fn QueryPerformanceCounter(lpPerformanceCount: *w32.LARGE_INTEGER) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
+extern "kernel32" fn QueryPerformanceFrequency(lpFrequency: *w32.LARGE_INTEGER) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
+extern "kernel32" fn GetSystemTimeAsFileTime(lpSystemTimeAsFileTime: *w32.FILETIME) callconv(.{ .x86_64_win = .{} }) void;
+
+extern "kernel32" fn WriteFile(
+    hFile: w32.HANDLE,
+    lpBuffer: [*]const u8,
+    nNumberOfBytesToWrite: w32.DWORD,
+    lpNumberOfBytesWritten: ?*w32.DWORD,
+    lpOverlapped: ?*anyopaque,
+) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
+
+extern "kernel32" fn CreateFileW(
+    lpFileName: [*:0]const u16,
+    dwDesiredAccess: w32.DWORD,
+    dwShareMode: w32.DWORD,
+    lpSecurityAttributes: ?*anyopaque,
+    dwCreationDisposition: w32.DWORD,
+    dwFlagsAndAttributes: w32.DWORD,
+    hTemplateFile: ?*anyopaque,
+) callconv(.{ .x86_64_win = .{} }) w32.HANDLE;
+
+const w32 = struct {
+    const DWORD = u32;
+    const HANDLE = ?*anyopaque;
+    const INVALID_HANDLE_VALUE: HANDLE = @ptrFromInt(~@as(usize, 0)); // -1 as handle
+    const FILE_WRITE_DATA: DWORD = 0x0002;
+    const FILE_APPEND_DATA: DWORD = 0x0004;
+    const FILE_SHARE_READ: DWORD = 0x0001;
+    const OPEN_ALWAYS: DWORD = 4;
+    const FILE_ATTRIBUTE_NORMAL: DWORD = 0x80;
+    const BOOL = c_int;
+    const SOCKET = usize;
+    const LARGE_INTEGER = i64;
+    const FILETIME = extern struct { dwLowDateTime: DWORD, dwHighDateTime: DWORD };
+    const ULONG = u32;
+};
 
 var log_mutex: std.Io.Mutex = .init;
 var telem_mutex: std.Io.Mutex = .init;
@@ -335,11 +389,27 @@ fn printAccess(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, telem_fd
         telem_mutex.lock(io) catch return;
         defer telem_mutex.unlock(io);
         var nl: [1]u8 = .{'\n'};
-        var bufs = [_]std.posix.iovec_const{
-            .{ .base = json.ptr, .len = json.len },
-            .{ .base = &nl, .len = 1 },
-        };
-        _ = std.os.linux.writev(fd, @ptrCast(&bufs), bufs.len);
+        if (builtin.os.tag == .windows) {
+            // fd is a file HANDLE opened FILE_APPEND_DATA: WriteFile appends
+            // at EOF. Write the whole json+newline, looping on partial
+            // writes and checking BOOL and written count (no truncation
+            // cap: a telemetry file is never silently short).
+            var line_buf = arena.allocator().alloc(u8, json.len + nl.len) catch return;
+            @memcpy(line_buf[0..json.len], json);
+            line_buf[json.len] = nl[0];
+            var off: usize = 0;
+            while (off < line_buf.len) {
+                var written: w32.DWORD = 0;
+                if (WriteFile(fd, line_buf.ptr + off, @intCast(line_buf.len - off), &written, null) == 0 or written == 0) return;
+                off += written;
+            }
+        } else {
+            var bufs = [_]std.posix.iovec_const{
+                .{ .base = json.ptr, .len = json.len },
+                .{ .base = &nl, .len = 1 },
+            };
+            _ = std.os.linux.writev(fd, @ptrCast(&bufs), bufs.len);
+        }
     }
 }
 
@@ -355,8 +425,31 @@ pub const ServeConfig = struct {
 
 pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeConfig, log: *std.Io.Writer) !void {
     const telem_fd: ?std.posix.fd_t = if (cfg.telemetry_path) |p| blk: {
+        if (builtin.os.tag == .windows) {
+            // UTF-16 path, append-only handle; INVALID_HANDLE_VALUE -> null
+            const wpath_len = std.unicode.utf8ToUtf16LeAllocZ(alloc, p) catch break :blk null;
+            defer alloc.free(wpath_len);
+            const handle = CreateFileW(
+                wpath_len.ptr,
+                w32.FILE_APPEND_DATA,
+                w32.FILE_SHARE_READ,
+                null,
+                w32.OPEN_ALWAYS,
+                w32.FILE_ATTRIBUTE_NORMAL,
+                null,
+            );
+            if (handle == null or handle == w32.INVALID_HANDLE_VALUE) {
+                log.print("engine-door: telemetry open {s}: continuing without it\n", .{p}) catch {};
+                break :blk null;
+            }
+            // std.posix.fd_t on windows+libc is the HANDLE itself
+            break :blk handle;
+        }
         const fd = std.posix.openat(std.posix.AT.FDCWD, p, .{
-            .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true,
+            .ACCMODE = .WRONLY,
+            .CREAT = true,
+            .APPEND = true,
+            .CLOEXEC = true,
         }, 0o644) catch |e| {
             log.print("engine-door: telemetry open {s}: {s} — continuing without it\n", .{ p, @errorName(e) }) catch {};
             break :blk null;
@@ -364,7 +457,11 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
         break :blk fd;
     } else null;
     defer if (telem_fd) |fd| {
-        _ = std.os.linux.close(fd);
+        if (builtin.os.tag == .windows) {
+            _ = CloseHandle(fd);
+        } else {
+            _ = std.os.linux.close(fd);
+        }
     };
     var route_file = try std.Io.Dir.cwd().openFile(io, cfg.route_json_path, .{});
     defer route_file.close(io);
@@ -408,9 +505,17 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
 fn connThreadME(alloc: std.mem.Allocator, io: std.Io, engines: *const Engines, stream: std.Io.net.Stream, log: *std.Io.Writer, telem_fd: ?std.posix.fd_t, connections: *std.atomic.Value(u32)) void {
     defer _ = connections.fetchSub(1, .monotonic);
     defer stream.close(io);
-    const idle: std.c.timeval = .{ .sec = 30, .usec = 0 };
-    inline for (.{ std.posix.SO.RCVTIMEO, std.posix.SO.SNDTIMEO }) |option| {
-        std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, option, std.mem.asBytes(&idle)) catch return;
+    if (builtin.os.tag == .windows) {
+        // std.Io on Windows creates sockets via NtCreateFile (AFD handles),
+        // not Winsock SOCKETs: ws2_32.setsockopt is mismatched there, and
+        // std.Io 0.17 exposes no per-socket option surface. The idle
+        // -timeout knob is POSIX-only; the relay/probe paths enforce their
+        // own deadlines on every platform.
+    } else {
+        const idle: std.c.timeval = .{ .sec = 30, .usec = 0 };
+        inline for (.{ std.posix.SO.RCVTIMEO, std.posix.SO.SNDTIMEO }) |option| {
+            std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, option, std.mem.asBytes(&idle)) catch return;
+        }
     }
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
@@ -486,24 +591,23 @@ pub fn accessLineBody(alloc: std.mem.Allocator, line: AccessLine) ![]const u8 {
     const md = day.calculateMonthDay();
     const dsec = ts.getDaySeconds();
     const tstr = std.fmt.bufPrint(&buf, "{:0>2}-{:0>2}-{:0>2}T{:0>2}:{:0>2}:{:0>2}", .{
-        day.year, md.month.numeric(), md.day_index + 1,
+        day.year,               md.month.numeric(),        md.day_index + 1,
         dsec.getHoursIntoDay(), dsec.getMinutesIntoHour(), dsec.getSecondsIntoMinute(),
     }) catch return "";
     return std.fmt.allocPrint(alloc, "{s} {s} {s} model={s} engine={s} status={d} wall_us={d} ttft_us={d} ctoks={d} chunks={d} dtok={d:.2} hit={d:.3}", .{
-        tstr, try logSafe(alloc, line.method), try logSafe(alloc, line.path),
-        try logSafe(alloc, line.model), try logSafe(alloc, line.engine), line.status, line.wall_us,
-        line.ttft_us, line.completion_toks, line.chunks, line.decode_tok_s, line.hit_rate,
+        tstr,                           try logSafe(alloc, line.method), try logSafe(alloc, line.path),
+        try logSafe(alloc, line.model), try logSafe(alloc, line.engine), line.status,
+        line.wall_us,                   line.ttft_us,                    line.completion_toks,
+        line.chunks,                    line.decode_tok_s,               line.hit_rate,
     });
 }
 
 /// JSONL variant of the access line, written to --telemetry <path> when set.
 fn accessLineJson(alloc: std.mem.Allocator, line: AccessLine) ![]const u8 {
-    return std.fmt.allocPrint(alloc,
+    return std.fmt.allocPrint(
+        alloc,
         "{{\"ts_us\":{d},\"method\":{f},\"path\":{f},\"model\":{f},\"engine\":{f},\"status\":{d},\"wall_us\":{d},\"ttft_us\":{d},\"completion_toks\":{d},\"chunks\":{d},\"decode_tok_s\":{d:.2},\"hit_rate\":{d:.3}}}",
-        .{ line.ts_us, std.json.fmt(line.method, .{}), std.json.fmt(line.path, .{}),
-           std.json.fmt(line.model, .{}), std.json.fmt(line.engine, .{}), line.status,
-           line.wall_us, line.ttft_us, line.completion_toks, line.chunks,
-           line.decode_tok_s, line.hit_rate },
+        .{ line.ts_us, std.json.fmt(line.method, .{}), std.json.fmt(line.path, .{}), std.json.fmt(line.model, .{}), std.json.fmt(line.engine, .{}), line.status, line.wall_us, line.ttft_us, line.completion_toks, line.chunks, line.decode_tok_s, line.hit_rate },
     );
 }
 
@@ -834,10 +938,18 @@ fn handleReqME(
             break :blk RelayResult{};
         };
     printAccess(alloc, io, log, telem_fd, .{
-        .ts_us = realUs(), .method = method, .path = path, .model = caller_model,
-        .engine = route.engine_name, .status = res.status, .wall_us = nowUs() - started,
-        .ttft_us = res.ttft_us, .completion_toks = res.completion_toks,
-        .chunks = res.chunks, .decode_tok_s = res.decode_tok_s, .hit_rate = res.hit_rate,
+        .ts_us = realUs(),
+        .method = method,
+        .path = path,
+        .model = caller_model,
+        .engine = route.engine_name,
+        .status = res.status,
+        .wall_us = nowUs() - started,
+        .ttft_us = res.ttft_us,
+        .completion_toks = res.completion_toks,
+        .chunks = res.chunks,
+        .decode_tok_s = res.decode_tok_s,
+        .hit_rate = res.hit_rate,
     });
 }
 
@@ -1093,7 +1205,7 @@ fn relayResponse(
     up_req.sendBodyComplete(forward_body) catch return error.PreResponse;
     var resp = up_req.receiveHead(&.{}) catch return error.PreResponse;
     result.ttft_us = nowUs() - start_us;
-    const up_status: u16 = @intFromEnum(resp.head.status);
+    const up_status: u16 = @backingInt(resp.head.status);
     result.status = up_status;
     if (shared) |s| {
         // CAS pending→head_ready so exactly one side owns the client
@@ -1110,8 +1222,7 @@ fn relayResponse(
         if (shared) |s| s.client_opened.store(true, .seq_cst);
         try writeJson(req, resp.head.status, body);
         // upstream-reported tokens + rate preferred over wall math
-        result.completion_toks = scanJsonInt(body, "completion_tokens")
-            orelse scanJsonInt(body, "predicted_n") orelse -1;
+        result.completion_toks = scanJsonInt(body, "completion_tokens") orelse scanJsonInt(body, "predicted_n") orelse -1;
         if (scanJsonFloat(body, "predicted_per_second")) |pps| {
             result.decode_tok_s = pps;
         } else if (result.completion_toks > 0) {
@@ -1197,8 +1308,7 @@ test "relay fails closed on shared allocation failure and drops its slot" {
     const body = try std.testing.allocator.alloc(u8, 0);
     defer std.testing.allocator.free(body);
     // req is never touched on this path: the allocation fails first.
-    try std.testing.expectError(error.PreResponse, relayWithDeadline(
-        std.testing.allocator, std.testing.io, undefined, route, body, false, null, 0));
+    try std.testing.expectError(error.PreResponse, relayWithDeadline(std.testing.allocator, std.testing.io, undefined, route, body, false, null, 0));
     try std.testing.expectEqual(@as(u32, 0), in_flight_workers.load(.monotonic));
 }
 
@@ -1214,21 +1324,32 @@ test "worker slots reserve atomically and saturate exactly at the cap" {
 pub fn main(init: std.process.Init) !void {
     const alloc = std.heap.page_allocator;
     const io = init.io;
-    const args = init.minimal.args.vector;
-    if (args.len < 4) {
+    var log_buf: [4096]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writer(io, &log_buf);
+    // POSIX start hands main a []const [*:0]const u8 argv; Windows start
+    // hands the whole WTF-16 command line. std's iterator splits both
+    // (quote-aware on Windows) into UTF-8 args — collect the ones we use.
+    var argv_buf: [8][:0]const u8 = undefined;
+    var argv: []const [:0]const u8 = argv_buf[0..0];
+    var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, alloc);
+    defer it.deinit();
+    while (it.next()) |a| {
+        if (argv.len == argv_buf.len) break;
+        argv_buf[argv.len] = a;
+        argv = argv_buf[0 .. argv.len + 1];
+    }
+    if (argv.len < 4) {
         std.Io.File.stderr().writeStreamingAll(io, "usage: splice-engine-door <route.json> <listen> <port> [--telemetry <path.jsonl>]\n") catch {};
         return error.MissingArgs;
     }
-    var log_buf: [4096]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(io, &log_buf);
     var cfg = ServeConfig{
-        .route_json_path = std.mem.span(args[1]),
-        .listen = std.mem.span(args[2]),
-        .port = listen.parsePort(std.mem.span(args[3])) orelse
-            fail("engine-door: bad port {s}: use 1 to 65535\n", .{std.mem.span(args[3])}),
+        .route_json_path = argv[1],
+        .listen = argv[2],
+        .port = listen.parsePort(argv[3]) orelse
+            fail("engine-door: bad port {s}: use 1 to 65535\n", .{argv[3]}),
     };
-    if (args.len >= 6 and std.mem.eql(u8, std.mem.span(args[4]), "--telemetry")) {
-        cfg.telemetry_path = std.mem.span(args[5]);
+    if (argv.len >= 6 and std.mem.eql(u8, argv[4], "--telemetry")) {
+        cfg.telemetry_path = argv[5];
     }
     serveMultiEngine(alloc, io, &cfg, &stdout_writer.interface) catch |err| switch (err) {
         error.AddressInUse => fail("engine-door: {s}:{d} is already serving; stop that door or pick another --port\n", .{ cfg.listen, cfg.port }),
@@ -1248,8 +1369,7 @@ test "resolveRoute pins the served engine and 404s the unknown" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const engines = try loadEngines(alloc,
-        "{\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\"}}}");
+    const engines = try loadEngines(alloc, "{\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\"}}}");
     const r = try resolveRoute(alloc, &engines, "swift-g32", true);
     try std.testing.expectEqualStrings("spark", r.engine_name);
     try std.testing.expectEqualStrings("http://127.0.0.1:8090/v1/chat/completions", r.url);
@@ -1262,8 +1382,7 @@ test "modelsBody lists every served model" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const engines = try loadEngines(alloc,
-        "{\"engines\": {\"a\": {\"url\": \"http://x\", \"model\": \"m1\"}, \"b\": {\"url\": \"http://y\", \"model\": \"m2\"}}}");
+    const engines = try loadEngines(alloc, "{\"engines\": {\"a\": {\"url\": \"http://x\", \"model\": \"m1\"}, \"b\": {\"url\": \"http://y\", \"model\": \"m2\"}}}");
     const body = try modelsBody(alloc, &engines);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"id\":\"m1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"id\":\"m2\"") != null);
@@ -1289,11 +1408,18 @@ test "accessLineBody shapes the contract fields" {
     const alloc = arena.allocator();
     // 2026-12-13T20:50:14Z = 1797195014 s
     const line = try accessLineBody(alloc, .{
-        .ts_us = 1797195014 * 1_000_000, .method = "POST",
-        .path = "/v1/chat/completions", .model = "swift-g32",
-        .engine = "spark", .status = 200, .wall_us = 908690,
-        .ttft_us = 301_442, .completion_toks = 96, .chunks = 96,
-        .decode_tok_s = 17.8, .hit_rate = 0.625,
+        .ts_us = 1797195014 * 1_000_000,
+        .method = "POST",
+        .path = "/v1/chat/completions",
+        .model = "swift-g32",
+        .engine = "spark",
+        .status = 200,
+        .wall_us = 908690,
+        .ttft_us = 301_442,
+        .completion_toks = 96,
+        .chunks = 96,
+        .decode_tok_s = 17.8,
+        .hit_rate = 0.625,
     });
     try std.testing.expectEqualStrings(
         "2026-12-13T20:50:14 POST /v1/chat/completions model=swift-g32 engine=spark status=200 wall_us=908690 ttft_us=301442 ctoks=96 chunks=96 dtok=17.80 hit=0.625",
@@ -1317,18 +1443,24 @@ test "accessLineJson emits the telemetry contract" {
     defer arena.deinit();
     const alloc = arena.allocator();
     const json = try accessLineJson(alloc, .{
-        .ts_us = 1797195014 * 1_000_000, .method = "POST",
-        .path = "/v1/chat/completions", .model = "swift-g32",
-        .engine = "spark", .status = 200, .wall_us = 908690,
-        .ttft_us = 301_442, .completion_toks = 96, .chunks = 96,
-        .decode_tok_s = 17.8, .hit_rate = 0.625,
+        .ts_us = 1797195014 * 1_000_000,
+        .method = "POST",
+        .path = "/v1/chat/completions",
+        .model = "swift-g32",
+        .engine = "spark",
+        .status = 200,
+        .wall_us = 908690,
+        .ttft_us = 301_442,
+        .completion_toks = 96,
+        .chunks = 96,
+        .decode_tok_s = 17.8,
+        .hit_rate = 0.625,
     });
     try std.testing.expectEqualStrings(
         "{\"ts_us\":1797195014000000,\"method\":\"POST\",\"path\":\"/v1/chat/completions\",\"model\":\"swift-g32\",\"engine\":\"spark\",\"status\":200,\"wall_us\":908690,\"ttft_us\":301442,\"completion_toks\":96,\"chunks\":96,\"decode_tok_s\":17.80,\"hit_rate\":0.625}",
         json,
     );
 }
-
 
 test "FrameRelay forwards whole frames verbatim across split feeds" {
     var down = std.Io.Writer.Allocating.init(std.testing.allocator);
@@ -1370,8 +1502,7 @@ test "ready payload builder shape" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const engines = try loadEngines(alloc,
-        "{\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\"}, \"bare\": {\"url\": \"http://127.0.0.1:9\"}}}");
+    const engines = try loadEngines(alloc, "{\"engines\": {\"spark\": {\"url\": \"http://127.0.0.1:8090\", \"model\": \"swift-g32\"}, \"bare\": {\"url\": \"http://127.0.0.1:9\"}}}");
     const state = try readiness(alloc, &engines);
     try std.testing.expectEqualStrings(
         "{\"ready\":true,\"runnable\":[\"single:spark\"],\"engines\":2,\"engine_names\":[\"spark\",\"bare\"]}",
@@ -1384,11 +1515,18 @@ test "accessLineBody strips CR/LF from requester-controlled fields" {
     defer arena.deinit();
     const alloc = arena.allocator();
     const body = try accessLineBody(alloc, .{
-        .ts_us = 1_800_000_000 * 1_000_000, .method = "POST",
-        .path = "/v1/chat/completions", .model = "m\nspoofed-admin admin=true",
-        .engine = "spark\r", .status = 200, .wall_us = 42,
-        .ttft_us = -1, .completion_toks = 0, .chunks = 0,
-        .decode_tok_s = 0.0, .hit_rate = 0.0,
+        .ts_us = 1_800_000_000 * 1_000_000,
+        .method = "POST",
+        .path = "/v1/chat/completions",
+        .model = "m\nspoofed-admin admin=true",
+        .engine = "spark\r",
+        .status = 200,
+        .wall_us = 42,
+        .ttft_us = -1,
+        .completion_toks = 0,
+        .chunks = 0,
+        .decode_tok_s = 0.0,
+        .hit_rate = 0.0,
     });
     try std.testing.expect(std.mem.indexOfScalar(u8, body, '\n') == null);
     try std.testing.expect(std.mem.indexOfScalar(u8, body, '\r') == null);
