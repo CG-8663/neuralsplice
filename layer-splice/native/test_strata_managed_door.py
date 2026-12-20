@@ -4,7 +4,7 @@ Exercises both:
   1. ls_strata_worker.h's loop with test_strata_worker's NextN fake
   2. ls_strata_q4_loop.h's loop (test_strata_q4_worker) behind splice-core
      --managed-decode --engine strata + layersplice.strata_tokenizer_srv,
-     including positive-temperature (temperature > 0) SEND_LOGITS fallback
+     including positive-temperature rejection sampling
      (buffered + streaming + seed replay + padded vocab truncation) and clean
      greedy recovery afterward.
 
@@ -119,7 +119,12 @@ def test_q4_managed_and_positive_temperature(core):
             assert st1["sampled"]["requests"] == 0, st1
             offered_before = st1["spec"]["offered"]
 
-            # 2. Positive-temperature buffered requests on the managed route (SEND_LOGITS)
+            # 2. Sampled drafts must follow the target, including nucleus truncation.
+            narrow = post({"prompt_token_ids": PROMPT, "max_tokens": 12, "temperature": 0.9,
+                           "top_p": 0.01, "seed": 42})
+            assert narrow["choices"][0]["token_ids"] == plain, narrow
+            after_narrow = get_stats()
+            assert after_narrow["spec"]["accepted"] > st1["spec"]["accepted"], after_narrow
             s_a = post({"prompt_token_ids": PROMPT, "max_tokens": 12, "temperature": 0.9, "seed": 42})
             s_b = post({"prompt_token_ids": PROMPT, "max_tokens": 12, "temperature": 0.9, "seed": 42})
             s_c = post({"prompt_token_ids": PROMPT, "max_tokens": 12, "temperature": 0.9, "seed": 99})
@@ -154,15 +159,20 @@ def test_q4_managed_and_positive_temperature(core):
             assert got_done and "".join(chunks) == s_a["choices"][0]["text"][:8], (got_done, chunks, s_a)
 
             st2 = get_stats()
-            assert st2["sampled"]["requests"] == 4, st2
-            assert st2["spec"]["offered"] == offered_before, (offered_before, st2)
+            assert st2["sampled"]["requests"] == 5, st2
+            assert st2["spec"]["offered"] > after_narrow["spec"]["offered"] > offered_before, st2
+            assert st2["spec"]["accepted"] <= st2["spec"]["offered"], st2
 
             # 4. Greedy managed decode recovers cleanly after sampled requests
             g2 = post({"prompt_token_ids": PROMPT, "max_tokens": 12, "temperature": 0.0})
             assert g2["choices"][0]["token_ids"] == plain, g2
             st3 = get_stats()
-            assert st3["spec"]["offered"] > offered_before, st3
-            print(f"test_strata_q4_managed_door: greedy parity + 4 positive-temp SEND_LOGITS calls "
+            assert st3["spec"]["offered"] > st2["spec"]["offered"], st3
+            for owner, epoch in (("A", 1), ("B", 1), ("A", 1), ("A", 2)):
+                reply = post({"prompt_token_ids": PROMPT, "session": owner, "root_prefix": len(PROMPT) - 1,
+                              "root_epoch": epoch, "temperature": 0, "max_tokens": 12})
+                assert reply["choices"][0]["token_ids"] == plain, reply
+            print("test_strata_q4_managed_door: greedy parity + 5 sampled requests + interleaved roots "
                   f"(padded vocab 24<32, seed replay, stream [DONE], greedy recovery) ok")
         finally:
             for p in (worker, door):

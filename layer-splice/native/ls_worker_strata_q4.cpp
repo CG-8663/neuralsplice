@@ -5,7 +5,7 @@
 // Wire contract (frozen LSP1 ABI v1, layer-splice/ABI.md):
 //   * Accepts token records [1,S] u32 (prefill / plain decode) -> argmax [1,1] u32
 //     (and when LSP1_SEND_LOGITS is set, a trailing [1,1,V] fp16 logits record so
-//     positive-temperature requests sample cleanly on the target alone).
+//     the door can sample the first token and negotiate DFlash2 rejection).
 //   * Accepts LSP1_MANAGED {anchor, K} -> emits [1,emit,1] u32 (LSP1_MANAGED_DONE,
 //     optional inline UTF-8 pieces via LSP1_HAS_PIECES, EOG packed at LSP1_EOG_SHIFT)
 //     followed by [1,LSP1_MANAGED_STATS,1] u32 {offered, accepted, rows, draft_us,
@@ -80,7 +80,7 @@ static void print_capabilities() {
     printf("cap=draft %s\n",              eng ? "supported (in-worker DFlash2 Tree8 CUDA Graph; receipt receipts/2026-12-19-rtx3090-strata-e2e-managed/receipt.json)" : "stub");
     printf("cap=verify %s\n",             eng ? "supported (exact NS=3 m16n8k32 verify widths 2..8)" : "stub");
     printf("cap=commit_trim %s\n",        eng ? "supported (on-GPU atomic tree commit + RESET)" : "stub");
-    printf("cap=root %s\n",               eng ? "supported (single resident prefix)" : "stub");
+    printf("cap=root %s\n",               eng ? "supported (worker-local prefix LRU)" : "stub");
     printf("cap=pieces %s\n",             "supported (inline LSP1_HAS_PIECES with --tokenizer)");
     printf("wire=tokens [1,S] u32; argmax [1,1] u32 (+[1,1,V] fp16 on SEND_LOGITS); managed [1,emit,1] u32 + stats [1,6,1] u32\n");
 }
@@ -136,6 +136,16 @@ static void print_capabilities() {
 }
 
 #if LS_STRATA_Q4_ENGINE
+#include "ls_q4_images.h"
+#include "ls_q4_sample_window.h"
+
+struct LsQ4CudaImage {
+    struct Free { void operator()(uint8_t* p) const { if (p) cudaFree(p); } };
+    std::unique_ptr<uint8_t, Free> data;
+    size_t bytes = 0;
+    size_t size() const { return bytes; }
+};
+
 struct Q4LiteWorkerAdapter {
     strata::q4lite::Q4Engine & eng;
     strata::q4lite::Q4Dflash2 & df2;
@@ -143,56 +153,80 @@ struct Q4LiteWorkerAdapter {
     bool use_df2;
     int tree_n;
     float eff_draft_conf;
-    std::unique_ptr<uint8_t, decltype(&cudaFree)> image{nullptr, cudaFree};
-    size_t image_bytes = 0;
+    LsQ4SampleScratch sampling{};
+    LsQ4Images<LsQ4CudaImage> images;
+
+    Q4LiteWorkerAdapter(strata::q4lite::Q4Engine& e, strata::q4lite::Q4Dflash2& d,
+                        strata::q4lite::Q4Dflash2Runner& r, bool use, int tree, float conf)
+        : eng(e), df2(d), df2_runner(r), use_df2(use), tree_n(tree), eff_draft_conf(conf) {
+        size_t free_bytes = 0, total_bytes = 0;
+        if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess)
+            images.set_byte_limit(free_bytes / 2);
+    }
 
     int chunk_size() const { return std::max(1, eng.opt.max_tokens); }
 
-    bool visit(const int32_t * ids, int n, const strata::q4lite::PrefixVisit & copy) {
+    bool visit(const int32_t* ids, int n, const strata::q4lite::PrefixVisit& copy) {
         return eng.visit_prefix(ids, n, copy) && (!use_df2 || df2.visit_prefix(copy));
     }
 
-    bool save_prefix() {
-        size_t bytes = 0;
-        if (!visit(nullptr, pos(), [&](void *, size_t len) { bytes += len; return true; })) return false;
-        if (bytes > image_bytes) {
-            image.reset();
-            image_bytes = 0;
-            uint8_t * buf = nullptr;
-            if (cudaMalloc(&buf, bytes) != cudaSuccess) {
-                fprintf(stderr, "ls-worker-strata-q4: cannot allocate %zu bytes for prefix\n", bytes);
+    bool save_prefix(const int32_t* ids, int n, int first, bool boundary) {
+        return images.save(ids, n, first, boundary, [&](LsQ4CudaImage& image, size_t limit) {
+            size_t bytes = 0;
+            if (!visit(nullptr, n, [&](void*, size_t len) {
+                    if (bytes > limit || len > limit - bytes) return false;
+                    bytes += len;
+                    return true;
+                }) || bytes == 0) return false;
+            uint8_t* allocation = nullptr;
+            if (cudaMalloc(&allocation, bytes) != cudaSuccess) {
                 cudaGetLastError();
                 return false;
             }
-            image.reset(buf);
-            image_bytes = bytes;
-        }
-        return copy_prefix(nullptr, pos());
+            image.data.reset(allocation);
+            image.bytes = bytes;
+            size_t offset = 0;
+            const bool copied = visit(nullptr, n, [&](void* live, size_t len) {
+                if (offset > bytes || len > bytes - offset) return false;
+                uint8_t* parked = image.data.get() + offset;
+                offset += len;
+                return cudaMemcpyAsync(parked, live, len, cudaMemcpyDeviceToDevice, eng.stream()) == cudaSuccess;
+            });
+            const bool synced = cudaStreamSynchronize(eng.stream()) == cudaSuccess;
+            return copied && offset == bytes && synced;
+        });
     }
 
-    bool copy_prefix(const int32_t * ids, int n) {
+    bool copy_prefix(const int32_t* ids, int n, const LsQ4CudaImage& image) {
         size_t offset = 0;
-        return visit(ids, n, [&](void * live, size_t len) {
-            if (len > image_bytes - offset) return false;
-            void * parked = image.get() + offset;
+        const bool copied = visit(ids, n, [&](void* live, size_t len) {
+            if (offset > image.bytes || len > image.bytes - offset) return false;
+            const uint8_t* parked = image.data.get() + offset;
             offset += len;
-            return cudaMemcpyAsync(ids ? live : parked, ids ? parked : live, len,
-                                   cudaMemcpyDeviceToDevice, eng.stream()) == cudaSuccess;
-        }) && cudaStreamSynchronize(eng.stream()) == cudaSuccess;
+            return cudaMemcpyAsync(live, parked, len, cudaMemcpyDeviceToDevice, eng.stream()) == cudaSuccess;
+        });
+        const bool synced = cudaStreamSynchronize(eng.stream()) == cudaSuccess;
+        return copied && offset == image.bytes && synced;
     }
 
-    void reset_suffix(const int32_t * ids, int n) {
+    bool restore_prefix(const int32_t* ids, int n, const LsQ4CudaImage& image) {
+        if (!copy_prefix(ids, n, image)) return false;
+        reset_suffix(ids, n);
+        return true;
+    }
+
+    bool restore_prefix_exact(const int32_t* ids, int n, int& first) {
+        return images.restore_exact(ids, n, first, [&](const LsQ4CudaImage& image, int saved_n) {
+            return restore_prefix(ids, saved_n, image);
+        });
+    }
+
+    void reset_suffix(const int32_t* ids, int n) {
         if (!use_df2) return;
         df2_runner.reset_greedy();
         df2_runner.reset_suffix(eng.stream());
         for (int i = 0; i < n; i += chunk_size())
             df2_runner.ingest_suffix_host(ids + i, std::min(chunk_size(), n - i), eng.stream());
-    }
-
-    bool restore_prefix(const int32_t * ids, int n) {
-        if (!copy_prefix(ids, n)) return false;
-        reset_suffix(ids, n);
-        return true;
     }
 
     int pos() const { return eng.pos(); }
@@ -225,7 +259,7 @@ struct Q4LiteWorkerAdapter {
             if (!last) eng.hint_next(ids + off + nb, std::min(chunk, S - (off + nb)));
             if (!eng.forward(ids + off, nb, last ? 1 : 0, last ? logits : nullptr, err, last ? &next_tok : nullptr))
                 return false;
-            if (use_df2 && !logits) {
+            if (use_df2) {
                 // Older tap projections would be overwritten before the first draft.
                 if (S - off - nb < df2.kRing &&
                     !df2.ingest_taps(eng.taps_dev(), nb, eng.pos() - nb, eng.stream(), err)) return false;
@@ -238,6 +272,11 @@ struct Q4LiteWorkerAdapter {
     bool decode_plain(const int32_t * ids, int S,
                       std::vector<float> * logits, int & next_tok, std::string & err) {
         return eng.forward(ids, S, 1, logits, err, &next_tok);
+    }
+
+    bool step_sampled(int anchor, int k, const LsQ4Sampling & params, int * out, int & n, int & offered,
+                      int & rows, uint32_t & draft_us, uint32_t & verify_us, std::string & err) {
+        return ls_q4_sample_window(*this, anchor, k, params, out, n, offered, rows, draft_us, verify_us, err);
     }
 
     bool step_managed(int32_t anchor, int K, int * out_toks, int & out_n, int & out_off,

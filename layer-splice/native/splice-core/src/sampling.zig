@@ -20,6 +20,7 @@ pub const Params = struct {
 /// end-of-generation token, and the sampler that draws every token.
 pub const Request = struct {
     sampler: *Sampler,
+    managed_k: usize = 0,
     /// End-of-generation ids, sorted ascending.
     eog: []const u32,
 

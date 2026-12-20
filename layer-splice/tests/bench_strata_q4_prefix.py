@@ -90,6 +90,10 @@ def exercise(url, model, prompts, log, smoke, tokenizer):
     require(not fresh_branch[1], "explicit root escaped session")
     parity(b[0], fresh_branch[0], b[1])
     print("stream [DONE]=1, 262144 refused, epoch evicted, explicit root", b[4], flush=True)
+    def evict_prompts():
+        for i in range(16):
+            complete([1000 + i, 7], 1)
+
     cold = float("inf")
     filler = [token for row in prompts for token in row if token < 248044]
     require(filler, "no text tokens in the Qwen4 prompts")
@@ -104,14 +108,14 @@ def exercise(url, model, prompts, log, smoke, tokenizer):
         pad = n - len(header) - len(question)
         require(pad > 0, "question exceeds context")
         seed = header + (filler * (pad // len(filler) + 1))[:pad] + question
-        complete([header[0] + 1, header[1]], 1)
+        evict_prompts()
         generated, cold_reuse, cold, _, _ = complete(seed)
         require(not cold_reuse and len(generated) == GEN,
                 f"invalid cold run: context={n}, reused={cold_reuse}, generated={len(generated)}")
         follow = seed + generated + turn
         cached, reused, warm, wall, _ = complete(follow)
         require(n - 4096 < reused <= n, f"expected resident prefix, got {reused}/{n}")
-        complete([header[0] + 1, header[1]], 1)
+        evict_prompts()
         fresh, fresh_reuse, _, fresh_wall, _ = complete(follow)
         require(not fresh_reuse, "fresh comparison was a cache hit")
         parity(cached, fresh, reused)

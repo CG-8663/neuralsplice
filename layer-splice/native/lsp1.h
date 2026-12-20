@@ -77,6 +77,10 @@ extern "C" {
  * [1,LSP1_MANAGED_STATS,1] record follows: offered, accepted, verified rows,
  * then draft, verify and commit microseconds. */
 #define LSP1_MANAGED       0x100000u
+#define LSP1_SAMPLE_MANAGED 0x200000u
+#define LSP1_RESET_OWNER    0x400000u
+/* Only on a SEND_LOGITS prefill reply, never a DRAFT reply. */
+#define LSP1_CAN_SAMPLE_MANAGED LSP1_DRAFT_PAIR
 #define LSP1_MANAGED_DONE  (LSP1_DRAFT | LSP1_VERIFY | LSP1_COMMIT)
 #define LSP1_MANAGED_STATS 6u
 /* Request-only hints. Argmax responders replace the entire upper halfword. */

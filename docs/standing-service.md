@@ -83,11 +83,18 @@ splice up Qwen4-35B-A3B-Compact.strata
 
 Keep the PLE GGUF, DFlash2 pack and `tokenizer.json` beside the model.
 The HTTP endpoint and worker default to 262,144 tokens. Use `--n-ctx` to change both.
-Send the full conversation on each turn. Greedy requests reuse the last matching
-prompt through its last full prefill chunk. A different prefix replaces it.
-For branches, send `session`, `root_prefix` (token count) and `root_epoch`
-to hold one fixed root. Change the epoch to discard it. The cache stays in
-the worker and does not survive a restart.
+Send the full conversation on each turn. For greedy requests the worker
+keeps up to 16 prefix snapshots within half the free VRAM at startup.
+It evicts the least recently used snapshots first. If a snapshot does
+not fit, the worker recomputes the prompt. A hit requires matching token
+IDs. To isolate branches, send `session`,
+`root_prefix` (token count) and `root_epoch`. Change the epoch to start a new
+root. A worker restart clears the cache.
+
+At positive temperature, the door samples the first token. A compatible
+DFlash2 worker uses rejection sampling for subsequent tokens, with the
+same temperature and `top_p`. Older workers return target logits each step.
+A seed replays draws on the same path. It does not match seeds across paths.
 
 ## What a host runs
 

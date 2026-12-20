@@ -337,82 +337,8 @@ struct LsStrataQ4Stats {
     uint64_t total_accepted = 0;
 };
 
-// One image per live slot. The door owns explicit leases. Ordinary RESET defers
-// eviction until the next prompt can prove an exact match against the token IDs.
-struct LsQ4Prefix {
-    std::vector<int32_t> prompt;
-    int saved = 0;
-    int first = 0;
-    bool leased = false;
-    bool append = false;
-
-    void drop() {
-        saved = 0;
-        prompt.clear();
-        leased = append = false;
-    }
-
-    template <typename Eng>
-    uint32_t root(Eng & eng, uint32_t flags) {
-        if (flags & LSP1_ROOT_DROP) {
-            drop();
-            return 0;
-        }
-        if (flags & LSP1_ROOT_SNAP) {
-            if (leased || prompt.empty() || eng.pos() != static_cast<int>(prompt.size())) return 2;
-            append = true;
-            eng.reset_suffix(prompt.data(), eng.pos());
-            if (saved != eng.pos() && !eng.save_prefix()) {
-                saved = 0;
-                return 2;
-            }
-            saved = eng.pos();
-            leased = true;
-            return 0;
-        }
-        if (!leased) return 1;
-        if (!eng.restore_prefix(prompt.data(), saved)) {
-            drop();
-            return 4;
-        }
-        append = true;
-        return 0;
-    }
-
-    template <typename Eng>
-    bool prefill(Eng & eng, const int32_t * ids, int n, std::vector<float> * logits,
-                 int & next, int & reused, std::string & err) {
-        auto feed = [&](int offset, int count) {
-            return eng.prefill(ids + offset, count, logits, next, err);
-        };
-        if (append) {
-            append = false;
-            reused = eng.pos();
-            return feed(0, n);
-        }
-        const int chunk = eng.chunk_size();
-        const int boundary = n < chunk ? n : n - n % chunk;
-        if (!logits && saved && saved <= boundary && (saved % chunk == 0 || saved == n) &&
-            std::equal(prompt.begin(), prompt.begin() + saved, ids) &&
-            eng.restore_prefix(prompt.data(), saved)) {
-            reused = saved;
-            next = first;
-        } else {
-            drop();
-            if (eng.pos()) eng.reset();
-        }
-        if (logits) return feed(0, n);
-        // Replay an incomplete chunk with its continuation so the target sees
-        // the same batch boundaries as a cold prefill.
-        if (boundary > reused) {
-            if (!feed(reused, boundary - reused)) return false;
-            saved = eng.save_prefix() ? boundary : 0;
-            first = next;
-        }
-        prompt.assign(ids, ids + n);
-        return boundary == n || feed(boundary, n - boundary);
-    }
-};
+#include "ls_q4_prefix.h"
+#include "ls_q4_rejection.h"
 
 template <typename Eng>
 static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_channel * out,
@@ -466,7 +392,17 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
         if (flags & LSP1_COMMIT) {
             const uint32_t n_trim = *reinterpret_cast<const uint32_t *>(buf.data());
             if ((flags & LSP1_RESET) || n_trim == UINT32_MAX) {
-                if (prefix.leased || prefix.append) prefix.drop();
+                if (flags & LSP1_RESET_OWNER) {
+                    if (shape[0] != 1 || shape[1] != 11 || shape[2] != 0 || buf.size() < 44)
+                        LS_STRATA_Q4_DIE("invalid owner reset");
+                    std::array<uint8_t, 32> owner;
+                    uint64_t epoch;
+                    std::memcpy(owner.data(), buf.data() + 4, owner.size());
+                    std::memcpy(&epoch, buf.data() + 36, sizeof(epoch));
+                    prefix.set_owner(owner, epoch);
+                } else {
+                    prefix.clear_owner();
+                }
                 in_request = false;
                 in_sampled = false;
             }
@@ -488,17 +424,34 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
         if (flags & LSP1_MANAGED) {
             if (flags & LSP1_SEND_LOGITS)
                 LS_STRATA_Q4_DIE("LSP1_MANAGED does not support SEND_LOGITS");
-            if (in_sampled)
-                LS_STRATA_Q4_DIE("LSP1_MANAGED cannot follow a sampled SEND_LOGITS prefill");
-            const int32_t anchor = reinterpret_cast<const int32_t *>(buf.data())[0];
-            const uint32_t K = reinterpret_cast<const uint32_t *>(buf.data())[1];
+            const bool sampled = (flags & LSP1_SAMPLE_MANAGED) != 0;
+            const uint32_t words = sampled ? 9 : 2;
+            if (!in_request || sampled != in_sampled || shape[0] != 1 || shape[1] != words ||
+                shape[2] != 0 || buf.size() < words * 4)
+                LS_STRATA_Q4_DIE("invalid managed round");
+            const auto * request = reinterpret_cast<const uint32_t *>(buf.data());
+            const int32_t anchor = static_cast<int32_t>(request[0]);
+            const uint32_t K = request[1];
             uint32_t out_u32[16] = {};
             int out_i32[16] = {};
             int n_out = 0, n_off = 0, n_rows = 1;
             uint32_t draft_us = 0, verify_us = 0;
-            if (!eng.step_managed(anchor, static_cast<int>(K), out_i32, n_out, n_off, n_rows,
-                                  draft_us, verify_us, err))
+            if (sampled) {
+                LsQ4Sampling params;
+                std::memcpy(&params.temperature, request + 2, sizeof(double));
+                std::memcpy(&params.top_p, request + 4, sizeof(double));
+                std::memcpy(&params.seed, request + 6, sizeof(uint64_t));
+                params.vocab = request[8];
+                if (!eng.has_df2() || K > 7 || !ls_q4::valid(params) ||
+                    params.vocab != logits_f16.size() || request[0] >= params.vocab)
+                    LS_STRATA_Q4_DIE("invalid managed sampling parameters");
+                if (!eng.step_sampled(anchor, static_cast<int>(K), params, out_i32, n_out, n_off, n_rows,
+                                      draft_us, verify_us, err))
+                    LS_STRATA_Q4_DIE(("sampled step failed: " + err).c_str());
+            } else if (!eng.step_managed(anchor, static_cast<int>(K), out_i32, n_out, n_off, n_rows,
+                                         draft_us, verify_us, err)) {
                 LS_STRATA_Q4_DIE(("managed step failed: " + err).c_str());
+            }
             const uint32_t emit = static_cast<uint32_t>(n_out);
             for (uint32_t i = 0; i < emit; ++i) out_u32[i] = static_cast<uint32_t>(out_i32[i]);
             const uint32_t offered = static_cast<uint32_t>(n_off);
@@ -549,7 +502,8 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
         if (want_logits) {
             // Sampled steps (runSampledPipeline / sampleStep) ignore worker pieces and
             // expect a plain [1,1,1] u32 argmax record followed by [1,1,V] fp16 logits.
-            reply_flags &= ~LSP1_WANT_PIECES;
+            reply_flags &= ~(LSP1_WANT_PIECES | LSP1_CAN_SAMPLE_MANAGED);
+            if (just_prefilled && eng.has_df2()) reply_flags |= LSP1_CAN_SAMPLE_MANAGED;
         }
         if (!ls_q4_produce_tokens(out, &tok_u32, 1, reply_flags, want_logits ? false : pending_end, pt, stop)) return st;
 
