@@ -49,8 +49,8 @@ def run(args):
   try:
     t0=time.perf_counter(); base=_chat(door,{"model":model,"messages":[{"role":"user","content":"hi /no_think"}],"max_tokens":8,"temperature":0},args.timeout)
     out["buffered_s"]=round(time.perf_counter()-t0,3); out["buffered_len"]=len((base["choices"][0]["message"].get("content") or ""))
-  except urllib.error.HTTPError as err:
-    out["buffered_error"]=err.code; print(json.dumps(out,indent=2)); return 1
+  except Exception as err:
+    out["buffered_error"]=_err(err); print(json.dumps(out,indent=2)); return 1
   try:
     t0=time.perf_counter(); nd,ds=_sse(door,{"model":model,"messages":[{"role":"user","content":"1 2 3 /no_think"}],"max_tokens":12,"temperature":0},args.timeout)
     out["sse"]={"ok":True,"deltas":nd,"wall_s":round(time.perf_counter()-t0,3)}
