@@ -29,6 +29,13 @@ from .sampling import (
     verify_greedy,
     verify_sampled,
 )
+from .spec_tree import (
+    PrunedTree,
+    TreeCost,
+    TreeNode,
+    TreePrunedDraft,
+    build_spec_tree,
+)
 from .verify_server import DraftClient, VerifyServer
 
 __all__ = [
@@ -42,6 +49,11 @@ __all__ = [
     "LocalReferenceDraft",
     "LocalReferenceVerify",
     "ProtocolError",
+    "PrunedTree",
+    "TreeCost",
+    "TreeNode",
+    "TreePrunedDraft",
+    "build_spec_tree",
     "VerifyEngine",
     "VerifyServer",
     "VerifyVerdict",
