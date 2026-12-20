@@ -1,5 +1,5 @@
 {
-  "machine": "x86 Proxmox container, ZFS 2.4.4 on NVMe",
+  "machine": "x86 container, ZFS 2.4.4 on NVMe",
   "fs": "zfs",
   "load_avg": [
     240.28369140625,
