@@ -188,6 +188,17 @@ SPECS = {
         # heads (no external draft seam to hang an adapter on).
         "manifest_only": True,
     },
+    "tensorfold": {
+        # TensorFold v1.4.7+ (ashhart/TensorFold, Apache-2.0) — single-binary
+        # Zig engine across Apple Metal, NVIDIA CUDA, AMD ROCm/HIP, and Vulkan
+        # on :8080/:8400. Supports --myelin / --myelin-day0 kernel synthesis,
+        # LBF11 lossless BF16 packing, prefix caching, native MTP/DFlash2,
+        # spec_arbiter, and auto_serve_tuner. Composer discovery probes live
+        # capabilities and delegates speculation/autotuning with zero conflict;
+        # the separate native LSP1 worker (native/backends/ls_tensorfold.zig)
+        # handles Qwen3.5 Metal layer cuts when built with TF_SRC.
+        "manifest_only": True,
+    },
 }
 
 

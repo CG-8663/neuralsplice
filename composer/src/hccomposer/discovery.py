@@ -39,6 +39,7 @@ from hccomposer.linkprobe import (
 )
 from hccomposer.planner import EngineCost
 from hccomposer.system import Clock, run_command
+from hccomposer import tensorfold
 
 GetJson = Callable[[str, float], Mapping[str, Any]]
 
@@ -154,6 +155,22 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
         for m in data
     ):
         return "mtplx"
+    # TensorFold stamps `owned_by: "tensorfold"` on /v1/models, and exposes
+    # /v1/myelin/status plus its native /health schema.
+    if tensorfold.is_tensorfold_models_reply(models_reply):
+        return "tensorfold"
+    try:
+        if tensorfold.is_tensorfold_myelin_reply(
+            get(f"{root}/v1/myelin/status", timeout_s)
+        ):
+            return "tensorfold"
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    try:
+        if tensorfold.is_tensorfold_health(get(f"{root}/health", timeout_s)):
+            return "tensorfold"
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
     for m in _model_ids(models_reply):
         if "solospec" in m.lower():
             return "solospec"
@@ -177,6 +194,9 @@ class DiscoveredEngine:
     # — tokenizer identity, so spec-decode pairing compares vocab, not
     # model files. None when the engine has no /tokenize to fingerprint.
     vocab: tuple[int, int] | None = None
+    # Optional probed engine capabilities + delegation policy (e.g. TensorFold
+    # v1.4.7+ --myelin, LBF11, native MTP/DFlash2, spec_arbiter, prefix cache).
+    capabilities: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -218,8 +238,9 @@ class TopologySnapshot:
             "probed_at": self.probed_at,
             "host": asdict(self.host),
             "engines": [
-                {k: v for k, v in asdict(e).items() if k != "cost"}
+                {k: v for k, v in asdict(e).items() if k not in ("cost", "capabilities")}
                 | ({"cost": asdict(e.cost)} if e.cost is not None else {})
+                | ({"capabilities": dict(e.capabilities)} if e.capabilities is not None else {})
                 for e in self.engines
             ],
             "links": [asdict(link) for link in self.links],
@@ -274,8 +295,16 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json, clock: Clock,
             return DiscoveredEngine(
                 base, family, (), False, latency, now().isoformat(),
                 "/v1/models lists no models")
+        capabilities: dict[str, Any] | None = None
+        if family == "tensorfold":
+            tf_caps = tensorfold.probe_capabilities(
+                base, get_json=get, timeout_s=min(timeout_s, HEALTH_TIMEOUT_S)
+            )
+            tf_deleg = tensorfold.delegation_policy(tf_caps)
+            capabilities = {**tf_caps.as_dict(), "delegation": tf_deleg.as_dict()}
         return DiscoveredEngine(base, family, models, True, latency, now().isoformat(),
-                                vocab=_probe_vocab(base, get=get))
+                                vocab=_probe_vocab(base, get=get),
+                                capabilities=capabilities)
     except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
         return DiscoveredEngine(
             base, "unknown", (), False, None, now().isoformat(), f"{type(error).__name__}: {error}"
@@ -394,6 +423,7 @@ class TopologyStore:
                         kv_import_Bps=e["cost"].get("kv_import_Bps"),
                     ) if e.get("cost") else None,
                     vocab=tuple(e["vocab"]) if e.get("vocab") else None,
+                    capabilities=dict(e["capabilities"]) if isinstance(e.get("capabilities"), Mapping) else None,
                 )
                 for e in data["engines"]
             ),

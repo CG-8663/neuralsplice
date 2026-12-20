@@ -399,9 +399,12 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             verify_port=8080,
         ),
         ("*",),
-        note="Zig engine, Metal/CUDA/HIP kernels, OpenAI API on :8080 by default; its own supported-models table "
-             "decides what runs where (`tensorfold models`). The in-repo LSP1 worker covers only the Qwen3.5 hybrid "
-             "family and refuses drafts (no MTP head), so its speed under NeuralSplice is unmeasured",
+        note="Zig engine (v1.4.7+), Metal/CUDA/HIP/Vulkan kernels, OpenAI API on :8080 by default; supports "
+             "--myelin / --myelin-day0 kernel synthesis, LBF11 lossless BF16 packing, native MTP/DFlash2, "
+             "prefix caching, spec_arbiter, and auto_serve_tuner. NeuralSplice probes live capabilities and "
+             "delegates native speculation/autotuning with zero conflict; its own supported-models table "
+             "decides what runs where (`tensorfold models`). The in-repo LSP1 worker covers Qwen3.5 Metal "
+             "partial execution and refuses drafts (no MTP head), so its speed under NeuralSplice is unmeasured",
     ),
     "tqllm": EngineInfo(
         "tqllm", "tqLLM", "Apache-2.0", "turbo-tan/tqllm",

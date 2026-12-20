@@ -763,6 +763,8 @@ class Splice:
                 "url": ep.url, "roles": sorted(ep.roles),
                 "healthy": name in healthy,
                 "quarantined": name in self._router._quarantined,
+                **({"family": ep.family} if ep.family else {}),
+                **({"capabilities": dict(ep.capabilities)} if ep.capabilities else {}),
             }
             for name, ep in self._router.endpoints.items()
         }
