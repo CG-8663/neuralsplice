@@ -384,6 +384,25 @@ static void t_refusals() {
         th.join();
         CHECK(died.find("does not support SEND_LOGITS") != std::string::npos, "managed+logits refusal: %s", died.c_str());
     }
+    // A positive COMMIT trim asks for a mid-sequence KV rewind the engine
+    // cannot honor (managed rounds commit in-round). It must refuse loudly:
+    // silently dropping it was the managed-vs-plain divergence behind the
+    // 1.0 launch blocker — door output rewound, worker KV stayed committed.
+    {
+        Pipe pipe("trim");
+        FakeQ4Engine eng;
+        PieceTable pt;
+        std::string died;
+        std::thread th([&] {
+            try { ls_strata_q4_serve(eng, pipe.r_in, pipe.w_out, pt, {}); }
+            catch (const LsQ4Refusal & r) { died = r.msg; }
+        });
+        uint32_t trim[1] = { 3 };
+        uint32_t csh[3] = { 1, 1, 0 };
+        lsp1_produce(pipe.w_in, trim, sizeof(trim), csh, LSP1_COMMIT, true);
+        th.join();
+        CHECK(died.find("cannot rewind committed KV") != std::string::npos, "commit trim refusal: %s", died.c_str());
+    }
 }
 
 static int serve_mode(int argc, char ** argv) {

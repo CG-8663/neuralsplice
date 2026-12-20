@@ -405,6 +405,12 @@ static LsStrataQ4Stats ls_strata_q4_serve(Eng & eng, lsp1_channel * in, lsp1_cha
                 }
                 in_request = false;
                 in_sampled = false;
+            } else if (n_trim > 0) {
+                // A mid-sequence KV rewind is a door-side rollback the
+                // engine cannot honor (the managed round already committed
+                // its KV). Silently dropping it leaves door text and worker
+                // state permanently diverged, so refuse loudly.
+                LS_STRATA_Q4_DIE("COMMIT trim unsupported: managed Q4 cannot rewind committed KV");
             }
             if (pending_end) break;
             continue;
