@@ -432,6 +432,10 @@ class DoorCmd(unittest.TestCase):
 
 
 class Children(unittest.TestCase):
+    # /bin/true and /bin/sleep are Linux paths; macOS ships them under
+    # /usr/bin. Resolve once so the spawn tests run on both.
+    TRUE = shutil.which("true") or "/bin/true"
+    SLEEP = shutil.which("sleep") or "/bin/sleep"
     def test_worker_inherits_host_and_applies_plan_overrides(self):
         kids = splice_cli.Children()
         with mock.patch.dict(os.environ, SPLICE_TEST_PARENT="host", SPLICE_TEST_OVERRIDE="host"):
@@ -442,8 +446,8 @@ class Children(unittest.TestCase):
 
     def test_respawn_dead_and_stop(self):
         kids = splice_cli.Children()
-        kids.spawn("fast", ["/bin/true"])           # exits immediately
-        kids.spawn("slow", ["/bin/sleep", "60"])
+        kids.spawn("fast", [self.TRUE])           # exits immediately
+        kids.spawn("slow", [self.SLEEP, "60"])
         deadline = time.monotonic() + 5
         while kids.procs["fast"].poll() is None and \
                 time.monotonic() < deadline:
@@ -457,7 +461,7 @@ class Children(unittest.TestCase):
 
     def test_unsupervised_not_respawned(self):
         kids = splice_cli.Children()
-        kids.spawn("sidecar", ["/bin/true"], supervise=False)
+        kids.spawn("sidecar", [self.TRUE], supervise=False)
         deadline = time.monotonic() + 5
         while kids.procs["sidecar"].poll() is None and \
                 time.monotonic() < deadline:

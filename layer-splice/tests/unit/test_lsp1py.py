@@ -34,10 +34,12 @@ def _mk(session, name="ch", cap=4096, dtype=lsp1py.LSP1_DTYPE_FP32):
 
 def test_session_paths(_lib, monkeypatch):
     monkeypatch.delenv("LSP1_SHM_DIR", raising=False)
+    # Linux defaults to /dev/shm; macOS defaults to /tmp (mailbox.py parity).
+    base = b"/tmp" if os.uname().sysname == "Darwin" else b"/dev/shm"
     d = lsp1py.session_dir("lspy_paths")
-    assert d == b"/dev/shm/layersplice-lspy_paths"
+    assert d == base + b"/layersplice-lspy_paths"
     p = lsp1py.channel_path("lspy_paths", "a2b")
-    assert p == b"/dev/shm/layersplice-lspy_paths/a2b.shm"
+    assert p == base + b"/layersplice-lspy_paths/a2b.shm"
 
 
 def test_session_dir_env_override(_lib, monkeypatch, tmp_path):
@@ -45,7 +47,8 @@ def test_session_dir_env_override(_lib, monkeypatch, tmp_path):
     monkeypatch.setenv("LSP1_SHM_DIR", str(tmp_path))
     assert lsp1py.session_dir("envsess") == str(tmp_path).encode() + b"/layersplice-envsess"
     monkeypatch.delenv("LSP1_SHM_DIR")
-    assert lsp1py.session_dir("envsess") == b"/dev/shm/layersplice-envsess"
+    base = b"/tmp" if os.uname().sysname == "Darwin" else b"/dev/shm"
+    assert lsp1py.session_dir("envsess") == base + b"/layersplice-envsess"
 
 
 @pytest.mark.skipif(not Path("/proc/self/maps").exists(), reason="Linux mapping accounting")

@@ -518,8 +518,94 @@ const Readiness = struct {
 /// discovery and the Python door use (not every OpenAI server has /health).
 /// An auth-protected engine is only healthy for the probe when the route
 /// configured its credential — otherwise the probe's 401 would report a
-/// healthy backend as down.
+/// healthy backend as down. The probe runs under a wall-clock deadline: a
+/// refused or blackholed engine must answer false, not wedge the caller
+/// (and its thread) for as long as the OS connect retry lasts.
+const PROBE_DEADLINE_US: i128 = 2_000_000;
+
+/// Workers still running after their caller gave up on them (a probe or
+/// relay blocked in the OS connect retry, unbounded on a blackholed host).
+/// The spawn cap bounds thread accumulation under a dead engine: past it,
+/// new probes/relays fail fast instead of spawning another stuck worker.
+/// Incremented before spawn, decremented unconditionally at worker exit.
+var in_flight_workers = std.atomic.Value(u32).init(0);
+const MAX_IN_FLIGHT_WORKERS: u32 = 64;
+
+/// The heap the probe/relay handoff frames come from: page_allocator in
+/// production (a detached worker frees the frame from its own thread, so a
+/// scoped allocator is wrong there). Tests swap in a failing allocator to
+/// pin the setup-failure paths; it must go back to page_allocator before the
+/// test ends or a still-detached worker frees through the wrong heap.
+var shared_frame_alloc: std.mem.Allocator = std.heap.page_allocator;
+
+/// Reserve one worker slot atomically: compare-and-swap, not load-then-add,
+/// so threads racing past a near-full cap cannot overshoot it. False = the
+/// cap is hit; every true reservation pairs with exactly one fetchSub at
+/// worker exit or on the caller's setup failure.
+fn reserveWorkerSlot() bool {
+    while (true) {
+        const cur = in_flight_workers.load(.monotonic);
+        if (cur >= MAX_IN_FLIGHT_WORKERS) return false;
+        if (in_flight_workers.cmpxchgWeak(cur, cur + 1, .monotonic, .monotonic) == null) return true;
+    }
+}
+
+/// Heap-owned probe handoff: a timed-out caller's stack frame dies while
+/// the worker is still running, so nothing the worker writes may live
+/// there — result/done move off the caller's stack into refcounted state.
+const ProbeShared = struct {
+    result: std.atomic.Value(bool) = .init(false),
+    done: std.atomic.Value(bool) = .init(false),
+    refs: std.atomic.Value(u32) = .init(2),
+
+    fn release(self: *ProbeShared) void {
+        if (self.refs.fetchSub(1, .acq_rel) == 1) shared_frame_alloc.destroy(self);
+    }
+};
+
+fn probeThread(io: std.Io, engine: *const Engine, shared: *ProbeShared) void {
+    defer shared.release();
+    defer _ = in_flight_workers.fetchSub(1, .monotonic);
+    shared.result.store(engineAnswersUnbounded(std.heap.page_allocator, io, engine), .release);
+    shared.done.store(true, .release);
+}
+
 fn engineAnswers(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine) bool {
+    // Fail closed: the sync fallback is unbounded (engineAnswersUnbounded has
+    // no deadline), so a blackholed engine would stall the response — the
+    // exact stall this thread+budget exists to prevent. Down is the honest
+    // answer when we cannot afford the probe.
+    _ = alloc;
+    if (!reserveWorkerSlot()) return false;
+    const shared = shared_frame_alloc.create(ProbeShared) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        return false;
+    };
+    shared.* = .{};
+    const thread = std.Thread.spawn(.{}, probeThread, .{ io, engine, shared }) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        shared.release();
+        shared.release();
+        return false;
+    };
+    defer shared.release();
+    const started = nowUs();
+    while (nowUs() - started < PROBE_DEADLINE_US) {
+        if (shared.done.load(.acquire)) {
+            thread.join();
+            return shared.result.load(.acquire);
+        }
+        io.sleep(std.Io.Duration.fromMilliseconds(1), .awake) catch break;
+    }
+    // Timed out: the worker may still be blocked in connect; report down and
+    // let it finish (or not) without holding the request thread. It writes
+    // only its heap ProbeShared — nothing of the caller's — and exits as
+    // soon as the OS connect retry returns.
+    thread.detach();
+    return false;
+}
+
+fn engineAnswersUnbounded(alloc: std.mem.Allocator, io: std.Io, engine: *const Engine) bool {
     const uri = std.Uri.parse(v1Url(alloc, engine.url, "models") catch return false) catch return false;
     var client: std.http.Client = .{ .io = io, .allocator = alloc };
     defer client.deinit();
@@ -541,8 +627,8 @@ const EngineLive = struct { name: []const u8, model: []const u8, answers: bool }
 /// Every engine that serves a model, with whether it answers right now. A
 /// route entry proves neither; /v1/splice/ready stays config-only because the
 /// watchdog restarts the door on it and a busy engine must not trigger that.
-/// shortcut: no probe timeout (std connect timeouts are unimplemented in Zig
-/// 0.17), same as the relay path; add one when a route names a host that can blackhole.
+/// Each probe is deadline-bounded (PROBE_DEADLINE_US) so a dead engine
+/// reports `answers: false` instead of stalling the response.
 fn probeEngines(alloc: std.mem.Allocator, io: std.Io, engines: *const Engines) ![]EngineLive {
     var live = std.ArrayList(EngineLive).empty;
     for (engines.list) |*e| {
@@ -740,13 +826,13 @@ fn handleReqME(
     const fwd = try forwardBody(alloc, body, route.wire_model, route.engine.default_body_fields, wants_stream);
     defer alloc.free(fwd);
 
-    const res = relayResponse(alloc, io, req, route, fwd, wants_stream, authorization, started) catch |err| switch (err) {
-        error.PreResponse => blk: {
+    // Fail-closed narrowed the error set to error.PreResponse alone, so a
+    // switch with an else prong would not compile.
+    const res = relayWithDeadline(alloc, io, req, route, fwd, wants_stream, authorization, started) catch
+        blk: {
             try writeJson(req, .bad_gateway, "{\"error\":{\"message\":\"engine unreachable\"}}");
             break :blk RelayResult{};
-        },
-        else => return err,
-    };
+        };
     printAccess(alloc, io, log, telem_fd, .{
         .ts_us = realUs(), .method = method, .path = path, .model = caller_model,
         .engine = route.engine_name, .status = res.status, .wall_us = nowUs() - started,
@@ -826,16 +912,165 @@ const FrameRelay = struct {
     }
 };
 
+/// Relay with a wall-clock deadline on the *pre-response* phase only:
+/// upstream connect + sendBodyComplete + receiveHead. Client-socket
+/// ownership is decided by a single CAS: worker pending→head_ready vs
+/// caller pending→abandoned — the loser never writes to req, so the
+/// client always gets exactly one response. While the engine stays
+/// silent the worker only touches the upstream socket, so the caller
+/// may answer 502 and abandon it; a late head is dropped. Once the
+/// head wins, the caller joins the worker for the rest of the exchange
+/// — buffered bodies and SSE streams legitimately run far past 2s —
+/// and the worker answers its own post-head failure (502 if it wrote
+/// nothing yet, else the exchange just closes).
+///
+/// All caller↔worker shared state lives in a heap RelayShared: on
+/// abandonment the caller's frame and request arena die while the
+/// worker is still running, so url/body/authorization are worker-owned
+/// copies. `req` is the one caller-owned object the worker uses — only
+/// after head_ready, which the caller can only observe while joined.
+const RELAY_DEADLINE_US: i128 = 2_000_000;
+
+const RelayPhase = enum(u8) { pending, head_ready, done, failed, abandoned };
+
+const RelayShared = struct {
+    res: RelayResult = .{},
+    phase: std.atomic.Value(RelayPhase) = .init(.pending),
+    // Set by the worker right before its first write to req. An error
+    // after head_ready but before this lets the worker answer a clean
+    // 502 itself; after it, the exchange is committed and only closed.
+    client_opened: std.atomic.Value(bool) = .init(false),
+    refs: std.atomic.Value(u32) = .init(2), // caller + worker
+    url: []u8 = "",
+    body: []u8 = "",
+    authorization: ?[]u8 = null,
+
+    fn release(self: *RelayShared) void {
+        if (self.refs.fetchSub(1, .acq_rel) == 1) {
+            const gpa = shared_frame_alloc;
+            if (self.url.len > 0) gpa.free(self.url);
+            if (self.body.len > 0) gpa.free(self.body);
+            if (self.authorization) |a| gpa.free(a);
+            gpa.destroy(self);
+        }
+    }
+};
+
+fn relayThread(io: std.Io, req: *std.http.Server.Request, shared: *RelayShared, wants_stream: bool, start_us: i128) void {
+    defer shared.release();
+    defer _ = in_flight_workers.fetchSub(1, .monotonic);
+    const out = relayResponse(std.heap.page_allocator, io, req, shared.url, shared.body, wants_stream, shared.authorization, start_us, shared) catch |err| {
+        if (err == error.Abandoned) return;
+        switch (shared.phase.load(.seq_cst)) {
+            .pending => shared.phase.store(.failed, .seq_cst),
+            // The worker won the socket: the caller joins on head_ready and
+            // never writes, so the failure must be answered here — a clean
+            // 502 if nothing went out yet, else the stream stays truncated.
+            .head_ready => {
+                if (!shared.client_opened.load(.seq_cst)) {
+                    writeJson(req, .bad_gateway, "{\"error\":{\"message\":\"engine unreachable\"}}") catch {};
+                }
+                shared.phase.store(.done, .seq_cst);
+            },
+            else => {},
+        }
+        return;
+    };
+    shared.res = out;
+    shared.phase.store(.done, .seq_cst);
+}
+
+fn relayWithDeadline(alloc: std.mem.Allocator, io: std.Io, req: *std.http.Server.Request, route: Route, forward_body: []u8, wants_stream: bool, authorization: ?[]const u8, start_us: i128) !RelayResult {
+    // Fail closed (error.PreResponse -> the caller's 502): the sync fallback
+    // relayResponse is unbounded, and a setup failure under memory pressure
+    // must not turn into an unkillable request. The slot reservation is
+    // first, so every path below owns exactly one slot to drop.
+    _ = alloc;
+    if (!reserveWorkerSlot()) return error.PreResponse;
+    const gpa = shared_frame_alloc;
+    const shared = gpa.create(RelayShared) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        return error.PreResponse;
+    };
+    shared.* = .{};
+    // refs=2 covers caller+worker upfront; on pre-spawn failure both are
+    // dropped here and the request fails closed.
+    shared.url = gpa.dupe(u8, route.url) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        shared.release();
+        shared.release();
+        return error.PreResponse;
+    };
+    shared.body = gpa.dupe(u8, forward_body) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        shared.release();
+        shared.release();
+        return error.PreResponse;
+    };
+    shared.authorization = if (authorization) |a| (gpa.dupe(u8, a) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        shared.release();
+        shared.release();
+        return error.PreResponse;
+    }) else null;
+    const thread = std.Thread.spawn(.{}, relayThread, .{ io, req, shared, wants_stream, start_us }) catch {
+        _ = in_flight_workers.fetchSub(1, .monotonic);
+        shared.release();
+        shared.release();
+        return error.PreResponse;
+    };
+    defer shared.release();
+    const started = nowUs();
+    while (nowUs() - started < RELAY_DEADLINE_US) {
+        switch (shared.phase.load(.seq_cst)) {
+            .pending => {},
+            // head means the worker's client writes are legitimate: the
+            // caller joins and takes the full exchange, however long.
+            .head_ready, .done => {
+                thread.join();
+                return shared.res;
+            },
+            .failed => {
+                thread.join();
+                return error.PreResponse;
+            },
+            // Only this function stores .abandoned — after the poll loop.
+            .abandoned => unreachable,
+        }
+        io.sleep(std.Io.Duration.fromMilliseconds(1), .awake) catch break;
+    }
+    // Deadline reached with the engine still silent. CAS pending→abandoned:
+    // exactly one side wins this transition — if the worker already
+    // signaled head_ready it owns the client writes, so join it and keep
+    // the response rather than double-writing a 502 over the live stream.
+    const prev = shared.phase.cmpxchgStrong(.pending, .abandoned, .seq_cst, .seq_cst);
+    if (prev == null) {
+        thread.detach();
+        return error.PreResponse;
+    }
+    switch (prev.?) {
+        .head_ready, .done => {
+            thread.join();
+            return shared.res;
+        },
+        .failed => {
+            thread.join();
+            return error.PreResponse;
+        },
+        .pending, .abandoned => unreachable,
+    }
+}
 /// Both modes use the same redirect policy and bounded JSON path before any SSE.
 fn relayResponse(
     alloc: std.mem.Allocator,
     io: std.Io,
     req: *std.http.Server.Request,
-    route: Route,
+    url: []const u8,
     forward_body: []u8,
     wants_stream: bool,
     authorization: ?[]const u8,
     start_us: i128,
+    shared: ?*RelayShared,
 ) !RelayResult {
     var result = RelayResult{};
     // errors before respondStreaming carry error.PreResponse (the caller
@@ -844,7 +1079,7 @@ fn relayResponse(
     var client: std.http.Client = .{ .io = io, .allocator = alloc };
     defer client.deinit();
 
-    const uri = std.Uri.parse(route.url) catch return error.PreResponse;
+    const uri = std.Uri.parse(url) catch return error.PreResponse;
     var up_req = client.request(.POST, uri, .{
         .headers = .{
             .content_type = .{ .override = "application/json" },
@@ -860,11 +1095,19 @@ fn relayResponse(
     result.ttft_us = nowUs() - start_us;
     const up_status: u16 = @intFromEnum(resp.head.status);
     result.status = up_status;
+    if (shared) |s| {
+        // CAS pending→head_ready so exactly one side owns the client
+        // socket from here on: if the caller already timed out and took
+        // .abandoned, this worker must never write to it.
+        if (s.phase.cmpxchgStrong(.pending, .head_ready, .seq_cst, .seq_cst) != null)
+            return error.Abandoned;
+    }
     var transfer_buffer: [16 * 1024]u8 = undefined;
     const up_reader = resp.reader(&transfer_buffer);
     if (!wants_stream or resp.head.status.class() != .success) {
         const limit: usize = if (resp.head.status.class() == .success) 8 << 20 else 1 << 20;
         const body = up_reader.allocRemaining(alloc, .limited(limit)) catch return error.PreResponse;
+        if (shared) |s| s.client_opened.store(true, .seq_cst);
         try writeJson(req, resp.head.status, body);
         // upstream-reported tokens + rate preferred over wall math
         result.completion_toks = scanJsonInt(body, "completion_tokens")
@@ -885,6 +1128,7 @@ fn relayResponse(
     // past this point the SSE response is committed; any failure closes
     // the stream with an error frame + [DONE] (never a bare drop)
     var sbuf: [8 * 1024]u8 = undefined;
+    if (shared) |s| s.client_opened.store(true, .seq_cst);
     var bw = req.respondStreaming(&sbuf, .{ .respond_options = .{
         .extra_headers = &.{
             .{ .name = "content-type", .value = "text/event-stream" },
@@ -930,6 +1174,41 @@ fn relayResponse(
     const counted: f64 = @floatFromInt(if (result.completion_toks > 0) result.completion_toks else relay.frames);
     if (decode_s > 0 and counted > 0) result.decode_tok_s = counted / decode_s;
     return result;
+}
+
+test "probe fails closed when the shared frame cannot be allocated" {
+    var failing = std.testing.FailingAllocator.init(std.heap.page_allocator, .{ .fail_index = 0 });
+    const old_alloc = shared_frame_alloc;
+    shared_frame_alloc = failing.allocator();
+    defer shared_frame_alloc = old_alloc;
+    const engine = Engine{ .name = "t", .url = "http://127.0.0.1:9", .model = "m" };
+    // No upstream call: the allocation fails before spawn or socket work.
+    try std.testing.expectEqual(false, engineAnswers(std.testing.allocator, std.testing.io, &engine));
+    try std.testing.expectEqual(@as(u32, 0), in_flight_workers.load(.monotonic));
+}
+
+test "relay fails closed on shared allocation failure and drops its slot" {
+    var failing = std.testing.FailingAllocator.init(std.heap.page_allocator, .{ .fail_index = 0 });
+    const old_alloc = shared_frame_alloc;
+    shared_frame_alloc = failing.allocator();
+    defer shared_frame_alloc = old_alloc;
+    const engine = Engine{ .name = "t", .url = "http://127.0.0.1:9", .model = "m" };
+    const route = Route{ .engine_name = "t", .url = engine.url, .wire_model = "m", .engine = &engine };
+    const body = try std.testing.allocator.alloc(u8, 0);
+    defer std.testing.allocator.free(body);
+    // req is never touched on this path: the allocation fails first.
+    try std.testing.expectError(error.PreResponse, relayWithDeadline(
+        std.testing.allocator, std.testing.io, undefined, route, body, false, null, 0));
+    try std.testing.expectEqual(@as(u32, 0), in_flight_workers.load(.monotonic));
+}
+
+test "worker slots reserve atomically and saturate exactly at the cap" {
+    var reserved: u32 = 0;
+    while (reserveWorkerSlot()) reserved += 1;
+    try std.testing.expectEqual(MAX_IN_FLIGHT_WORKERS, reserved);
+    try std.testing.expectEqual(MAX_IN_FLIGHT_WORKERS, in_flight_workers.load(.monotonic));
+    while (reserved > 0) : (reserved -= 1) _ = in_flight_workers.fetchSub(1, .monotonic);
+    try std.testing.expectEqual(@as(u32, 0), in_flight_workers.load(.monotonic));
 }
 
 pub fn main(init: std.process.Init) !void {
