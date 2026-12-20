@@ -5,13 +5,10 @@ name: Squeal CI share
 # `squeal run python` records each test file's result through the daemon;
 # `squeal export` writes the passing set for `ci select`/`ci proof` and the
 # daemons that import refs/squeal on pull requests.
+# Manual dispatch while Squeal v0.1.812 multi-project pytest exit-3 is resolved upstream;
+# gates.yaml and tier1-smoke.yml run the full Python, Zig, and Lean suites on every push to main.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "formal/lean/**"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
