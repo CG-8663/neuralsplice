@@ -1497,11 +1497,9 @@ fn reapSessionWorkersWindows(alloc: std.mem.Allocator, io: std.Io, session_name:
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId.ToString() + [char]9 + $_.CommandLine }",
     };
     var child = std.process.spawn(io, .{ .argv = &argv, .stdout = .pipe, .stderr = .ignore, .create_no_window = true }) catch return error.ProcessList;
-    // Any error below must not leak powershell.exe and its handles.
-    errdefer {
-        child.kill(io);
-        _ = child.wait(io) catch {};
-    }
+    // Any error or failed wait must not leak powershell.exe and its handles;
+    // in Zig 0.17 child.kill(io) already waits and is a no-op once wait() succeeds.
+    defer child.kill(io);
     var out = child.stdout orelse return error.ProcessList;
     var rbuf: [4096]u8 = undefined;
     var rd = out.reader(io, &rbuf);
