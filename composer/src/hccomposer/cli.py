@@ -139,7 +139,11 @@ def _bench_table(name: str, points: Sequence[Any], baseline: Mapping[str, Any] |
 
 def _bench(args: argparse.Namespace) -> int:
     engine = OpenAICompletions(args.url, args.model)
-    points = bench(engine, args.lengths, decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
+    try:
+        points = bench(engine, args.lengths, decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
+    except (OSError, ValueError) as error:
+        print(f"splice bench: {type(error).__name__}: {error}", file=sys.stderr)
+        return 1
     receipt: dict[str, Any] = {"points": [asdict(p) for p in points]}
     kv = None
     if args.kv_file:
@@ -158,12 +162,20 @@ def _bench(args: argparse.Namespace) -> int:
                   file=sys.stderr)
         else:
             url, base_model = picked
-            base_points = bench(OpenAICompletions(url, base_model), args.lengths,
-                                decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
-            baseline = {"url": url, "engine": asdict(cost_from_bench(url, base_points)),
-                        "points": [asdict(p) for p in base_points]}
-            out["baseline"] = baseline
-            out["vs_baseline"] = _vs_baseline(points, base_points)
+            try:
+                base_points = bench(OpenAICompletions(url, base_model), args.lengths,
+                                    decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
+            except (OSError, ValueError) as error:
+                # The baseline is a comparison, not the measurement: its failure
+                # is recorded on the receipt and the primary result still ships.
+                out["baseline_error"] = f"{type(error).__name__}: {error}"
+                print(f"splice bench: baseline {url} failed — {type(error).__name__}: {error}",
+                      file=sys.stderr)
+            else:
+                baseline = {"url": url, "engine": asdict(cost_from_bench(url, base_points)),
+                            "points": [asdict(p) for p in base_points]}
+                out["baseline"] = baseline
+                out["vs_baseline"] = _vs_baseline(points, base_points)
     _emit(out)
     _bench_table(args.name, points, baseline)
     return 0

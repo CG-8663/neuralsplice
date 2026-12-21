@@ -259,6 +259,45 @@ def test_bench_baseline_auto_says_when_nothing_else_answers(capsys, monkeypatch,
     assert "no other healthy engine" in cap.err
 
 
+@pytest.mark.parametrize(
+    "error", [ValueError("the engine's usage block has no prompt_tokens count: {}"), OSError("refused")]
+)
+def test_bench_failure_is_a_clean_error_not_a_traceback(capsys, monkeypatch, error):
+    from hccomposer import cli
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(cli, "bench", fail)
+    code = main(["bench", "http://127.0.0.1:9", "m", "--name", "e", "--lengths", "16"])
+    cap = capsys.readouterr()
+    assert code == 1
+    assert "splice bench:" in cap.err and cap.out == ""
+
+
+def test_bench_baseline_failure_keeps_the_primary_receipt(capsys, monkeypatch, reference):
+    from hccomposer import cli
+
+    ticks = itertools.count()
+    monkeypatch.setattr("hccomposer.cli.time.perf_counter", lambda: next(ticks) ** 2 * 1e-6)
+    real_bench = cli.bench
+
+    def selective(engine, lengths, **kwargs):
+        if engine.root == reference:
+            return real_bench(engine, lengths, **kwargs)
+        raise ValueError("the engine's usage block has no prompt_tokens count: {}")
+
+    monkeypatch.setattr(cli, "bench", selective)
+    code = main(["bench", reference, "m", "--name", "e", "--lengths", "16",
+                 "--baseline", "http://127.0.0.1:9"])
+    cap = capsys.readouterr()
+    receipt = json.loads(cap.out)
+    assert code == 0 and len(receipt["points"]) == 1
+    assert "baseline" not in receipt and "vs_baseline" not in receipt
+    assert "usage block" in receipt["baseline_error"]
+    assert "baseline http://127.0.0.1:9 failed" in cap.err
+
+
 def test_baseline_url_auto_returns_the_discovered_model(monkeypatch):
     from datetime import UTC, datetime
 

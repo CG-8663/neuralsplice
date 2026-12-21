@@ -529,3 +529,51 @@ def test_parallelism_discovery_is_per_model_and_does_not_change_health():
     engine = discovery.probe_endpoint("http://localhost:8080", get=get, clock=lambda: 0, now=NOW)
     assert engine.healthy and engine.models == ("one", "two")
     assert engine.capabilities == {"parallelism_by_model": {"one": tp}}
+
+
+def _usage_broken_server():
+    """A healthy /v1/models endpoint whose completions reply carries usage
+    counts in a shape the bench cannot read (the pre-fix crash class)."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, body: Any) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            if self.path == "/v1/models":
+                self._reply({"data": [{"id": "m"}]})
+            else:
+                self.send_error(404)
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self._reply({"choices": [{"text": "x"}], "usage": {"prompt_tokens": "many"}})
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_discover_bench_records_a_bad_engine_without_losing_the_snapshot(tmp_path, capsys):
+    """One engine whose bench reply is unusable must not crash the sweep:
+    the snapshot still emits, the engine stays listed with its error."""
+    for url in _usage_broken_server():
+        rc = main(["discover", "--endpoints", url, "--bench", "--lengths", "16",
+                   "--state", str(tmp_path / "topo.json")])
+        snapshot = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    engine = snapshot["engines"][0]
+    assert engine["healthy"] and engine["models"] == ["m"]
+    assert engine["error"].startswith("bench: ValueError:")
+    assert "cost" not in engine
+    assert json.loads((tmp_path / "topo.json").read_text())["engines"][0]["url"] == url
