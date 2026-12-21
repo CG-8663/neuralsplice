@@ -333,6 +333,15 @@ jobs:
           # (and test_metacontroller.py's splm-dump lookup) cannot run
           zig build -Dtarget=aarch64-macos --prefix zig-out-macos
 
+      - name: zig build windows (x86_64-windows-gnu cross, 5 exes)
+        run: |
+          set -e
+          cd layer-splice/native/splice-core
+          zig build windows
+          for exe in splice-core splice-engine-door splm-dump splice-heat-replay tier2-shm-tool; do
+            test -f "zig-out/windows/$exe.exe"
+          done
+
       - name: metacontroller python suite
         run: |
           cd layer-splice/tools

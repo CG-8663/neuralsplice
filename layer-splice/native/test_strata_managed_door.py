@@ -45,6 +45,20 @@ def _free_port():
         return sock.getsockname()[1]
 
 
+def _wait_http(addr, door, timeout=30):
+    # Channel files appear before serve() binds the listener; posting in
+    # that window is a ConnectionRefused flake, not a door failure.
+    deadline = time.monotonic() + timeout
+    while True:
+        assert door.poll() is None, "door exited before listening"
+        try:
+            with socket.create_connection((addr.rsplit(":", 1)[0], int(addr.rsplit(":", 1)[1])), timeout=1):
+                return
+        except OSError:
+            assert time.monotonic() < deadline, f"door never listened on {addr}"
+            time.sleep(0.05)
+
+
 def _make_tok_json(path: Path):
     # 24-token vocabulary (< FakeQ4Engine padded lm_head vocab of 32), mirroring
     # Qwen4's 248077 tokenizer vocab vs 248320 padded lm_head.
@@ -95,6 +109,7 @@ def test_q4_managed_and_positive_temperature(core):
             while not os.path.exists(mb.channel_path(session, "b2drv")):
                 assert door.poll() is None and time.monotonic() < deadline, "q4 door exited or made no channels"
                 time.sleep(0.05)
+            _wait_http(addr, door)
             worker = subprocess.Popen([str(q4_bin), "--serve", session, "drv2a", "b2drv", "22", str(tok_path)])
 
             def post(payload):
@@ -197,6 +212,7 @@ def main(core):
         while not os.path.exists(mb.channel_path(session, "b2drv")):
             assert door.poll() is None and time.monotonic() < deadline, "door exited or made no channels"
             time.sleep(0.05)
+        _wait_http(addr, door)
         worker = subprocess.Popen(["./test_strata_worker", "--serve", session, "drv2a", "b2drv", str(EOG)])
 
         def complete(n):

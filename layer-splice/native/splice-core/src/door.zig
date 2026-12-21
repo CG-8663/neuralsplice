@@ -17,6 +17,8 @@
 // close the SSE with an error frame and [DONE].
 const std = @import("std");
 const builtin = @import("builtin");
+const os = @import("os_compat.zig");
+const w32 = os.w32;
 const mailbox = @import("mailbox.zig");
 const driver = @import("driver.zig");
 const coherence = @import("coherence.zig");
@@ -184,9 +186,7 @@ fn rootOwner(name: []const u8) [32]u8 {
 }
 
 fn nowUs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
+    return os.nowUs();
 }
 
 /// POST `url` with JSON `payload`, return the response body (arena-owned).
@@ -445,6 +445,11 @@ const Door = struct {
     floor: NativeFloor = .{},
     draining: std.atomic.Value(bool) = .init(false),
     in_flight: std.atomic.Value(u32) = .init(0),
+    /// Windows Job Object for respawned workers: KILL_ON_JOB_CLOSE means a
+    /// door exit or crash never leaves a worker decoding on its channels.
+    /// Empty (handle == null) on POSIX, where reapSessionWorkersPosix and
+    /// SIGKILL do the equivalent.
+    job: os.Job = .{},
 
     // Under mu, after the final HTTP frame, including tokenization and queue time.
     fn checkFloor(self: *Door, start: i128, tokens: usize) void {
@@ -529,8 +534,7 @@ const Door = struct {
 };
 
 fn sleepNs(ns: u64) void {
-    var ts: std.c.timespec = .{ .sec = @intCast(ns / std.time.ns_per_s), .nsec = @intCast(ns % std.time.ns_per_s) };
-    _ = std.c.nanosleep(&ts, null);
+    os.sleepNs(ns);
 }
 
 var terminating = std.atomic.Value(bool).init(false);
@@ -574,6 +578,62 @@ fn armsHostReload(cfg: *const Config) bool {
     return cfg.host_profile_path != null;
 }
 
+/// Windows stand-in for the SIGTERM handler: console control events (Ctrl+C,
+/// Ctrl+Break, console close, logoff, shutdown) only set the flag. All
+/// shutdown work stays on the monitor thread, never inside the handler.
+fn consoleCtrl(dwCtrlType: w32.DWORD) callconv(.winapi) w32.BOOL {
+    return switch (dwCtrlType) {
+        // CTRL_C_EVENT, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT,
+        // CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT
+        0, 1, 2, 5, 6 => blk: {
+            terminating.store(true, .release);
+            break :blk 1;
+        },
+        else => 0,
+    };
+}
+
+/// One pass of the accept-side periodic checks: shutdown checkpoint, host
+/// profile reload, native handoff. Runs on the accept thread on POSIX and on
+/// a monitor thread on Windows — never inside a signal/console handler, and
+/// only with the door lock free so an in-flight decode is never raced.
+fn servePass(door: *Door, io: std.Io, session: *Session, persist: bool, host_profile_path: ?[]const u8) void {
+    if (persist and terminating.load(.acquire)) {
+        if (door.mu.tryLock()) {
+            session.mc.?.checkpoint();
+            if (session.router_state_path) |p| {
+                if (session.comp_router) |r| r.saveState(io, p) catch {};
+            }
+        }
+        std.process.exit(0);
+    }
+    // Re-read the host profile after a reload request. Like shutdown, only
+    // here and only with the lock free: a step never sees a half-applied
+    // profile, and a busy lock leaves the flag set to retry next pass. A
+    // profile that vanished or broke is not fatal; the last good one stands.
+    if (host_profile_path) |hp| reloadHostProfile(door, io, session, hp);
+    // The supervisor releases the model before exec'ing the measured server.
+    if (door.canHandoff()) std.process.exit(75);
+}
+
+/// Windows has no accept timeout (AFD handles, no ws2_32 poll), so the
+/// periodic checks run on this monitor thread at the same 250ms cadence the
+/// POSIX poll(2) wake provides.
+const ServeTick = struct {
+    door: *Door,
+    io: std.Io,
+    session: *Session,
+    persist: bool,
+    host_profile_path: ?[]const u8,
+
+    fn run(self: ServeTick) void {
+        while (true) {
+            sleepNs(250 * std.time.ns_per_ms);
+            servePass(self.door, self.io, self.session, self.persist, self.host_profile_path);
+        }
+    }
+};
+
 /// Serve forever: one thread per accepted connection. The mailbox is
 /// SPSC so pipeline work serializes on Door.mu; liveness endpoints stay
 /// concurrent and never block behind an in-flight or wedged request.
@@ -581,21 +641,32 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
     const addr = try std.Io.net.IpAddress.parseIp4(cfg.listen, cfg.port);
     var server = try @import("listen.zig").listenFree(io, &addr);
     var door = Door{ .io = io, .cfg = cfg, .session = session, .started_us = nowUs() };
+    if (builtin.os.tag == .windows) {
+        // KILL_ON_JOB_CLOSE takes every assigned worker down when the door exits.
+        door.job = try os.Job.create();
+    }
+    defer if (builtin.os.tag == .windows) door.job.close();
     door.snapMeta();
     const persist = session.mc != null and session.mc.?.cfg.mc_state_path != null;
     if (persist) {
         try session.mc.?.saveOnlineState(session.mc.?.cfg.mc_state_path.?);
-        std.posix.sigaction(.TERM, &.{
-            .handler = .{ .handler = requestShutdown },
-            .mask = std.posix.sigemptyset(),
-            .flags = std.posix.SA.RESTART,
-        }, null);
+        if (builtin.os.tag == .windows) {
+            _ = w32.SetConsoleCtrlHandler(consoleCtrl, 1);
+        } else {
+            std.posix.sigaction(.TERM, &.{
+                .handler = .{ .handler = requestShutdown },
+                .mask = std.posix.sigemptyset(),
+                .flags = std.posix.SA.RESTART,
+            }, null);
+        }
     }
-    // A host profile is re-read on USR1, so a change of power mode adapts the
-    // spill threshold without a restart: no teardown, no dropped request.
+    // A host profile is re-read on reload, so a change of power mode adapts
+    // the spill threshold without a restart: no teardown, no dropped request.
     // Taken from the door's own config, so it holds with --metacontroller off.
+    // On POSIX the supervisor sends USR1; on Windows there is no signal
+    // equivalent and the flag is simply never set (reload stays dormant).
     const host_profile_path = cfg.host_profile_path;
-    if (armsHostReload(cfg)) {
+    if (armsHostReload(cfg) and builtin.os.tag != .windows) {
         std.posix.sigaction(.USR1, &.{
             .handler = .{ .handler = requestHostReload },
             .mask = std.posix.sigemptyset(),
@@ -611,26 +682,19 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
         if (cfg.engine_name.len > 0) cfg.engine_name else "unnamed",
         if (start_path == .plain) "engine-native decode only, no Splice spec-decode active" else "Splice spec-decode active",
     });
+    const ticking = persist or cfg.native_us_per_token != 0 or host_profile_path != null;
+    if (builtin.os.tag == .windows and ticking) {
+        // ServeTick is passed by value: its fields point at serve's frame,
+        // which never returns, and a by-value arg keeps LLVM from reusing
+        // a dead stack slot for the thread's `self`.
+        const tick = ServeTick{ .door = &door, .io = io, .session = session, .persist = persist, .host_profile_path = host_profile_path };
+        if (std.Thread.spawn(.{}, ServeTick.run, .{tick})) |t| {
+            t.detach();
+        } else |_| {}
+    }
     while (true) {
-        if (persist or cfg.native_us_per_token != 0 or host_profile_path != null) {
-            // Only the accept thread handles shutdown. Never do I/O in a
-            // signal handler or race an in-flight decode's bandit updates.
-            if (persist and terminating.load(.acquire)) {
-                if (door.mu.tryLock()) {
-                    session.mc.?.checkpoint();
-                    if (session.router_state_path) |p| {
-                        if (session.comp_router) |r| r.saveState(io, p) catch {};
-                    }
-                }
-                std.process.exit(0);
-            }
-            // Re-read the host profile after a USR1. Like shutdown, only here and
-            // only with the lock free: a step never sees a half-applied profile,
-            // and a busy lock leaves the flag set to retry next pass. A profile
-            // that vanished or broke is not fatal; the last good one stands.
-            if (host_profile_path) |hp| reloadHostProfile(&door, io, session, hp);
-            // The supervisor releases the model before exec'ing the measured server.
-            if (door.canHandoff()) std.process.exit(75);
+        if (builtin.os.tag != .windows and ticking) {
+            servePass(&door, io, session, persist, host_profile_path);
             var fds = [_]std.posix.pollfd{.{ .fd = server.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
             if (std.posix.poll(&fds, 250) catch continue == 0) continue;
         }
@@ -664,16 +728,15 @@ pub fn targetRouter(input: *Channel, output: *Channel, alt: driver.TargetChannel
 }
 
 fn envSpecHash(name: [*:0]const u8) u64 {
-    const v = std.c.getenv(name) orelse return 0;
-    const t = std.mem.trim(u8, std.mem.span(v), " \t\n");
+    var buf: [256]u8 = undefined;
+    const raw = os.getEnvBuf(std.mem.sliceTo(name, 0), &buf) orelse return 0;
+    const t = std.mem.trim(u8, raw, " \t\n");
     const bare = if (std.mem.startsWith(u8, t, "0x")) t[2..] else t;
     return std.fmt.parseInt(u64, bare, 16) catch 0;
 }
 
 fn epochSec() i64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.REALTIME, &ts);
-    return @intCast(ts.sec);
+    return @intCast(@divTrunc(os.realUs(), 1_000_000));
 }
 
 fn handleConn(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, stream: std.Io.net.Stream) void {
@@ -685,12 +748,16 @@ fn handleConn(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *D
     var reader = stream.reader(io, &rbuf);
     var writer = stream.writer(io, &wbuf);
     defer stream.close(io);
-    const idle: std.c.timeval = .{ .sec = 30, .usec = 0 };
-    inline for (.{ std.posix.SO.RCVTIMEO, std.posix.SO.SNDTIMEO }) |option| {
-        std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, option, std.mem.asBytes(&idle)) catch return;
+    // AFD handles on Windows take no ws2_32 setsockopt — engine_door.zig
+    // sets the same precedent (no RCVTIMEO/SNDTIMEO/NODELAY there either).
+    if (builtin.os.tag != .windows) {
+        const idle: std.c.timeval = .{ .sec = 30, .usec = 0 };
+        inline for (.{ std.posix.SO.RCVTIMEO, std.posix.SO.SNDTIMEO }) |option| {
+            std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, option, std.mem.asBytes(&idle)) catch return;
+        }
+        const nodelay: c_int = 1;
+        std.posix.setsockopt(stream.socket.handle, std.posix.IPPROTO.TCP, std.posix.TCP.NODELAY, std.mem.asBytes(&nodelay)) catch {};
     }
-    const nodelay: c_int = 1;
-    std.posix.setsockopt(stream.socket.handle, std.posix.IPPROTO.TCP, std.posix.TCP.NODELAY, std.mem.asBytes(&nodelay)) catch {};
     // Reuse tokenizer connections across keep-alive requests on this client connection.
     var client: std.http.Client = .{ .io = io, .allocator = alloc };
     defer client.deinit();
@@ -725,6 +792,12 @@ fn contextError(alloc: std.mem.Allocator, n_prompt: usize, n_ctx: usize) ![]cons
 /// True once the client closed its end. Pipelined bytes mean it is still there. A
 /// half-closed client counts as gone, as llama-server's is_socket_alive reads it.
 fn peerGone(fd: std.posix.socket_t) bool {
+    // Zig 0.17 std.Io.net sockets are AFD device handles on Windows: no
+    // poll(2) and no recv(MSG_PEEK) without ws2_32 (both banned by the
+    // guardrails). Client-gone detection is POSIX-only; a disconnected
+    // client still fails the next response write with
+    // ConnectionResetByPeer and the connection is cleaned up there.
+    if (builtin.os.tag == .windows) return false;
     var fds = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
     if ((std.posix.poll(&fds, 0) catch return false) == 0) return false;
     if (fds[0].revents & (std.posix.POLL.ERR | std.posix.POLL.NVAL) != 0) return true;
@@ -1317,8 +1390,24 @@ extern "c" fn proc_listallpids(buffer: ?*anyopaque, buffersize: c_int) c_int;
 
 /// A surviving consumer would race the replacement on the SPSC mailbox.
 /// Never match a supervisor or a draft/alternate with the same session.
-fn reapSessionWorkers(alloc: std.mem.Allocator, session_name: []const u8, chan_in: []const u8) !void {
-    const self_pid = std.c.getpid();
+fn reapSessionWorkers(alloc: std.mem.Allocator, io: std.Io, session_name: []const u8, chan_in: []const u8, job: *os.Job) !void {
+    if (builtin.os.tag == .windows) {
+        // Workers this door spawned die with the job; the CIM sweep below
+        // covers workers a supervisor started before the door took over.
+        job.terminateAll();
+        // A terminated job is not reused for the next respawn cycle:
+        // close it and open a fresh one; fail respawn if creation fails so no
+        // worker can be spawned without KILL_ON_JOB_CLOSE ownership.
+        job.close();
+        job.* = try os.Job.create();
+        return reapSessionWorkersWindows(alloc, io, session_name, chan_in);
+    } else {
+        return reapSessionWorkersPosix(alloc, session_name, chan_in);
+    }
+}
+
+fn reapSessionWorkersPosix(alloc: std.mem.Allocator, session_name: []const u8, chan_in: []const u8) !void {
+    const self_pid = os.getpid();
     const ppid = std.c.getppid();
     const cbuf = try alloc.alloc(u8, 256 * 1024);
     if (builtin.os.tag == .macos) {
@@ -1355,6 +1444,81 @@ fn reapSessionWorkers(alloc: std.mem.Allocator, session_name: []const u8, chan_i
     }
 }
 
+/// Next whitespace-delimited token of a Windows command line. Quotes group
+/// (they are stripped from the returned token); `i` resumes after it.
+fn nextWinToken(cmdline: []const u8, i: *usize) ?[]const u8 {
+    while (i.* < cmdline.len and std.ascii.isWhitespace(cmdline[i.*])) i.* += 1;
+    if (i.* >= cmdline.len) return null;
+    const start = i.*;
+    var quoted = false;
+    while (i.* < cmdline.len) : (i.* += 1) {
+        const c = cmdline[i.*];
+        if (c == '"') {
+            quoted = !quoted;
+            continue;
+        }
+        if (!quoted and std.ascii.isWhitespace(c)) break;
+    }
+    var tok = cmdline[start..i.*];
+    if (tok.len >= 2 and tok[0] == '"' and tok[tok.len - 1] == '"') tok = tok[1 .. tok.len - 1];
+    return tok;
+}
+
+/// Windows command lines are one quoted string, not NUL-separated argv.
+/// Same match rule as matchesWorker: --session <name> and --chan-in <chan>
+/// as whole tokens. Best-effort on embedded \" escapes — our own worker_cmd
+/// values never contain them.
+fn matchesWorkerCmdline(cmdline: []const u8, session: []const u8, channel: []const u8) bool {
+    var session_hit = false;
+    var chan_hit = false;
+    var i: usize = 0;
+    _ = nextWinToken(cmdline, &i); // argv[0]: the image path
+    while (nextWinToken(cmdline, &i)) |tok| {
+        if (std.mem.eql(u8, tok, "--session")) {
+            session_hit = std.mem.eql(u8, nextWinToken(cmdline, &i) orelse return false, session);
+        } else if (std.mem.eql(u8, tok, "--chan-in")) {
+            chan_hit = std.mem.eql(u8, nextWinToken(cmdline, &i) orelse return false, channel);
+        }
+    }
+    return session_hit and chan_hit;
+}
+
+/// Windows has no /proc cmdline scan. Win32_Process exposes each process's
+/// command line; spawn it once, match in Zig (never in the PS string), and
+/// terminate matches. Best-effort parity with the POSIX sweep: a missing or
+/// failed enumeration is an error, not a kill — the job teardown above
+/// already covered every worker this door spawned.
+fn reapSessionWorkersWindows(alloc: std.mem.Allocator, io: std.Io, session_name: []const u8, chan_in: []const u8) !void {
+    const argv = [_][]const u8{
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId.ToString() + [char]9 + $_.CommandLine }",
+    };
+    var child = std.process.spawn(io, .{ .argv = &argv, .stdout = .pipe, .stderr = .ignore, .create_no_window = true }) catch return error.ProcessList;
+    // Any error or failed wait must not leak powershell.exe and its handles;
+    // in Zig 0.17 child.kill(io) already waits and is a no-op once wait() succeeds.
+    defer child.kill(io);
+    var out = child.stdout orelse return error.ProcessList;
+    var rbuf: [4096]u8 = undefined;
+    var rd = out.reader(io, &rbuf);
+    const text = rd.interface.allocRemaining(alloc, .limited(4 << 20)) catch return error.ProcessList;
+    defer alloc.free(text);
+    _ = child.wait(io) catch {};
+    const self_pid = os.getpid();
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const t = std.mem.trim(u8, line, " \t\r");
+        const tab = std.mem.indexOfScalar(u8, t, '\t') orelse continue;
+        const pid = std.fmt.parseInt(u32, t[0..tab], 10) catch continue;
+        if (pid == 0 or pid == self_pid) continue;
+        const cmdline = t[tab + 1 ..];
+        if (cmdline.len == 0) continue;
+        if (matchesWorkerCmdline(cmdline, session_name, chan_in)) _ = os.terminatePid(pid);
+    }
+}
+
 /// Collect exited children. respawnWorker's kill leaves corpses behind;
 /// without waitpid they linger as zombies across repeated
 /// crash-respawn cycles.
@@ -1369,6 +1533,30 @@ fn reapDeadChildren() void {
     }
 }
 
+/// Spawn a replacement worker, optionally bind it to the door job before
+/// waitReady, and kill the child on any failure so an unowned worker can never
+/// survive door teardown holding the mailbox.
+fn spawnManagedWorker(
+    io: std.Io,
+    argv: []const []const u8,
+    ready: ?[:0]const u8,
+    wait_s: f64,
+    job: anytype,
+    comptime enforce_job: bool,
+) !std.process.Child {
+    var child = try std.process.spawn(io, .{ .argv = argv });
+    errdefer child.kill(io);
+    // Assign before waitReady: a worker that dies during bring-up still
+    // joins the job, so door teardown can never orphan it. Child.id is the
+    // process HANDLE on Windows and a pid_t elsewhere.
+    if (enforce_job) {
+        const h = child.id orelse return error.JobAssign;
+        if (!job.assign(h)) return error.JobAssign;
+    }
+    try mailbox.waitReady(&child, ready, wait_s);
+    return child;
+}
+
 /// Recreate the session's channel files, re-attach the door's handles,
 /// spawn the resident worker, and wait for its ready file (or a fixed
 /// settle delay when the argv carries no --ready-file).
@@ -1377,7 +1565,7 @@ fn respawnWorker(door: *Door, alloc: std.mem.Allocator, io: std.Io) !void {
     const cmd = cfg.worker_cmd orelse return error.NoWorkerCmd;
     const session = door.session;
     const wc = try splitWorkerCmd(alloc, cmd);
-    try reapSessionWorkers(alloc, cfg.session_name, wc.chan_in orelse session.in_name);
+    try reapSessionWorkers(alloc, io, cfg.session_name, wc.chan_in orelse session.in_name, &door.job);
     reapDeadChildren();
     // Unlinking a channel leaves the old mapping valid until we commit both replacements.
     if (cfg.chans) |spec| {
@@ -1391,11 +1579,10 @@ fn respawnWorker(door: *Door, alloc: std.mem.Allocator, io: std.Io) !void {
     errdefer output.close();
     const ready = if (wc.ready_file) |p| try alloc.dupeSentinel(u8, p, 0) else null;
     if (ready) |p| {
-        if (std.c.unlink(p) != 0 and mailbox.pathExists(p)) return error.StaleReadyFile;
+        os.unlink(p);
+        if (mailbox.pathExists(p)) return error.StaleReadyFile;
     }
-    var child = try std.process.spawn(io, .{ .argv = wc.argv });
-    errdefer child.kill(io);
-    try mailbox.waitReady(&child, ready, cfg.respawn_wait_s);
+    _ = try spawnManagedWorker(io, wc.argv, ready, cfg.respawn_wait_s, &door.job, builtin.os.tag == .windows);
     session.drv_in.close();
     session.stage_out.close();
     session.drv_in.* = input.*;
@@ -1741,7 +1928,7 @@ test "handoff cannot cut off an admitted response" {
 
 test "completed HTTP requests drain the trace before an immediate supervisor exit" {
     const alloc = std.testing.allocator;
-    const path = try std.fmt.allocPrint(alloc, "/tmp/door-trace-{d}.jsonl", .{std.c.getpid()});
+    const path = try std.fmt.allocPrint(alloc, "/tmp/door-trace-{d}.jsonl", .{os.getpid()});
     defer alloc.free(path);
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
     var mc = metacontroller.MetaController.init(alloc, .{ .mode = .on });
@@ -1788,7 +1975,7 @@ test "a USR1 with no metacontroller is harmless: the flag clears and nothing els
 
 test "a pending USR1 re-reads the host profile in place and a broken one keeps the last" {
     const alloc = std.testing.allocator;
-    const path = try std.fmt.allocPrint(alloc, "/tmp/door-hostprofile-{d}.json", .{std.c.getpid()});
+    const path = try std.fmt.allocPrint(alloc, "/tmp/door-hostprofile-{d}.json", .{os.getpid()});
     defer alloc.free(path);
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
 
@@ -1837,7 +2024,7 @@ test "a pending USR1 re-reads the host profile in place and a broken one keeps t
 
 test "completed requests checkpoint online state before teardown" {
     const alloc = std.testing.allocator;
-    const path = try std.fmt.allocPrint(alloc, "/tmp/door-state-{d}.json", .{std.c.getpid()});
+    const path = try std.fmt.allocPrint(alloc, "/tmp/door-state-{d}.json", .{os.getpid()});
     defer alloc.free(path);
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
     const config = metacontroller.Config{ .mode = .online, .mc_state_path = path, .io = std.testing.io };
@@ -2082,7 +2269,7 @@ test "failed respawn leaves resident mailbox mappings usable" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const name = try std.fmt.allocPrint(a, "respawn-{d}-{d}", .{ std.c.getpid(), nowUs() });
+    const name = try std.fmt.allocPrint(a, "respawn-{d}-{d}", .{ os.getpid(), nowUs() });
     var buf: [mailbox.lsp1.LSP1_PATH_MAX]u8 = undefined;
     const dir = try mailbox.sessionDir(&buf, name);
     defer std.Io.Dir.cwd().deleteTree(std.testing.io, dir) catch {};
@@ -2129,7 +2316,7 @@ const SilentWorker = struct {
     spawns: []const u8,
 
     fn init(self: *SilentWorker, a: std.mem.Allocator) !void {
-        const name = try std.fmt.allocPrint(a, "silent-{d}-{d}", .{ std.c.getpid(), nowUs() });
+        const name = try std.fmt.allocPrint(a, "silent-{d}-{d}", .{ os.getpid(), nowUs() });
         var buf: [mailbox.lsp1.LSP1_PATH_MAX]u8 = undefined;
         const dir = try a.dupe(u8, try mailbox.sessionDir(&buf, name));
         const spec = "drv2a:u32:1x64;b2drv:u32:1x64";
@@ -2194,12 +2381,14 @@ test "a reply that lands after a streamed request failed never reaches the next 
 
 /// A connected socket pair: the door's end and the client's.
 fn clientPair() ![2]std.c.fd_t {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var fds: [2]std.c.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return error.SocketPair;
     return fds;
 }
 
 test "a client is gone once it closed its end, not while it waits or sends" {
+    if (builtin.os.tag == .windows) return;
     const fds = try clientPair();
     defer _ = std.c.close(fds[0]);
     try std.testing.expect(!peerGone(fds[0]));
@@ -2213,6 +2402,7 @@ test "a client is gone once it closed its end, not while it waits or sends" {
 }
 
 test "a client that hung up is not decoded for, and the worker is not restarted" {
+    if (builtin.os.tag == .windows) return;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2522,4 +2712,43 @@ test "a held sink keeps its text for one parsed frame" {
     try std.testing.expect(!sink.streamed);
     try std.testing.expectEqualStrings("<tool_call>{}</tool_call>", sink.text.items);
     try std.testing.expectEqual(@as(usize, 0), sink.sent);
+}
+
+test "failed job assignment aborts respawn and kills the spawned worker" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const MockJob = struct {
+        allow: bool,
+        seen_id: ?std.process.Child.Id = null,
+        pub fn assign(self: *@This(), id: std.process.Child.Id) bool {
+            self.seen_id = id;
+            return self.allow;
+        }
+    };
+
+    var rejecting = MockJob{ .allow = false };
+    try std.testing.expectError(
+        error.JobAssign,
+        spawnManagedWorker(std.testing.io, &.{ "/bin/sleep", "30" }, null, 1, &rejecting, true),
+    );
+    const dead_pid = rejecting.seen_id orelse return error.TestUnexpectedResult;
+    // errdefer child.kill(io) must have terminated and reaped the child.
+    try std.testing.expectEqual(@as(c_int, -1), std.c.kill(dead_pid, @enumFromInt(0)));
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ready = try std.fmt.allocPrintSentinel(a, "/tmp/door-job-assign-{d}-{d}.ready", .{ os.getpid(), nowUs() }, 0);
+    defer os.unlink(ready);
+    var accepting = MockJob{ .allow = true };
+    var child = try spawnManagedWorker(
+        std.testing.io,
+        &.{ "/bin/sh", "-c", "touch \"$1\"; exec sleep 30", "_", ready },
+        ready,
+        5,
+        &accepting,
+        true,
+    );
+    defer child.kill(std.testing.io);
+    try std.testing.expect(accepting.seen_id != null);
+    try std.testing.expectEqual(accepting.seen_id, child.id);
 }
