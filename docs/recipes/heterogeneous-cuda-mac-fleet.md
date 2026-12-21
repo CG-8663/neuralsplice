@@ -139,3 +139,11 @@ the first SSE event lands and token latency hides the LAN hop.
   when you want both reachable.
 - Link quality decides whether a remote engine is worth it: a 2 GB/s
   Thunderbolt link and a 100 Mb/s Wi-Fi hop are both "reachable".
+
+## Cross-box KV handoffs
+
+For a DGX Spark, RTX 5090, and Mac mini fleet, see the
+[cross-box xkv recipe](cross-box-xkv-spark-5090-mac.md): LAN-bound
+`xkv-bridge` prefill and decode services, matched-precision GGUFs via
+`tools/matched_gguf.py`, and `splice slot-relay` for containerized
+multi-box slot splits.
