@@ -1219,22 +1219,36 @@ def _reprofile_engine(args: argparse.Namespace, port: int) -> int:
 
 
 def _engines_install(args: argparse.Namespace) -> int:
-    if not args.engine:
+    auto = args.auto_install or getattr(args, "auto", False)
+    if args.engine:
+        candidates = [args.engine]
+    else:
         choices = recommend.recommendations(probe_host(), [])
         if not choices:
             print("splice engines install: no engine is recommended on this hardware — "
                   "pass a name (`splice engines recommend` lists candidates)", file=sys.stderr)
             return 1
-        args.engine = _install_choice(choices).engine
-    try:
-        plan, rc = recommend.run_install(
-            args.engine,
-            auto=args.auto_install,
-            dry_run=args.dry_run,
-        )
-    except RuntimeError as error:
-        print(f"splice engines install: {error}", file=sys.stderr)
-        return 1
+        # --auto walks every auto-installable candidate in rank order until
+        # one lands; the interactive path still takes just the top pick.
+        installable = [r.engine for r in choices if r.installable]
+        candidates = installable if auto and installable else [_install_choice(choices).engine]
+    plan, rc = None, 1
+    for engine in candidates:
+        args.engine = engine
+        try:
+            plan, rc = recommend.run_install(
+                engine,
+                auto=auto,
+                dry_run=args.dry_run,
+            )
+        except RuntimeError as error:
+            print(f"splice engines install: {error}", file=sys.stderr)
+            return 1
+        if plan is None or rc == 0:
+            break
+        if engine != candidates[-1]:
+            print(f"splice engines install: {engine} could not install (exit {rc}) — "
+                  "trying the next recommendation", file=sys.stderr)
     _emit(plan or {"engine": args.engine, "installed": False})
     if plan is None or rc != 0 or args.dry_run:
         return rc
@@ -1725,6 +1739,12 @@ def _parser() -> argparse.ArgumentParser:
         nargs="?",
         choices=sorted(recommend.ENGINE_CATALOG),
         help="default: recommended installer for this hardware",
+    )
+    command.add_argument(
+        "--auto",
+        action="store_true",
+        help="hands-off: no engine name needed — install the top auto-installable recommendation "
+        "without prompting, falling through to the next candidate when one cannot install",
     )
     command.add_argument("--auto-install", action="store_true", help="run the install without the confirm prompt")
     command.add_argument("--dry-run", action="store_true", help="print the install plan, change nothing")

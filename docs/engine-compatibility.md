@@ -120,7 +120,10 @@ splice probe-host            # this machine's GPUs and NPUs
 splice engines recommend     # engines this hardware is missing, ranked against the verified matrix
 ```
 
-Recommendations install nothing. `splice engines install` is the explicit opt-in.
+Recommendations install nothing. `splice engines install` is the explicit opt-in;
+`splice engines install --auto` is the hands-off form — it installs the top
+auto-installable recommendation without prompting and moves to the next
+candidate when one cannot install.
 
 ## Add an engine
 
