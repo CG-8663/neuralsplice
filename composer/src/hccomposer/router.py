@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable, Generator, Mapping, Sequence
@@ -287,6 +288,7 @@ class Router:
         ledger: ParityLedger,
         specfabric_executor: bool = False,
         handoff: HandoffRouter | None = None,
+        kv_quota_tokens: int = 0,
     ):
         self.handoff = handoff
         self.modes = {mode.label: (mode, fingerprint) for mode, fingerprint in modes}
@@ -322,6 +324,12 @@ class Router:
         # ratio (gap / mu), not absolute gap.
         self._session_last: dict[str, int] = {}
         self._session_mu: dict[str, float] = {}
+        # OECP-1 admission budget (SPEC OECP_ERR_CAPACITY): the sum of
+        # retained root-prefix tokens across sessions, not just the lease
+        # count, bounds the KV cache. 0 = no token quota (count only).
+        if kv_quota_tokens < 0:
+            raise ValueError("kv_quota_tokens must be >= 0")
+        self._kv_quota_tokens = kv_quota_tokens
 
     def handoff_node(self, *, engine: str, **options: Any) -> Node:
         """Bind a chat tier to a declared single, not an arbitrary model or a KV split.
@@ -498,6 +506,38 @@ class Router:
                 del self._roots[key]
             return len(keys)
 
+    def _kv_tokens_used(self) -> int:
+        """Root-prefix tokens retained across every lease, dead or held:
+        both still pin engine memory. Caller holds _retry_lock."""
+        return sum(len(lease.root_ids) for lease in self._roots.values())
+
+    def gc_sessions(self, session: str | None = None, keep_tokens: int | None = None) -> dict[str, Any]:
+        """DELETE /sessions: tail-GC root leases and report KV usage.
+
+        `session` restricts the sweep to one session; None sweeps them all.
+        `keep_tokens=N` retains each lease whose root prefix fits in N
+        tokens - the tail beyond N is garbage-collected (the OECP-1
+        commit_rewind contract: the next request re-seeds under a new
+        generation). Without keep_tokens every matching lease drops
+        (session_close). Deleting a held lease's entry is safe: the holder
+        keeps its object, and its generation never validates again.
+        """
+        with self._retry_lock:
+            dropped: dict[str, int] = {}
+            for key, lease in list(self._roots.items()):
+                if session is not None and lease.session != session:
+                    continue
+                if keep_tokens is not None and len(lease.root_ids) <= keep_tokens:
+                    continue
+                del self._roots[key]
+                dropped[lease.session] = dropped.get(lease.session, 0) + 1
+            return {
+                "dropped": sum(dropped.values()),
+                "sessions": dropped,
+                "kv_tokens_used": self._kv_tokens_used(),
+                "kv_quota_tokens": self._kv_quota_tokens,
+            }
+
     def _root_lease(self, session: str, root_ids: Sequence[int], engine: str) -> tuple[_RootLease | None, int]:
         """Acquire the session's root lease on `engine`; returns (lease, lease_new).
 
@@ -551,6 +591,24 @@ class Router:
                     # held in-flight - the request runs leaseless. Never
                     # evict a lease a request is extending.
                     return None, 1
+                if self._kv_quota_tokens > 0:
+                    # In-flight holds pin their tokens regardless of eviction;
+                    # when they plus this root already exceed the budget the
+                    # request must refuse BEFORE the eviction loop - evicting
+                    # idle leases could never free enough and only destroys
+                    # warm caches (also covers len(ids) > quota outright).
+                    held_tokens = sum(len(lease.root_ids) for lease in self._roots.values()
+                                      if lease.refcount > 0)
+                    if held_tokens + len(ids) > self._kv_quota_tokens:
+                        return None, 1
+                    while (self._kv_tokens_used() + len(ids) > self._kv_quota_tokens
+                           and self._evict_one_root()):
+                        pass
+                    if self._kv_tokens_used() + len(ids) > self._kv_quota_tokens:
+                        # OECP_ERR_CAPACITY: the token budget cannot free
+                        # enough because every live lease is held in-flight -
+                        # same leaseless fallback as the count refusal.
+                        return None, 1
                 self._root_generation += 1
                 lease = _RootLease(session, engine, self._root_generation, 1,
                                    now + self._root_ttl_s, ids, self._root_counter)
@@ -1138,7 +1196,8 @@ def _endpoint(spec: Mapping[str, Any], base: Path | None = None) -> Endpoint:
 
 def load_router(path: Path) -> Router:
     """A route file names the plan, the parity ledger (both relative to it) and each engine's endpoint.
-    Optional `"specfabric_executor": true` declares that a spec-fabric front door runs SpecFabric modes."""
+    Optional `"specfabric_executor": true` declares that a spec-fabric front door runs SpecFabric modes.
+    Optional `"kv_quota_tokens": N` bounds retained root-prefix tokens across sessions (0/absent: count only)."""
     config = json.loads(path.read_text())
     endpoints = {name: _endpoint(spec, path.parent) for name, spec in config["engines"].items()}
     router = Router(
@@ -1146,6 +1205,9 @@ def load_router(path: Path) -> Router:
         endpoints,
         ParityLedger(path.parent / config["ledger"]),
         specfabric_executor=bool(config.get("specfabric_executor", False)),
+        # Optional "kv_quota_tokens": retained root-prefix tokens across
+        # sessions (OECP-1 admission budget); absent or 0 = count budget only.
+        kv_quota_tokens=int(config.get("kv_quota_tokens", 0)),
     )
     if "handoff" in config:
         if any(ep.model == HANDOFF_MODEL for ep in endpoints.values()):
@@ -1195,6 +1257,30 @@ def make_server(router: Router, bind: str, port: int) -> ThreadingHTTPServer:
                 self._reply(400, {"error": {"code": 400, "message": f"the request body is not JSON: {error}"}})
             except RouteError as error:
                 self._reply(error.status, {"error": {"code": error.status, "message": str(error)}})
+
+        def do_DELETE(self) -> None:
+            split = urllib.parse.urlsplit(self.path)
+            if split.path != "/sessions":
+                self._reply(404, {"error": {"code": 404, "message": f"no route for {self.path}"}})
+                return
+            # keep_blank_values: an explicit "?session=" or "?keep_tokens=" is
+            # malformed input (400), never a silently broader sweep.
+            params = urllib.parse.parse_qs(split.query, keep_blank_values=True)
+            session = params.get("session", [None])[0]
+            if session is not None and not session:
+                self._reply(400, {"error": {"code": 400, "message": "session must be non-empty"}})
+                return
+            keep_tokens: int | None = None
+            if "keep_tokens" in params:
+                try:
+                    keep_tokens = int(params["keep_tokens"][0])
+                except ValueError:
+                    self._reply(400, {"error": {"code": 400, "message": "keep_tokens must be an integer"}})
+                    return
+                if keep_tokens < 0:
+                    self._reply(400, {"error": {"code": 400, "message": "keep_tokens must be >= 0"}})
+                    return
+            self._reply(200, router.gc_sessions(session=session, keep_tokens=keep_tokens))
 
         def _reply(self, status: int, payload: Mapping[str, Any]) -> None:
             data = json.dumps(payload).encode()
