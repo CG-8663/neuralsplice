@@ -1242,12 +1242,18 @@ def test_xkv_delta_handoffs_miss_hit_change_evict_and_fall_back_on_a_bad_digest(
         assert changed["composer"]["stages"]["xkv_prefix_hit"] is False
         assert changed["xkv"]["kv_bytes"] > 0 and changed["tokens"] == cold["tokens"]
 
-        # the receiver holds one snapshot per prefill node: the changed prefix evicted
-        # PROMPT's, so returning to it is a miss that republishes and then hits again
+        # the receiver holds a small LRU of snapshots per prefill node: a burst of
+        # distinct prefixes evicts the deep one, so PROMPT still hits but only on a
+        # shallower stem - it republishes the deep prefix and hits fully again
+        for prompt in ("seven a b c d e f", "six a b c d e", "five a b c d", "four a b c"):
+            churn = router.complete({**body, "prompt": prompt})
+            assert churn["composer"]["stages"]["xkv_prefix_hit"] is True
         evicted = router.complete(body)
-        assert evicted["composer"]["stages"]["xkv_prefix_hit"] is False
+        assert evicted["composer"]["stages"]["xkv_prefix_hit"] is True
         assert evicted["xkv"]["kv_bytes"] > warm["xkv"]["kv_bytes"]
-        assert router.complete(body)["composer"]["stages"]["xkv_prefix_hit"] is True
+        deep = router.complete(body)
+        assert deep["composer"]["stages"]["xkv_prefix_hit"] is True
+        assert deep["xkv"]["kv_bytes"] < evicted["xkv"]["kv_bytes"]
 
         # a receiver that claims a digest it does not hold: clean full-transfer fallback,
         # then the reseeded cache hits again
