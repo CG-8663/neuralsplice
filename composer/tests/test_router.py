@@ -1521,6 +1521,116 @@ def test_an_extended_root_keeps_its_ancestor_alive(lab):
     assert not any(lease.dead for lease in router._roots.values())
 
 
+def _delete(url: str, path: str) -> tuple[int, dict[str, Any]]:
+    request = urllib.request.Request(f"{url}{path}", method="DELETE")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
+def test_delete_sessions_drops_a_sessions_roots(lab):
+    """DELETE /sessions?session=... closes the session's leases; the next
+    request re-fills under a new generation."""
+    router, url = lab.router()
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3}
+    _, first = call(url, body)
+    status, reply = _delete(url, "/sessions?session=jobA")
+    assert status == 200
+    assert reply["dropped"] == 1 and reply["sessions"] == {"jobA": 1}
+    assert not router._roots
+    _, second = call(url, body)
+    assert second["timings"]["lease_new"] == 1
+    assert second["timings"]["root_epoch"] != first["timings"]["root_epoch"]
+
+
+def test_delete_sessions_keep_tokens_tail_gcs_overlong_roots(lab):
+    """keep_tokens=N retains each lease whose root prefix fits in N tokens;
+    the tail beyond N is garbage-collected."""
+    router, url = lab.router()
+    _acquire(router, "jobA", [1, 2, 3])
+    _acquire(router, "jobA", [1, 2, 3, 4, 5])
+    _acquire(router, "jobB", [9, 9, 9, 9])
+    status, reply = _delete(url, "/sessions?session=jobA&keep_tokens=3")
+    assert status == 200
+    assert reply["dropped"] == 1 and reply["sessions"] == {"jobA": 1}
+    assert reply["kv_tokens_used"] == 3 + 4
+    held = {(lease.session, lease.root_ids) for lease in router._roots.values()}
+    assert held == {("jobA", (1, 2, 3)), ("jobB", (9, 9, 9, 9))}
+
+
+def test_delete_sessions_without_session_sweeps_all_sessions(lab):
+    router, url = lab.router()
+    _acquire(router, "jobA", [1, 2, 3])
+    _acquire(router, "jobB", [4, 5])
+    status, reply = _delete(url, "/sessions")
+    assert status == 200
+    assert reply["dropped"] == 2 and reply["sessions"] == {"jobA": 1, "jobB": 1}
+    assert not router._roots
+
+
+def test_delete_sessions_on_an_unknown_session_is_a_noop(lab):
+    router, url = lab.router()
+    _acquire(router, "jobA", [1, 2, 3])
+    status, reply = _delete(url, "/sessions?session=ghost")
+    assert status == 200 and reply["dropped"] == 0 and len(router._roots) == 1
+
+
+def test_delete_sessions_rejects_bad_params_and_unknown_paths(lab):
+    _, url = lab.router()
+    assert _delete(url, "/sessions?keep_tokens=abc")[0] == 400
+    assert _delete(url, "/sessions?keep_tokens=-1")[0] == 400
+    assert _delete(url, "/sessions?keep_tokens=")[0] == 400
+    assert _delete(url, "/sessions?session=")[0] == 400
+    assert _delete(url, "/v1/completions")[0] == 404
+
+
+def test_kv_quota_evicts_under_token_pressure(lab):
+    """OECP-1 admission budget: retained root tokens, not just the lease
+    count, bound the cache; pressure evicts in the CoRE/APP order."""
+    router, _ = lab.router()
+    router._kv_quota_tokens = 8
+    _acquire(router, "sA", [1, 1, 1, 1])
+    _acquire(router, "sB", [2, 2, 2, 2])
+    # Revisit sA so sB holds the larger gap: pressure evicts sB first.
+    _acquire(router, "sA", [1, 1, 1, 1])
+    _acquire(router, "sC", [3, 3, 3, 3])  # 12 > 8: one 4-token victim goes
+    held = {(lease.session, lease.root_ids) for lease in router._roots.values()}
+    assert held == {("sA", (1, 1, 1, 1)), ("sC", (3, 3, 3, 3))}
+    assert router._kv_tokens_used() == 8
+
+
+def test_kv_quota_refusal_runs_leaseless_when_every_lease_is_held(lab):
+    """Never evict an in-flight lease: a request whose admission cannot fit
+    the quota runs leaseless rather than kill a live hold."""
+    router, _ = lab.router()
+    router._kv_quota_tokens = 4
+    held_lease, _ = router._root_lease("sA", [1, 1, 1, 1], "apple")  # refcount 1
+    lease, fills = router._root_lease("sB", [2, 2], "apple")
+    assert lease is None and fills == 1
+    router._release_root(held_lease)
+
+
+def test_kv_quota_admits_a_root_larger_than_the_budget_leaseless(lab):
+    router, _ = lab.router()
+    router._kv_quota_tokens = 4
+    lease, fills = router._root_lease("sA", [9] * 9, "apple")
+    assert lease is None and fills == 1
+    assert not router._roots
+
+
+def test_route_json_kv_quota_tokens_wires_the_router(lab, tmp_path):
+    route = tmp_path / "route.json"
+    route.write_text(json.dumps({
+        "plan": "plan.json", "ledger": "ledger", "kv_quota_tokens": 4096,
+        "engines": {name: {"url": lab.urls[name], "model": f"qwen-{name}"}
+                    for name in lab.engines},
+    }))
+    router = load_router(route)
+    assert router._kv_quota_tokens == 4096
+
+
 def test_splice_serve_stateful_route_uses_the_router(tmp_path):
     """`splice serve ROUTE.json` must not exec splice-engine-door when the
     route declares stateful endpoints: the Router owns xkv/slot/specfabric
