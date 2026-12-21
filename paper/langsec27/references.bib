@@ -1,5 +1,5 @@
 % Bibliography for LangSec 2027 (IEEE S&P Workshops, May 20, 2027)
-% All entries verified against canonical venue records and paper/references.bib.
+% All 22 entries independently verified against Crossref, USENIX, arXiv, and ACM/Springer records (2026-12-21).
 
 @article{sassaman2011halting,
   author  = {Len Sassaman and Meredith L. Patterson and Sergey Bratus and Anna Shubina},
@@ -24,7 +24,7 @@
 }
 
 @article{sassaman2013formal,
-  author  = {Len Sassaman and Meredith L. Patterson and Sergey Bratus and Michael E. Locasto and Anna Shubina},
+  author  = {Len Sassaman and Meredith L. Patterson and Sergey Bratus and Michael E. Locasto},
   title   = {Security Applications of Formal Language Theory},
   journal = {IEEE Systems Journal},
   volume  = {7},
@@ -36,9 +36,9 @@
 }
 
 @inproceedings{momot2016seven,
-  author    = {Fedor Momot and Sergey Bratus and Sven M. Hallberg and Michael L. Patterson},
+  author    = {Falcon Momot and Sergey Bratus and Sven M. Hallberg and Meredith L. Patterson},
   title     = {The Seven Turrets of Babel: A Taxonomy of {LangSec} Errors and How to Expunge Them},
-  booktitle = {Proceedings of the IEEE Cybersecurity Development Conference (SecDev)},
+  booktitle = {Proc. IEEE Cybersecurity Development Conf. (SecDev)},
   pages     = {45--52},
   year      = {2016},
   doi       = {10.1109/SecDev.2016.019}
@@ -47,7 +47,7 @@
 @inproceedings{brubaker2014frankencerts,
   author    = {Chad Brubaker and Suman Jana and Baishakhi Ray and Sarfraz Khurshid and Vitaly Shmatikov},
   title     = {Using Frankencerts for Automated Adversarial Testing of Certificate Validation in {SSL/TLS} Implementations},
-  booktitle = {Proceedings of the IEEE Symposium on Security and Privacy (S\&P)},
+  booktitle = {Proc. IEEE Symp. Security and Privacy (S\&P)},
   pages     = {114--129},
   year      = {2014},
   doi       = {10.1109/SP.2014.15}
@@ -56,7 +56,7 @@
 @inproceedings{bangert2014nail,
   author    = {Julian Bangert and Nickolai Zeldovich},
   title     = {Nail: A Practical Tool for Parsing and Generating Data Formats},
-  booktitle = {Proceedings of the 11th USENIX Symposium on Operating Systems Design and Implementation (OSDI)},
+  booktitle = {Proc. 11th USENIX Symp. Operating Systems Design and Implementation (OSDI)},
   pages     = {615--628},
   year      = {2014}
 }
@@ -64,7 +64,7 @@
 @inproceedings{ramananandro2019everparse,
   author    = {Tahina Ramananandro and Antoine Delignat-Lavaud and C{\'e}dric Fournet and Nikhil Swamy and Tej Chajed and Nadim Kobeissi and Jonathan Protzenko},
   title     = {{EverParse}: Verified Secure Zero-Copy Parsers for Authenticated Message Formats},
-  booktitle = {Proceedings of the 28th USENIX Security Symposium},
+  booktitle = {Proc. 28th USENIX Security Symp.},
   pages     = {1465--1482},
   year      = {2019}
 }
@@ -72,7 +72,7 @@
 @article{delaware2019narcissus,
   author  = {Benjamin Delaware and Sorawit Suriyakarn and Cl{\'e}ment Pit-Claudel and Qianchuan Ye and Adam Chlipala},
   title   = {Narcissus: Correct-by-Construction Derivation of Decoders and Encoders from Binary Formats},
-  journal = {Proceedings of the ACM on Programming Languages (ICFP)},
+  journal = {Proc. ACM Program. Lang. (ICFP)},
   volume  = {3},
   number  = {ICFP},
   pages   = {82:1--82:29},
@@ -103,13 +103,17 @@
 @inproceedings{leviathan2023speculative,
   author    = {Yaniv Leviathan and Matan Kalman and Yossi Matias},
   title     = {Fast Inference from Transformers via Speculative Decoding},
-  booktitle = {Proceedings of the 40th International Conference on Machine Learning (ICML)},
+  booktitle = {Proc. 40th Int. Conf. Machine Learning (ICML)},
+  series    = {PMLR},
+  volume    = {202},
+  pages     = {19274--19286},
   year      = {2023}
 }
 
 @misc{chen2023speculative,
   author        = {Charlie Chen and Sebastian Borgeaud and Geoffrey Irving and Jean-Baptiste Lespiau and Laurent Sifre and John Jumper},
   title         = {Accelerating Large Language Model Decoding with Speculative Sampling},
+  howpublished  = {arXiv:2302.01318},
   year          = {2023},
   eprint        = {2302.01318},
   archivePrefix = {arXiv},
@@ -119,22 +123,25 @@
 @inproceedings{kwon2023vllm,
   author    = {Woosuk Kwon and Zhuohan Li and Siyuan Zhuang and Ying Sheng and Lianmin Zheng and Cody Hao Yu and Joseph E. Gonzalez and Hao Zhang and Ion Stoica},
   title     = {Efficient Memory Management for Large Language Model Serving with {PagedAttention}},
-  booktitle = {Proceedings of the 29th ACM Symposium on Operating Systems Principles (SOSP)},
+  booktitle = {Proc. 29th ACM Symp. Operating Systems Principles (SOSP)},
   pages     = {611--626},
-  year      = {2023}
+  year      = {2023},
+  doi       = {10.1145/3600006.3613165}
 }
 
 @inproceedings{zheng2024sglang,
   author    = {Lianmin Zheng and Liangsheng Yin and Zhiqiang Xie and Chuyue Sun and Jeff Huang and Cody Hao Yu and Shiyi Cao and Christos Kozyrakis and Ion Stoica and Joseph E. Gonzalez and Clark Barrett and Ying Sheng},
   title     = {{SGLang}: Efficient Execution of Structured Language Model Programs},
   booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume    = {37},
+  pages     = {62557--62583},
   year      = {2024}
 }
 
 @inproceedings{zhong2024distserve,
   author    = {Yinmin Zhong and Shengyu Liu and Junda Chen and Jianbo Hu and Yibo Zhu and Xuanzhe Liu and Xin Jin and Hao Zhang},
   title     = {{DistServe}: Disaggregating Prefill and Decoding for Goodput-Optimized Large Language Model Serving},
-  booktitle = {Proceedings of the 18th USENIX Symposium on Operating Systems Design and Implementation (OSDI)},
+  booktitle = {Proc. 18th USENIX Symp. Operating Systems Design and Implementation (OSDI)},
   pages     = {193--210},
   year      = {2024}
 }
@@ -142,20 +149,24 @@
 @inproceedings{liu2024cachegen,
   author    = {Yuhan Liu and Hanchen Li and Yihua Cheng and Siddhant Ray and Yuyang Huang and Qizheng Zhang and Kuntai Du and Jiayi Yao and Shan Lu and Ganesh Ananthanarayanan and Michael Maire and Henry Hoffmann and Ari Holtzman and Junchen Jiang},
   title     = {{CacheGen}: {KV} Cache Compression and Streaming for Fast Large Language Model Serving},
-  booktitle = {Proceedings of the ACM SIGCOMM 2024 Conference},
-  year      = {2024}
+  booktitle = {Proc. ACM SIGCOMM Conf.},
+  pages     = {38--56},
+  year      = {2024},
+  doi       = {10.1145/3651890.3672274}
 }
 
 @inproceedings{qin2025mooncake,
-  author    = {Ruoyu Qin and Zheming Li and Weiran He and Mingxing Zhang and Yongwei Wu and Weimin Zheng and Xinran Xu},
-  title     = {Mooncake: A {KVCache}-Centric Disaggregated Architecture for {LLM} Serving},
-  booktitle = {Proceedings of the 23rd USENIX Conference on File and Storage Technologies (FAST)},
+  author    = {Ruoyu Qin and Zheming Li and Weiran He and Jialei Cui and Feng Ren and Mingxing Zhang and Yongwei Wu and Weimin Zheng and Xinran Xu},
+  title     = {Mooncake: Trading More Storage for Less Computation --- A {KVCache}-centric Architecture for Serving {LLM} Chatbot},
+  booktitle = {Proc. 23rd USENIX Conf. File and Storage Technologies (FAST)},
+  pages     = {155--170},
   year      = {2025}
 }
 
 @misc{liu2025lmcache,
   author        = {Yuhan Liu and Yihua Cheng and Jiayi Yao and Yuwei An and Xiaokun Chen and Shaoting Feng and Yuyang Huang and Samuel Shen and Rui Zhang and Kuntai Du and Junchen Jiang},
   title         = {{LMCache}: An Efficient {KV} Cache Layer for Enterprise-Scale {LLM} Inference},
+  howpublished  = {arXiv:2510.09665},
   year          = {2025},
   eprint        = {2510.09665},
   archivePrefix = {arXiv},
@@ -165,13 +176,14 @@
 @inproceedings{yang2025gateddeltanet,
   author    = {Songlin Yang and Jan Kautz and Ali Hatamizadeh},
   title     = {Gated Delta Networks: Improving {Mamba2} with Delta Rule},
-  booktitle = {International Conference on Learning Representations (ICLR)},
+  booktitle = {Int. Conf. Learning Representations (ICLR)},
   year      = {2025}
 }
 
 @misc{wang2026samepath,
   author        = {Yifei Wang and Jianxing Qin and Hancheng Ye and Qinsi Wang and Tingjun Chen and Hai Li and Danyang Zhuo and Yiran Chen},
   title         = {{SamePath}: Full-Stack Deterministic {LLM} Inference Across {GPU} Generations and Vendors},
+  howpublished  = {arXiv:2612.11575},
   year          = {2026},
   eprint        = {2612.11575},
   archivePrefix = {arXiv},
@@ -181,6 +193,7 @@
 @misc{mao2026bitexact,
   author        = {Yu Mao},
   title         = {{BitExact LLM}: Cross-Hardware Bit-Identical {BF16} Inference with Cryptographic Execution Receipts},
+  howpublished  = {arXiv:2612.14014},
   year          = {2026},
   eprint        = {2612.14014},
   archivePrefix = {arXiv},
@@ -190,6 +203,7 @@
 @misc{singh2026blaze,
   author        = {Manjeet Singh},
   title         = {Blaze: Portable {ML} Compilation From Plain Loops for Humans and Agents},
+  howpublished  = {arXiv:2612.13627},
   year          = {2026},
   eprint        = {2612.13627},
   archivePrefix = {arXiv},
