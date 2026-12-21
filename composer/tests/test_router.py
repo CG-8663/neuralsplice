@@ -1607,8 +1607,8 @@ def test_kv_quota_refusal_runs_leaseless_when_every_lease_is_held(lab):
     the quota runs leaseless rather than kill a live hold."""
     router, _ = lab.router()
     router._kv_quota_tokens = 4
-    held_lease, _ = router._root_lease("sA", [1, 1, 1, 1], "apple")  # refcount 1
-    lease, fills = router._root_lease("sB", [2, 2], "apple")
+    held_lease, _, _parked = router._root_lease("sA", [1, 1, 1, 1], "apple")  # refcount 1
+    lease, fills, _parked = router._root_lease("sB", [2, 2], "apple")
     assert lease is None and fills == 1
     router._release_root(held_lease)
 
@@ -1616,7 +1616,7 @@ def test_kv_quota_refusal_runs_leaseless_when_every_lease_is_held(lab):
 def test_kv_quota_admits_a_root_larger_than_the_budget_leaseless(lab):
     router, _ = lab.router()
     router._kv_quota_tokens = 4
-    lease, fills = router._root_lease("sA", [9] * 9, "apple")
+    lease, fills, _parked = router._root_lease("sA", [9] * 9, "apple")
     assert lease is None and fills == 1
     assert not router._roots
 
@@ -1628,7 +1628,7 @@ def test_kv_quota_oversized_refusal_preserves_idle_leases(lab):
     router, _ = lab.router()
     router._kv_quota_tokens = 4
     _acquire(router, "sA", [1, 1, 1, 1])
-    lease, fills = router._root_lease("sB", [9] * 9, "apple")
+    lease, fills, _parked = router._root_lease("sB", [9] * 9, "apple")
     assert lease is None and fills == 1
     assert {(l.session, l.root_ids) for l in router._roots.values()} == {("sA", (1, 1, 1, 1))}
 
@@ -1639,9 +1639,9 @@ def test_kv_quota_held_blocked_refusal_preserves_idle_leases(lab):
     refusal - nothing could have freed enough anyway."""
     router, _ = lab.router()
     router._kv_quota_tokens = 4
-    held, _ = router._root_lease("sH", [1, 1], "apple")  # held in-flight, 2 tokens
+    held, _, _parked = router._root_lease("sH", [1, 1], "apple")  # held in-flight, 2 tokens
     _acquire(router, "sI", [2, 2])                       # idle, 2 tokens
-    lease, fills = router._root_lease("sB", [3, 3, 3], "apple")  # held 2 + 3 > 4
+    lease, fills, _parked = router._root_lease("sB", [3, 3, 3], "apple")  # held 2 + 3 > 4
     assert lease is None and fills == 1
     assert {(l.session, l.root_ids) for l in router._roots.values()} == {
         ("sH", (1, 1)), ("sI", (2, 2)),
