@@ -457,7 +457,7 @@ A common objection to strict exactness gates in LLM serving is that floating-poi
 
 With stock unpatched batching, batched logit rows match serial single-row decode on only \textbf{1/36} rows on RTX 5060 Ti (\code{sm\_\allowbreak 120}) and at most \textbf{4/36} rows on the other four GPU architectures. Downstream, uncalibrated native speculative modes silently diverge from their own plain greedy reference: native \code{draft-simple} matches only \textbf{8/20} replies on RTX 5090 (\code{Qwen3-14B}) and \textbf{4/6} replies on RTX 5060 Ti, while native MLX multi-token prediction (MTP) on Apple M1 Max (\code{Qwen4-35B-A3B}) diverges on \textbf{12/12} prompts (\fpath{0/12} exact).
 
-By contrast, when guarded by startup exactness calibration and parity-gated split \code{VERIFY}, every logit of every row (248,320 logits/row on \code{Qwen4-35B-A3B}) matches serial decode bit for bit: \textbf{176/176} rows through width 9 on RTX 5090, RTX 5060 Ti, and GB10, \textbf{36/36} rows through width 4 on A100, L40S, H200, and GB10 dense \code{Qwen3-14B}/\code{32B}, and \textbf{12/12} (RTX 5060 Ti) plus \textbf{16/16} (GB10) bit-exact recurrent rollbacks.
+By contrast, when guarded by startup exactness calibration and parity-gated split \code{VERIFY}, every logit of every row (248,320 logits/row on \code{Qwen4-35B-A3B}) matches serial decode bit for bit: \textbf{176/176} rows through width 9 on RTX 5090, RTX 5060 Ti, and GB10, \textbf{36/36} rows through width 4 on dense \code{Qwen3-4B} (A100, L40S, H200) and \code{Qwen3-14B}/\code{32B} (GB10), and \textbf{12/12} (RTX 5060 Ti) plus \textbf{16/16} (GB10) bit-exact recurrent rollbacks.
 
 Equally important is \emph{conservative fail-closed refusal}:
 \begin{itemize}
