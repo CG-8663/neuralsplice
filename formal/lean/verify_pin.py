@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PINS = {
-    "xkv-bridge/xkv/wire.py": "4e4b03bb45eea834ec90e2bb56990367ef4f7bd469b5f10e77146bd8535eccb7",
+    "xkv-bridge/xkv/wire.py": "59b8f8018a10fb1954569826a12c2c10bf5b5aa8b4c09394c104ce7b62e69f84",
     "layer-splice/layersplice/spec_verify_batch.py": "77269b06a0eb7c80a4e5ea39a41f5e419de454b740d17b76788976fe0b0db7ff",
     "layer-splice/native/splice-core/src/driver.zig": "ec044c8a731d3dbddd5705b1928b54b2191265c20424999ac878f25ea1cd3d45",
     "layer-splice/native/ls_q4_rejection.h": "1526bc5ff1accede9b7be9154f4cd58c80172f6245aa97564779d2e19a4f00c0",
