@@ -178,15 +178,12 @@ def is_augur_ready(ready_reply: Any) -> bool:
             return True
     if _has_augur_key(ready_reply):
         return True
-    if _mapping_get(ready_reply, TELEMETRY_KEY) is not None:
-        return True
-    ready = ready_reply.get("ready")
-    status = ready_reply.get("status")
-    version = ready_reply.get("version")
-    model = ready_reply.get("model", ready_reply.get("model_id"))
-    if isinstance(ready, bool) and isinstance(version, str) and model is not None:
-        return True
-    return status in {"ready", "ok", "healthy"} and isinstance(version, str) and isinstance(model, str)
+    # A generic `{"ready": true, "version": ..., "model": ...}` shape is not
+    # enough: detect_family probes augur before mtplx/strata/tensorfold/
+    # yasakani, so any engine answering with a plain readiness object would
+    # be hijacked as augur. Only an explicit marker, an augur_* key, or
+    # augur_telemetry decides.
+    return _mapping_get(ready_reply, TELEMETRY_KEY) is not None
 
 
 def is_augur_models_reply(models_reply: Any) -> bool:

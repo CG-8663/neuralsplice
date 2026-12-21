@@ -569,7 +569,8 @@ class Splice:
                 from hccomposer.planner import Request
                 single = self._router._best_single(Request(decision["prompt_tokens"], max_tokens),
                                                    AUTO if model in AUTO_MODELS else model, label)
-                result = self.complete({**body, "model": single}, on_text)
+                result = self.complete({**body, "model": single}, on_text,
+                                       headers=headers)
                 result["model"] = model
                 result["splice"]["fallback"] = {"from": label, "error": str(error)}
                 return result
@@ -712,7 +713,7 @@ class Splice:
         parts: list[str] = []
         chat = "messages" in body
         if body.get("model") == HANDOFF_MODEL and self._router.uses_handoff(HANDOFF_MODEL):
-            for chunk in stream_frames(self.complete(body)):
+            for chunk in stream_frames(self.complete(body, headers=headers)):
                 send(chunk)
             return
         if self._native_chat(body):
@@ -739,7 +740,7 @@ class Splice:
             parts.append(text)
             send(frame(text))
 
-        resp = self.complete(body, on_text=emit)
+        resp = self.complete(body, on_text=emit, headers=headers)
         choice = resp["choices"][0]
         text = choice.get("text") or (choice.get("message") or {}).get("content") or ""
         emitted = "".join(parts)

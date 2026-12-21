@@ -55,8 +55,30 @@ def test_ready_and_models_fingerprints():
         "augur_telemetry": {"queue_depth": 0},
     })
     assert augur.is_augur_ready({"engine": "R4ZZ3/Augur", "status": "ready"})
+    assert augur.is_augur_ready({"augur_queue_depth": 0})
     assert not augur.is_augur_ready({"status": "ok"})
     assert not augur.is_augur_ready({"status": "ready", "model": "m"})  # no version/ready marker
+
+
+def test_ready_requires_an_explicit_augur_marker():
+    # A generic readiness shape is not augur: discovery probes augur before
+    # mtplx/strata/tensorfold/yasakani, so a plain {"ready", "version",
+    # "model"} object from any other engine must not be hijacked.
+    assert not augur.is_augur_ready({
+        "ready": True, "version": "1.0", "model": "some-model"})
+    assert not augur.is_augur_ready({
+        "status": "ready", "version": "1.0", "model": "some-model"})
+    assert not augur.is_augur_ready({
+        "status": "healthy", "version": "1.0", "model": "some-model"})
+    # The same shapes classify once an explicit marker is present.
+    assert augur.is_augur_ready({
+        "ready": True, "version": "1.0", "model": "r4zz3-qwen",
+        "product": "r4zz3"})
+    assert augur.is_augur_ready({
+        "status": "ok", "version": "1.0", "model": "m",
+        "service": "augur"})
+    assert augur.is_augur_ready({
+        "ready": True, "augur_telemetry": {"queue_depth": 2}})
     assert augur.is_augur_models_reply({
         "object": "list",
         "data": [{"id": "r4zz3-qwen", "owned_by": "augur"}],
