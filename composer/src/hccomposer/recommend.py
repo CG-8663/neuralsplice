@@ -599,7 +599,9 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         ),
         ("*",),
         note="llama.cpp fork that executes PTQ1_0 ternary (Bonsai) weights + built-in MTP; "
-             "stock llama.cpp cannot decode the 1.58-bit weight format",
+             "stock llama.cpp cannot decode the 1.58-bit weight format. "
+             "Measure Ternary-Bonsai-2.5-27B-PTQ1_0 with `splice mtp-bench URL`: "
+             "one POST scores every draft row, and a non-batched reply is an error",
     ),
     "betelgeuse": EngineInfo(
         "betelgeuse", "Betelgeuse", "MIT", "Betelgeuse-AI/Betelgeuse",
