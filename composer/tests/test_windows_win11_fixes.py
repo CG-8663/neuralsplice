@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import platform
+import subprocess
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -171,3 +172,69 @@ def test_windows_schtasks_commands_uses_hkcu_run_without_onlogon(tmp_path):
     assert any("/SC MINUTE /MO 1 /RL LIMITED" in s for s in joined)
     assert not any("ONLOGON" in s for s in joined)
     assert not any("HIGHEST" in s for s in joined)
+
+
+def test_windows_watchdog_tr_fits_schtasks_261_limit_for_long_user_names(tmp_path):
+    """schtasks /Create rejects a /TR over 261 characters. The watchdog action
+    must stay under the limit for the longest plausible profile path, so the
+    healthcheck resolves its launcher through $PSScriptRoot instead of taking
+    the full launcher path as an argument."""
+    from pathlib import PureWindowsPath
+
+    for name in ("bo", "joshua", "Administrator", "A_very_long_domain_user_name_32"):
+        home = PureWindowsPath("C:/Users") / name
+        cmds = service.windows_schtasks_commands(home)
+        tr = next(c[-1] for c in cmds if c[:2] == ["schtasks", "/Create"] and "/TR" in c)
+        assert len(tr) <= 261, f"{name}: /TR is {len(tr)} chars"
+        assert "-Launcher" not in tr
+        assert "-File" in tr
+        assert "-BaseUrl" in tr
+
+
+def test_windows_install_drops_legacy_frontdoor_task_best_effort(tmp_path):
+    """Elevated installs left an ONLOGON task named NeuralSpliceFrontdoor; a
+    missing delete must not fail the install and must not leave a second door
+    starting at logon."""
+    deploy = service.deploy_dir()
+    assert deploy is not None
+    calls: list[list[str]] = []
+
+    def boom(argv):
+        calls.append(argv)
+        raise subprocess.CalledProcessError(1, argv)
+
+    report = service.install(deploy, system="Windows", home=tmp_path / "home", run=boom)
+    assert calls[0] == ["schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F"]
+    # best-effort: the failed legacy delete is not an install error; only the
+    # three registration/start failures are (the real deploy dir has a valid
+    # healthcheck.ps1, so placement succeeds).
+    assert len(report["errors"]) == 3
+
+
+def test_windows_uninstall_stops_running_door_and_legacy_task(tmp_path):
+    """Uninstall kills whatever listens on the door port (the running door),
+    drops the legacy ONLOGON task, then removes registrations and scripts."""
+    calls: list[list[str]] = []
+    report = service.uninstall(
+        system="Windows", home=tmp_path / "home", port=18093,
+        run=lambda argv: calls.append(argv) or "")
+    assert not report["errors"]
+    stop_cmd = calls[0]
+    assert stop_cmd[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    assert "Get-NetTCPConnection -LocalPort 18093 -State Listen" in stop_cmd[4]
+    assert calls[1] == ["schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F"]
+
+
+def test_windows_smoke_registers_the_real_watchdog_command_shape():
+    """splice-windows-smoke.ps1 must exercise the production /TR shape — an
+    inert short action passes while the real command overflows 261 chars."""
+    smoke = (Path(__file__).resolve().parents[2]
+             / "packaging" / "windows" / "splice-windows-smoke.ps1")
+    text = smoke.read_text(encoding="utf-8")
+    assert "-ExecutionPolicy Bypass -File" in text
+    assert "splice-healthcheck.ps1" in text
+    assert "-BaseUrl" in text
+    assert "watchdogAction.Length -gt 261" in text
+    # and the package allowlist accepts the worker's runtime DLLs only
+    assert 'EndsWith(".dll")' in text
+    assert "ls-worker-llamacpp.exe" in text

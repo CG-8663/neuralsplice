@@ -109,7 +109,7 @@ function Assert-Payload {
         }
         $name = $Matches[2]
         $hash = $Matches[1].ToLowerInvariant()
-        if ($AllowedPayload -notcontains $name) {
+        if ($AllowedPayload -notcontains $name -and -not $name.ToLower().EndsWith(".dll")) {
             throw "unexpected or disallowed SHA256SUMS entry at line $lineNo`: $name"
         }
         if ($listed.ContainsKey($name)) {
@@ -117,6 +117,14 @@ function Assert-Payload {
         }
         $listed[$name] = $hash
     }
+    # Runtime DLLs ship only alongside the managed worker (no rpath on Windows).
+    $dllsListed = @($listed.Keys | Where-Object { $_.ToLower().EndsWith(".dll") })
+    if ($dllsListed.Count -and -not $listed.ContainsKey("ls-worker-llamacpp.exe") -and
+        -not (Test-Path -LiteralPath (Join-Path $Dir "ls-worker-llamacpp.exe") -PathType Leaf)) {
+        throw "SHA256SUMS lists $($dllsListed.Count) DLL(s) but no ls-worker-llamacpp.exe"
+    }
+    # Function-local: manifest-listed DLLs join the payload set being verified.
+    $AllowedPayload = @($AllowedPayload + $dllsListed)
     foreach ($name in $AllowedPayload) {
         if (-not $listed.ContainsKey($name)) {
             throw "SHA256SUMS does not list required payload file $name"
@@ -125,7 +133,8 @@ function Assert-Payload {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw "required payload file missing: $path"
         }
-        if (($RequiredExes + $BundledExes) -contains $name) {
+        if (($RequiredExes + $BundledExes) -contains $name -or
+            $name.ToLower().EndsWith(".dll")) {
             # PE32+ check: every shipped binary is a Windows executable.
             $fs = [System.IO.File]::OpenRead($path)
             try {
@@ -182,6 +191,12 @@ if (-not (Test-Path -LiteralPath $workerSrc -PathType Leaf)) {
 }
 Copy-Item -LiteralPath $workerSrc -Destination (Join-Path $OutDir "ls-worker-llamacpp.exe") -Force
 $payload += "ls-worker-llamacpp.exe"
+# Windows has no rpath: ship every runtime DLL staged beside the worker
+# (build-worker-llamacpp.ps1 copies llama.dll/ggml*.dll next to the exe).
+foreach ($dll in (Get-ChildItem -LiteralPath (Split-Path -LiteralPath $workerSrc -Parent) -Filter *.dll -File)) {
+    Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $OutDir $dll.Name) -Force
+    $payload += $dll.Name
+}
 
 # Ship the smoke script inside the package so the payload is self-checking.
 foreach ($scriptName in $RequiredScripts) {

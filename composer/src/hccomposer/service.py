@@ -87,6 +87,10 @@ WINDOWS_FRONTDOOR_VALUE = "NeuralSpliceFrontdoor"
 WINDOWS_FRONTDOOR_TASK = WINDOWS_FRONTDOOR_VALUE
 WINDOWS_WATCHDOG_TASK = "NeuralSpliceWatchdog"
 WINDOWS_TASKS = (WINDOWS_WATCHDOG_TASK,)
+# Elevated installs used to register the door as an ONLOGON scheduled task
+# under the same name as the Run value. It is deleted best-effort on install
+# and uninstall so it cannot start a second door next to the watchdog.
+WINDOWS_LEGACY_TASKS = (WINDOWS_FRONTDOOR_TASK,)
 WINDOWS_HEALTHCHECK_SCRIPT = "splice-healthcheck.ps1"
 WINDOWS_LAUNCHER_SCRIPT = "splice-frontdoor.cmd"
 
@@ -589,10 +593,13 @@ def windows_schtasks_commands(
     share = home / ".local" / "share" / "splice" / "deploy"
     launcher = share / WINDOWS_LAUNCHER_SCRIPT
     healthcheck = share / WINDOWS_HEALTHCHECK_SCRIPT
+    # No -Launcher here: the healthcheck defaults it to the launcher beside
+    # itself, which keeps this /TR under schtasks' 261-character limit even
+    # for a long user name (C:\Users\Administrator\.local\... fits ~205).
     watchdog_cmd = (
         f'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden '
         f'-ExecutionPolicy Bypass -File "{healthcheck}" '
-        f'-BaseUrl "http://{bind}:{port}" -Launcher "{launcher}"'
+        f'-BaseUrl "http://{bind}:{port}"'
     )
     start_cmd = f'Start-Process -FilePath "{launcher}" -WindowStyle Hidden'
     return [
@@ -639,6 +646,7 @@ def install(
         "system": system, "dry_run": dry_run, "installed": [], "enabled": [], "errors": [],
     }
     generated: list[tuple[Path, str]] = []
+    best_effort: list[list[str]] = []
     if system == "Linux":
         target = home / ".config/systemd/user"
         share = home / ".local/share/splice/deploy"
@@ -675,6 +683,10 @@ def install(
             render_windows_launcher(home, route=route, splice_bin=splice_bin, python_exe=python_exe),
         ))
         enables = windows_schtasks_commands(home)
+        # drop the legacy elevated ONLOGON door task if an older install left it
+        best_effort = [
+            ["schtasks", "/Delete", "/TN", task, "/F"] for task in WINDOWS_LEGACY_TASKS
+        ]
         daemon_reload = None
     else:
         report["errors"].append(f"unsupported platform {system!r}")
@@ -695,8 +707,12 @@ def install(
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(content, encoding="utf-8")
     if dry_run:
-        report["enabled"] = [" ".join(argv) for argv in enables]
+        report["enabled"] = [" ".join(argv) for argv in (*best_effort, *enables)]
         return report
+    for argv in best_effort:
+        report["enabled"].append(" ".join(argv))
+        with contextlib.suppress(OSError, subprocess.CalledProcessError):
+            run(argv)
     if daemon_reload:
         try:
             run(daemon_reload)
@@ -810,6 +826,7 @@ def uninstall(
     *,
     system: str | None = None,
     home: Path | None = None,
+    port: int = 18092,
     dry_run: bool = False,
     run: CommandRunner = run_command,
 ) -> dict[str, Any]:
@@ -821,7 +838,15 @@ def uninstall(
     }
     if system == "Windows":
         share = home / ".local" / "share" / "splice" / "deploy"
-        best_effort = []
+        best_effort = [
+            # stop the running door before its scripts are deleted: whoever
+            # holds the door port in Listen state is the door
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             f"Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue"
+             " | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"],
+            # the legacy elevated ONLOGON door task, if an older install left it
+            *(["schtasks", "/Delete", "/TN", task, "/F"] for task in WINDOWS_LEGACY_TASKS),
+        ]
         disables = [
             ["reg", "delete", WINDOWS_RUN_REG_KEY, "/v", WINDOWS_FRONTDOOR_VALUE, "/f"],
             *([["schtasks", "/Delete", "/TN", task, "/F"] for task in WINDOWS_TASKS]),

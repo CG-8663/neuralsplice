@@ -927,6 +927,9 @@ def test_install_windows_places_scripts_and_registers_hkcu_run_and_limited_watch
     hc_text = healthcheck.read_text(encoding="utf-8")
     assert "/v1/splice/ready" in hc_text
     assert "Invoke-WebRequest -UseBasicParsing" in hc_text
+    assert 'Join-Path $PSScriptRoot "splice-frontdoor.cmd"' in hc_text
+    assert "Get-NetTCPConnection" in hc_text
+    assert "Stop-Process" in hc_text
     assert "Start-Process -FilePath $Launcher" in hc_text
     assert "schtasks.exe /End /TN $RestartTask" in hc_text
     assert "schtasks.exe /Run /TN $RestartTask" in hc_text
@@ -937,8 +940,12 @@ def test_install_windows_places_scripts_and_registers_hkcu_run_and_limited_watch
     assert "frontdoor.log" in cmd_text
 
     # Non-elevated Win11 HKCU Run autostart + MINUTE LIMITED watchdog + hidden start (never ONLOGON or HIGHEST).
-    assert len(ran) == 3
-    frontdoor_cmd, watchdog_cmd, start_cmd = ran
+    # The legacy ONLOGON task from elevated installs is dropped best-effort first.
+    assert len(ran) == 4
+    legacy_cmd, frontdoor_cmd, watchdog_cmd, start_cmd = ran
+    assert legacy_cmd == [
+        "schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F",
+    ]
     assert frontdoor_cmd[:7] == [
         "reg", "add", service.WINDOWS_RUN_REG_KEY,
         "/v", service.WINDOWS_FRONTDOOR_VALUE, "/t", "REG_SZ",
@@ -955,7 +962,11 @@ def test_install_windows_places_scripts_and_registers_hkcu_run_and_limited_watch
     ]
     assert watchdog_cmd[11] == "/TR"
     assert str(healthcheck) in watchdog_cmd[12]
-    assert f'-Launcher "{launcher}"' in watchdog_cmd[12]
+    # -Launcher stays out of /TR (the healthcheck finds the launcher beside
+    # itself) so the action fits schtasks' 261-character /TR limit.
+    assert "-Launcher" not in watchdog_cmd[12]
+    assert '-BaseUrl "http://127.0.0.1:18092"' in watchdog_cmd[12]
+    assert len(watchdog_cmd[12]) <= 261
     assert "HIGHEST" not in watchdog_cmd
 
     assert start_cmd[:5] == [
@@ -1025,7 +1036,14 @@ def test_uninstall_windows_deletes_hkcu_run_watchdog_and_removes_scripts(tmp_pat
     ran: list[list[str]] = []
     report = service.uninstall(system="Windows", home=home, run=lambda argv: ran.append(argv) or "")
     assert not report["errors"]
-    assert ran == [
+    # best-effort first: stop the running door, then the legacy ONLOGON task,
+    # then the disables; the registration deletes still report their names.
+    stop_cmd, legacy_cmd = ran[0], ran[1]
+    assert stop_cmd[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    assert "Get-NetTCPConnection -LocalPort 18092 -State Listen" in stop_cmd[4]
+    assert "Stop-Process" in stop_cmd[4]
+    assert legacy_cmd == ["schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F"]
+    assert ran[2:] == [
         ["reg", "delete", service.WINDOWS_RUN_REG_KEY, "/v", service.WINDOWS_FRONTDOOR_VALUE, "/f"],
         ["schtasks", "/Delete", "/TN", service.WINDOWS_WATCHDOG_TASK, "/F"],
     ]
@@ -1135,7 +1153,11 @@ def test_cli_install_passes_custom_out_route_with_spaces_to_windows_launcher(tmp
     assert f'"{expected_route}"' in cmd_text
     assert f'"{expected_log}"' in cmd_text
     assert str((home / ".local" / "state" / "splice" / service.ROUTE_NAME).resolve()) not in cmd_text
-    assert len(captured_calls) == 3
+    # legacy ONLOGON task delete (best-effort) + reg add + watchdog + start
+    assert len(captured_calls) == 4
+    assert captured_calls[0] == [
+        "schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F",
+    ]
 
 
 # --- a first user's cold commands: one line each, and the model form works where the README names it ---

@@ -82,3 +82,39 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $dest = Join-Path $OutDir "ls-worker-llamacpp.exe"
 Copy-Item -LiteralPath $built -Destination $dest -Force
 Write-Host "built ls-worker-llamacpp.exe -> $dest"
+
+# Windows has no rpath and llama.cpp defaults to BUILD_SHARED_LIBS=ON for
+# MSVC, so the exe only finds llama.dll / ggml*.dll when they sit beside it
+# or on PATH. Stage every runtime DLL the build produced next to the exe.
+$dllDirs = @(
+    (Split-Path -LiteralPath $built -Parent),
+    (Join-Path $LlamaBuild "bin\$Config"),
+    (Join-Path $LlamaBuild "bin"),
+    (Join-Path $LlamaBuild "src\$Config"),
+    (Join-Path $LlamaBuild "src"),
+    (Join-Path $LlamaBuild "ggml\src\$Config"),
+    (Join-Path $LlamaBuild "ggml\src")
+) | Select-Object -Unique
+$staged = @{}
+foreach ($dir in $dllDirs) {
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+    foreach ($dll in (Get-ChildItem -LiteralPath $dir -Filter *.dll -File)) {
+        if (-not $staged.ContainsKey($dll.Name)) {
+            Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $OutDir $dll.Name) -Force
+            $staged[$dll.Name] = $true
+            Write-Host "  + $($dll.Name) -> $OutDir"
+        }
+    }
+}
+if ($staged.Count -eq 0) {
+    Write-Host "no DLLs staged (static llama.cpp build or BUILD_SHARED_LIBS=OFF)"
+}
+
+# Launch check: the staged exe with no arguments must reach main() and print
+# its usage line. A missing DLL aborts the Windows loader before main() runs,
+# so the marker line is the proof the exe and its DLLs resolve.
+$probe = & $dest 2>&1 | Out-String
+if ($probe -notmatch "ls-worker-llamacpp") {
+    throw "staged ls-worker-llamacpp.exe did not reach main() (a required DLL is missing?): $probe"
+}
+Write-Host "launch check OK: $dest loads and runs"

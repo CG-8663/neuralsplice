@@ -119,7 +119,7 @@ if (Test-Path -LiteralPath $sumsPath -PathType Leaf) {
         }
         $name = $Matches[2]
         $hash = $Matches[1].ToLowerInvariant()
-        if ($AllowedPayload -notcontains $name) {
+        if ($AllowedPayload -notcontains $name -and -not $name.ToLower().EndsWith(".dll")) {
             Add-Failure "unexpected or disallowed SHA256SUMS entry at line $lineNo`: $name"
             continue
         }
@@ -133,8 +133,16 @@ if (Test-Path -LiteralPath $sumsPath -PathType Leaf) {
     Add-Failure "SHA256SUMS not found in $PackageDir"
 }
 
+# Runtime DLLs are payload only alongside the managed worker (no rpath on Windows).
+$dllsListed = @($sums.Keys | Where-Object { $_.ToLower().EndsWith(".dll") })
+if ($dllsListed.Count -and -not $sums.ContainsKey("ls-worker-llamacpp.exe") -and
+    -not (Test-Path -LiteralPath (Join-Path $PackageDir "ls-worker-llamacpp.exe") -PathType Leaf)) {
+    Add-Failure "SHA256SUMS lists $($dllsListed.Count) DLL(s) but no ls-worker-llamacpp.exe"
+}
+$AllowedPayload = @($AllowedPayload + $dllsListed)
+
 foreach ($name in $AllowedPayload) {
-    Test-PayloadFile -Dir $PackageDir -Name $name -Sums $sums -RequireMz (($RequiredExes + $BundledExes) -contains $name)
+    Test-PayloadFile -Dir $PackageDir -Name $name -Sums $sums -RequireMz (($RequiredExes + $BundledExes) -contains $name -or $name.ToLower().EndsWith(".dll"))
 }
 
 if ($script:Failures.Count -eq 0) {
@@ -158,9 +166,17 @@ $createdTasks = New-Object System.Collections.Generic.List[string]
 $taskFailuresBefore = $script:Failures.Count
 
 $cmdExe = Join-Path $env:SystemRoot "System32\cmd.exe"
-$psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 $frontdoorAction = "`"$cmdExe`" /d /c exit 0"
-$watchdogAction = "`"$psExe`" -NoProfile -NonInteractive -Command exit 0"
+# The watchdog /TR mirrors hccomposer.service.windows_schtasks_commands
+# verbatim: bare powershell.exe, the deployed healthcheck path, no -Launcher
+# (the healthcheck finds the launcher beside itself). An inert short action
+# would pass while the real /TR overflows schtasks' 261-character limit, so
+# assert the length here before registering it.
+$healthcheckDeployed = Join-Path $env:USERPROFILE ".local\share\splice\deploy\splice-healthcheck.ps1"
+$watchdogAction = "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$healthcheckDeployed`" -BaseUrl `"http://127.0.0.1:18092`""
+if ($watchdogAction.Length -gt 261) {
+    Add-Failure "watchdog /TR is $($watchdogAction.Length) chars; schtasks rejects /TR values over 261"
+}
 
 try {
     if (-not (Test-Path -LiteralPath $runKeyPath)) {
