@@ -12,7 +12,7 @@ from hccomposer.planner import EngineCost, LinkCost, Mode, ModelShape, Single, S
 
 
 def identity_fingerprint(path: Path) -> str:
-    return fingerprint(json.loads(path.read_text()))
+    return fingerprint(json.loads(path.read_text(encoding="utf-8")))
 
 
 def _engine(name: str, spec: Mapping[str, Any]) -> EngineCost:
@@ -24,12 +24,14 @@ def _engine(name: str, spec: Mapping[str, Any]) -> EngineCost:
 
 def _entry(config_path: Path, entry: str | Mapping[str, Any], key: str) -> Mapping[str, Any]:
     """A plan entry is inline numbers or the path of a `bench` or `probe-link` receipt, relative to the plan."""
-    return json.loads((config_path.parent / entry).read_text())[key] if isinstance(entry, str) else entry
+    if not isinstance(entry, str):
+        return entry
+    return json.loads((config_path.parent / entry).read_text(encoding="utf-8"))[key]
 
 
 def load_modes(config_path: Path) -> list[tuple[Mode, str | None]]:
     """Every mode in a plan file, with the fingerprint of the identity file a split mode must pass parity under."""
-    config = json.loads(config_path.read_text())
+    config = json.loads(config_path.read_text(encoding="utf-8"))
     engines = {name: _engine(name, _entry(config_path, e, "engine")) for name, e in config["engines"].items()}
     links = {
         name: LinkCost(name, spec["rtt_s"], spec["Bps"])

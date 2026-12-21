@@ -463,7 +463,7 @@ def _load_extra(path: Path | None, key: str) -> Any:
     — they carry parity identities the snapshot cannot invent."""
     if path is None:
         return [] if key == "modes" else {}
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(data, list) or key not in data:
         return data
     return data[key]
@@ -478,7 +478,7 @@ def _render(args: argparse.Namespace) -> int:
         snapshot,
         extra_modes=extra_modes,
         extra_engines=extra_engines,
-        model=json.loads(args.model.read_text()) if args.model else None,
+        model=json.loads(args.model.read_text(encoding="utf-8")) if args.model else None,
         specfabric_executor=args.specfabric_executor,
         spec_pairs=not args.no_spec_pairs,
         include_local=args.spec_local,
@@ -579,7 +579,7 @@ def _doctor(args: argparse.Namespace) -> int:
                      "its model engine — re-run `splice up MODEL` for managed decode")
         else:
             nudge = _recovery(found)
-        body = {**body, "engines_detected": found, "next": nudge}
+        body = {**body, "engines_detected": dict(sorted(found.items())), "next": nudge}
         print(f"splice: {nudge}", file=sys.stderr)
     _emit(body)
     _engine_hint(args.state)
@@ -665,7 +665,7 @@ def _prepare(args: argparse.Namespace, *, prior_route=None, prior_plan=None) -> 
         snapshot,
         extra_modes=_load_extra(args.modes, "modes"),
         extra_engines=prior_route.get("engines") or _load_extra(args.engines, "engines"),
-        model=json.loads(args.model.read_text()) if args.model else prior_plan.get("model"),
+        model=json.loads(args.model.read_text(encoding="utf-8")) if args.model else prior_plan.get("model"),
         specfabric_executor=args.specfabric_executor,
         spec_pairs=not args.no_spec_pairs,
         include_local=args.spec_local,
@@ -791,7 +791,7 @@ def _splice_serve(args: argparse.Namespace) -> int:
             return 2
         return _up_model([str(args.config), "--port", str(args.port)])
     try:
-        route = json.loads(args.config.read_text())
+        route = json.loads(args.config.read_text(encoding="utf-8"))
         models = [e["model"] for e in route["engines"].values() if e.get("model") and e.get("url")]
         if not models:
             raise ValueError("No served model in the route. Start a model and run `splice up`.")
@@ -1017,7 +1017,7 @@ def _up(args: argparse.Namespace) -> int:
     if rc != 0:
         return rc
     try:
-        model, why_not, uncovered = _managed_model(json.loads(written["route"].read_text()), args.bind)
+        model, why_not, uncovered = _managed_model(json.loads(written["route"].read_text(encoding="utf-8")), args.bind)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
         model, why_not, uncovered = None, f"unreadable route: {error}", []
     if model and _splice_core() is None:
@@ -1173,7 +1173,7 @@ def _reprofile_engine(args: argparse.Namespace, port: int) -> int:
 
     def read_prior(name):
         path = args.out / name
-        return json.loads(path.read_text()) if path.is_file() else {}
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
     route = read_prior(service.ROUTE_NAME)
     plan = read_prior(service.PLAN_NAME)
@@ -1284,11 +1284,11 @@ def _bisect(args: argparse.Namespace) -> int:
         return 2
     try:
         body: dict[str, Any] = {
-            "left": json.loads(args.left.read_text()),
-            "right": json.loads(args.right.read_text()),
+            "left": json.loads(args.left.read_text(encoding="utf-8")),
+            "right": json.loads(args.right.read_text(encoding="utf-8")),
         }
         if args.proof is not None:
-            body["proof"] = json.loads(args.proof.read_text())
+            body["proof"] = json.loads(args.proof.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         print(f"splice bisect: {exc}", file=sys.stderr)
         return 2

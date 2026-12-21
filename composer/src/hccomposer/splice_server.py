@@ -820,7 +820,7 @@ def load_splice(
     router = load_router(path)
     if spec is None:
         if spec_url is None:
-            spec_url = json.loads(path.read_text()).get("spec_url") or None
+            spec_url = json.loads(path.read_text(encoding="utf-8")).get("spec_url") or None
         if spec_url:
             spec = HttpSpecExecutor(spec_url)
     return Splice(router, spec=spec)

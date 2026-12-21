@@ -332,6 +332,19 @@ def test_store_round_trip(tmp_path: Path, live):
     assert back.engines[0].models == ("test-model",)
 
 
+def test_store_loads_a_state_file_with_literal_utf8(tmp_path: Path):
+    """A hand-edited state file holding a non-ASCII name stays readable on
+    hosts whose locale is not UTF-8 — JSON state files are UTF-8 by spec."""
+    path = tmp_path / "topology.json"
+    snap = discovery.TopologySnapshot(
+        probed_at="t", host=HOST, links=(),
+        engines=(discovery.DiscoveredEngine(
+            url="http://e:1", family="llamacpp", models=("qwen-Αθήνα",),
+            healthy=True, latency_s=0.1, probed_at="t"),))
+    path.write_text(json.dumps(snap.as_dict(), ensure_ascii=False), encoding="utf-8")
+    assert discovery.TopologyStore(path).load().engines[0].models == ("qwen-Αθήνα",)
+
+
 def test_cli_discover(tmp_path: Path, live, capsys):
     state = tmp_path / "topology.json"
     rc = main(["discover", "--endpoints", live, "--state", str(state)])

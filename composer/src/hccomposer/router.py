@@ -1317,7 +1317,7 @@ def _offload_proof(spec: Mapping[str, Any], base: Path | None) -> Mapping[str, A
     if isinstance(raw, str):
         if base is None:
             raise ValueError("offload_proof path requires a route directory")
-        raw = json.loads((base / raw).read_text())
+        raw = json.loads((base / raw).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("offload_proof must be a JSON object or a path to one")
     return raw
@@ -1366,7 +1366,7 @@ def load_router(path: Path, conversation_cache_mib: float | None = None) -> Rout
     Optional `"specfabric_executor": true` declares that a spec-fabric front door runs SpecFabric modes.
     Optional `"kv_quota_tokens": N` bounds retained root-prefix tokens across sessions (0/absent: count only).
     `"conversation_cache_mib"` sizes the host-RAM conversation parking; the flag wins when given."""
-    config = json.loads(path.read_text())
+    config = json.loads(path.read_text(encoding="utf-8"))
     endpoints = {name: _endpoint(spec, path.parent) for name, spec in config["engines"].items()}
     mib = conversation_cache_mib if conversation_cache_mib is not None \
         else config.get("conversation_cache_mib", 0)

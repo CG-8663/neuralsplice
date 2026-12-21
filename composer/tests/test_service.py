@@ -542,6 +542,22 @@ def test_readiness_trusts_a_door_without_the_engine_probe(fake_door):
     assert service.readiness(url) == (True, {"ready": True, "runnable": ["single:a"]})
 
 
+def test_readiness_is_false_when_the_ready_reply_is_not_an_object(fake_door):
+    """A proxy or placeholder page can answer valid JSON that is not an
+    object; the contract is a wrong body is False, never raised."""
+    url, replies = fake_door
+    replies["/v1/splice/ready"] = ["ready"]
+    ok, body = service.readiness(url)
+    assert ok is False and "not an object" in body["error"]
+
+
+def test_readiness_is_false_when_the_ready_reply_is_a_string(fake_door):
+    url, replies = fake_door
+    replies["/v1/splice/ready"] = "ready"
+    ok, body = service.readiness(url)
+    assert ok is False and "not an object" in body["error"]
+
+
 def test_render_cli_fails_loud_when_no_mode_survives(tmp_path):
     """splice render exits 1 when every engine is unmeasured — the unit
     would otherwise start a door that can only ever answer 503."""

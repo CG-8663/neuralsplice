@@ -572,12 +572,12 @@ def to_json(profile: HostProfile) -> dict:
 def save(profile: HostProfile, path: Path) -> None:
     """Atomic: a reader never sees a half-written profile."""
     tmp = path.with_name(f"{path.name}.tmp")
-    tmp.write_text(json.dumps(to_json(profile), indent=1) + "\n")
+    tmp.write_text(json.dumps(to_json(profile), indent=1) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
 
 def load(path: Path) -> HostProfile:
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("version") != VERSION:
         raise UnsupportedProfile(f"host profile version {data.get('version')!r} is not {VERSION}")
     power = PowerMode(data["power"])
