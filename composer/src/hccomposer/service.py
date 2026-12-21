@@ -28,6 +28,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -81,6 +82,11 @@ SYSTEMD_UNITS = (
 )
 SYSTEMD_ENABLE = ("splice-frontdoor.service", "splice-frontdoor-healthcheck.timer")
 LAUNCHD_PLISTS = ("local.splice.frontdoor.plist", "local.splice.watchdog.plist")
+WINDOWS_FRONTDOOR_TASK = "NeuralSpliceFrontdoor"
+WINDOWS_WATCHDOG_TASK = "NeuralSpliceWatchdog"
+WINDOWS_TASKS = (WINDOWS_FRONTDOOR_TASK, WINDOWS_WATCHDOG_TASK)
+WINDOWS_HEALTHCHECK_SCRIPT = "splice-healthcheck.ps1"
+WINDOWS_LAUNCHER_SCRIPT = "splice-frontdoor.cmd"
 
 
 def deploy_dir(explicit: Path | None = None) -> Path | None:
@@ -485,11 +491,119 @@ def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]
         return False, {"error": f"{type(error).__name__}: {error}"}
 
 
+def _resolve_windows_binaries(
+    splice_bin: str | None = None,
+    python_exe: str | None = None,
+) -> tuple[str | None, str]:
+    """Pin the installing interpreter and (if present) the installed splice
+    executable so the Windows Scheduled Task runs reliably without an
+    activated virtualenv or custom PATH.
+
+    Uses `os.path.abspath` (never `Path.resolve()`) so virtualenv interpreter
+    symlinks keep their `pyvenv.cfg` directory and site-packages."""
+    py_path = os.path.abspath(python_exe or sys.executable)
+    if splice_bin:
+        return os.path.abspath(splice_bin), py_path
+    scripts_dir = Path(py_path).parent
+    for cand_name in ("splice.exe", "splice"):
+        cand = scripts_dir / cand_name
+        if cand.is_file():
+            return str(cand), py_path
+    for cand_name in ("splice.exe", "splice"):
+        found = shutil.which(cand_name)
+        if found:
+            return os.path.abspath(found), py_path
+    return None, py_path
+
+
+def render_windows_launcher(
+    home: Path,
+    *,
+    route: Path | None = None,
+    bind: str = "127.0.0.1",
+    port: int = 18092,
+    splice_bin: str | None = None,
+    python_exe: str | None = None,
+) -> str:
+    """Render the unprivileged Windows batch wrapper invoked by the ONLOGON
+    Scheduled Task.
+
+    - Serves the exact absolute `route` path (defaulting to
+      `~/.local/state/splice/route.json`), supporting non-default `--out`
+      directories and spaces in paths.
+    - Pins the installed `splice` binary (when present) and the installing
+      Python interpreter + `-m hccomposer.cli` fallback so the Scheduled Task
+      works without an activated virtualenv or `splice` on PATH.
+    - Keeps `exit /b %ERRORLEVEL%` at top level (never inside a parenthesized
+      `if (...)` block where cmd.exe pre-expands `%ERRORLEVEL%`)."""
+    route_path = (route if route is not None else (home / ".local" / "state" / "splice" / ROUTE_NAME)).resolve()
+    state_dir = route_path.parent
+    log_path = state_dir / "frontdoor.log"
+    resolved_splice, resolved_python = _resolve_windows_binaries(splice_bin=splice_bin, python_exe=python_exe)
+    pinned_line = f'set "SPLICE_BIN={resolved_splice}"\r\n' if resolved_splice else 'set "SPLICE_BIN="\r\n'
+    return (
+        "@echo off\r\n"
+        "setlocal\r\n"
+        f'if not exist "{state_dir}" mkdir "{state_dir}"\r\n'
+        f"{pinned_line}"
+        'if defined SPLICE_BIN if exist "%SPLICE_BIN%" goto :run_bin\r\n'
+        'set "SPLICE_BIN="\r\n'
+        'for %%P in (splice.exe splice) do (\r\n'
+        '    for /f "delims=" %%I in (\'where %%P 2^>nul\') do (\r\n'
+        '        if not defined SPLICE_BIN set "SPLICE_BIN=%%I"\r\n'
+        "    )\r\n"
+        ")\r\n"
+        'if defined SPLICE_BIN if exist "%SPLICE_BIN%" goto :run_bin\r\n'
+        "goto :run_py\r\n"
+        "\r\n"
+        ":run_bin\r\n"
+        f'"%SPLICE_BIN%" serve "{route_path}" --bind {bind} --port {port} >> "{log_path}" 2>&1\r\n'
+        "exit /b %ERRORLEVEL%\r\n"
+        "\r\n"
+        ":run_py\r\n"
+        f'"{resolved_python}" -m hccomposer.cli serve "{route_path}" '
+        f'--bind {bind} --port {port} >> "{log_path}" 2>&1\r\n'
+        "exit /b %ERRORLEVEL%\r\n"
+    )
+
+
+def windows_schtasks_commands(
+    home: Path,
+    *,
+    bind: str = "127.0.0.1",
+    port: int = 18092,
+) -> list[list[str]]:
+    """Unprivileged Windows Task Scheduler commands for the standing door +
+    healthcheck watchdog (/SC ONLOGON /RL LIMITED — no elevation required)."""
+    share = home / ".local" / "share" / "splice" / "deploy"
+    launcher = share / WINDOWS_LAUNCHER_SCRIPT
+    healthcheck = share / WINDOWS_HEALTHCHECK_SCRIPT
+    watchdog_cmd = (
+        f'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden '
+        f'-ExecutionPolicy Bypass -File "{healthcheck}" '
+        f'-BaseUrl "http://{bind}:{port}" -RestartTask "{WINDOWS_FRONTDOOR_TASK}"'
+    )
+    return [
+        [
+            "schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED",
+            "/TN", WINDOWS_FRONTDOOR_TASK, "/TR", f'"{launcher}"',
+        ],
+        [
+            "schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "1", "/RL", "LIMITED",
+            "/TN", WINDOWS_WATCHDOG_TASK, "/TR", watchdog_cmd,
+        ],
+        ["schtasks", "/Run", "/TN", WINDOWS_FRONTDOOR_TASK],
+    ]
+
+
 def install(
     deploy: Path,
     *,
     system: str | None = None,
     home: Path | None = None,
+    route: Path | None = None,
+    splice_bin: str | None = None,
+    python_exe: str | None = None,
     dry_run: bool = False,
     run: CommandRunner = run_command,
 ) -> dict[str, Any]:
@@ -497,7 +611,9 @@ def install(
 
     Linux gets the systemd user units under ~/.config/systemd/user plus
     the healthcheck script the probe unit ExecStarts on; macOS gets the
-    launchd plists under ~/Library/LaunchAgents. Returns a report —
+    launchd plists under ~/Library/LaunchAgents; Windows gets an unprivileged
+    ONLOGON Scheduled Task + watchdog via `schtasks /Create /SC ONLOGON /RL LIMITED`
+    plus `splice-healthcheck.ps1` and `splice-frontdoor.cmd`. Returns a report —
     `errors` collects every copy or enable failure rather than stopping,
     so a half-installed host shows exactly which step needs a hand."""
     system = system or platform.system()
@@ -505,6 +621,7 @@ def install(
     report: dict[str, Any] = {
         "system": system, "dry_run": dry_run, "installed": [], "enabled": [], "errors": [],
     }
+    generated: list[tuple[Path, str]] = []
     if system == "Linux":
         target = home / ".config/systemd/user"
         share = home / ".local/share/splice/deploy"
@@ -531,6 +648,17 @@ def install(
             for name in LAUNCHD_PLISTS
         ]
         daemon_reload = None
+    elif system == "Windows":
+        share = home / ".local" / "share" / "splice" / "deploy"
+        steps = [
+            ("copy", deploy / WINDOWS_HEALTHCHECK_SCRIPT, share / WINDOWS_HEALTHCHECK_SCRIPT),
+        ]
+        generated.append((
+            share / WINDOWS_LAUNCHER_SCRIPT,
+            render_windows_launcher(home, route=route, splice_bin=splice_bin, python_exe=python_exe),
+        ))
+        enables = windows_schtasks_commands(home)
+        daemon_reload = None
     else:
         report["errors"].append(f"unsupported platform {system!r}")
         return report
@@ -543,6 +671,12 @@ def install(
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
+    for dst, content in generated:
+        report["installed"].append(str(dst))
+        if dry_run:
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(content, encoding="utf-8")
     if dry_run:
         report["enabled"] = [" ".join(argv) for argv in enables]
         return report
@@ -563,4 +697,143 @@ def install(
             run(argv)
         except (OSError, subprocess.CalledProcessError) as error:
             report["errors"].append(f"{' '.join(argv)}: {error}")
+    return report
+
+
+def _parse_schtasks_list(output: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for line in output.splitlines():
+        if ":" not in line:
+            continue
+        key, _, val = line.partition(":")
+        k = key.strip().lower().replace(" ", "_")
+        if k and k not in parsed:
+            parsed[k] = val.strip()
+    return parsed
+
+
+def status(
+    *,
+    system: str | None = None,
+    home: Path | None = None,
+    run: CommandRunner = run_command,
+) -> dict[str, Any]:
+    """Inspect standing-service registration state on Linux, macOS, or Windows."""
+    system = system or platform.system()
+    home = home or Path.home()
+    report: dict[str, Any] = {"system": system, "installed": False, "units": {}, "errors": []}
+    if system == "Windows":
+        found_any = False
+        for task in WINDOWS_TASKS:
+            argv = ["schtasks", "/Query", "/TN", task, "/FO", "LIST"]
+            try:
+                out = run(argv)
+                fields = _parse_schtasks_list(out or "")
+                found_any = True
+                report["units"][task] = {
+                    "exists": True,
+                    "status": fields.get("status", "Unknown"),
+                    "next_run": fields.get("next_run_time", ""),
+                }
+            except (OSError, subprocess.CalledProcessError) as error:
+                report["units"][task] = {"exists": False, "status": "NotFound", "error": str(error)}
+        report["installed"] = found_any
+        return report
+    if system == "Linux":
+        found_any = False
+        for unit in SYSTEMD_ENABLE:
+            argv = ["systemctl", "--user", "is-active", unit]
+            try:
+                out = (run(argv) or "").strip()
+                found_any = True
+                report["units"][unit] = {"exists": True, "status": out or "active"}
+            except (OSError, subprocess.CalledProcessError) as error:
+                report["units"][unit] = {"exists": False, "status": "inactive", "error": str(error)}
+        report["installed"] = found_any
+        return report
+    if system == "Darwin":
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        found_any = False
+        for name in LAUNCHD_PLISTS:
+            label = name.removesuffix(".plist")
+            argv = ["launchctl", "print", f"gui/{uid}/{label}"]
+            try:
+                run(argv)
+                found_any = True
+                report["units"][label] = {"exists": True, "status": "loaded"}
+            except (OSError, subprocess.CalledProcessError) as error:
+                report["units"][label] = {"exists": False, "status": "unloaded", "error": str(error)}
+        report["installed"] = found_any
+        return report
+    report["errors"].append(f"unsupported platform {system!r}")
+    return report
+
+
+def uninstall(
+    *,
+    system: str | None = None,
+    home: Path | None = None,
+    dry_run: bool = False,
+    run: CommandRunner = run_command,
+) -> dict[str, Any]:
+    """Stop and remove the platform standing-service registrations and scripts."""
+    system = system or platform.system()
+    home = home or Path.home()
+    report: dict[str, Any] = {
+        "system": system, "dry_run": dry_run, "disabled": [], "removed": [], "errors": [],
+    }
+    if system == "Windows":
+        share = home / ".local" / "share" / "splice" / "deploy"
+        best_effort = [["schtasks", "/End", "/TN", WINDOWS_FRONTDOOR_TASK]]
+        disables = [["schtasks", "/Delete", "/TN", task, "/F"] for task in WINDOWS_TASKS]
+        files = [share / WINDOWS_LAUNCHER_SCRIPT, share / WINDOWS_HEALTHCHECK_SCRIPT]
+        post_cmd = None
+    elif system == "Linux":
+        target = home / ".config/systemd/user"
+        share = home / ".local/share/splice/deploy"
+        best_effort = []
+        disables = [["systemctl", "--user", "disable", "--now", name] for name in SYSTEMD_ENABLE]
+        files = [target / name for name in SYSTEMD_UNITS] + [share / "splice-healthcheck.sh"]
+        post_cmd = ["systemctl", "--user", "daemon-reload"]
+    elif system == "Darwin":
+        target = home / "Library/LaunchAgents"
+        share = home / ".local/share/splice/deploy"
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        best_effort = []
+        disables = [
+            ["launchctl", "bootout", f"gui/{uid}/{name.removesuffix('.plist')}"]
+            for name in LAUNCHD_PLISTS
+        ]
+        files = [target / name for name in LAUNCHD_PLISTS] + [share / "splice-healthcheck.sh"]
+        post_cmd = None
+    else:
+        report["errors"].append(f"unsupported platform {system!r}")
+        return report
+
+    if dry_run:
+        report["disabled"] = [" ".join(argv) for argv in (*best_effort, *disables)]
+        report["removed"] = [str(p) for p in files]
+        return report
+
+    for argv in best_effort:
+        with contextlib.suppress(OSError, subprocess.CalledProcessError):
+            run(argv)
+    for argv in disables:
+        report["disabled"].append(" ".join(argv))
+        try:
+            run(argv)
+        except (OSError, subprocess.CalledProcessError) as error:
+            report["errors"].append(f"{' '.join(argv)}: {error}")
+    for path in files:
+        if path.exists():
+            try:
+                path.unlink()
+                report["removed"].append(str(path))
+            except OSError as error:
+                report["errors"].append(f"remove {path}: {error}")
+    if post_cmd:
+        try:
+            run(post_cmd)
+        except (OSError, subprocess.CalledProcessError) as error:
+            report["errors"].append(f"{' '.join(post_cmd)}: {error}")
     return report
