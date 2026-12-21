@@ -480,20 +480,36 @@ const Door = struct {
         defer self.telem_mu.unlock(self.io);
         self.snapMeta();
         self.telem_sampled += @intFromBool(res.stats.sampled);
+        const decode_us: u64 = @intFromFloat(@max(st.t_decode_s, 0) * 1e6);
         self.telem_requests += 1;
         self.telem_prompt_toks += n_prompt;
         self.telem_completion_toks += res.tokens.len;
         self.telem_offered += st.offered;
         self.telem_accepted += st.accepted;
-        self.telem_decode_us += @intFromFloat(@max(st.t_decode_s, 0) * 1e6);
-        for (0..component_router.MAX_ENGINES) |i| {
-            self.telem_engines[i].completion_toks += st.arm_toks[i];
-            self.telem_engines[i].offered += st.arm_offered[i];
-            self.telem_engines[i].accepted += st.arm_accepted[i];
-            self.telem_engines[i].decode_us += st.arm_decode_us[i];
-            self.telem_engines[i].native_equiv_us += @as(u64, st.arm_toks[i]) * self.cfg.native_us_per_token;
-        }
+        self.telem_decode_us += decode_us;
         const arm = @min(st.last_arm, component_router.MAX_ENGINES - 1);
+        var has_arm_stats = false;
+        for (0..component_router.MAX_ENGINES) |i| {
+            if (st.arm_toks[i] != 0 or st.arm_offered[i] != 0 or st.arm_accepted[i] != 0 or st.arm_decode_us[i] != 0) {
+                has_arm_stats = true;
+                break;
+            }
+        }
+        if (has_arm_stats) {
+            for (0..component_router.MAX_ENGINES) |i| {
+                self.telem_engines[i].completion_toks += st.arm_toks[i];
+                self.telem_engines[i].offered += st.arm_offered[i];
+                self.telem_engines[i].accepted += st.arm_accepted[i];
+                self.telem_engines[i].decode_us += st.arm_decode_us[i];
+                self.telem_engines[i].native_equiv_us += @as(u64, st.arm_toks[i]) * self.cfg.native_us_per_token;
+            }
+        } else {
+            self.telem_engines[arm].completion_toks += res.tokens.len;
+            self.telem_engines[arm].offered += st.offered;
+            self.telem_engines[arm].accepted += st.accepted;
+            self.telem_engines[arm].decode_us += decode_us;
+            self.telem_engines[arm].native_equiv_us += @as(u64, res.tokens.len) * self.cfg.native_us_per_token;
+        }
         self.telem_active_arm = arm;
         self.telem_engines[arm].requests += 1;
         self.telem_engines[arm].prompt_toks += n_prompt;
@@ -1685,9 +1701,10 @@ fn statsJson(door: *Door, alloc: std.mem.Allocator) ![]const u8 {
     for (door.telem_engines, 0..) |e, i| {
         native_equiv_us += e.native_equiv_us;
         if (i != 0) try b.writer.writeAll(",");
+        const rate = e.acceptRate();
         try b.writer.print(
-            "{{\"arm\":{d},\"role\":\"{s}\",\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"accept_rate\":{d:.4},\"native_equiv_us\":{d},\"saved_us\":{d}}}",
-            .{ i, if (i == 0) "primary" else "alternate", e.requests, e.prompt_toks, e.completion_toks, e.decodeTokS(), e.acceptRate(), e.native_equiv_us, e.native_equiv_us -| e.decode_us },
+            "{{\"arm\":{d},\"role\":\"{s}\",\"requests\":{d},\"prompt_tokens\":{d},\"completion_tokens\":{d},\"decode_tok_s\":{d:.2},\"draft_offered\":{d},\"draft_accepted\":{d},\"accept_rate\":{d:.4},\"acceptance_rate\":{d:.4},\"native_equiv_us\":{d},\"saved_us\":{d}}}",
+            .{ i, if (i == 0) "primary" else "alternate", e.requests, e.prompt_toks, e.completion_toks, e.decodeTokS(), e.offered, e.accepted, rate, rate, e.native_equiv_us, e.native_equiv_us -| e.decode_us },
         );
     }
     try b.writer.print(
@@ -2673,6 +2690,36 @@ test "per-engine telemetry attributes rounds to the serving arm and tracks parit
     try std.testing.expectEqual(@as(u64, 4), door.telem_parity_probes);
     try std.testing.expectEqual(@as(u64, 1), door.telem_parity_fails);
     try std.testing.expectEqual(@as(usize, 1), door.lat_n);
+}
+
+test "single-arm managed requests populate primary per-engine telemetry matching top-level counters" {
+    const cfg = Config{ .managed = true, .native_us_per_token = 100 };
+    var input: Channel = undefined;
+    var output: Channel = undefined;
+    var session = Session{ .drv_in = &input, .stage_out = &output };
+    var door = Door{ .io = std.testing.io, .cfg = &cfg, .session = &session };
+    const st = driver.Stats{
+        .t_decode_s = 0.5,
+        .offered = 200,
+        .accepted = 80,
+    };
+    var toks = [_]u32{ 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };
+    door.recordRequest(512, .{ .tokens = &toks, .stats = st }, 550_000);
+    const e0 = &door.telem_engines[0];
+    try std.testing.expectEqual(@as(u64, 1), e0.requests);
+    try std.testing.expectEqual(@as(u64, 512), e0.prompt_toks);
+    try std.testing.expectEqual(@as(u64, 10), e0.completion_toks);
+    try std.testing.expectEqual(@as(u64, 200), e0.offered);
+    try std.testing.expectEqual(@as(u64, 80), e0.accepted);
+    try std.testing.expectEqual(@as(u64, 500_000), e0.decode_us);
+    try std.testing.expectApproxEqAbs(@as(f64, 20.0), e0.decodeTokS(), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.4), e0.acceptRate(), 1e-6);
+    try std.testing.expectEqual(@as(u64, 1000), e0.native_equiv_us);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const body = try statsJson(&door, arena.allocator());
+    try std.testing.expect(std.mem.indexOf(u8, body, "\"role\":\"primary\",\"requests\":1,\"prompt_tokens\":512,\"completion_tokens\":10,\"decode_tok_s\":20.00,\"draft_offered\":200,\"draft_accepted\":80,\"accept_rate\":0.4000,\"acceptance_rate\":0.4000") != null);
 }
 
 test "stats answer while a generation holds the decode lock" {

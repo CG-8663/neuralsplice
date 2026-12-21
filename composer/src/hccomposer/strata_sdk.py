@@ -3,18 +3,25 @@
 
 The managed-decode Strata path used to be three manual `git apply` steps and
 four manual build commands from docs/standing-service.md. This module does
-them: it detects whether each required patch is already applied (`git apply
---check -R`), applies the ones that apply cleanly, refuses on a patch that
+them: it detects whether each required patch in the series is already applied
+(including overlapping multi-patch chains where later patches touch earlier
+patch context), applies the ones that apply cleanly, refuses on a patch that
 matches neither state (dirty tree or moved upstream), then runs the CMake
-q4lite build, the ls-worker-strata-q4 make and the splice-core zig build.
+q4lite build, the ls-worker-strata-q4 make and the splice-core zig build while
+streaming concise progress lines to stderr.
 """
 
 from __future__ import annotations
 
+from collections import deque
 import os
+import re
+import selectors
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -34,6 +41,27 @@ PATCHES = (
 
 CMAKE_TARGETS = ("q4lite_gpu", "q4lite_core", "strata_zstd_dec")
 BUILD_TIMEOUT_S = 3600.0
+
+_DIFF_GIT_RE = re.compile(r"^diff --git a/(.+) b/(.+)$")
+_PROGRESS_PREFIXES = (
+    "[",
+    "-- ",
+    "Building ",
+    "Linking ",
+    "Built target ",
+    "Consolidate ",
+    "Configuring ",
+    "Generating ",
+    "Scanning ",
+    "make",
+    "nvcc",
+    "g++",
+    "gcc",
+    "clang",
+    "zig",
+    "error:",
+    "fatal error:",
+)
 
 
 def repo_root(start: Path | None = None) -> Path | None:
@@ -68,6 +96,109 @@ def patch_state(strata: Path, patch: Path) -> str:
     return "conflict"
 
 
+def _patch_touched_files(patch: Path) -> set[str]:
+    """Extract repo-relative paths touched by a unified diff."""
+    paths: set[str] = set()
+    try:
+        text = patch.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return paths
+    for line in text.splitlines():
+        m = _DIFF_GIT_RE.match(line)
+        if m:
+            candidates = (m.group(1), m.group(2))
+        elif line.startswith("--- a/"):
+            candidates = (line[6:].split("\t", 1)[0],)
+        elif line.startswith("+++ b/"):
+            candidates = (line[6:].split("\t", 1)[0],)
+        else:
+            continue
+        for raw in candidates:
+            rel = raw.strip().strip('"')
+            if not rel or rel == "/dev/null":
+                continue
+            p = Path(rel)
+            if p.is_absolute() or ".." in p.parts:
+                continue
+            paths.add(rel)
+    return paths
+
+
+def _copy_subset(strata: Path, rel_paths: set[str], dest: Path) -> None:
+    """Copy only the files touched by a patch series into a temp sandbox."""
+    for rel in rel_paths:
+        src = strata / rel
+        if not src.is_file():
+            continue
+        dst = dest / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def _init_sandbox(strata: Path, rel_paths: set[str], dest: Path) -> None:
+    _copy_subset(strata, rel_paths, dest)
+    subprocess.run(
+        ["git", "-C", str(dest), "init", "-q"],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+
+
+def series_states(strata: Path, patch_paths: Sequence[Path]) -> list[str]:
+    """Series-aware patch-state detection for an ordered patch chain.
+
+    Checks each patch individually first; when any patch reports 'conflict'
+    (which happens in overlapping chains once later patches modify earlier
+    patch context), simulates peeling applied patches in reverse order N..1
+    and applying remaining patches in forward order 1..N inside an isolated
+    temp copy of the touched files so `strata` itself is never mutated.
+    """
+    raw = [
+        patch_state(strata, p) if p.is_file() else "missing"
+        for p in patch_paths
+    ]
+    if "conflict" not in raw:
+        return raw
+
+    touched: set[str] = set()
+    for p in patch_paths:
+        if p.is_file():
+            touched.update(_patch_touched_files(p))
+    if not touched:
+        return raw
+
+    n = len(patch_paths)
+    peeled = [False] * n
+    with tempfile.TemporaryDirectory(prefix="splice-strata-check-") as td:
+        rev_dir = Path(td) / "rev"
+        rev_dir.mkdir()
+        _init_sandbox(strata, touched, rev_dir)
+        for i in range(n - 1, -1, -1):
+            p = patch_paths[i]
+            if not p.is_file():
+                continue
+            if _git(rev_dir, "apply", "--check", "-R", str(p)).returncode == 0:
+                if _git(rev_dir, "apply", "-R", str(p)).returncode == 0:
+                    peeled[i] = True
+
+        states = ["applied" if peeled[i] else raw[i] for i in range(n)]
+        if any(not peeled[i] and patch_paths[i].is_file() for i in range(n)):
+            fwd_dir = Path(td) / "fwd"
+            fwd_dir.mkdir()
+            _init_sandbox(strata, touched, fwd_dir)
+            for i in range(n):
+                if peeled[i] or not patch_paths[i].is_file():
+                    continue
+                p = patch_paths[i]
+                if _git(fwd_dir, "apply", "--check", str(p)).returncode == 0:
+                    if _git(fwd_dir, "apply", str(p)).returncode == 0:
+                        states[i] = "clean"
+                    else:
+                        states[i] = "conflict"
+                else:
+                    states[i] = "conflict"
+        return states
+
+
 def cuda_arch(strata: Path) -> str:
     """The worker build's Q4LITE_CUDA_ARCH: the first GPU's compute
     capability without the dot ('8.6' -> '86'), else the documented 86."""
@@ -86,30 +217,82 @@ def cuda_arch(strata: Path) -> str:
     return "86"
 
 
-def _default_run(argv: Sequence[str], cwd: Path | None, timeout_s: float) -> None:
-    proc = subprocess.run(
-        list(argv), cwd=cwd, capture_output=True, text=True, timeout=timeout_s,
+def _is_progress_line(line: str) -> bool:
+    stripped = line.lstrip()
+    return any(stripped.startswith(prefix) for prefix in _PROGRESS_PREFIXES)
+
+
+def _default_run(
+    argv: Sequence[str],
+    cwd: Path | None,
+    timeout_s: float,
+    *,
+    err=sys.stderr,
+) -> None:
+    proc = subprocess.Popen(
+        list(argv),
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
     )
-    if proc.returncode != 0:
+    assert proc.stdout is not None
+    tail: deque[str] = deque(maxlen=40)
+    deadline = time.monotonic() + timeout_s
+    seen = 0
+    last_emit = time.monotonic()
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ)
+    try:
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                proc.kill()
+                proc.wait()
+                raise subprocess.TimeoutExpired(list(argv), timeout_s)
+            events = sel.select(timeout=min(1.0, rem))
+            if not events:
+                if proc.poll() is not None:
+                    break
+                continue
+            line = proc.stdout.readline()
+            if line == "":
+                break
+            text = line.rstrip("\r\n")
+            if not text:
+                continue
+            tail.append(text)
+            seen += 1
+            now = time.monotonic()
+            if err is not None and (_is_progress_line(text) or seen == 1 or seen % 20 == 0 or now - last_emit >= 10.0):
+                print(f"  {text[:200]}", file=err, flush=True)
+                last_emit = now
+        rem = max(0.0, deadline - time.monotonic())
+        rc = proc.wait(timeout=rem)
+    finally:
+        sel.close()
+        proc.stdout.close()
+    if rc != 0:
+        summary = "\n".join(tail).strip()[-400:]
         raise RuntimeError(
-            f"{' '.join(str(a) for a in argv)} exited {proc.returncode}: "
-            f"{(proc.stderr or proc.stdout).strip()[-400:]}"
+            f"{' '.join(str(a) for a in argv)} exited {rc}: {summary}"
         )
 
 
 def plan(strata: Path, root: Path, *, cuda: str, jobs: int) -> dict[str, Any]:
     """The steps install() will take, with each patch's detected state."""
-    patches = []
-    for rel, label in PATCHES:
-        path = root / rel
-        patches.append({
-            "patch": rel, "label": label,
-            "state": patch_state(strata, path) if path.is_file() else "missing",
-        })
+    patch_paths = [root / rel for rel, _ in PATCHES]
+    states = series_states(strata, patch_paths)
+    patches = [
+        {"patch": rel, "label": label, "state": state}
+        for (rel, label), state in zip(PATCHES, states, strict=True)
+    ]
     build = strata / "build"
     return {
         "strata": str(strata),
         "patches": patches,
+        "already_applied": bool(patches) and all(p["state"] == "applied" for p in patches),
         "commands": [
             ["cmake", "-S", str(strata / "engine/src/q4lite"), "-B", str(build),
              "-DCMAKE_BUILD_TYPE=Release", "-DQ4LITE_BW_Q4=ON",
@@ -168,20 +351,29 @@ def install(
         result["dry_run"] = True
         return result, 0
 
-    runner = run or _default_run
-    applied: list[str] = []
     for entry in result["patches"]:
-        # Re-detect right before applying: a previous patch may have moved
-        # the tree under a state computed at plan time.
-        state = patch_state(strata, root / entry["patch"])
-        entry["state"] = state
-        if state == "applied":
-            continue
-        if state == "conflict":
+        if entry["state"] == "conflict":
             print(f"splice install strata: {entry['patch']} neither applies cleanly nor is "
                   "already applied — is the checkout clean at the pinned revision?", file=err)
-            result["applied"] = applied
+            result["applied"] = []
             return result, 3
+
+    applied: list[str] = []
+    for entry in result["patches"]:
+        if entry["state"] == "applied":
+            continue
+        # Re-detect when an earlier patch in this invocation just moved the
+        # tree (handles redundant/identical patch fixtures cleanly).
+        if applied:
+            state = patch_state(strata, root / entry["patch"])
+            entry["state"] = state
+            if state == "applied":
+                continue
+            if state == "conflict":
+                print(f"splice install strata: {entry['patch']} neither applies cleanly nor is "
+                      "already applied — is the checkout clean at the pinned revision?", file=err)
+                result["applied"] = applied
+                return result, 3
         proc = _git(strata, "apply", str(root / entry["patch"]))
         if proc.returncode != 0:
             print(f"splice install strata: git apply {entry['patch']} failed: "
@@ -190,17 +382,32 @@ def install(
             return result, 3
         applied.append(entry["patch"])
     result["applied"] = applied
+    result["already_applied"] = (
+        len(applied) == 0 and all(p["state"] == "applied" for p in result["patches"])
+    )
 
     if not no_build:
-        build = strata / "build"
         steps = result["commands"]
         if result["zig"]:
             steps = steps + [["zig", "build", "-Doptimize=ReleaseFast"]]
         cwds: list[Path | None] = [None, None, None] + (
             [root / "layer-splice/native/splice-core"] if result["zig"] else [])
+        runner = run or (lambda argv, cwd, t: _default_run(argv, cwd, t, err=err))
         try:
-            for argv, cwd in zip(steps, cwds, strict=True):
+            total = len(steps)
+            for idx, (argv, cwd) in enumerate(zip(steps, cwds, strict=True), start=1):
+                if err is not None:
+                    print(
+                        f"splice install strata: [{idx}/{total}] {' '.join(str(a) for a in argv)}",
+                        file=err, flush=True,
+                    )
+                t0 = time.monotonic()
                 runner(argv, cwd, BUILD_TIMEOUT_S)
+                if err is not None:
+                    print(
+                        f"splice install strata: [{idx}/{total}] done ({time.monotonic() - t0:.1f}s)",
+                        file=err, flush=True,
+                    )
         except FileNotFoundError as exc:
             print(f"splice install strata: {exc.filename or argv[0]!r} not found — "
                   "cmake, make and (optionally) zig must be on PATH", file=err)
