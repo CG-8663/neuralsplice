@@ -139,3 +139,37 @@ def gguf_model_facts(model_path: str | Path) -> dict[str, Any]:
     if isinstance(pad, int):
         facts["padding_token_id"] = pad
     return facts
+
+
+def gguf_attention_facts(model_path: str | Path) -> dict[str, Any]:
+    """Hybrid SWA/global mask facts for OECP state_topology.kvqsa
+    (KVQSA): sliding window, global-layer pattern, block count. Two
+    targeted header reads — tensor data is never touched, and absent
+    keys stay absent rather than guessed."""
+    try:
+        arch_meta = read_gguf_metadata(model_path, {"general.architecture"})
+    except (OSError, ValueError, struct.error):
+        return {}
+    arch = arch_meta.get("general.architecture")
+    if not isinstance(arch, str) or not arch:
+        return {}
+    wanted = {
+        f"{arch}.block_count",
+        f"{arch}.attention.sliding_window",
+        f"{arch}.attention.sliding_window_pattern",
+    }
+    try:
+        meta = read_gguf_metadata(model_path, wanted)
+    except (OSError, ValueError, struct.error):
+        return {}
+    facts: dict[str, Any] = {"architecture": arch}
+    n_layer = meta.get(f"{arch}.block_count")
+    if isinstance(n_layer, int) and not isinstance(n_layer, bool) and n_layer > 0:
+        facts["n_layer"] = n_layer
+    window = meta.get(f"{arch}.attention.sliding_window")
+    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+        facts["sliding_window"] = window
+    pattern = meta.get(f"{arch}.attention.sliding_window_pattern")
+    if isinstance(pattern, int) and not isinstance(pattern, bool) and pattern > 0:
+        facts["sliding_window_pattern"] = pattern
+    return facts

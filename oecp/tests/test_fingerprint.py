@@ -2,7 +2,7 @@ import struct
 
 import pytest
 
-from oecp.fingerprint import compute_vocab_fingerprint, gguf_model_facts, read_gguf_metadata
+from oecp.fingerprint import compute_vocab_fingerprint, gguf_attention_facts, gguf_model_facts, read_gguf_metadata
 
 
 def test_fingerprint_golden_vector():
@@ -80,3 +80,48 @@ def test_read_gguf_metadata_rejects_non_gguf(tmp_path):
     p.write_bytes(b"XXXX")
     with pytest.raises(ValueError):
         read_gguf_metadata(p)
+
+
+def _gguf_hybrid_bytes() -> bytes:
+    out = bytearray(b"GGUF")
+    out += struct.pack("<IQQ", 3, 0, 4)  # version, tensor_count, kv_count
+
+    def kv_string(key: str, value: str) -> None:
+        kb = key.encode()
+        out.extend(struct.pack("<Q", len(kb)) + kb)
+        out.extend(struct.pack("<I", 8))
+        vb = value.encode()
+        out.extend(struct.pack("<Q", len(vb)) + vb)
+
+    def kv_u32(key: str, value: int) -> None:
+        kb = key.encode()
+        out.extend(struct.pack("<Q", len(kb)) + kb)
+        out.extend(struct.pack("<II", 4, value))
+
+    kv_string("general.architecture", "gemma3")
+    kv_u32("gemma3.block_count", 34)
+    kv_u32("gemma3.attention.sliding_window", 1024)
+    kv_u32("gemma3.attention.sliding_window_pattern", 6)
+    return bytes(out)
+
+
+def test_gguf_attention_facts_reads_the_hybrid_mask(tmp_path):
+    p = tmp_path / "hybrid.gguf"
+    p.write_bytes(_gguf_hybrid_bytes())
+    facts = gguf_attention_facts(p)
+    assert facts == {
+        "architecture": "gemma3",
+        "n_layer": 34,
+        "sliding_window": 1024,
+        "sliding_window_pattern": 6,
+    }
+
+
+def test_gguf_attention_facts_dense_and_missing(tmp_path):
+    p = tmp_path / "dense.gguf"
+    p.write_bytes(_gguf_bytes())  # qwen3, no attention keys
+    assert gguf_attention_facts(p) == {"architecture": "qwen3"}
+    assert gguf_attention_facts(tmp_path / "absent.gguf") == {}
+    non = tmp_path / "not.gguf"
+    non.write_bytes(b"NOPE")
+    assert gguf_attention_facts(non) == {}

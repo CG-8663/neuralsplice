@@ -41,17 +41,35 @@ BYTES_PER_TOKEN = 4        # each root id is one uint32
 
 @dataclass
 class ParkedRoot:
-    """One parked conversation root: composer-side evidence of a lease."""
+    """One parked conversation root: composer-side evidence of a lease.
+
+    ``kvqsa_pages``/``kvqsa_page_tokens`` carry the optional KVQSA routing
+    summary (KVQSA): the selected top-K global page indices a resuming
+    session needs instead of the full dense root. Still accounting only —
+    the composer never holds KV bytes, it just records which pages a
+    cross-box or host-RAM resume would import."""
 
     engine: str
     root_ids: tuple[int, ...]
     parked_at: int     # parking counter, not wall time — order is stable
     visits: int = 0
     bytes_: int = 0
+    kvqsa_pages: tuple[int, ...] = ()
+    kvqsa_page_tokens: int = 0
 
     @property
     def size(self) -> int:
-        return self.bytes_ or ENTRY_OVERHEAD_BYTES + BYTES_PER_TOKEN * len(self.root_ids)
+        n = len(self.root_ids) + len(self.kvqsa_pages)
+        return self.bytes_ or ENTRY_OVERHEAD_BYTES + BYTES_PER_TOKEN * n
+
+    @property
+    def resumable_tokens(self) -> int:
+        """Tokens a top-K resume must import; the full boundary when no
+        QSA summary was parked."""
+        if not self.kvqsa_pages or self.kvqsa_page_tokens <= 0:
+            return len(self.root_ids)
+        return min(len(self.root_ids),
+                   len(self.kvqsa_pages) * self.kvqsa_page_tokens)
 
 
 class ConversationCache:
@@ -82,14 +100,22 @@ class ConversationCache:
         return self._bytes
 
     def park(self, session: str, digest: str, engine: str,
-             root_ids: Sequence[int]) -> None:
+             root_ids: Sequence[int],
+             kvqsa_pages: Sequence[int] = (),
+             kvqsa_page_tokens: int = 0) -> None:
         """Park a root's context; over-cap entries evict oldest-parked first.
 
         Re-parking an existing key refreshes it in place (newest boundary
-        wins — the parked copy is advisory, never a resurrection)."""
+        wins — the parked copy is advisory, never a resurrection).
+        ``kvqsa_pages`` is the optional top-K page set a resuming session
+        would import; it costs the same 4 bytes per id
+        as a root token."""
         ids = tuple(int(i) for i in root_ids)
+        pages = tuple(int(p) for p in kvqsa_pages)
         self._counter += 1
-        entry = ParkedRoot(engine, ids, self._counter)
+        entry = ParkedRoot(engine, ids, self._counter,
+                           kvqsa_pages=pages,
+                           kvqsa_page_tokens=int(kvqsa_page_tokens))
         self.parks += 1
         if entry.size > self._cap:
             # Count the rejection without displacing even a same-key root.
