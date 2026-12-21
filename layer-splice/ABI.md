@@ -34,8 +34,10 @@ All fields little-endian, naturally aligned. `W`/`R` = written by writer / reade
 | 12 | 4 | u32 | W | ndim (2 or 3) |
 | 16 | 8 | u64 | W | capacity: payload bytes (shape B·S·D·dsize) |
 | 24 | 24 | u8[24] | W | name (NUL-padded channel name) |
-| 48 | 16 | — | — | reserved, zero |
-| 64 | 4 | u32 | W | **write_seq** — futex word, producer doorbell |
+| 48 | 4 | u32 | R/W | **w_waiters** — parked consumer count for `write_seq` (Windows cross-process Dekker gate; 0 on POSIX) |
+| 52 | 4 | u32 | R/W | **r_waiters** — parked producer count for `read_seq` (Windows cross-process Dekker gate; 0 on POSIX) |
+| 56 | 8 | — | — | reserved, zero |
+| 64 | 4 | u32 | W | **write_seq** — futex/doorbell word, producer doorbell |
 | 68 | 60 | — | — | pad to next cache line |
 | 128 | 4 | u32 | R | **read_seq** — futex word, consumer ack |
 | 132 | 60 | — | — | pad |
@@ -87,6 +89,27 @@ produce(buf):                        consume():
   sibling engine workers).
 - Futex ops MUST NOT set `FUTEX_PRIVATE_FLAG` — private keys don't match across
   processes on a shared file mapping (verified empirically on Linux 6.x).
+- **Windows cross-process transport:** `WaitOnAddress` / `WakeByAddressSingle`
+  are strictly intra-process and MUST NOT be used. Windows mappings use
+  `CreateFileW` (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`) +
+  `CreateFileMappingW(PAGE_READWRITE)` + `MapViewOfFile(FILE_MAP_ALL_ACCESS)`.
+  After the same `150 us` zero-syscall userspace atomic spin on `write_seq` /
+  `read_seq`, waiters park on Win32 **Named Auto-Reset Events**
+  (`Local\lsp1-<hash16>-w` for `write_seq`, `Local\lsp1-<hash16>-r` for
+  `read_seq`, created via `CreateEventW(NULL, FALSE, FALSE, name)`), gated by
+  a Dekker `.seq_cst` protocol on `w_waiters` (offset 48) and `r_waiters`
+  (offset 52):
+  - Signaler: `.seq_cst` store to `write_seq`/`read_seq`, then `.seq_cst` load
+    of `w_waiters`/`r_waiters`; call `SetEvent` only if non-zero (zero syscalls
+    while peer spins).
+  - Waiter: `.seq_cst` `fetch_add(waiters, 1)`, `.seq_cst` re-check of
+    `seq != still_eq`, `WaitForSingleObject(ev, wait_ms)`, `.seq_cst`
+    `fetch_sub(waiters, 1)`.
+  - `<hash16>` is the 16-char lowercase hex FNV-1a 64-bit digest
+    (`offset = 0xcbf29ce484222325`, `prime = 0x100000001b3`) of the canonical
+    UTF-8 full channel path (`GetFullPathNameW` / `os.path.abspath`, strip
+    leading `\\?\`, convert `/` to `\`, strip trailing `\` except drive root
+    `x:\`, ASCII-lowercase `A`..`Z`).
 - Python surface: `recv()` copies-before-ack (safe default); `peek()`/`ack()`
   is the zero-copy pair — the view stays valid until `ack()` because the
   producer may not touch the slot until the read_seq bump.
