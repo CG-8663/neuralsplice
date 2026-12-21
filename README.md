@@ -25,7 +25,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e ./composer -e ./layer-splice
 ```
 
-**Windows 11 (PowerShell):**
+**Windows 11 (PowerShell):** install the Python packages, then pick one binary path. Option A fetches the full v1.1.0 five-exe bundle and runs its self-check; Option B fetches only the front door.
 
 ```powershell
 git clone https://github.com/joshuaswarren/neuralsplice.git
@@ -33,9 +33,29 @@ cd neuralsplice
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ./composer -e ./layer-splice
-# Download the prebuilt native Zig front door (or build from source with Zig 0.17: zig build windows)
-Invoke-WebRequest -Uri "https://github.com/joshuaswarren/neuralsplice/releases/latest/download/splice-engine-door.exe" -OutFile ".venv\Scripts\splice-engine-door.exe"
 ```
+
+**Option A: v1.1.0 Windows bundle (recommended).** `splice-core.exe` enables managed decode; `splice-heat-replay.exe`, `splm-dump.exe` and `tier2-shm-tool.exe` cover offline trace replay, SPLM blob inspection and cross-language shared-memory tests:
+
+```powershell
+Invoke-WebRequest -Uri "https://github.com/joshuaswarren/neuralsplice/releases/download/v1.1.0/neuralsplice-windows-x86_64.zip" -OutFile "neuralsplice-windows-x86_64.zip"
+Invoke-WebRequest -Uri "https://github.com/joshuaswarren/neuralsplice/releases/download/v1.1.0/SHA256SUMS" -OutFile "SHA256SUMS"
+Get-FileHash .\neuralsplice-windows-x86_64.zip -Algorithm SHA256   # compare with the zip line in SHA256SUMS
+Expand-Archive .\neuralsplice-windows-x86_64.zip -DestinationPath .
+# Verify payload hashes, PE headers and unprivileged Task Scheduler registration (nothing is installed):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\neuralsplice-windows-x86_64\splice-windows-smoke.ps1
+Copy-Item .\neuralsplice-windows-x86_64\*.exe .\.venv\Scripts\
+```
+
+**Option B: front door only** (the managed-decode pieces stay unavailable; `splice up` still routes engines):
+
+```powershell
+Invoke-WebRequest -Uri "https://github.com/joshuaswarren/neuralsplice/releases/download/v1.1.0/splice-engine-door.exe" -OutFile ".venv\Scripts\splice-engine-door.exe"
+Invoke-WebRequest -Uri "https://github.com/joshuaswarren/neuralsplice/releases/download/v1.1.0/splice-engine-door.exe.sha256" -OutFile "splice-engine-door.exe.sha256"
+Get-FileHash .\.venv\Scripts\splice-engine-door.exe -Algorithm SHA256   # compare with splice-engine-door.exe.sha256
+```
+
+Either way the exes land in `.venv\Scripts\`, so `splice` finds them whenever the venv is active. To build from source instead, install Zig 0.17.1 and run `zig build windows` in `layer-splice\native\splice-core`.
 
 ### 2. Start One Unified Port (`:18092`)
 
@@ -73,7 +93,7 @@ NeuralSplice runs on every OS and accelerator family it targets, with no engine 
 | :--- | :--- | :--- | :--- | :--- |
 | **Linux** | x86_64 and ARM64 | CUDA, ROCm, Vulkan, Intel Arc, Apple Silicon under Linux | `systemd` | Verified on real hardware |
 | **macOS** | Apple Silicon M1 through M6 | MLX, Metal, ANE Neural Conductor | `launchd` | Verified on real hardware |
-| **Windows** | Native Windows 11 | NVIDIA CUDA / OpenAI-compatible HTTP engines | Native Zig door (`splice-engine-door.exe`); native Windows background service planned | Verified on real hardware (RTX 4070 Ti) |
+| **Windows** | Native Windows 11 | NVIDIA CUDA / OpenAI-compatible HTTP engines | Native Zig door (`splice-engine-door.exe`); unprivileged Task Scheduler service via `splice install` | Verified on real hardware (RTX 4070 Ti) |
 
 ---
 
