@@ -190,6 +190,7 @@ BUILD_DIRS = ("~/llama.cpp/build/bin", "/opt/llama.cpp/build/bin", "/opt/*/llama
 TOOL_HINTS = {
     "brew": "install Homebrew from https://brew.sh (macOS and Linux)",
     "pipx": "python3 -m pip install --user pipx && python3 -m pipx ensurepath",
+    "winget": "install App Installer (winget) from the Microsoft Store, or download from https://github.com/ggml-org/llama.cpp/releases",
 }
 LLAMACPP_BACKEND = {
     "nvidia-cuda": "-DGGML_CUDA=ON",
@@ -278,16 +279,16 @@ def _rows(hw: recommend.HwClass, family: str, fmt: str) -> tuple[list[Pair], lis
     return [r for r in rows if applies(r)], [r for r in rows if not applies(r)]
 
 
-def _steps(family: str, hw: recommend.HwClass, which: Which) -> dict[str, Any]:
+def _steps(family: str, hw: recommend.HwClass, which: Which, *, system: str | None = None) -> dict[str, Any]:
     """How to get one engine. Always a runnable command or numbered steps, never a bare 'not found'."""
     info = recommend.ENGINE_CATALOG[family]
-    spec = info.install
+    spec = recommend.resolve_install_spec(info.install, system) if info.install else None
     commands = [list(c) for c in spec.commands] if spec else []
     steps = list(spec.manual_steps) if spec else []
     kind = spec.kind if spec else "manual"
     if (family, hw.cls) in AUTO_ON:
         kind, commands = "brew", [list(c) for c in AUTO_ON[(family, hw.cls)]]
-    if family == PORTABLE and not which("brew"):
+    if family == PORTABLE and kind == "brew" and not which("brew"):
         flag = LLAMACPP_BACKEND.get(hw.cls, "")
         kind, commands = "manual", []
         steps = ["git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp",
@@ -332,7 +333,7 @@ def build_plan(host: HostInventory, found: Mapping[str, str], *, model: str = ""
         path, on_path = _locate(fam, which, build_dirs) if status != "missing" else (None, False)
         engines.append({"family": fam, "title": recommend.ENGINE_CATALOG[fam].title, "status": status,
                         "path": path, "on_path": on_path,
-                        "get": None if status != "missing" else _steps(fam, hw, which)})
+                        "get": None if status != "missing" else _steps(fam, hw, which, system=host.os)})
     ready = bool(pair) and all(e["status"] != "missing" for e in engines)
     measured = [m for m in (pair.measured if pair else ()) if m.engine in chosen or m.managed]
     partner_speed = any(m.engine == (pair.partner if pair else "") and m.managed and m.ratio for m in measured)

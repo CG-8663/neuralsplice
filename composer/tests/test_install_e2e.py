@@ -54,7 +54,6 @@ def run_ok(commands):
 
 @pytest.mark.parametrize("system,engine", [
     ("windows", "ollama"),     # brew spec, no Windows Homebrew
-    ("windows", "llamacpp"),
     ("windows", "vllm"),       # upstream wheels are Linux-only
     ("darwin", "vllm"),
     ("darwin", "sglang"),
@@ -78,6 +77,7 @@ def test_platform_blocked_spec_prints_upstream_path(system, engine):
 
 @pytest.mark.parametrize("system,engine", [
     ("darwin", "ollama"), ("linux", "ollama"), ("darwin", "llamacpp"),
+    ("windows", "llamacpp"),
     ("linux", "vllm"), ("linux", "sglang"), ("darwin", "sushi"),
     ("darwin", "omlx"), ("darwin", "mlx-serve"),
 ])
@@ -167,7 +167,9 @@ def test_installable_is_host_platform_aware():
                accels=(gpu("nvidia", "NVIDIA GeForce RTX 4090"),))
     recs = recommend.recommendations(win, [])
     assert recs  # ranking still answers on Windows
-    assert all(not r.installable for r in recs)  # no brew/pipx path there
+    by_engine = {r.engine: r for r in recs}
+    assert by_engine["llamacpp"].installable  # Windows winget install spec
+    assert all(not r.installable for r in recs if r.engine != "llamacpp")
 
     linux = host(os="linux", machine="x86_64", cpu="Xeon",
                  accels=(gpu("nvidia", "NVIDIA GeForce RTX 4090"),))
@@ -238,22 +240,24 @@ def test_engines_install_cli_runs_spec(monkeypatch, capsys):
     assert ran == [["brew", "install", "ollama"]]
 
 
-def test_engines_install_auto_pick_blocked_on_windows(monkeypatch, capsys):
-    """`splice engines install` with no engine picks the top
-    recommendation — on Windows every spec is manual or blocked, so the
-    user gets the upstream path, never a failed subprocess."""
+def test_engines_install_auto_pick_uses_winget_on_windows(monkeypatch, capsys):
+    """`splice engines install --auto` on Windows picks llamacpp via its
+    per-OS Windows winget InstallSpec instead of failing platform_blocked."""
     win = host(os="windows", machine="AMD64", cpu="Ryzen",
                accels=(gpu("nvidia", "NVIDIA GeForce RTX 4090"),))
     monkeypatch.setattr(cli, "probe_host", lambda: win)
     monkeypatch.setattr(platform, "system", lambda: "Windows")
-    rc = cli.main(["engines", "install", "--auto-install"])
-    assert rc == 2
+    monkeypatch.setattr(shutil, "which", lambda tool: r"C:\Windows\System32\winget.exe" if tool == "winget" else None)
+    record, ran = run_ok(())
+    monkeypatch.setattr(recommend, "_default_runner", record)
+    rc = cli.main(["engines", "install", "--auto", "--no-reprofile"])
+    assert rc == 0
     plan = json.loads(capsys.readouterr().out)
-    assert plan["platform_blocked"] == "windows"
-    # vLLM is Linux-only and filtered on Windows; llama.cpp tops the list
-    # and its brew spec is platform-blocked, so the user still gets the
-    # upstream manual path rather than a failed subprocess.
     assert plan["engine"] == "llamacpp"
+    assert plan["kind"] == "winget"
+    assert plan["platforms"] == ["windows"]
+    assert "platform_blocked" not in plan
+    assert ran == [["winget", "install", "--id", "ggml.llamacpp", "-e"]]
 
 
 def test_engines_install_cli_command_failure_is_a_clean_error(

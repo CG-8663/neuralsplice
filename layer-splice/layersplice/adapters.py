@@ -39,6 +39,7 @@ developer's home directory:
 import json
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -248,11 +249,23 @@ SPECIAL_GGUF_FILE_TYPES = frozenset(
 
 def _resolve_bin(name):
     """A bare worker name resolves repo-build first, then PATH via exec."""
+    is_win = sys.platform == "win32" or os.name == "nt"
     if os.path.isabs(name):
+        if os.path.isfile(name):
+            return name
+        if is_win and not name.lower().endswith(".exe") and os.path.isfile(name + ".exe"):
+            return name + ".exe"
         return name
-    repo_bin = os.path.join(NATIVE, name)
-    if os.path.isfile(repo_bin):
-        return repo_bin
+    candidates = [name + ".exe", name] if (is_win and not name.lower().endswith(".exe")) else [name]
+    for cand in candidates:
+        repo_bin = os.path.join(NATIVE, cand)
+        if os.path.isfile(repo_bin):
+            return repo_bin
+    if is_win and not name.lower().endswith(".exe"):
+        for cand in candidates:
+            found = shutil.which(cand)
+            if found:
+                return found
     return name  # bare name: execvp searches PATH; spawn error names it
 
 

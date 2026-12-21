@@ -26,9 +26,20 @@
 #include "chonk.h"
 #include "econ_gate.h"
 #include "ls_llama_kv.h"
-#include <fstream>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <process.h>
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
+#include <fstream>
 
 #include <algorithm>
 #include <cstdint>
@@ -49,6 +60,22 @@ static void die(const char * msg) {
     exit(1);
 }
 
+#ifdef _WIN32
+static inline int ls_setenv(const char * name, const char * val) {
+    return _putenv_s(name, val);
+}
+static inline int ls_unsetenv(const char * name) {
+    return _putenv_s(name, "");
+}
+#else
+static inline int ls_setenv(const char * name, const char * val) {
+    return setenv(name, val, 1);
+}
+static inline int ls_unsetenv(const char * name) {
+    return unsetenv(name);
+}
+#endif
+
 // Observe only the committed anchor, never future proposals. Graph tensors are
 // valid during the callback; no tensor pointer survives a graph rebuild.
 struct ExpertHeat {
@@ -61,6 +88,11 @@ struct ExpertHeat {
         // Repacked backend-private weights need not have a host-addressable expert stride.
         if (!w->buffer || !ggml_backend_buffer_is_host(w->buffer) || !w->data ||
             w->ne[2] <= 1 || !w->nb[2] || layer >= plan.size() / slots) return;
+#ifdef _WIN32
+        (void) w;
+        (void) layer;
+        return;
+#else
         static const long page = sysconf(_SC_PAGESIZE);
         if (page <= 0) return;
         for (size_t i = 0; i < slots; ++i) {
@@ -70,6 +102,7 @@ struct ExpertHeat {
             const auto off = addr % page;
             if (madvise((void *)(addr - off), w->nb[2] + off, MADV_WILLNEED) == 0) report[0]++;
         }
+#endif
     }
 
     static bool eval(ggml_tensor * t, bool ask, void * data) {
@@ -513,7 +546,13 @@ int main(int argc, char ** argv) {
         // Implicit GGML default is 4 threads, which throttles CPU-mapped
         // table lookups (PLE/expert) during prefill. Default to the host's
         // usable cores, capped at 32; --threads still overrides exactly.
+#ifdef _WIN32
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        long hc = (long) si.dwNumberOfProcessors;
+#else
         long hc = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
         n_threads = hc > 0 ? (int) std::min<long>(hc, 32) : 4;
     }
     cparams.n_threads = n_threads;
@@ -530,7 +569,7 @@ int main(int argc, char ** argv) {
         // Calibrate a throwaway context with the runtime parameters, before the real one exists, so a
         // mismatch falls back to the snapshot path instead of failing: every logit of every width 2-8,
         // then every ring rollback of 1-7 rows, at prefixes on both sides of the attention tile.
-        setenv("LS_Q4_SPLIT_VERIFY", "1", 1);   // the patched llama reads it on each decode
+        ls_setenv("LS_Q4_SPLIT_VERIFY", "1");   // the patched llama reads it on each decode
         auto cal = cparams;
         cal.n_rs_seq = CUDA_VERIFY_ROWS - 1;
         int rows = -1, rolls = -1;
@@ -551,7 +590,7 @@ int main(int argc, char ** argv) {
         if (q4_ring) cparams.n_rs_seq = CUDA_VERIFY_ROWS - 1;
     }
     // The patched llama reads the flag on every decode: a worker that was not admitted must not split batches.
-    if (!q4_ring) unsetenv("LS_Q4_SPLIT_VERIFY");
+    if (!q4_ring) ls_unsetenv("LS_Q4_SPLIT_VERIFY");
 #endif
     llama_context * ctx = llama_init_from_model(model, cparams);
     if (!ctx) die("ctx init failed");
@@ -746,7 +785,9 @@ int main(int argc, char ** argv) {
     if (!ready_file.empty()) {
         FILE * f = fopen(ready_file.c_str(), "w");
         if (f) {
-#ifdef __linux__
+#if defined(_WIN32)
+            fprintf(f, "%lu\n", (unsigned long)GetCurrentProcessId());
+#elif defined(__linux__)
             // The supervisor tracks door-owned replacements by their ready PID.
             fprintf(f, "%d\n", (int)getpid());
 #else
@@ -1690,7 +1731,7 @@ int main(int argc, char ** argv) {
             }
             // An all-rows-output prefill (draft-mtp) would be taken for a split-VERIFY ring submit by the
             // patched llama, which reads this flag on every decode: only real VERIFY rows get the ring.
-            if (q4_ring && prompt_all_rows) setenv("LS_Q4_SPLIT_VERIFY", verify ? "1" : "0", 1);
+            if (q4_ring && prompt_all_rows) ls_setenv("LS_Q4_SPLIT_VERIFY", verify ? "1" : "0");
             if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
                 die("llama_process failed");
 #ifdef HAVE_LLAMA_STATE_SEQ

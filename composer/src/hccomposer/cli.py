@@ -876,6 +876,55 @@ def _context(text: str) -> int:
     return size
 
 
+def proxy_vs_managed_guidance(
+    weights: Path,
+    *,
+    has_worker: bool,
+    live_http_url: str | None,
+    system: str | None = None,
+) -> str | None:
+    """Actionable proxy-vs-managed guidance when HTTP llama-server is live
+    without a local spawnable ls-worker-llamacpp binary."""
+    if has_worker or not live_http_url or weights.suffix.lower() != ".gguf":
+        return None
+    os_name = (system or platform.system()).lower()
+    worker_name = "ls-worker-llamacpp.exe" if os_name == "windows" else "ls-worker-llamacpp"
+    build_hint = (
+        "packaging/windows/build-worker-llamacpp.ps1"
+        if os_name == "windows"
+        else "make -C layer-splice/native ls-worker-llamacpp"
+    )
+    return (
+        f"splice: HTTP llama-server is live at {live_http_url}, but no local {worker_name} "
+        "managed LSP1 worker was found.\n"
+        f"splice: Use bare `splice up` for http-proxy routing (no speedup), or build "
+        f"{worker_name} ({build_hint}) / set LS_LLAMACPP_BIN for managed decode on {weights.name}."
+    )
+
+
+def _live_http_llamacpp_url(state: Path = discovery.DEFAULT_STATE) -> str | None:
+    """Return a live local HTTP llama.cpp URL if one is known or answers on :8080."""
+    try:
+        snapshot = discovery.TopologyStore(state).load()
+        for eng in snapshot.healthy_engines():
+            if eng.family == "llamacpp":
+                return eng.url
+    except (OSError, ValueError):
+        pass
+    try:
+        probe = discovery.probe_endpoint(
+            "http://127.0.0.1:8080",
+            clock=time.monotonic,
+            now=lambda: datetime.now(UTC),
+            timeout_s=0.25,
+        )
+        if probe.healthy and probe.family == "llamacpp":
+            return probe.url
+    except OSError:
+        pass
+    return None
+
+
 def _up_model(argv: Sequence[str]) -> int:
     """A model path gives us the decode loop; existing servers keep their own."""
     parser = argparse.ArgumentParser(prog="splice up")
@@ -930,7 +979,24 @@ def _up_model(argv: Sequence[str]) -> int:
             "and build the native workers (see AGENTS.md).",
             file=sys.stderr,
         )
+        guidance = proxy_vs_managed_guidance(
+            args.weights,
+            has_worker=recommend.find_managed_worker("llamacpp") is not None,
+            live_http_url=_live_http_llamacpp_url() if args.weights.suffix.lower() == ".gguf" else None,
+        )
+        if guidance:
+            print(guidance, file=sys.stderr)
         return 1
+    if not args.dry_run and args.weights.suffix.lower() == ".gguf":
+        has_worker = recommend.find_managed_worker("llamacpp") is not None
+        if not has_worker:
+            guidance = proxy_vs_managed_guidance(
+                args.weights,
+                has_worker=False,
+                live_http_url=_live_http_llamacpp_url(),
+            )
+            if guidance:
+                print(guidance, file=sys.stderr)
     cmd = [binary, "serve", "--model", str(args.weights.absolute()), "--port", str(args.port)]
     if args.strata_vision_url is not None:
         if args.weights.suffix != ".strata" or not args.strata_vision_url.strip():
@@ -1064,7 +1130,11 @@ def _managed_model(route: Any, bind: str) -> tuple[Path | None, str, list[str]]:
             continue
         if plan.returncode != 0:
             said = plan.stderr.strip().splitlines()
-            whys.append(f"splice-door has no plan for it: {said[-1] if said else f'exit {plan.returncode}'}")
+            detail = said[-1] if said else f"exit {plan.returncode}"
+            if recommend.find_managed_worker("llamacpp") is None:
+                worker_name = "ls-worker-llamacpp.exe" if sys.platform == "win32" else "ls-worker-llamacpp"
+                detail += f" (HTTP llama-server is proxy-only; build {worker_name} or set LS_LLAMACPP_BIN for managed decode)"
+            whys.append(f"splice-door has no plan for it: {detail}")
             continue
         return model, "", [n for n, _ in served if n != name]
     return None, "; ".join(dict.fromkeys(whys)), []
@@ -1161,10 +1231,15 @@ def _engines_recommend(args: argparse.Namespace) -> int:
     recs = recommend.recommendations(host, present, family, model_path)
     hw = recommend.classify_host(host)
     wf = recommend.detect_weight_format(model_path) if model_path else None
+    modes = recommend.engine_mode_summary(present, system=host.os)
     _emit(
         {
             "hardware": {"class": hw.cls, "chip": hw.chip, "accel": hw.accel_note},
             "installed_engines": sorted(set(present)),
+            "http_endpoints": modes["http_endpoints"],
+            "managed_workers": modes["managed_workers"],
+            "http_only_endpoints": modes["http_only_endpoints"],
+            "mode_note": modes["mode_note"],
             "model_family": family,
             "weight_format": ({"fmt": wf.fmt, "note": wf.note, "source": wf.source}
                               if wf else None),
@@ -1184,6 +1259,8 @@ def _engines_recommend(args: argparse.Namespace) -> int:
             "hint": recommend.hint_line(recs),
         }
     )
+    if modes["mode_note"]:
+        print(f"splice: {modes['mode_note']}", file=sys.stderr)
     line = recommend.hint_line(recs)
     if line:
         print(line, file=sys.stderr)

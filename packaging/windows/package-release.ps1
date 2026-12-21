@@ -69,6 +69,7 @@ if ([string]::IsNullOrWhiteSpace($ZigOut)) {
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $PSScriptRoot "..\..\dist\neuralsplice-windows-x86_64"
 }
+$DefaultWorkerBin = Join-Path $PSScriptRoot "..\..\layer-splice\native\ls-worker-llamacpp.exe"
 
 # Keep in sync with win_bins in layer-splice/native/splice-core/build.zig.
 $RequiredExes = @(
@@ -170,13 +171,16 @@ foreach ($exe in $RequiredExes) {
 Copy-Item -LiteralPath (Join-Path $OutDir "splice-core.exe") -Destination (Join-Path $OutDir "splice.exe") -Force
 $payload += "splice.exe"
 
-if ([string]::IsNullOrWhiteSpace($WorkerBin)) {
-    $WorkerBin = Join-Path $PSScriptRoot "..\..\layer-splice\native\ls-worker-llamacpp.exe"
+$workerSrc = $WorkerBin
+if ([string]::IsNullOrWhiteSpace($workerSrc)) {
+    $workerSrc = $DefaultWorkerBin
+} elseif (-not (Test-Path -LiteralPath $workerSrc -PathType Leaf)) {
+    throw "specified WorkerBin not found: $workerSrc"
 }
-if (-not (Test-Path -LiteralPath $WorkerBin -PathType Leaf)) {
-    throw "missing ls-worker-llamacpp.exe: $WorkerBin (the zip bundles it beside splice.exe; build the Win32 worker first)"
+if (-not (Test-Path -LiteralPath $workerSrc -PathType Leaf)) {
+    throw "missing ls-worker-llamacpp.exe: $workerSrc (the zip bundles it beside splice.exe; build the Win32 worker first)"
 }
-Copy-Item -LiteralPath $WorkerBin -Destination (Join-Path $OutDir "ls-worker-llamacpp.exe") -Force
+Copy-Item -LiteralPath $workerSrc -Destination (Join-Path $OutDir "ls-worker-llamacpp.exe") -Force
 $payload += "ls-worker-llamacpp.exe"
 
 # Ship the smoke script inside the package so the payload is self-checking.
