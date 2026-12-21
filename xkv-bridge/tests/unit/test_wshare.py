@@ -185,3 +185,49 @@ def test_cli_join_checked_rejects_unmapped_pid(tmp_path, weight_file):
              weight_file, "engine-a")
     assert r.returncode != 0
     assert "does not map" in r.stderr
+
+
+def test_windows_wshare_imports_without_fcntl_and_uses_msvcrt_and_access_read(tmp_path, weight_file):
+    """Windows lacks fcntl and mmap.MAP_SHARED/PROT_READ; wshare must import
+    cleanly, map read-only via mmap.ACCESS_READ, and guard ShareTable with
+    msvcrt.locking(LK_LOCK/LK_UNLCK)."""
+    script = f"""
+import importlib, mmap, os, sys, types
+
+lock_ops = []
+fake_msvcrt = types.SimpleNamespace(
+    LK_LOCK=1,
+    LK_UNLCK=0,
+    locking=lambda fd, mode, nbytes: lock_ops.append((mode, nbytes)),
+)
+sys.platform = "win32"
+sys.modules["fcntl"] = None
+sys.modules["msvcrt"] = fake_msvcrt
+
+real_mmap = mmap.mmap
+mmap_calls = []
+def spy_mmap(fd, length, **kwargs):
+    mmap_calls.append(kwargs)
+    assert "flags" not in kwargs and "prot" not in kwargs
+    assert kwargs == {{"access": mmap.ACCESS_READ}}
+    return real_mmap(fd, length, access=mmap.ACCESS_READ)
+
+mmap.mmap = spy_mmap
+wshare = importlib.import_module("xkv.wshare")
+assert wshare.fcntl is None and wshare.msvcrt is fake_msvcrt
+
+with wshare.SharedWeights.open({str(weight_file)!r}) as sw:
+    assert sw.size == {weight_file.stat().st_size}
+    assert len(sw.view) == sw.size
+assert len(mmap_calls) == 1
+
+table = wshare.ShareTable({str(tmp_path / "win-share.json")!r})
+man, prior = table.join({str(weight_file)!r}, "win-engine-a")
+assert prior is None
+assert lock_ops == [(1, 1), (0, 1)]
+table.leave(man.path, "win-engine-a")
+assert table.holders() == {{}}
+assert lock_ops == [(1, 1), (0, 1), (1, 1), (0, 1), (1, 1), (0, 1)]
+"""
+    res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr

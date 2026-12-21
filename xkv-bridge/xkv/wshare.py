@@ -20,11 +20,20 @@ Three pieces:
 
 from __future__ import annotations
 
-import fcntl
 import json
 import mmap
 import os
+import sys
 from dataclasses import dataclass, field
+
+if sys.platform == "win32":
+    import msvcrt
+
+    fcntl = None
+else:
+    import fcntl
+
+    msvcrt = None
 
 PAGE = mmap.PAGESIZE
 
@@ -68,7 +77,10 @@ class SharedWeights:
         man = WeightManifest.of(path)
         fd = os.open(man.path, os.O_RDONLY)
         try:
-            mm = mmap.mmap(fd, 0, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ)
+            if sys.platform == "win32":
+                mm = mmap.mmap(fd, 0, access=mmap.ACCESS_READ)
+            else:
+                mm = mmap.mmap(fd, 0, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ)
         finally:
             os.close(fd)
         return SharedWeights(man, mm)
@@ -119,6 +131,21 @@ class ShareTable:
     def _locked(self, fn):
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         with open(self.path, "a+b") as f:
+            if sys.platform == "win32":
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    raw = f.read()
+                    entries = json.loads(raw) if raw else {}
+                    out = fn(entries)
+                    f.seek(0)
+                    f.truncate()
+                    f.write(json.dumps(entries, sort_keys=True).encode())
+                    f.flush()
+                    return out
+                finally:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
             fcntl.flock(f, fcntl.LOCK_EX)
             f.seek(0)
             raw = f.read()
@@ -295,7 +322,11 @@ def _main(argv) -> int:
             print(json.dumps({"ms": (time.monotonic() - t0) * 1e3,
                               "size": w.size}), flush=True)
             if args.hold:
-                signal.pause()  # the live mapping pins the pages
+                if hasattr(signal, "pause"):
+                    signal.pause()  # the live mapping pins the pages
+                else:
+                    while True:
+                        time.sleep(3600)
             return 0
         if args.cmd == "smaps":
             print(json.dumps(smaps(args.pid, args.model)))
