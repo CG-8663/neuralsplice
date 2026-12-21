@@ -1,4 +1,6 @@
+import errno
 import os
+import zlib
 
 import numpy as np
 import pytest
@@ -138,3 +140,106 @@ def test_a_failed_spill_frees_what_it_wrote(store, monkeypatch):
     with pytest.raises(OSError):
         ssd_kv.PrefixSpill(store).spill(wire._Prefix((), b"", [(x, x)] * 4))
     assert store.used_pages == 0
+
+
+def test_the_crc_is_verified_in_16_mib_windows_and_names_the_bad_one(tmp_path, monkeypatch):
+    """The record CRC-32 is folded in 16 MiB windows with a CRC per window, so a
+    corrupt read names the window that differs."""
+    monkeypatch.setattr(ssd_kv, "CRC_CHUNK", 64)
+    store = ssd_kv.BlockStore(str(tmp_path), 4 * ssd_kv.ALIGN)
+    try:
+        blob = np.arange(200, dtype=np.uint8)
+        rec = store.write([blob.tobytes()])
+        assert rec.crc == zlib.crc32(blob.tobytes())
+        assert list(rec.chunk_crcs) == [zlib.crc32(blob[at : at + 64].tobytes()) for at in range(0, 200, 64)]
+        assert store.read(rec).tobytes() == blob.tobytes()
+        page = ssd_kv.aligned(len(rec.pages) * store.page)
+        page[: rec.nbytes] = blob
+        page[130] ^= 1  # window 2 covers bytes 128..191
+        for i, first, count in ssd_kv._runs(rec.pages):
+            store._io(os.pwrite, page[i * store.page : (i + count) * store.page], first * store.page)
+        with pytest.raises(ssd_kv.KVReadError, match="window 2 at byte 128"):
+            store.read(rec)
+    finally:
+        store.close()
+
+
+def test_a_write_refuses_to_cross_the_two_gib_free_disk_floor(tmp_path, monkeypatch):
+    """Before writing, the spill checks that the write leaves the filesystem at
+    least 2 GiB free; a refused write allocates nothing."""
+    store = ssd_kv.BlockStore(str(tmp_path), 4 * ssd_kv.ALIGN)
+    try:
+        assert store.free_floor == ssd_kv.FREE_DISK_FLOOR == 2 << 30
+        assert ssd_kv._free_disk_bytes(str(tmp_path)) > 0
+        n = 3 * store.page
+        monkeypatch.setattr(ssd_kv, "_free_disk_bytes", lambda _d: store.free_floor + n - 1)
+        with pytest.raises(ssd_kv.KVWriteError, match="floor"):
+            store.write([bytes(n)])
+        assert store.used_pages == 0 and store.file_pages == 0 and store.bytes_written == 0
+        monkeypatch.setattr(ssd_kv, "_free_disk_bytes", lambda _d: store.free_floor + n)
+        rec = store.write([bytes(n)])
+        assert store.used_pages == len(rec.pages) and store.read(rec).tobytes() == bytes(n)
+    finally:
+        store.close()
+
+
+def test_a_spill_that_hits_the_disk_floor_frees_its_earlier_layers(store, monkeypatch):
+    x = encode(np.ones((1, 4, 4), np.float32), F32)
+    write, calls = store.write, []
+
+    def floor(parts):
+        calls.append(1)
+        if len(calls) == 3:
+            raise ssd_kv.KVWriteError(errno.ENOSPC, "KV spill refuses: the write would cross the floor")
+        return write(parts)
+
+    monkeypatch.setattr(store, "write", floor)
+    with pytest.raises(ssd_kv.KVWriteError):
+        ssd_kv.PrefixSpill(store, depth=0).spill(wire._Prefix((), b"", [(x, x)] * 4))
+    assert store.used_pages == 0
+
+
+def test_a_corrupt_layer_rolls_the_whole_spill_back(store):
+    """A failed layer read discards the rest of the restore: pages freed, the
+    spilled prefix refuses later reads - half a prefix is never served."""
+    x = encode(np.arange(2 * 16 * 8, dtype=np.float32).reshape(2, 16, 8), F32)
+    on_disk = ssd_kv.PrefixSpill(store, depth=0).spill(wire._Prefix((), b"", [(x, x)] * 3)).layers
+    assert isinstance(on_disk, ssd_kv.SpilledLayers) and store.used_pages == 3
+    assert _same(on_disk[0][0], x)
+    bad = ssd_kv.aligned(store.page)
+    bad[:] = 0xEE
+    store._io(os.pwrite, bad, on_disk._records[1].pages[0] * store.page)
+    with pytest.raises(ssd_kv.KVReadError, match="CRC-32"):
+        on_disk[1]
+    assert store.used_pages == 0 and len(on_disk) == 0
+    with pytest.raises(ssd_kv.KVReadError, match="rolled back"):
+        on_disk[1]
+
+
+def test_a_corrupt_prefetched_layer_rolls_back_the_read_ahead(store):
+    x = encode(np.arange(2 * 16 * 8, dtype=np.float32).reshape(2, 16, 8), F32)
+    on_disk = ssd_kv.PrefixSpill(store, depth=2).spill(wire._Prefix((), b"", [(x, x)] * 3)).layers
+    bad = ssd_kv.aligned(store.page)
+    bad[:] = 0xEE
+    store._io(os.pwrite, bad, on_disk._records[1].pages[0] * store.page)
+    on_disk.prefetch()
+    assert sorted(on_disk._ahead) == [0, 1]
+    with pytest.raises(ssd_kv.KVReadError, match="CRC-32"):
+        on_disk[1]
+    assert on_disk._ahead == {} and store.used_pages == 0 and len(on_disk) == 0
+
+
+def test_a_partial_read_raises_and_leaves_no_bytes_behind(store, monkeypatch):
+    rec = store.write([b"x" * 5 * 1024])
+    calls = []
+
+    def stall(_call, _buf, offset):
+        calls.append(offset)
+        if len(calls) == 1:
+            raise OSError(errno.EIO, f"KV page I/O stopped at byte {offset + 4096}")
+        raise AssertionError("a failed read must not be retried")
+
+    monkeypatch.setattr(store, "_io", stall)
+    with pytest.raises(ssd_kv.KVReadError, match="read failed"):
+        store.read(rec)
+    assert store.bytes_read == 0 and store.used_pages == 1 and calls == [0]

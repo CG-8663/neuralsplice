@@ -1353,6 +1353,91 @@ def test_named_model_never_fails_over_to_another_model(lab):
 IDS = [11, 22, 33, 44, 55]
 
 
+def test_a_qwen4_reasoning_effort_change_on_a_warm_session_drops_the_radix_prefix(lab, capsys):
+    """Qwen4 renders the reasoning effort into the leading system turn (token 9):
+    a mid-session change rewrites that token and invalidates the whole retained
+    radix KV prefix, so the router warns, drops the warm lease (no false hit)
+    and re-pins the new effort."""
+    router, url = lab.router()
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3,
+            "reasoning_effort": "high"}
+    _, first = call(url, body)
+    assert first["timings"]["lease_new"] == 1
+    assert "reasoning_effort_repin" not in first["composer"]
+    _, warm = call(url, body)
+    assert warm["timings"]["lease_new"] == 0
+    assert warm["timings"]["root_epoch"] == first["timings"]["root_epoch"]
+    assert "reasoning_effort_repin" not in warm["composer"]
+    capsys.readouterr()
+
+    _, changed = call(url, {**body, "reasoning_effort": "low"})
+    assert changed["composer"]["reasoning_effort_repin"] == {"from": "high", "to": "low"}
+    assert changed["timings"]["lease_new"] == 1
+    assert changed["timings"]["root_epoch"] != first["timings"]["root_epoch"]
+    warn = capsys.readouterr().err
+    assert "reasoning_effort high -> low" in warn and "token 9" in warn and "radix KV prefix" in warn
+    # the new effort is pinned: the same level is warm again
+    _, low = call(url, {**body, "reasoning_effort": "low"})
+    assert low["timings"]["lease_new"] == 0
+    assert low["timings"]["root_epoch"] == changed["timings"]["root_epoch"]
+    assert "reasoning_effort_repin" not in low["composer"]
+    assert router.metrics()["kv_prefix_cache"]["requests"] == 4
+
+
+def test_reasoning_effort_aliases_and_chat_template_kwargs_share_one_pin(lab):
+    """The chat door's aliases (none->off, medium->high) and the
+    chat_template_kwargs form pin to the same level; an unset effort is no change."""
+    _, url = lab.router()
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3}
+    _, first = call(url, {**body, "reasoning_effort": "medium"})
+    assert first["timings"]["lease_new"] == 1
+    for same in ({"reasoning_effort": "high"},
+                 {"chat_template_kwargs": {"reasoning_effort": "high"}},
+                 {}):
+        _, reply = call(url, {**body, **same})
+        assert reply["timings"]["lease_new"] == 0
+        assert "reasoning_effort_repin" not in reply["composer"]
+    _, changed = call(url, {**body, "chat_template_kwargs": {"reasoning_effort": "none"}})
+    assert changed["composer"]["reasoning_effort_repin"] == {"from": "high", "to": "off"}
+    _, off = call(url, {**body, "chat_template_kwargs": {"enable_thinking": False}})
+    assert off["timings"]["lease_new"] == 0
+    assert "reasoning_effort_repin" not in off["composer"]
+
+
+def test_an_effort_change_on_a_cold_session_is_not_a_repin(lab, capsys):
+    """No warm lease to invalidate: the new effort is pinned quietly."""
+    router, url = lab.router()
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3,
+            "reasoning_effort": "high"}
+    call(url, body)
+    router.drop_root("jobA")
+    capsys.readouterr()
+    _, second = call(url, {**body, "reasoning_effort": "low"})
+    assert second["timings"]["lease_new"] == 1
+    assert "reasoning_effort_repin" not in second["composer"]
+    assert capsys.readouterr().err == ""
+
+
+def test_an_effort_change_drops_only_the_changing_sessions_leases(lab):
+    """Only the session whose effort moved loses its warm leases."""
+    _, url = lab.router()
+    base = {"prompt": IDS, "max_tokens": 4, "root_prefix": 3, "reasoning_effort": "high"}
+    call(url, {**base, "session": "jobA"})
+    _, b1 = call(url, {**base, "session": "jobB"})
+    _, a2 = call(url, {**base, "session": "jobA", "reasoning_effort": "xhigh"})
+    assert a2["composer"]["reasoning_effort_repin"] == {"from": "high", "to": "xhigh"}
+    _, b2 = call(url, {**base, "session": "jobB"})
+    assert b2["timings"]["lease_new"] == 0
+    assert b2["timings"]["root_epoch"] == b1["timings"]["root_epoch"]
+
+
+def test_a_blank_reasoning_effort_is_refused_on_a_root_lease(lab):
+    _, url = lab.router()
+    status, _ = call(url, {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3,
+                           "reasoning_effort": "  "})
+    assert status == 400
+
+
 def test_v1_completions_accepts_a_raw_id_prompt(lab):
     """Agent contract: prompt:[int] in; raw ids + timings out, verbatim to the engine."""
     _, url = lab.router()

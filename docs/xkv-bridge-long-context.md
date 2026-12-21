@@ -107,7 +107,9 @@ Agent traffic repeats itself: one long conversation prefix, a new turn per reque
 The service holds one snapshot in memory. Use it on a trusted, single-tenant service.
 To free that memory, start the service with `--prefix-spill DIR`. The snapshot then lives in an
 unnamed `O_DIRECT` file in `DIR`, and a hit reads it back while the tail arrives. The digest check
-covers the restored bytes, so the decode sees the same KV as before.
+covers the restored bytes, so the decode sees the same KV as before. Spilled records verify their
+CRC-32 in 16 MiB windows and name the corrupt window; a write refuses to leave the filesystem below
+2 GiB free, and a failed layer read rolls the whole restore back (read-ahead drained, pages freed).
 
 Sparse prefix eviction is a separate, opt-in adapter hook. It can change model output, it ships no checkpoint, and no existing serving path enables it.
 

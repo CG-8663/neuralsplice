@@ -4,7 +4,11 @@ The store keeps KV bytes in fixed, 4 KiB-aligned pages of one unlinked file,
 opened with O_DIRECT where the filesystem takes it. Writes and reads go
 through page-aligned host buffers, so the kernel can move them without the
 page cache. Contiguous pages move in one positional call. A record keeps the
-CRC-32 of its bytes, and a read whose bytes differ raises.
+CRC-32 of its bytes (folded in 16 MiB windows, and each window's own CRC-32 is
+kept too, so a corrupt read names the window), and a read whose bytes differ
+raises. A write refuses when it would leave the store's filesystem below a
+2 GiB free-disk floor, and a failed layer read rolls the whole spilled restore
+back: read-ahead drained, pages freed, later reads refused.
 
 `spill` turns a resident prefix (`wire._Prefix`) into one whose layers stay
 on disk. The wire reader starts `prefetch()` when a prefix hit's descriptor
@@ -38,6 +42,8 @@ from .wire import _Prefix
 ALIGN = 4096
 PAGE = 1 << 20
 _PAD = 64  # every array starts on a 64-byte boundary inside a record
+CRC_CHUNK = 16 << 20  # CRC-32 windows: verification folds a large record 16 MiB at a time
+FREE_DISK_FLOOR = 2 << 30  # refuse a write that would leave less than 2 GiB free on the filesystem
 
 
 def aligned(nbytes: int) -> np.ndarray:
@@ -60,11 +66,43 @@ class KVReadError(OSError):
     """A stored record could not be read back as it was written."""
 
 
+class KVWriteError(OSError):
+    """A record was refused before writing (the free-disk floor)."""
+
+
 @dataclass(frozen=True)
 class Record:
     pages: tuple[int, ...]
     nbytes: int
     crc: int
+    chunk_crcs: tuple[int, ...] = ()  # CRC-32 of each CRC_CHUNK window, so a bad window is named
+
+
+def _crc32_chunks(data: np.ndarray) -> tuple[int, tuple[int, ...]]:
+    """Whole-record CRC-32 and each CRC_CHUNK (16 MiB) window's own, folded in order."""
+    crc, windows = 0, []
+    for at in range(0, len(data), CRC_CHUNK):
+        window = data[at : at + CRC_CHUNK]
+        crc = zlib.crc32(window, crc)
+        windows.append(zlib.crc32(window))
+    return crc, tuple(windows)
+
+
+def _verify_crc(data: np.ndarray, rec: Record) -> None:
+    """Verify the record in CRC_CHUNK (16 MiB) windows; a differing window is named."""
+    crc, expected = 0, rec.chunk_crcs
+    for i, at in enumerate(range(0, len(data), CRC_CHUNK)):
+        window = data[at : at + CRC_CHUNK]
+        crc = zlib.crc32(window, crc)
+        if i < len(expected) and zlib.crc32(window) != expected[i]:
+            raise KVReadError(errno.EIO, f"NVMe KV record failed its CRC-32 in window {i} at byte {at}")
+    if crc != rec.crc:
+        raise KVReadError(errno.EIO, "NVMe KV record failed its CRC-32")
+
+
+def _free_disk_bytes(directory: str) -> int:
+    st = os.statvfs(directory)
+    return st.f_bavail * st.f_frsize
 
 
 class BlockStore:
@@ -75,9 +113,13 @@ class BlockStore:
     open took O_DIRECT. One thread allocates and frees; reads may run on others.
     """
 
-    def __init__(self, directory: str, page_bytes: int = PAGE, *, direct: bool = True):
+    def __init__(self, directory: str, page_bytes: int = PAGE, *, direct: bool = True,
+                 free_disk_floor: int = FREE_DISK_FLOOR):
         if page_bytes <= 0 or page_bytes % ALIGN:
             raise ValueError(f"page_bytes must be a positive multiple of {ALIGN}")
+        if free_disk_floor < 0:
+            raise ValueError("free_disk_floor must be nonnegative")
+        self.directory, self.free_floor = directory, free_disk_floor
         flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         path = os.path.join(directory, f".xkv-kv-{os.getpid()}-{secrets.token_hex(8)}")
         self.direct = direct and hasattr(os, "O_DIRECT")
@@ -110,16 +152,28 @@ class BlockStore:
             heapq.heappush(self._free, p)
 
     def write(self, parts: Sequence) -> Record:
-        """Store the concatenation of parts (C-contiguous buffers) and return its record."""
+        """Store the concatenation of parts (C-contiguous buffers) and return its record.
+
+        Refuses before allocating anything when the write would leave the store's
+        filesystem below `free_floor` (2 GiB by default): a spill that would fill
+        the disk fails whole, never partially."""
         views = [memoryview(p).cast("B") for p in parts]
         n = sum(v.nbytes for v in views)
+        free = _free_disk_bytes(self.directory)
+        if free - n < self.free_floor:
+            raise KVWriteError(
+                errno.ENOSPC,
+                f"KV spill refuses a {n}-byte write: {free} bytes free would cross the "
+                f"{self.free_floor}-byte floor",
+            )
         pages = self._alloc(-(-n // self.page))
         buf = aligned(len(pages) * self.page)
         o = 0
         for v in views:
             buf[o : o + v.nbytes] = np.frombuffer(v, np.uint8)
             o += v.nbytes
-        rec = Record(pages, n, zlib.crc32(buf[:n]))
+        crc, windows = _crc32_chunks(buf[:n])
+        rec = Record(pages, n, crc, windows)
         try:
             for i, first, count in _runs(pages):
                 self._io(os.pwrite, buf[i * self.page : (i + count) * self.page], first * self.page)
@@ -141,8 +195,7 @@ class BlockStore:
         with self._count:
             self.bytes_read += len(rec.pages) * self.page
         data = buf[: rec.nbytes]
-        if zlib.crc32(data) != rec.crc:
-            raise KVReadError(errno.EIO, "NVMe KV record failed its CRC-32")
+        _verify_crc(data, rec)
         return data
 
     def _io(self, call, buf: np.ndarray, offset: int) -> None:
@@ -198,13 +251,18 @@ def _rebuild(data: np.ndarray, metas) -> tuple[EncodedTensor, EncodedTensor]:
 
 
 class SpilledLayers(Sequence):
-    """A prefix's layers on disk. `layers[i]` reads layer i, or takes it from the read-ahead."""
+    """A prefix's layers on disk. `layers[i]` reads layer i, or takes it from the read-ahead.
+
+    A failed layer read (a corrupt or partial record) rolls the whole restore
+    back: the read-ahead is drained, the records are freed from the store and
+    every later access raises KVReadError - half a prefix is never served."""
 
     def __init__(self, store: BlockStore, pool: ThreadPoolExecutor, depth: int, records, metas):
         self._store, self._pool, self._depth = store, pool, depth
         self._records, self._metas = records, metas
         self._ahead: dict[int, Future] = {}
         self._next = 0
+        self._broken: str | None = None
         self.nbytes = sum(r.nbytes for r in records)
 
     def __len__(self) -> int:
@@ -224,11 +282,17 @@ class SpilledLayers(Sequence):
     def __getitem__(self, i):  # type: ignore[override]
         if isinstance(i, slice):
             return [self[j] for j in range(*i.indices(len(self)))]
+        if self._broken is not None:
+            raise KVReadError(errno.EIO, self._broken)
         if not -len(self) <= i < len(self):
             raise IndexError(i)
         i %= len(self)
         job = self._ahead.pop(i, None)
-        data = job.result() if job is not None else self._store.read(self._records[i])
+        try:
+            data = job.result() if job is not None else self._store.read(self._records[i])
+        except KVReadError as e:
+            self.rollback(str(e))
+            raise
         if job is not None:
             self._fill()
         return _rebuild(data, self._metas[i])
@@ -238,6 +302,14 @@ class SpilledLayers(Sequence):
         jobs, self._ahead = list(self._ahead.values()), {}
         for job in jobs:
             job.exception()
+
+    def rollback(self, reason: str) -> None:
+        """Discard a partial restore: drain read-ahead, free the pages, refuse later reads."""
+        self._broken = f"spilled prefix rolled back after a failed restore: {reason}"
+        self.drain()
+        for rec in self._records:
+            self._store.free(rec)
+        self._records = ()
 
     def release(self) -> None:
         self.drain()
