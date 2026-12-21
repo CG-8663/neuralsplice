@@ -592,6 +592,15 @@ class Router:
                     # evict a lease a request is extending.
                     return None, 1
                 if self._kv_quota_tokens > 0:
+                    # In-flight holds pin their tokens regardless of eviction;
+                    # when they plus this root already exceed the budget the
+                    # request must refuse BEFORE the eviction loop - evicting
+                    # idle leases could never free enough and only destroys
+                    # warm caches (also covers len(ids) > quota outright).
+                    held_tokens = sum(len(lease.root_ids) for lease in self._roots.values()
+                                      if lease.refcount > 0)
+                    if held_tokens + len(ids) > self._kv_quota_tokens:
+                        return None, 1
                     while (self._kv_tokens_used() + len(ids) > self._kv_quota_tokens
                            and self._evict_one_root()):
                         pass

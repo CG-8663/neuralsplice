@@ -1620,6 +1620,34 @@ def test_kv_quota_admits_a_root_larger_than_the_budget_leaseless(lab):
     assert not router._roots
 
 
+def test_kv_quota_oversized_refusal_preserves_idle_leases(lab):
+    """Regression (#249 review): an oversized root that can never fit must
+    refuse BEFORE the eviction loop - the idle lease is not needlessly
+    evicted on the way to the same (None, 1) answer."""
+    router, _ = lab.router()
+    router._kv_quota_tokens = 4
+    _acquire(router, "sA", [1, 1, 1, 1])
+    lease, fills = router._root_lease("sB", [9] * 9, "apple")
+    assert lease is None and fills == 1
+    assert {(l.session, l.root_ids) for l in router._roots.values()} == {("sA", (1, 1, 1, 1))}
+
+
+def test_kv_quota_held_blocked_refusal_preserves_idle_leases(lab):
+    """Regression (#249 review): when in-flight held leases plus the new
+    root already exceed the quota, idle leases are not evicted before the
+    refusal - nothing could have freed enough anyway."""
+    router, _ = lab.router()
+    router._kv_quota_tokens = 4
+    held, _ = router._root_lease("sH", [1, 1], "apple")  # held in-flight, 2 tokens
+    _acquire(router, "sI", [2, 2])                       # idle, 2 tokens
+    lease, fills = router._root_lease("sB", [3, 3, 3], "apple")  # held 2 + 3 > 4
+    assert lease is None and fills == 1
+    assert {(l.session, l.root_ids) for l in router._roots.values()} == {
+        ("sH", (1, 1)), ("sI", (2, 2)),
+    }
+    router._release_root(held)
+
+
 def test_route_json_kv_quota_tokens_wires_the_router(lab, tmp_path):
     route = tmp_path / "route.json"
     route.write_text(json.dumps({
