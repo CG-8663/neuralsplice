@@ -74,7 +74,45 @@ _WINDOWS = sys.platform == "win32"
 # handoffs complete inside the window and never take a syscall.
 _SPIN_NS = 150_000 if _WINDOWS else 20_000
 
-_SHM_DIR = os.environ.get("LSP1_SHM_DIR", tempfile.gettempdir() if _WINDOWS else "/tmp" if _DARWIN else "/dev/shm")
+def _trim_trailing_sep(path: str) -> str:
+    s = path
+    while len(s) > 1 and s[-1] in ("/", "\\"):
+        if len(s) == 3 and s[1] == ":":
+            break
+        s = s[:-1]
+    return s
+
+
+def _resolve_shm_dir(
+    env: dict[str, str] | os._Environ[str] | None = None,
+    *,
+    is_windows: bool | None = None,
+    is_darwin: bool | None = None,
+) -> str:
+    """Resolve the shared-memory root directory with identical precedence across
+    Python, C (`lsp1.c`), and Zig (`os_compat.zig`):
+      1. Nonempty `LSP1_SHM_DIR` on every OS.
+      2. On Windows: nonempty `TEMP`, then nonempty `TMP`, then `tempfile.gettempdir()`.
+         (Does NOT let POSIX `TMPDIR` override `TEMP`/`TMP` on Windows.)
+      3. On macOS: `/tmp`.
+      4. On Linux: `/dev/shm`.
+    """
+    src = os.environ if env is None else env
+    win = _WINDOWS if is_windows is None else is_windows
+    mac = _DARWIN if is_darwin is None else is_darwin
+    override = src.get("LSP1_SHM_DIR", "")
+    if override:
+        return _trim_trailing_sep(override)
+    if win:
+        for key in ("TEMP", "TMP"):
+            val = src.get(key, "")
+            if val:
+                return _trim_trailing_sep(val)
+        return _trim_trailing_sep(tempfile.gettempdir())
+    return "/tmp" if mac else "/dev/shm"
+
+
+_SHM_DIR = _resolve_shm_dir()
 FUTEX_WAIT = 0
 FUTEX_WAKE = 1
 FUTEX_PRIVATE = 128
@@ -403,6 +441,27 @@ def _futex(uaddr: int, op: int, val: int, timeout_ns: int | None = None) -> int:
     return rc
 
 
+def _require_win_atomics() -> None:
+    """Fail closed if native seq_cst atomic thunks are unavailable on Windows.
+
+    The Dekker cross-process wait/wake protocol requires real atomic
+    acquire/release/seq_cst/fetch_add barriers; falling back to plain struct
+    reads/writes and split read-modify-writes can lose wakes and deadlock.
+    """
+    if (
+        _LOAD_ACQ is None
+        or _STORE_REL is None
+        or _STORE_SC is None
+        or _LOAD_SC is None
+        or _FETCH_ADD_SC is None
+    ):
+        raise OSError(
+            errno.ENOSYS,
+            "Windows LSP1 mailbox requires native seq_cst atomic thunks "
+            "(VirtualAlloc/VirtualProtect unavailable)",
+        )
+
+
 class _ShmView:
     """mmap / Win32 MapViewOfFile + typed accessors for the ABI header/payload."""
 
@@ -444,9 +503,9 @@ class _ShmView:
         this seq-word observation is globally complete."""
         if _LOAD_ACQ is not None:
             return _LOAD_ACQ(ctypes.c_void_p(self.seq_ptr(off)))
-        val = self.u32(off)
         if self._win_k32 is not None:
-            return val
+            _require_win_atomics()
+        val = self.u32(off)
         # no native atomics: an instant-failing futex op is a syscall boundary
         # that orders this load against the payload reads that follow
         _futex(self.seq_ptr(off), FUTEX_WAIT, (val + 1) & 0xFFFFFFFF, 0)
@@ -459,25 +518,30 @@ class _ShmView:
             _STORE_REL(ctypes.c_void_p(self.seq_ptr(off)), ctypes.c_uint32(val & 0xFFFFFFFF))
             return
         if self._win_k32 is not None:
-            self.put_u32(off, val)
-            return
+            _require_win_atomics()
         _futex(self.seq_ptr(off), FUTEX_WAIT, (self.u32(off) + 1) & 0xFFFFFFFF, 0)
         self.put_u32(off, val)
 
     def load_seq_cst(self, off: int) -> int:
         if _LOAD_SC is not None:
             return _LOAD_SC(ctypes.c_void_p(self.seq_ptr(off)))
+        if self._win_k32 is not None:
+            _require_win_atomics()
         return self.load_acq(off)
 
     def store_seq_cst(self, off: int, val: int) -> None:
         if _STORE_SC is not None:
             _STORE_SC(ctypes.c_void_p(self.seq_ptr(off)), ctypes.c_uint32(val & 0xFFFFFFFF))
             return
+        if self._win_k32 is not None:
+            _require_win_atomics()
         self.store_rel(off, val)
 
     def fetch_add_seq_cst(self, off: int, delta: int) -> int:
         if _FETCH_ADD_SC is not None:
             return _FETCH_ADD_SC(ctypes.c_void_p(self.seq_ptr(off)), ctypes.c_uint32(delta & 0xFFFFFFFF))
+        if self._win_k32 is not None:
+            _require_win_atomics()
         prev = self.u32(off)
         self.put_u32(off, (prev + delta) & 0xFFFFFFFF)
         return prev
@@ -584,6 +648,7 @@ def _win_map_file(path: str, size: int | None, *, create: bool) -> _ShmView:
     k32 = _kernel32
     if k32 is None:
         raise OSError(errno.ENOSYS, "kernel32 is unavailable")
+    _require_win_atomics()
     fh = k32.CreateFileW(
         path,
         _WIN_GENERIC_READ | _WIN_GENERIC_WRITE,

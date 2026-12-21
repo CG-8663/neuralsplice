@@ -30,7 +30,6 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <direct.h>
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
 #endif
@@ -164,8 +163,42 @@ static void sleep_ms_hi(uint32_t ms) {
 }
 
 static bool utf8_to_wide(const char *s, wchar_t *out, int out_cap) {
-    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, out_cap);
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, out, out_cap);
     return n > 0 && n <= out_cap;
+}
+
+static bool wide_to_utf8(const wchar_t *ws, int wlen, char *out, int out_cap) {
+    if (out_cap <= 0)
+        return false;
+    int need = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, ws, wlen, NULL, 0, NULL, NULL);
+    if (need <= 0)
+        return false;
+    int total = (wlen < 0) ? need : (need + 1);
+    if (total > out_cap)
+        return false;
+    int wrote = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, ws, wlen, out, out_cap, NULL, NULL);
+    if (wrote <= 0)
+        return false;
+    if (wlen >= 0)
+        out[wrote] = '\0';
+    return true;
+}
+
+static bool win_get_env_utf8(const wchar_t *name, char *out, int out_cap) {
+    wchar_t wval[1024];
+    DWORD n = GetEnvironmentVariableW(name, wval, (DWORD) (sizeof wval / sizeof wval[0]));
+    if (n == 0 || n >= (DWORD) (sizeof wval / sizeof wval[0]))
+        return false;
+    return wide_to_utf8(wval, (int) n, out, out_cap) && out[0] != '\0';
+}
+
+static void trim_trailing_sep(char *s) {
+    size_t n = strlen(s);
+    while (n > 1 && (s[n - 1] == '\\' || s[n - 1] == '/')) {
+        if (n == 3 && s[1] == ':')
+            break;
+        s[--n] = '\0';
+    }
 }
 
 /* Deterministic FNV-1a 64-bit hash matching os_compat.zig and mailbox.py:
@@ -203,14 +236,8 @@ static uint64_t canonical_path_hash64(const char *path) {
     char utf8_full[2048];
     if (utf8_to_wide(path, win_in, 1024)) {
         DWORD n = GetFullPathNameW(win_in, 1024, win_full, NULL);
-        if (n > 0 && n < 1024) {
-            int u = WideCharToMultiByte(CP_UTF8, 0, win_full, (int) n,
-                                        utf8_full, (int) sizeof(utf8_full) - 1,
-                                        NULL, NULL);
-            if (u > 0) {
-                utf8_full[u] = '\0';
-                return hash_normalized_path64(utf8_full);
-            }
+        if (n > 0 && n < 1024 && wide_to_utf8(win_full, (int) n, utf8_full, (int) sizeof utf8_full)) {
+            return hash_normalized_path64(utf8_full);
         }
     }
     return hash_normalized_path64(path);
@@ -754,35 +781,32 @@ void lsp1_ack(lsp1_channel *ch) {
 char *lsp1_session_dir(char *buf, const char *session_id) {
     /* LSP1_SHM_DIR overrides the platform default on every OS — same
      * mapping as mailbox.py / mailbox.zig. */
-    const char *base = getenv("LSP1_SHM_DIR");
 #ifdef _WIN32
-    char tmp_buf[LSP1_PATH_MAX];
-    const char *def = getenv("TEMP");
-    if (!def || !*def)
-        def = getenv("TMP");
-    if (!def || !*def) {
-        DWORD n = GetTempPathA((DWORD) sizeof tmp_buf, tmp_buf);
-        if (n > 0 && n < sizeof tmp_buf) {
-            while (n > 1 && (tmp_buf[n - 1] == '\\' || tmp_buf[n - 1] == '/')) {
-                if (n == 3 && tmp_buf[1] == ':')
-                    break;
-                tmp_buf[--n] = '\0';
-            }
-            def = tmp_buf;
-        } else {
-            def = "C:\\Windows\\Temp";
-        }
+    char base_buf[LSP1_PATH_MAX];
+    bool have_base = win_get_env_utf8(L"LSP1_SHM_DIR", base_buf, (int) sizeof base_buf);
+    if (!have_base)
+        have_base = win_get_env_utf8(L"TEMP", base_buf, (int) sizeof base_buf);
+    if (!have_base)
+        have_base = win_get_env_utf8(L"TMP", base_buf, (int) sizeof base_buf);
+    if (!have_base) {
+        wchar_t wtmp[1024];
+        DWORD n = GetTempPathW((DWORD) (sizeof wtmp / sizeof wtmp[0]), wtmp);
+        if (n > 0 && n < (DWORD) (sizeof wtmp / sizeof wtmp[0]))
+            have_base = wide_to_utf8(wtmp, (int) n, base_buf, (int) sizeof base_buf) && base_buf[0] != '\0';
     }
+    if (!have_base)
+        snprintf(base_buf, sizeof base_buf, "C:\\Windows\\Temp");
+    trim_trailing_sep(base_buf);
     if (snprintf(buf, LSP1_PATH_MAX, "%s/layersplice-%s",
-                 (base && *base) ? base : def, session_id) >= LSP1_PATH_MAX)
+                 base_buf, session_id) >= LSP1_PATH_MAX)
         return NULL;
     wchar_t wdir[LSP1_PATH_MAX];
-    if (utf8_to_wide(buf, wdir, LSP1_PATH_MAX))
-        CreateDirectoryW(wdir, NULL);
-    else
-        _mkdir(buf);
+    if (!utf8_to_wide(buf, wdir, LSP1_PATH_MAX))
+        return NULL;
+    CreateDirectoryW(wdir, NULL);
     return buf;
 #else
+    const char *base = getenv("LSP1_SHM_DIR");
 #ifdef __APPLE__
     const char *def = "/tmp";
 #else
