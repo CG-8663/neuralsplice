@@ -1208,7 +1208,12 @@ def _reprofile_engine(args: argparse.Namespace, port: int) -> int:
 
 def _engines_install(args: argparse.Namespace) -> int:
     if not args.engine:
-        args.engine = _install_choice(recommend.recommendations(probe_host(), [])).engine
+        choices = recommend.recommendations(probe_host(), [])
+        if not choices:
+            print("splice engines install: no engine is recommended on this hardware — "
+                  "pass a name (`splice engines recommend` lists candidates)", file=sys.stderr)
+            return 1
+        args.engine = _install_choice(choices).engine
     try:
         plan, rc = recommend.run_install(
             args.engine,

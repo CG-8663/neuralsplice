@@ -375,8 +375,10 @@ def test_failed_install_does_not_mark_the_engine_present(monkeypatch, capsys):
         raise RuntimeError("exit 1")
     monkeypatch.setattr("shutil.which", lambda n: "/bin/brew" if n == "brew" else None)
     monkeypatch.setattr(recommend, "_default_runner", boom)
-    with pytest.raises(RuntimeError):
-        _cli(monkeypatch, "macos-apple-silicon", {}, ["--install", "--yes"])
+    assert _cli(monkeypatch, "macos-apple-silicon", {}, ["--install", "--yes"]) == 1
+    captured = capsys.readouterr()
+    assert "install of" in captured.err and "failed" in captured.err
+    assert "llama.cpp: missing" in captured.out and "oMLX: missing" in captured.out
 
 
 # -------------------------------------------- other commands point here ---
