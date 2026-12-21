@@ -16,9 +16,11 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from . import OECP_VERSION, OECP_VOCAB_PROBE_V1
+from . import OECP_ABI_VERSION, OECP_VERSION, OECP_VOCAB_PROBE_V1
+from .cxl_shm import is_cxl_shm_available
 from .fingerprint import compute_vocab_fingerprint, gguf_attention_facts, gguf_model_facts
 from .parallelism import parse_parallelism
+from .uds_bin import UDS_MAX_PAYLOAD, is_uds_bin_available, probe_uds_bin
 
 TIMEOUT_S = 5.0
 
@@ -241,16 +243,40 @@ def build_capabilities(
         }
         models_out.append(entry)
 
+    uds_available = is_uds_bin_available()
+    uds_path = declared.get("uds_bin_path")
+    uds_desc: dict[str, Any] = {
+        "supported": uds_available,
+        "version": OECP_ABI_VERSION if uds_available else 0,
+        "max_payload_bytes": UDS_MAX_PAYLOAD,
+        "mode": "0600",
+    }
+    if isinstance(uds_path, str) and uds_path:
+        uds_desc["path"] = uds_path
+        uds_desc["live"] = probe_uds_bin(uds_path) if uds_available else False
+
+    cxl_available = is_cxl_shm_available()
+    bulk_state: list[str] = ["cxl_shm"] if cxl_available else []
+    transports: dict[str, Any] = {
+        "http": {"base_url": base},
+        "uds_bin": uds_desc,
+        "shm_spsc": {"supported": False, "version": 0},
+        "bulk_state": bulk_state,
+    }
+    cxl_path = declared.get("cxl_shm_path")
+    if isinstance(cxl_path, str) and cxl_path:
+        transports["cxl_shm"] = {
+            "supported": cxl_available,
+            "version": OECP_ABI_VERSION if cxl_available else 0,
+            "path": cxl_path,
+            "mode": "0600",
+        }
+
     caps: dict[str, Any] = {
         "oecp_version": OECP_VERSION,
         "engine": engine,
         "supported_levels": [0],
-        "transports": {
-            "http": {"base_url": base},
-            "uds_bin": {"supported": False},
-            "shm_spsc": {"supported": False, "version": 0},
-            "bulk_state": [],
-        },
+        "transports": transports,
         "hardware": _gpu_summary(),
         "models": models_out,
         "adapter": {

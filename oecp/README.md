@@ -54,8 +54,23 @@ oecp-verify --endpoint http://127.0.0.1:8641 --steps 64 \
 
 Exit code is `0` on pass, `1` on any failure.
 
+## Reference Bindings
+
+- **`oecp/c/` (`oecp.h`, `oecp.c`, `oecp_shm.h`, `oecp_shm.c`)** — strict ISO C99
+  ABI header and reference implementation defining all 12 `OECP_OK`/`OECP_ERR_*`
+  status codes, size-prefixed L0/L1 structs, UDS 24-byte header framing, and
+  `0600` POSIX `cxl_shm` zero-copy shared-memory regions (`make -C oecp/c test`).
+- **`oecp.errors`** — canonical `OecpStatus` (`0..11`) and `OecpError` wired across
+  HTTP (`oecp-adapter`), `uds_bin`, and `cxl_shm`.
+- **`oecp.uds_bin`** — binary `AF_UNIX` `SOCK_STREAM` server/client (`0600` mode,
+  64 KiB payload cap, `SCM_RIGHTS` FD passing, live discovery via `discover.py`).
+- **`oecp.cxl_shm`** — zero-copy `0600` POSIX `mmap` transport with pointer-free
+  64-byte cache-line-aligned offsets, two-tiered locking, and software visibility
+  barriers (bit-for-bit interoperable with `oecp/c/oecp_shm.c`).
+
 ## Tests
 
 ```sh
 cd oecp && python3 -m pytest -q
+make -C oecp/c test
 ```

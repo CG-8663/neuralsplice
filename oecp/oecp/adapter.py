@@ -30,15 +30,25 @@ from urllib.parse import urlsplit
 
 from . import OECP_VERSION
 from .discover import build_capabilities
+from .errors import (
+    OECP_ERR_CAPACITY,
+    OECP_ERR_INTERNAL,
+    OECP_ERR_INVALID_ARG,
+    OECP_ERR_UNSUPPORTED,
+    OecpError,
+    OecpStatus,
+    error_payload,
+)
 
 DEFAULT_LISTEN = ("127.0.0.1", 8641)
+DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 
 # Path fragments that count as generation traffic for /v1/oecp/stats.
 _GENERATION_MARKERS = ("/completion", "/chat/completions", "/v1/completions", "/v1/responses", "/generate", "/infer")
 
 
-def _error_payload(code: int, name: str, message: str) -> bytes:
-    return json.dumps({"error": {"code": code, "name": name, "message": message}}).encode()
+def _error_payload(code: int | OecpStatus, name: str, message: str) -> bytes:
+    return error_payload(code, message, name=name)
 
 
 class Stats:
@@ -118,7 +128,7 @@ class OecpHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_error(self, status: int, code: int, name: str, message: str) -> None:
+    def _send_error(self, status: int, code: int | OecpStatus, name: str, message: str) -> None:
         body = _error_payload(code, name, message)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -126,25 +136,29 @@ class OecpHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_oecp_error(self, err: OecpError, *, http_status: int | None = None) -> None:
+        status = err.http_status if http_status is None else http_status
+        self._send_error(status, err.code, err.name, err.message)
+
     def _route(self) -> None:
         path = self._path()
-        if path in ("/.well-known/oecp", "/v1/oecp/capabilities") and self.command == "GET":
-            self._send_json(self.state.capabilities())
-            return
-        if path == "/v1/oecp/stats" and self.command == "GET":
-            self._send_json(self.state.stats.snapshot())
-            return
-        if self._is_oecp_path():
-            # L0 shim: every other OECP operation is unadvertised -> fail closed.
+        try:
+            if path in ("/.well-known/oecp", "/v1/oecp/capabilities") and self.command == "GET":
+                self._send_json(self.state.capabilities())
+                return
+            if path == "/v1/oecp/stats" and self.command == "GET":
+                self._send_json(self.state.stats.snapshot())
+                return
+            if self._is_oecp_path():
+                # L0 shim: every other OECP operation is unadvertised -> fail closed.
+                raise OecpError(
+                    OECP_ERR_UNSUPPORTED,
+                    f"oecp-adapter implements L0 only; {self.command} {path} is not supported",
+                )
+            self._proxy()
+        except OecpError as exc:
             self.state.stats.errors_total += 1
-            self._send_error(
-                501,
-                1,
-                "OECP_ERR_UNSUPPORTED",
-                f"oecp-adapter implements L0 only; {self.command} {path} is not supported",
-            )
-            return
-        self._proxy()
+            self._send_oecp_error(exc)
 
     # -- upstream proxy ---------------------------------------------------
 
@@ -154,7 +168,18 @@ class OecpHandler(BaseHTTPRequestHandler):
         path = self.path
         if any(m in path for m in _GENERATION_MARKERS):
             st.generation_requests += 1
-        length = int(self.headers.get("Content-Length") or 0)
+        raw_len = self.headers.get("Content-Length")
+        try:
+            length = int(raw_len) if raw_len else 0
+        except ValueError as exc:
+            raise OecpError(OECP_ERR_INVALID_ARG, f"invalid Content-Length header: {raw_len!r}") from exc
+        if length < 0:
+            raise OecpError(OECP_ERR_INVALID_ARG, f"negative Content-Length: {length}")
+        if length > DEFAULT_MAX_BODY_BYTES:
+            raise OecpError(
+                OECP_ERR_CAPACITY,
+                f"request body {length} bytes exceeds limit {DEFAULT_MAX_BODY_BYTES}",
+            )
         body = self.rfile.read(length) if length else None
         url = self.state.upstream + path
         headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
@@ -180,7 +205,10 @@ class OecpHandler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
         except (urllib.error.URLError, OSError) as exc:
             st.errors_total += 1
-            self._send_error(502, 11, "OECP_ERR_INTERNAL", f"upstream unreachable: {exc}")
+            self._send_oecp_error(
+                OecpError(OECP_ERR_INTERNAL, f"upstream unreachable: {exc}"),
+                http_status=502,
+            )
 
     do_GET = _route
     do_POST = _route
@@ -211,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--probe-ids", default=None, help="comma-separated OECP probe token ids (fallback when /tokenize is absent)"
     )
+    ap.add_argument("--uds-bin-path", default=None, help="optional live OECP-1 uds_bin socket path to advertise")
+    ap.add_argument("--cxl-shm-path", default=None, help="optional live OECP-1 cxl_shm region path to advertise")
     args = ap.parse_args(argv)
 
     host, _, port = args.listen.rpartition(":")
@@ -222,6 +252,10 @@ def main(argv: list[str] | None = None) -> int:
         declared["eos_token_ids"] = [int(x) for x in args.eos_ids.split(",") if x.strip()]
     if args.probe_ids:
         declared["probe_token_ids"] = [int(x) for x in args.probe_ids.split(",") if x.strip()]
+    if args.uds_bin_path:
+        declared["uds_bin_path"] = args.uds_bin_path
+    if args.cxl_shm_path:
+        declared["cxl_shm_path"] = args.cxl_shm_path
 
     state = AdapterState(args.upstream, args.engine, args.gguf, declared)
     server = make_server(listen, state)
