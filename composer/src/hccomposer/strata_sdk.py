@@ -28,6 +28,8 @@ PATCHES = (
      "e2e kernel-selection defaults"),
     ("layer-splice/native/strata-q4-prefix.patch", "q4 prefix interface"),
     ("layer-splice/native/strata-q4-prefill.patch", "q4 cold prefill"),
+    ("layer-splice/native/strata-q4-parity.patch", "q4 greedy parity"),
+    ("layer-splice/native/strata-q4-sm86-win-exact.patch", "q4 SM86 exact-window speed"),
 )
 
 CMAKE_TARGETS = ("q4lite_gpu", "q4lite_core", "strata_zstd_dec")

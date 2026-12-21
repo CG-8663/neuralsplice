@@ -1,0 +1,9 @@
+slab 13.0 MiB, D=2048 I=512 top_k=8 E=8
+N= 1  gu+dn pairwise   0.040 ms   grouped   0.035 ms    1.15x   bits: gu same dn same
+N= 2  gu+dn pairwise   0.059 ms   grouped   0.074 ms    0.80x   bits: gu same dn same
+N= 4  gu+dn pairwise   0.103 ms   grouped   0.102 ms    1.01x   bits: gu same dn same
+N= 8  gu+dn pairwise   0.189 ms   grouped   0.172 ms    1.10x   bits: gu same dn same
+N=16  gu+dn pairwise   0.359 ms   grouped   0.321 ms    1.12x   bits: gu same dn same
+N=32  gu+dn pairwise   0.690 ms   grouped   0.579 ms    1.19x   bits: gu same dn same
+N=64  gu+dn pairwise   1.369 ms   grouped   1.069 ms    1.28x   bits: gu same dn same
+PASS: grouped == per-pair bit for bit at every N
