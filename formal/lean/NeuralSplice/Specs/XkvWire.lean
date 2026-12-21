@@ -495,7 +495,10 @@ def Claims.header_check_sound {cap expectedSeq : Nat} {h : RawHeader} {ft : FTyp
 
 def Claims.header_check_rejects_bad (cap expectedSeq : Nat) (h : RawHeader)
     (bad : h.magic ≠ magicBytes ∨ FType.ofUInt8 h.ftype = none ∨ h.flags ≠ 0 ∨
-           h.reserved ≠ 0 ∨ h.seq.toNat ≠ expectedSeq ∨ h.payloadLen.toNat > cap) : Prop :=
+           h.reserved ≠ 0 ∨ h.seq.toNat ≠ expectedSeq ∨ h.payloadLen.toNat > cap ∨
+           (FType.ofUInt8 h.ftype = some .chunk ∧ h.payloadLen.toNat < chunkHeadSize) ∨
+           (FType.ofUInt8 h.ftype = some .state ∧ h.payloadLen.toNat < stateHeadSize) ∨
+           (FType.ofUInt8 h.ftype = some .endFrame ∧ h.payloadLen.toNat ≠ 0)) : Prop :=
   ∃ e, checkHeader cap expectedSeq h = .error e
 
 def Claims.step_enforces_automaton (cfg : StreamConfig) (st : RecState)

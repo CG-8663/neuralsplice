@@ -103,6 +103,16 @@ def test_from_json_refuses_overflowed_rope_theta_float():
     assert out.returncode == 1 and "rope_theta" in out.stderr
 
 
+def test_from_json_and_cli_refuse_huge_integer_rope_theta():
+    # Huge JSON integers (e.g. 10**400) raise OverflowError in math.isfinite/float();
+    # Descriptor.from_json must normalize this to ValueError rather than leaking OverflowError.
+    payload = json.dumps({**VALID, "rope_theta": 10**400})
+    with pytest.raises(ValueError, match="rope_theta"):
+        Descriptor.from_json(payload.encode())
+    out = describe(payload)
+    assert out.returncode == 1 and "rope_theta" in out.stderr
+
+
 def test_from_json_and_cli_enforce_max_descriptor_bytes():
     pad = "a" * (MAX_DESCRIPTOR_BYTES + 16)
     oversized = json.dumps({**VALID, "model_id": pad})

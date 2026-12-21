@@ -168,7 +168,13 @@ class Descriptor:
         if not isinstance(d.get("model_id"), str) or not isinstance(d.get("rope_style"), str):
             raise ValueError("model_id and rope_style must be strings")
         rt = d.get("rope_theta")
-        if isinstance(rt, bool) or not isinstance(rt, (int, float)) or not math.isfinite(rt) or rt <= 0:
+        if isinstance(rt, bool) or not isinstance(rt, (int, float)):
+            raise ValueError("rope_theta must be a finite positive number")
+        try:
+            rt_f = float(rt)
+        except OverflowError as e:
+            raise ValueError("rope_theta must be a finite positive number") from e
+        if not math.isfinite(rt_f) or rt_f <= 0:
             raise ValueError("rope_theta must be a finite positive number")
         d["k"] = _validate_tensor_format(d.get("k"), d["head_dim"])
         d["v"] = _validate_tensor_format(d.get("v"), d["head_dim_v"])
