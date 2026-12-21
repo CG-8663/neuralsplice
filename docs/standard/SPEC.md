@@ -93,6 +93,11 @@ Capabilities `MUST` describe the **currently loaded model(s) and active runtime 
       "head_dim_v": 128,
       "max_context": 32768,
       "weight_quant": "Q4_K_M",
+      "parallelism": {
+        "tp_size": 2,
+        "vendors": ["nvidia"],
+        "exactness_scope": "engine"
+      },
       "tokenizer": {
         "vocab_size": 151936,
         "eos_token_ids": [151643, 151645],
@@ -147,6 +152,25 @@ Capabilities `MUST` describe the **currently loaded model(s) and active runtime 
 ```
 
 *(For brevity `kv_layers` above shows an abbreviated list; conforming engines `MUST` emit the complete layer index list or compact range `{"range": [0, 40]}`.)*
+
+#### Optional per-model tensor parallelism
+
+`models[i].parallelism` describes the active tensor-parallel (TP) group **inside
+one engine**. Omission means unknown, not single-rank. If present, it `MUST` be
+an object with all three fields:
+
+| Field | Contract |
+|---|---|
+| `tp_size` | Positive JSON integer, excluding booleans. Number of ranks per replica, not replica count or visible device count. `1` explicitly means no TP. |
+| `vendors` | Array of 1 to `tp_size` distinct, nonempty, trimmed vendor strings (case-insensitive uniqueness). List each participating hardware vendor once, not once per rank. |
+| `exactness_scope` | `engine` limits existing `exactness` claims to reference mode on this active group. `unverified` means no group-level parity has been established. |
+
+T0.1 `MUST` reject a malformed descriptor, including `null`. A coordinator
+`MUST NOT` infer parity with a different group, a single-rank run or another
+engine. Changing rank count, placement or reduction order requires fresh
+calibration. This is discovery metadata only: it grants no verify width, state
+transfer, layer cut or collective operation. Engines `MAY` mirror the same
+object on the matching `/v1/models` entry for discovery clients.
 
 ### 3.2 Canonical Tokenizer Fingerprint (`vocab_fingerprint`)
 

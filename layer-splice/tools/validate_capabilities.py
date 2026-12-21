@@ -9,6 +9,7 @@ Canonical capability manifest schema:
       "zero_engine_patch_modes": ["<cut>", ...],
       "patch_required_modes": ["<cut>", ...],
       "explicit_refusal_verified": true|false,
+      "parallelism": <optional OECP-1 model descriptor, not a cut>,
     }
 
 States:
@@ -119,10 +120,32 @@ def new_manifest(engine: str) -> dict:
     }
 
 
+def _parallelism(raw: object) -> dict:
+    """OECP-1 §3.1 metadata for a single-model worker, never a cut."""
+    if not isinstance(raw, dict):
+        raise ValueError("parallelism must be an object")
+    size, vendors, scope = raw.get("tp_size"), raw.get("vendors"), raw.get("exactness_scope")
+    if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+        raise ValueError("parallelism.tp_size must be a positive integer")
+    if (not isinstance(vendors, list) or not 1 <= len(vendors) <= size
+            or any(not isinstance(v, str) or not v or v != v.strip() for v in vendors)
+            or len({v.casefold() for v in vendors}) != len(vendors)):
+        raise ValueError("parallelism.vendors must list 1 to tp_size distinct, nonempty, trimmed strings")
+    if scope not in ("engine", "unverified"):
+        raise ValueError("parallelism.exactness_scope must be engine or unverified")
+    return {"tp_size": size, "vendors": list(vendors), "exactness_scope": scope}
+
+
 def canonicalize(engine: str, raw_cuts: dict) -> dict:
     """Fold a raw {key: state} manifest into the canonical schema."""
     man = new_manifest(engine)
     for key, raw in raw_cuts.items():
+        if key == "parallelism":
+            try:
+                man["parallelism"] = _parallelism(raw)
+            except ValueError as exc:
+                man["violations"].append(str(exc))
+            continue
         canon = ALIASES.get(key, key)
         state, note = norm_state(str(raw))
         if canon in CANONICAL_CUTS:

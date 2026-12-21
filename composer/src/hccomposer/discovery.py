@@ -343,6 +343,32 @@ def _probe_vocab(base: str, *, get: GetJson = _get_json,
     return n_vocab, fingerprint
 
 
+def _parallelism_by_model(entries: list[Any]) -> dict[str, Any]:
+    """Read optional L0 mirrors on /v1/models without extra probes or routing changes."""
+    result = {}
+    for entry in entries:
+        if not isinstance(entry, Mapping) or "parallelism" not in entry:
+            continue
+        mid = entry.get("id")
+        if not isinstance(mid, str) or not mid.strip():
+            continue
+        # Ignore malformed hints without changing endpoint health (OECP-1 §3.1).
+        group = entry["parallelism"]
+        if not isinstance(group, Mapping):
+            continue
+        size, vendors, scope = group.get("tp_size"), group.get("vendors"), group.get("exactness_scope")
+        if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+            continue
+        if not isinstance(vendors, list) or not 1 <= len(vendors) <= size:
+            continue
+        if any(not isinstance(v, str) or not v or v != v.strip() for v in vendors):
+            continue
+        if len({v.casefold() for v in vendors}) != len(vendors) or scope not in ("engine", "unverified"):
+            continue
+        result[mid] = {"tp_size": size, "vendors": list(vendors), "exactness_scope": scope}
+    return result
+
+
 def probe_endpoint(url: str, *, get: GetJson = _get_json,
                    get_text: GetText = _get_text, clock: Clock,
                    now: Callable[[], datetime], timeout_s: float = MODELS_TIMEOUT_S) -> DiscoveredEngine:
@@ -380,6 +406,8 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
             )
             yk_deleg = yasakani.delegation_policy(yk_caps)
             capabilities = {**yk_caps.as_dict(), "delegation": yk_deleg.as_dict()}
+        if groups := _parallelism_by_model(reply["data"]):
+            capabilities = {**(capabilities or {}), "parallelism_by_model": groups}
         return DiscoveredEngine(base, family, models, True, latency, now().isoformat(),
                                 vocab=_probe_vocab(base, get=get),
                                 capabilities=capabilities,

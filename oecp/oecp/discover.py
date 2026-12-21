@@ -8,6 +8,7 @@ adapter cannot substantiate stay at their fail-closed defaults.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import platform
 import subprocess
@@ -17,6 +18,7 @@ from typing import Any
 
 from . import OECP_VERSION, OECP_VOCAB_PROBE_V1
 from .fingerprint import compute_vocab_fingerprint, gguf_model_facts
+from .parallelism import parse_parallelism
 
 TIMEOUT_S = 5.0
 
@@ -159,6 +161,11 @@ def build_capabilities(
             "model_id": mid,
             "architecture": facts.get("architecture", "unknown"),
         }
+        # A /v1/models extension is optional, not an OECP conformance claim.
+        # Never infer the group from host inventory or a sibling model.
+        if "parallelism" in model["_raw"]:
+            with contextlib.suppress(ValueError):
+                entry["parallelism"] = parse_parallelism(model["_raw"]["parallelism"])
         if facts.get("general_name"):
             entry["general_name"] = facts["general_name"]
         vocab_size = declared.get("vocab_size") or facts.get("vocab_size")

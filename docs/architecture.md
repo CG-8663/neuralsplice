@@ -84,6 +84,32 @@ A KV cache is tied to the engine that built it: its layout, its RoPE order, its 
 
 The same rule applies here as everywhere else: a split route serves traffic only after it passes a parity gate against its single-engine reference. [xkv-bridge long context](xkv-bridge-long-context.md) has the measurements.
 
+## Where tensor parallelism lives
+
+**One engine can use several GPUs today.** Start the engine with its native
+tensor parallelism (TP) settings and route to that endpoint behind `:18092`.
+The engine shards each layer and runs its own collectives. NeuralSplice sees
+one model endpoint, not one endpoint per rank. The optional [OECP-1 L0
+descriptor](standard/SPEC.md#optional-per-model-tensor-parallelism) describes
+that group. It does not create it or promise the same tokens at another TP size.
+
+Two other splits cross engine boundaries:
+
+- **L2 moves state.** One engine prefills and another decodes. The handoff
+  carries the KV cache and, for a hybrid model, the matching recurrent GDN
+  state at the same token boundary. Neither engine waits on a reduction with
+  the other at every layer.
+- **L3 moves activations.** A `layer_span` runs contiguous layers `[lo, hi)`.
+  `sublayer_parts` can instead put attention on one engine and the MLP on
+  another. Each side must advertise its part and agree on the carrier layout.
+
+**Cross-engine TP within a layer is not an OECP-1 cut.** RDMA can move
+buffers, but it does not define shard layouts, rank membership, collective
+ordering or failure recovery. An all-reduce or all-gather in the decode
+loop also puts link latency on the critical path for each affected layer.
+Mixed vendors would need compatible collectives and a new parity check:
+changing the reduction order can change a near-tied token.
+
 ## It measures the machine it lands on
 
 On the first `splice serve`, before the model loads, NeuralSplice profiles the host: the chip, the accelerators it has, sustained RAM read bandwidth, storage sequential and random read speed, and the live power mode. Those numbers set where the KV cache spills from RAM to SSD. A fast SSD admits the spill earlier. A slow one is held back until pressure forces it. On battery the spill is deferred because the I/O costs energy.
