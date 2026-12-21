@@ -154,9 +154,9 @@ pub fn build(b: *std.Build) void {
     aarch64_linux.dependOn(&cross_install.step);
 
     // `zig build windows` — ReleaseFast x86_64-windows-gnu cross-compile of
-    // splice-engine-door + ported native tools (splm-dump, splice-heat-replay,
-    // tier2-shm-tool) plus compile-check of all os_compat-ported Zig modules.
-    // Artifacts land in zig-out/windows/.
+    // all five binaries (splice-engine-door, splm-dump, splice-heat-replay,
+    // tier2-shm-tool, splice-core) plus compile-check of all os_compat-ported
+    // Zig modules. Artifacts land in zig-out/windows/.
     const windows_step = b.step("windows", "ReleaseFast x86_64-windows-gnu build of ported native tools and modules");
     const win_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
     const win_lsp1 = b.addTranslateC(.{
@@ -172,11 +172,12 @@ pub fn build(b: *std.Build) void {
     const win_lsp1_mod = win_lsp1.createModule();
     const win_tier2_mod = win_tier2_shm.createModule();
 
-    const win_bins = [_]struct { name: []const u8, src: []const u8, needs_t2: bool }{
-        .{ .name = "splice-engine-door", .src = "src/engine_door.zig", .needs_t2 = false },
-        .{ .name = "splm-dump", .src = "src/splm_dump.zig", .needs_t2 = false },
-        .{ .name = "splice-heat-replay", .src = "src/heat_replay.zig", .needs_t2 = false },
-        .{ .name = "tier2-shm-tool", .src = "src/tier2_shm_tool.zig", .needs_t2 = true },
+    const win_bins = [_]struct { name: []const u8, src: []const u8, needs_t2: bool, needs_lsp1: bool }{
+        .{ .name = "splice-engine-door", .src = "src/engine_door.zig", .needs_t2 = false, .needs_lsp1 = false },
+        .{ .name = "splm-dump", .src = "src/splm_dump.zig", .needs_t2 = false, .needs_lsp1 = false },
+        .{ .name = "splice-heat-replay", .src = "src/heat_replay.zig", .needs_t2 = false, .needs_lsp1 = false },
+        .{ .name = "tier2-shm-tool", .src = "src/tier2_shm_tool.zig", .needs_t2 = true, .needs_lsp1 = false },
+        .{ .name = "splice-core", .src = "src/main.zig", .needs_t2 = true, .needs_lsp1 = true },
     };
     for (win_bins) |spec| {
         const wmod = b.createModule(.{
@@ -185,6 +186,7 @@ pub fn build(b: *std.Build) void {
             .optimize = .ReleaseFast,
             .link_libc = true,
         });
+        if (spec.needs_lsp1) wmod.addImport("lsp1", win_lsp1_mod);
         if (spec.needs_t2) {
             wmod.addImport("tier2_shm", win_tier2_mod);
             wmod.addCSourceFile(seqlock);
@@ -214,6 +216,10 @@ pub fn build(b: *std.Build) void {
         "src/telemetry.zig",
         "src/prefix_scheduler.zig",
         "src/engine_door.zig",
+        "src/door.zig",
+        "src/listen.zig",
+        "src/strata_vision.zig",
+        "src/sampling.zig",
     }) |src| {
         const wtmod = b.createModule(.{
             .root_source_file = b.path(src),

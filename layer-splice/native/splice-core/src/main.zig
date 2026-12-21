@@ -15,11 +15,10 @@
 // The driver creates channels as producer/consumer endpoints; workers
 // attach by channel name. Channel spec: name:dtype:d0xd1xd2
 const std = @import("std");
+const os = @import("os_compat.zig");
 
 fn nowNs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+    return os.nowNs();
 }
 const mailbox = @import("mailbox.zig");
 const driver = @import("driver.zig");
@@ -75,7 +74,7 @@ fn createChannels(alloc: std.mem.Allocator, session: []const u8, spec: []const u
         };
         const path = try mailbox.channelPath(&pbuf, session, name);
         const pz = try alloc.dupeSentinel(u8, path, 0);
-        _ = std.c.unlink(pz);
+        os.unlink(pz);
         var ch = try mailbox.Channel.create(pz, name, cap, dt, ndim);
         ch.close();
         std.debug.print("chan {s} dtype={d} cap={d}\n", .{ name, dt, cap });
@@ -95,9 +94,21 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
     const io = init.io;
 
-    const args = init.minimal.args.vector;
+    // POSIX start hands main a []const [*:0]const u8 argv; Windows start
+    // hands the whole WTF-16 command line. std's iterator splits both
+    // (quote-aware on Windows) into UTF-8 args — same pattern as
+    // engine_door.zig.
+    var argv_buf: [64][:0]const u8 = undefined;
+    var args: []const [:0]const u8 = argv_buf[0..0];
+    var arg_it = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa);
+    defer arg_it.deinit();
+    while (arg_it.next()) |a| {
+        if (args.len == argv_buf.len) break;
+        argv_buf[args.len] = a;
+        args = argv_buf[0 .. args.len + 1];
+    }
     if (args.len < 2) die("usage: splice-core drive|serve|rtt|plan ...", .{});
-    const cmd: []const u8 = std.mem.span(args[1]);
+    const cmd: []const u8 = args[1];
 
     var session: []const u8 = "splice-core";
     var chans: ?[]const u8 = null;
@@ -160,11 +171,11 @@ pub fn main(init: std.process.Init) !void {
 
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
-        const a = std.mem.span(args[i]);
+        const a = args[i];
         const val = struct {
-            fn get(ai: *usize, argv: []const [*:0]const u8) []const u8 {
+            fn get(ai: *usize, argv: []const [:0]const u8) []const u8 {
                 ai.* += 1;
-                return std.mem.span(argv[ai.*]);
+                return argv[ai.*];
             }
         };
         if (std.mem.eql(u8, a, "--session")) {
@@ -379,7 +390,7 @@ pub fn main(init: std.process.Init) !void {
         for (p.channels) |cs| {
             const path = try mailbox.channelPath(&pb, p.session, cs.name);
             const pz = try gpa.dupeSentinel(u8, path, 0);
-            _ = std.c.unlink(pz);
+            os.unlink(pz);
             var cap: u64 = 1;
             for (cs.shape) |d| cap *= d;
             cap *= switch (dtypeCode(cs.dtype)) {
@@ -616,7 +627,8 @@ pub fn main(init: std.process.Init) !void {
         // LS_DRIVE_NO_END keeps the worker resident across drive legs:
         // the last produce carries no END_OF_SESSION, and the caller must
         // re-base KV itself (RESET|COMMIT 0xFFFFFFFF) before the next leg.
-        const end_last = std.c.getenv("LS_DRIVE_NO_END") == null;
+        var drive_env: [256]u8 = undefined;
+        const end_last = os.getEnvBuf("LS_DRIVE_NO_END", &drive_env) == null;
         var res: driver.PipeResult = undefined;
         if (managed) {
             res = try driver.runManagedPipeline(gpa, drv_in, out_ch, &chunks, n_decode, if (spec_k > 0) spec_k else 2, end_last, hooks);

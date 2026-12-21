@@ -64,6 +64,12 @@ pub const w32 = struct {
     pub const ERROR_FILE_EXISTS: DWORD = 80;
     pub const ERROR_ALREADY_EXISTS: DWORD = 183;
 
+    pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x00002000;
+    pub const JobObjectExtendedLimitInformation: DWORD = 9;
+    pub const PROCESS_TERMINATE: DWORD = 0x0001;
+    pub const PROCESS_SET_QUOTA: DWORD = 0x0100;
+    pub const PROCESS_QUERY_INFORMATION: DWORD = 0x0400;
+
     pub extern "kernel32" fn CloseHandle(hObject: HANDLE) callconv(.winapi) BOOL;
     pub extern "kernel32" fn GetLastError() callconv(.winapi) DWORD;
     pub extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) DWORD;
@@ -173,6 +179,34 @@ pub const w32 = struct {
     pub extern "kernel32" fn SetEnvironmentVariableW(
         lpName: [*:0]const u16,
         lpValue: ?[*:0]const u16,
+    ) callconv(.winapi) BOOL;
+
+    pub extern "kernel32" fn CreateJobObjectW(
+        lpJobAttributes: ?*anyopaque,
+        lpName: ?[*:0]const u16,
+    ) callconv(.winapi) HANDLE;
+
+    pub extern "kernel32" fn SetInformationJobObject(
+        hJob: HANDLE,
+        JobObjectInformationClass: DWORD,
+        lpJobObjectInformation: ?*const anyopaque,
+        cbJobObjectInformationLength: DWORD,
+    ) callconv(.winapi) BOOL;
+
+    pub extern "kernel32" fn AssignProcessToJobObject(hJob: HANDLE, hProcess: HANDLE) callconv(.winapi) BOOL;
+    pub extern "kernel32" fn TerminateJobObject(hJob: HANDLE, uExitCode: DWORD) callconv(.winapi) BOOL;
+
+    pub extern "kernel32" fn OpenProcess(
+        dwDesiredAccess: DWORD,
+        bInheritHandle: BOOL,
+        dwProcessId: DWORD,
+    ) callconv(.winapi) HANDLE;
+
+    pub extern "kernel32" fn TerminateProcess(hProcess: HANDLE, uExitCode: DWORD) callconv(.winapi) BOOL;
+
+    pub extern "kernel32" fn SetConsoleCtrlHandler(
+        HandlerRoutine: ?*const fn (dwCtrlType: DWORD) callconv(.winapi) BOOL,
+        Add: BOOL,
     ) callconv(.winapi) BOOL;
 };
 
@@ -441,6 +475,89 @@ pub fn childHasExited(child: *std.process.Child) bool {
         return true;
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// Job Objects — clean teardown of spawned workers on Windows
+// ---------------------------------------------------------------------------
+const JobObjectBasicLimitInformation = extern struct {
+    PerProcessUserTimeLimit: i64,
+    PerJobUserTimeLimit: i64,
+    LimitFlags: w32.DWORD,
+    MinimumWorkingSetSize: usize,
+    MaximumWorkingSetSize: usize,
+    ActiveProcessLimit: w32.DWORD,
+    Affinity: usize,
+    PriorityClass: w32.DWORD,
+    SchedulingClass: w32.DWORD,
+};
+
+const IoCounters = extern struct {
+    ReadOperationCount: u64,
+    WriteOperationCount: u64,
+    OtherOperationCount: u64,
+    ReadTransferCount: u64,
+    WriteTransferCount: u64,
+    OtherTransferCount: u64,
+};
+
+const JobObjectExtendedLimitInformation = extern struct {
+    BasicLimitInformation: JobObjectBasicLimitInformation,
+    IoInfo: IoCounters,
+    ProcessMemoryLimit: usize,
+    JobMemoryLimit: usize,
+    PeakProcessMemoryUsed: usize,
+    PeakJobMemoryUsed: usize,
+};
+
+/// An unnamed Win32 Job Object with KILL_ON_JOB_CLOSE: every process
+/// assigned to it dies when the last job handle closes, so a door that
+/// exits or crashes never leaves a worker decoding on its channels.
+pub const Job = struct {
+    handle: w32.HANDLE = null,
+
+    pub fn create() !Job {
+        const h = w32.CreateJobObjectW(null, null);
+        if (h == null) return error.JobCreate;
+        var job = Job{ .handle = h };
+        errdefer job.close();
+        var info: JobObjectExtendedLimitInformation = std.mem.zeroes(JobObjectExtendedLimitInformation);
+        info.BasicLimitInformation.LimitFlags = w32.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (w32.SetInformationJobObject(h, w32.JobObjectExtendedLimitInformation, &info, @sizeOf(JobObjectExtendedLimitInformation)) == 0)
+            return error.JobLimit;
+        return job;
+    }
+
+    /// Assign a process handle (e.g. `Child.id` on Windows) to the job.
+    /// Returns false when the process could not join (already in a
+    /// non-nested job, or insufficient rights); the caller keeps serving —
+    /// teardown is then best-effort only.
+    pub fn assign(self: *const Job, process: w32.HANDLE) bool {
+        const h = self.handle orelse return false;
+        return w32.AssignProcessToJobObject(h, process) != 0;
+    }
+
+    /// Terminate every process currently in the job.
+    pub fn terminateAll(self: *const Job) void {
+        if (self.handle) |h| _ = w32.TerminateJobObject(h, 1);
+    }
+
+    pub fn close(self: *Job) void {
+        if (self.handle) |h| {
+            _ = w32.CloseHandle(h);
+            self.handle = null;
+        }
+    }
+};
+
+/// Terminate a process by id. Windows-only; the POSIX reap paths use
+/// kill(2) directly.
+pub fn terminatePid(pid: u32) bool {
+    if (!is_windows) return false;
+    const h = w32.OpenProcess(w32.PROCESS_TERMINATE | w32.PROCESS_SET_QUOTA, 0, pid);
+    if (h == null) return false;
+    defer _ = w32.CloseHandle(h);
+    return w32.TerminateProcess(h, 1) != 0;
 }
 
 pub fn readFileAlloc(alloc: std.mem.Allocator, path: []const u8, max: usize) ![]u8 {
