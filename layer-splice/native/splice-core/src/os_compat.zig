@@ -529,9 +529,8 @@ pub const Job = struct {
     }
 
     /// Assign a process handle (e.g. `Child.id` on Windows) to the job.
-    /// Returns false when the process could not join (already in a
-    /// non-nested job, or insufficient rights); the caller keeps serving —
-    /// teardown is then best-effort only.
+    /// Returns false when the job handle is unset or the process could not
+    /// join (e.g. incompatible enclosing job limits or insufficient rights).
     pub fn assign(self: *const Job, process: w32.HANDLE) bool {
         const h = self.handle orelse return false;
         return w32.AssignProcessToJobObject(h, process) != 0;

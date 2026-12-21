@@ -642,11 +642,10 @@ pub fn serve(_: std.mem.Allocator, io: std.Io, cfg: *const Config, session: *Ses
     var server = try @import("listen.zig").listenFree(io, &addr);
     var door = Door{ .io = io, .cfg = cfg, .session = session, .started_us = nowUs() };
     if (builtin.os.tag == .windows) {
-        // Best-effort: without a job, teardown falls back to the CIM sweep
-        // alone. ExitProcess closes the handle, and KILL_ON_JOB_CLOSE then
-        // takes every assigned worker down with the door.
-        door.job = os.Job.create() catch .{};
+        // KILL_ON_JOB_CLOSE takes every assigned worker down when the door exits.
+        door.job = try os.Job.create();
     }
+    defer if (builtin.os.tag == .windows) door.job.close();
     door.snapMeta();
     const persist = session.mc != null and session.mc.?.cfg.mc_state_path != null;
     if (persist) {
@@ -1397,9 +1396,10 @@ fn reapSessionWorkers(alloc: std.mem.Allocator, io: std.Io, session_name: []cons
         // covers workers a supervisor started before the door took over.
         job.terminateAll();
         // A terminated job is not reused for the next respawn cycle:
-        // close it and open a fresh one so later assigns land cleanly.
+        // close it and open a fresh one; fail respawn if creation fails so no
+        // worker can be spawned without KILL_ON_JOB_CLOSE ownership.
         job.close();
-        job.* = os.Job.create() catch .{};
+        job.* = try os.Job.create();
         return reapSessionWorkersWindows(alloc, io, session_name, chan_in);
     } else {
         return reapSessionWorkersPosix(alloc, session_name, chan_in);
@@ -1533,6 +1533,30 @@ fn reapDeadChildren() void {
     }
 }
 
+/// Spawn a replacement worker, optionally bind it to the door job before
+/// waitReady, and kill the child on any failure so an unowned worker can never
+/// survive door teardown holding the mailbox.
+fn spawnManagedWorker(
+    io: std.Io,
+    argv: []const []const u8,
+    ready: ?[:0]const u8,
+    wait_s: f64,
+    job: anytype,
+    comptime enforce_job: bool,
+) !std.process.Child {
+    var child = try std.process.spawn(io, .{ .argv = argv });
+    errdefer child.kill(io);
+    // Assign before waitReady: a worker that dies during bring-up still
+    // joins the job, so door teardown can never orphan it. Child.id is the
+    // process HANDLE on Windows and a pid_t elsewhere.
+    if (enforce_job) {
+        const h = child.id orelse return error.JobAssign;
+        if (!job.assign(h)) return error.JobAssign;
+    }
+    try mailbox.waitReady(&child, ready, wait_s);
+    return child;
+}
+
 /// Recreate the session's channel files, re-attach the door's handles,
 /// spawn the resident worker, and wait for its ready file (or a fixed
 /// settle delay when the argv carries no --ready-file).
@@ -1558,15 +1582,7 @@ fn respawnWorker(door: *Door, alloc: std.mem.Allocator, io: std.Io) !void {
         os.unlink(p);
         if (mailbox.pathExists(p)) return error.StaleReadyFile;
     }
-    var child = try std.process.spawn(io, .{ .argv = wc.argv });
-    errdefer child.kill(io);
-    // Assign before waitReady: a worker that dies during bring-up still
-    // joins the job, so door teardown can never orphan it. Child.id is the
-    // process HANDLE on Windows and a pid_t elsewhere.
-    if (builtin.os.tag == .windows) {
-        if (child.id) |h| _ = door.job.assign(h);
-    }
-    try mailbox.waitReady(&child, ready, cfg.respawn_wait_s);
+    _ = try spawnManagedWorker(io, wc.argv, ready, cfg.respawn_wait_s, &door.job, builtin.os.tag == .windows);
     session.drv_in.close();
     session.stage_out.close();
     session.drv_in.* = input.*;
@@ -2696,4 +2712,43 @@ test "a held sink keeps its text for one parsed frame" {
     try std.testing.expect(!sink.streamed);
     try std.testing.expectEqualStrings("<tool_call>{}</tool_call>", sink.text.items);
     try std.testing.expectEqual(@as(usize, 0), sink.sent);
+}
+
+test "failed job assignment aborts respawn and kills the spawned worker" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const MockJob = struct {
+        allow: bool,
+        seen_id: ?std.process.Child.Id = null,
+        pub fn assign(self: *@This(), id: std.process.Child.Id) bool {
+            self.seen_id = id;
+            return self.allow;
+        }
+    };
+
+    var rejecting = MockJob{ .allow = false };
+    try std.testing.expectError(
+        error.JobAssign,
+        spawnManagedWorker(std.testing.io, &.{ "/bin/sleep", "30" }, null, 1, &rejecting, true),
+    );
+    const dead_pid = rejecting.seen_id orelse return error.TestUnexpectedResult;
+    // errdefer child.kill(io) must have terminated and reaped the child.
+    try std.testing.expectEqual(@as(c_int, -1), std.c.kill(dead_pid, @enumFromInt(0)));
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ready = try std.fmt.allocPrintSentinel(a, "/tmp/door-job-assign-{d}-{d}.ready", .{ os.getpid(), nowUs() }, 0);
+    defer os.unlink(ready);
+    var accepting = MockJob{ .allow = true };
+    var child = try spawnManagedWorker(
+        std.testing.io,
+        &.{ "/bin/sh", "-c", "touch \"$1\"; exec sleep 30", "_", ready },
+        ready,
+        5,
+        &accepting,
+        true,
+    );
+    defer child.kill(std.testing.io);
+    try std.testing.expect(accepting.seen_id != null);
+    try std.testing.expectEqual(accepting.seen_id, child.id);
 }
