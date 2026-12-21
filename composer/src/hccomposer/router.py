@@ -344,6 +344,10 @@ class Router:
         if kv_quota_tokens < 0:
             raise ValueError("kv_quota_tokens must be >= 0")
         self._kv_quota_tokens = kv_quota_tokens
+        # KV prefix-cache metrics: _root_counter already counts lease requests
+        # 1:1 (it is the visit index), so only outcomes need their own counters.
+        self._kv_hits = 0
+        self._kv_refusals = 0
         # Host-RAM conversation parking (--conversation-cache-mib): evicted,
         # expired, dropped or migrated roots leave composer-side evidence here
         # so a returning session re-admits its lease instead of going cold.
@@ -622,6 +626,7 @@ class Router:
                 # held lease migrates only after its request releases it;
                 # this call runs leaseless instead of evicting in-flight.
                 if lease.refcount > 0:
+                    self._kv_refusals += 1
                     return None, 1, False
                 self._park_root(key, lease)
                 del self._roots[key]
@@ -638,6 +643,7 @@ class Router:
                     # Admission refusal (#260 review): every live lease is
                     # held in-flight - the request runs leaseless. Never
                     # evict a lease a request is extending.
+                    self._kv_refusals += 1
                     return None, 1, parked
                 if self._kv_quota_tokens > 0:
                     # In-flight holds pin their tokens regardless of eviction;
@@ -648,6 +654,7 @@ class Router:
                     held_tokens = sum(len(lease.root_ids) for lease in self._roots.values()
                                       if lease.refcount > 0)
                     if held_tokens + len(ids) > self._kv_quota_tokens:
+                        self._kv_refusals += 1
                         return None, 1, parked
                     while (self._kv_tokens_used() + len(ids) > self._kv_quota_tokens
                            and self._evict_one_root()):
@@ -656,6 +663,7 @@ class Router:
                         # OECP_ERR_CAPACITY: the token budget cannot free
                         # enough because every live lease is held in-flight -
                         # same leaseless fallback as the count refusal.
+                        self._kv_refusals += 1
                         return None, 1, parked
                 self._root_generation += 1
                 lease = _RootLease(session, engine, self._root_generation, 1,
@@ -667,6 +675,7 @@ class Router:
             lease.expires_at = now + self._root_ttl_s
             lease.last_revisit = self._root_counter
             lease.dead = False
+            self._kv_hits += 1
             return lease, 0, False
 
     def _release_root(self, lease: _RootLease) -> None:
@@ -734,6 +743,88 @@ class Router:
                 if parked is not None:
                     return parked.engine
             return None
+
+    def metrics(self) -> dict[str, Any]:
+        """Point-in-time metrics snapshot. `/metrics.json` serves this dict;
+        `/metrics` renders the same numbers as Prometheus text.
+
+        `kv_prefix_cache` covers the group_id-salted root-lease cache: a
+        request is one `_root_lease` admission (the `_root_counter` index),
+        a hit is reuse of a retained lease (`lease_new == 0`), and a refusal
+        is a request that ran leaseless because every live lease was held
+        in-flight. `conversation_parking` mirrors the host-RAM park cache's
+        own stats plus an occupancy ratio; it is None when the cache is
+        disabled, the same posture the completion reply takes."""
+        with self._retry_lock:
+            requests, hits, refusals = self._root_counter, self._kv_hits, self._kv_refusals
+            parking = self._convcache.stats() if self._convcache is not None else None
+        kv: dict[str, Any] = {
+            "requests": requests,
+            "hits": hits,
+            "refusals": refusals,
+            "hit_rate": round(hits / requests, 4) if requests else None,
+        }
+        if parking is not None:
+            cap = parking["cap_bytes"]
+            parking["occupancy_ratio"] = round(parking["bytes"] / cap, 6) if cap else None
+        return {
+            "schema": "composer-metrics/1",
+            "kv_prefix_cache": kv,
+            "conversation_parking": parking,
+        }
+
+    def prometheus_metrics(self) -> str:
+        """Prometheus exposition of metrics(). Gauges with no honest reading
+        (a hit rate before the first request, occupancy with no cache
+        configured) emit no line rather than a fabricated zero."""
+        snapshot = self.metrics()
+        kv = snapshot["kv_prefix_cache"]
+
+        def series(name: str, help_text: str, kind: str, value: Any) -> list[str]:
+            if value is None:
+                return []
+            return [
+                f"# HELP {name} {help_text}",
+                f"# TYPE {name} {kind}",
+                f"{name} {value}",
+            ]
+
+        lines = [
+            *series("hccomposer_kv_prefix_cache_requests_total",
+                    "Root-lease admissions against the group_id-salted KV prefix cache.", "counter",
+                    kv["requests"]),
+            *series("hccomposer_kv_prefix_cache_hits_total",
+                    "Admissions that landed on a retained prefix lease.", "counter", kv["hits"]),
+            *series("hccomposer_kv_prefix_cache_refusals_total",
+                    "Requests that ran leaseless - every live lease was held in-flight.", "counter",
+                    kv["refusals"]),
+            *series("hccomposer_kv_prefix_cache_hit_rate",
+                    "Share of lease requests that reused a retained prefix.", "gauge",
+                    kv["hit_rate"]),
+        ]
+        parking = snapshot["conversation_parking"]
+        if parking is not None:
+            lines += [
+                *series("hccomposer_conversation_parking_parks_total",
+                        "Roots parked into host RAM on eviction, expiry, drop or migration.", "counter",
+                        parking["parks"]),
+                *series("hccomposer_conversation_parking_hits_total",
+                        "Parked roots recovered by a later admission.", "counter", parking["hits"]),
+                *series("hccomposer_conversation_parking_misses_total",
+                        "Parking lookups that found no recoverable root.", "counter", parking["misses"]),
+                *series("hccomposer_conversation_parking_evictions_total",
+                        "Parked roots dropped for cap pressure.", "counter", parking["evictions"]),
+                *series("hccomposer_conversation_parking_entries",
+                        "Roots currently parked in host RAM.", "gauge", parking["entries"]),
+                *series("hccomposer_conversation_parking_bytes",
+                        "Bytes currently held in the host-RAM parking cache.", "gauge", parking["bytes"]),
+                *series("hccomposer_conversation_parking_capacity_bytes",
+                        "Configured host-RAM parking cap.", "gauge", parking["cap_bytes"]),
+                *series("hccomposer_conversation_parking_occupancy_ratio",
+                        "bytes / cap of the host-RAM parking cache.", "gauge",
+                        parking["occupancy_ratio"]),
+            ]
+        return "\n".join(lines) + "\n"
 
     def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
         received = time.perf_counter()
@@ -1304,6 +1395,15 @@ def make_server(router: Router, bind: str, port: int) -> ThreadingHTTPServer:
         def do_GET(self) -> None:
             if self.path == "/health":
                 self._reply(200, {"status": "ok"})
+            elif self.path == "/metrics":
+                text = router.prometheus_metrics().encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                self.send_header("Content-Length", str(len(text)))
+                self.end_headers()
+                self.wfile.write(text)
+            elif self.path == "/metrics.json":
+                self._reply(200, router.metrics())
             elif self.path == "/v1/models":
                 served = sorted(({ep.model for ep in router.endpoints.values()}
                                  | {alias for ep in router.endpoints.values() for alias in ep.aliases}) - {""})

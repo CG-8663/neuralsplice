@@ -1859,3 +1859,90 @@ def test_route_file_conversation_cache_mib_loads(lab):
     assert router._convcache is None  # explicit 0 disables even a configured cache
     with pytest.raises(ValueError):
         load_router(route, conversation_cache_mib=-1)
+
+
+def _get(url: str, path: str) -> tuple[int, bytes, str]:
+    """GET helper: (status, body, content-type)."""
+    request = urllib.request.Request(f"{url}{path}", method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, response.read(), response.headers.get_content_type()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), error.headers.get_content_type() or ""
+
+
+def test_metrics_json_and_prometheus_expose_prefix_cache_and_parking(lab):
+    """GET /metrics.json and /metrics: the group_id-salted KV prefix cache and
+    the host-RAM parking cache report requests, hits, refusals, evictions and
+    occupancy with the same numbers in both formats."""
+    router, url = lab.router(cache_mib=4)
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3}
+    call(url, {**body, "group_id": "v1"})
+    call(url, {**body, "group_id": "v1"})  # live hit on the v1-salted lease
+    router.drop_root("jobA")              # parks the v1 root
+    call(url, {**body, "group_id": "v1"}) # parked recovery (exact key)
+    call(url, {**body, "group_id": "v2"}) # new salt - the boundary fallback still recovers
+
+    status, raw, kind = _get(url, "/metrics.json")
+    metrics = json.loads(raw)
+    assert (status, kind) == (200, "application/json")
+    assert metrics["schema"] == "composer-metrics/1"
+    kv = metrics["kv_prefix_cache"]
+    # 4 lease requests, 1 live hit: the v2 admission is a NEW salted lease.
+    assert (kv["requests"], kv["hits"], kv["refusals"]) == (4, 1, 0)
+    assert kv["hit_rate"] == 0.25
+    parking = metrics["conversation_parking"]
+    assert (parking["parks"], parking["hits"], parking["misses"]) == (1, 2, 1)
+    assert parking["evictions"] == 0 and parking["entries"] == 1
+    assert parking["cap_bytes"] == 4 * 2**20
+    assert parking["occupancy_ratio"] == round(parking["bytes"] / parking["cap_bytes"], 6)
+
+    status, raw, kind = _get(url, "/metrics")
+    text = raw.decode()
+    assert (status, kind) == (200, "text/plain")
+    assert "# TYPE hccomposer_kv_prefix_cache_requests_total counter" in text
+    for line in (
+        "hccomposer_kv_prefix_cache_requests_total 4",
+        "hccomposer_kv_prefix_cache_hits_total 1",
+        "hccomposer_kv_prefix_cache_refusals_total 0",
+        "hccomposer_kv_prefix_cache_hit_rate 0.25",
+        "hccomposer_conversation_parking_parks_total 1",
+        "hccomposer_conversation_parking_hits_total 2",
+        "hccomposer_conversation_parking_misses_total 1",
+        "hccomposer_conversation_parking_evictions_total 0",
+        "hccomposer_conversation_parking_entries 1",
+        f"hccomposer_conversation_parking_bytes {parking['bytes']}",
+        "hccomposer_conversation_parking_capacity_bytes 4194304",
+        f"hccomposer_conversation_parking_occupancy_ratio {parking['occupancy_ratio']}",
+    ):
+        assert f"{line}\n" in text
+
+
+def test_metrics_omit_unmeasured_gauges_and_parking_when_disabled(lab):
+    """No cache configured: the parking block and parking series stay out of
+    both formats, and a cache with zero requests emits no fabricated rate."""
+    router, url = lab.router()
+    status, raw, _ = _get(url, "/metrics.json")
+    metrics = json.loads(raw)
+    assert status == 200 and metrics["conversation_parking"] is None
+    assert metrics["kv_prefix_cache"] == {
+        "requests": 0, "hits": 0, "refusals": 0, "hit_rate": None}
+    status, raw, _ = _get(url, "/metrics")
+    text = raw.decode()
+    assert status == 200
+    assert "hccomposer_kv_prefix_cache_requests_total 0\n" in text
+    assert "hccomposer_kv_prefix_cache_hit_rate" not in text
+    assert "hccomposer_conversation_parking_" not in text
+
+
+def test_metrics_count_a_refusal_when_every_lease_is_held(lab):
+    """An admission that runs leaseless (every live lease held in-flight)
+    counts as a refusal, not a miss and not a hit."""
+    router, _ = lab.router()
+    lease, _, _ = router._root_lease("sA", [1, 2, 3], "apple", None)  # held in-flight
+    router._max_roots = 0
+    lease_b, fills, _ = router._root_lease("sB", [4, 5, 6], "apple", None)
+    router._release_root(lease)
+    assert lease_b is None and fills == 1
+    kv = router.metrics()["kv_prefix_cache"]
+    assert (kv["requests"], kv["hits"], kv["refusals"]) == (2, 0, 1)

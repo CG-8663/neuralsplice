@@ -154,6 +154,7 @@ class ConversationCache:
             "schema": SCHEMA,
             "entries": len(self._entries),
             "bytes": self._bytes,
+            "cap_bytes": self._cap,
             "mib_cap": round(self._cap / 2 ** 20, 3),
             "parks": self.parks,
             "hits": self.hits,
