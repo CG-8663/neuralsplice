@@ -24,11 +24,10 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from typing import Any
 
-from hccomposer import tensorfold, yasakani
+from hccomposer import native_draft, tensorfold, yasakani
 from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff, post_json
 from hccomposer.hardware import Accelerator, HostInventory, probe_host
 from hccomposer.linkprobe import (
@@ -371,14 +370,20 @@ def _parallelism_by_model(entries: list[Any]) -> dict[str, Any]:
 
 def probe_endpoint(url: str, *, get: GetJson = _get_json,
                    get_text: GetText = _get_text, clock: Clock,
-                   now: Callable[[], datetime], timeout_s: float = MODELS_TIMEOUT_S) -> DiscoveredEngine:
-    """One endpoint's health and model list. Health means /v1/models answers with a data list inside timeout."""
+                   now: Callable[[], datetime], timeout_s: float = MODELS_TIMEOUT_S,
+                   family_hint: str | None = None) -> DiscoveredEngine:
+    """One endpoint's health and model list. Health means /v1/models answers with a data list inside timeout.
+
+    `family_hint` is the operator-declared family for generic OpenAI-shaped
+    servers (mlx-lm lines expose no family marker on the wire); a declared
+    hint wins over detection so capability probing runs under the final
+    family — the native-draft delegation decision reads the same probe."""
     base = url.rstrip("/")
     start = clock()
     try:
         reply = get(f"{base}/v1/models", timeout_s)
         latency = clock() - start
-        family = detect_family(base, reply, get=get)
+        family = family_hint or detect_family(base, reply, get=get)
         if not isinstance(reply.get("data"), list):
             return DiscoveredEngine(
                 base, family, (), False, latency, now().isoformat(),
@@ -406,6 +411,24 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
             )
             yk_deleg = yasakani.delegation_policy(yk_caps)
             capabilities = {**yk_caps.as_dict(), "delegation": yk_deleg.as_dict()}
+        elif family in native_draft.NATIVE_DRAFT_FAMILIES or family == "openai":
+            # omarchy-mlx / mlx-serve: an advertisement (never an assumption)
+            # decides delegation; a plain OpenAI-shaped engine probes to
+            # empty capabilities and keeps its own drafter discovery.
+            # mlx-lm lines expose no family marker on the wire, so an
+            # mlx-serve server that detect_family cannot name lands here
+            # as "openai" — it gets the same probe, and only an actual
+            # advertisement attaches capabilities (a silent generic
+            # endpoint keeps capabilities=None exactly as before).
+            nd_caps = native_draft.probe_capabilities(
+                base, family=family, get_json=get,
+                timeout_s=min(timeout_s, HEALTH_TIMEOUT_S), models_reply=reply,
+            )
+            if (family in native_draft.NATIVE_DRAFT_FAMILIES
+                    or nd_caps.native_speculation or nd_caps.spec_mechanisms
+                    or nd_caps.draft_sources):
+                nd_deleg = native_draft.delegation_policy(nd_caps)
+                capabilities = {**nd_caps.as_dict(), "delegation": nd_deleg.as_dict()}
         if groups := _parallelism_by_model(reply["data"]):
             capabilities = {**(capabilities or {}), "parallelism_by_model": groups}
         return DiscoveredEngine(base, family, models, True, latency, now().isoformat(),
@@ -414,7 +437,8 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
                                 model_aliases=model_aliases or None)
     except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
         return DiscoveredEngine(
-            base, "unknown", (), False, None, now().isoformat(), f"{type(error).__name__}: {error}"
+            base, family_hint or "unknown", (), False, None, now().isoformat(),
+            f"{type(error).__name__}: {error}"
         )
 
 
@@ -445,10 +469,10 @@ def discover(
     inventory = host or probe_host()
     urls = tuple(endpoints) if endpoints else default_endpoint_urls()
     hints = {url.rstrip("/"): family for url, family in (families or {}).items()}
-    probe = partial(probe_endpoint, get=get, clock=clock, now=now)
     engines = tuple(
         replace(engine, family=hints[engine.url]) if engine.url in hints else engine
-        for engine in probe_all(urls, probe)
+        for engine in probe_all(urls, lambda url: probe_endpoint(
+            url, get=get, clock=clock, now=now, family_hint=hints.get(url)))
     )
     links = []
     for peer in peers:
@@ -472,8 +496,9 @@ def refresh_health(snapshot: TopologySnapshot, *, get: GetJson = _get_json, cloc
     """Re-probe every engine's health; costs and links carry over unchanged. A newly dead engine stays listed
     (family/models kept, healthy=False) so the failover surface is visible."""
     engines = []
-    probe = partial(probe_endpoint, get=get, clock=clock, now=now)
-    probes = probe_all([e.url for e in snapshot.engines], probe)
+    known = {e.url: e.family for e in snapshot.engines}
+    probes = probe_all([e.url for e in snapshot.engines], lambda url: probe_endpoint(
+        url, get=get, clock=clock, now=now, family_hint=known.get(url) or None))
     for engine, fresh in zip(snapshot.engines, probes, strict=True):
         engines.append(replace(fresh, family=fresh.family if fresh.healthy else engine.family,
                                models=fresh.models if fresh.healthy else engine.models,

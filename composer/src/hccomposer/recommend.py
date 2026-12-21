@@ -374,10 +374,12 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
                   "for the app); Linux/Windows ship release binaries — see "
                   "docs/building.md upstream",
         ),
-        ("qwen3", "qwen35", "qwen3-next", "qwen4exp", "deepseek_v41"),
+        ("qwen3", "qwen35", "qwen3-next", "qwen4exp", "deepseek_v41", "inkling"),
         note="Tier-1 native Metal; family plugin table serves the Qwen lines + "
              "DeepSeek-V4.1 (ddalcu lossless pack: FP4 experts, FP8 trunk, "
-             "288 GB resident + 189 GB Engram streamed from internal SSD; 512 GB Mac)",
+             "288 GB resident + 189 GB Engram streamed from internal SSD; 512 GB Mac). "
+             "Inkling-2-Mini DFlash2 is capability-probed: delegation fires only "
+             "when the server advertises native speculation (hccomposer.native_draft)",
     ),
     "sushi": EngineInfo(
         "sushi", "Sushi", "MIT", "beamivalice/sushi",
@@ -572,6 +574,18 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
 
 _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
     "apple-silicon": {
+        "inkling": (
+            RankedEngine(
+                "mlx-serve",
+                "Tier-1 native Metal; native Inkling-2-Mini DFlash2 is capability-probed — "
+                "delegation fires only when the server advertises it",
+                "upstream",
+            ),
+            RankedEngine(
+                "tensorfold", "v1.4.7+ native MTP/DFlash2 with zero-conflict delegation", "upstream",
+            ),
+            RankedEngine("llamacpp", "portable baseline", "tier1"),
+        ),
         "deepseek_v41": (
             RankedEngine(
                 "mlx-serve", "Tier-1 native Metal engine; runs the ddalcu lossless pack in stock mlx-serve",
@@ -612,6 +626,18 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
             RankedEngine(
                 "omarchy-mlx", "Vulkan/Honeykrisp build; only Linux-Apple GPU path with parity receipts",
                 "receipt",
+            ),
+            RankedEngine("llamacpp", "Vulkan path", "tier1"),
+        ),
+        "inkling": (
+            RankedEngine(
+                "omarchy-mlx",
+                "mlx-lm inkling2-dflash2 patch drafts in-process; delegation is capability-probed, "
+                "never assumed — a server that advertises nothing keeps `splice up`'s own drafter",
+                "upstream",
+            ),
+            RankedEngine(
+                "tensorfold", "v1.4.7+ native MTP/DFlash2 with zero-conflict delegation", "upstream",
             ),
             RankedEngine("llamacpp", "Vulkan path", "tier1"),
         ),
