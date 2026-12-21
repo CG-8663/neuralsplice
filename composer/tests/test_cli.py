@@ -259,6 +259,53 @@ def test_bench_baseline_auto_says_when_nothing_else_answers(capsys, monkeypatch,
     assert "no other healthy engine" in cap.err
 
 
+def test_baseline_url_auto_returns_the_discovered_model(monkeypatch):
+    from datetime import UTC, datetime
+
+    import hccomposer.discovery as discovery
+    from hccomposer import cli
+
+    live = discovery.DiscoveredEngine(
+        url="http://127.0.0.1:12345", family="omlx", models=("mlx-community/x-4bit",),
+        healthy=True, latency_s=0.01, probed_at=datetime.now(UTC).isoformat())
+    monkeypatch.setattr(cli.discovery, "probe_all", lambda urls, probe: (live,))
+    assert cli._baseline_url("auto", "http://127.0.0.1:9999") == (
+        "http://127.0.0.1:12345", "mlx-community/x-4bit")
+
+
+def test_baseline_url_auto_with_no_models_keeps_empty_model(monkeypatch):
+    from datetime import UTC, datetime
+
+    import hccomposer.discovery as discovery
+    from hccomposer import cli
+
+    live = discovery.DiscoveredEngine(
+        url="http://127.0.0.1:12345", family="unknown", models=(),
+        healthy=True, latency_s=0.01, probed_at=datetime.now(UTC).isoformat())
+    monkeypatch.setattr(cli.discovery, "probe_all", lambda urls, probe: (live,))
+    assert cli._baseline_url("auto", "http://127.0.0.1:9999") == (
+        "http://127.0.0.1:12345", "")
+
+
+def test_bench_table_tolerates_zero_and_negative_timings(capsys):
+    from hccomposer import cli
+    from hccomposer.engine import BenchPoint
+
+    points = [
+        BenchPoint(prompt_tokens=16, prefill_s=0.0, decode_context=16.0,
+                   decode_s_per_token=0.0, decode_clock="client"),
+        BenchPoint(prompt_tokens=32, prefill_s=-1.0, decode_context=32.0,
+                   decode_s_per_token=-0.5, decode_clock="client"),
+    ]
+    baseline = {"points": [
+        {"prefill_s": 1.0, "decode_s_per_token": 0.1},
+        {"prefill_s": 2.0, "decode_s_per_token": 0.0},
+    ]}
+    cli._bench_table("e", points, baseline)
+    err = capsys.readouterr().err
+    assert "n/a" in err and "Traceback" not in err
+
+
 def test_doctor_dead_door_names_running_engines_and_the_next_command(monkeypatch, capsys, tmp_path):
     import hccomposer.service as svc
     from hccomposer import cli

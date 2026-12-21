@@ -77,17 +77,21 @@ def _nonce() -> str:
     return secrets.token_hex(8)
 
 
-def _baseline_url(arg: str, own_url: str) -> str | None:
-    """The baseline engine's URL. "auto" probes the watched ports and takes
-    the first healthy endpoint that is not the engine under bench."""
+def _baseline_url(arg: str, own_url: str) -> tuple[str, str] | None:
+    """The baseline engine as (url, model). "auto" probes the watched ports
+    and takes the first healthy endpoint that is not the engine under bench;
+    the discovered model id rides along so the bench does not fall back to
+    the empty-model 400/404 that oMLX/vLLM/Ollama return for model-less
+    completions. An explicit URL has no discovered model, so it keeps the
+    empty-model form (servers that accept it stay unchanged)."""
     if arg != "auto":
-        return arg
+        return arg, ""
     own = own_url.rstrip("/")
     probe = lambda url: discovery.probe_endpoint(  # noqa: E731 - same shape onboard.detect_engines uses
         url, clock=time.perf_counter, now=lambda: datetime.now(UTC))
     for engine in discovery.probe_all(discovery.default_endpoint_urls(), probe):
         if engine.healthy and engine.url.rstrip("/") != own:
-            return engine.url
+            return engine.url, engine.models[0] if engine.models else ""
     return None
 
 
@@ -117,11 +121,19 @@ def _bench_table(name: str, points: Sequence[Any], baseline: Mapping[str, Any] |
         head += f" {'base_prefill_s':>15} {'base_tok/s':>11} {'prefill_x':>10} {'decode_x':>9}"
     print(f"bench {name}:", head, sep="\n", file=sys.stderr)
     for i, p in enumerate(points):
-        row = f"{p.prompt_tokens:>8} {p.prefill_s:>10.3f} {1 / p.decode_s_per_token:>13.1f}"
+        # A zero or negative timing is a clock fault, not a measurement:
+        # print "n/a" instead of dividing by it (same guard as _vs_baseline).
+        tok_s = f"{1 / p.decode_s_per_token:>13.1f}" if p.decode_s_per_token > 0 else f"{'n/a':>13}"
+        row = f"{p.prompt_tokens:>8} {p.prefill_s:>10.3f} {tok_s}"
         if baseline:
             b = baseline["points"][i]
-            row += (f" {b['prefill_s']:>15.3f} {1 / b['decode_s_per_token']:>11.1f}"
-                    f" {b['prefill_s'] / p.prefill_s:>9.2f}x {b['decode_s_per_token'] / p.decode_s_per_token:>8.2f}x")
+            base_tok_s = (f"{1 / b['decode_s_per_token']:>11.1f}"
+                          if b['decode_s_per_token'] > 0 else f"{'n/a':>11}")
+            prefill_x = (f"{b['prefill_s'] / p.prefill_s:>9.2f}x"
+                         if p.prefill_s > 0 else f"{'n/a':>10}")
+            decode_x = (f"{b['decode_s_per_token'] / p.decode_s_per_token:>8.2f}x"
+                        if p.decode_s_per_token > 0 else f"{'n/a':>9}")
+            row += f" {b['prefill_s']:>15.3f} {base_tok_s} {prefill_x} {decode_x}"
         print(row, file=sys.stderr)
 
 
@@ -140,12 +152,13 @@ def _bench(args: argparse.Namespace) -> int:
     out: dict[str, Any] = {"engine": asdict(cost_from_bench(args.name, points, kv)), **receipt}
     baseline = None
     if args.baseline:
-        url = _baseline_url(args.baseline, args.url)
-        if url is None:
+        picked = _baseline_url(args.baseline, args.url)
+        if picked is None:
             print("splice bench: --baseline auto found no other healthy engine on the watched ports",
                   file=sys.stderr)
         else:
-            base_points = bench(OpenAICompletions(url, ""), args.lengths,
+            url, base_model = picked
+            base_points = bench(OpenAICompletions(url, base_model), args.lengths,
                                 decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
             baseline = {"url": url, "engine": asdict(cost_from_bench(url, base_points)),
                         "points": [asdict(p) for p in base_points]}
