@@ -81,6 +81,16 @@ agree. The sender is responsible for the hash; the receiver does not compute it.
 Socket transport does not negotiate cache hits. Unused extension fields are
 omitted for original v1 readers.
 
+The advertised `(prefix_hash, tail_offset_tokens)` pair needs no prior full match
+in the cache: the client may advertise any prefix length it can prove, in
+practice the longest block-aligned stem it shares with a stored snapshot,
+since `prefix_digest` hashes only the layout, the first `tail_offset_tokens`
+IDs and their encoded KV. The producer digests its own first `shared` tokens
+the same way, so a partially shared prompt hits at the aligned boundary and a
+digest that does not match falls back to a full stream. `node.fetch` keeps the
+cache as a `PREFIX_CACHE_SLOTS`-deep LRU per node; a hit at a shorter stem
+also re-publishes the reassembled prefix at the request's claimed length.
+
 `next_token` is the first token the prefill engine sampled, and the decode engine feeds it at position `pos0 + n_tokens`. This follows the disaggregated-serving convention: the receiver does not recompute the last prompt token.
 
 A hybrid model keeps KV only in some layers. For a gated delta-net hybrid (`qwen3_5`), `n_layer` counts the full-attention layers and `kv_layers[i]` is the model layer of KV layer `i`. Every linear-attention layer in `state_layers` sends one `STATE` frame per kind in `state_shapes`, a float32 array in MLX's layout: `conv` `[kernel − 1, channels]`, the last inputs of the short convolution with channels Q, K, V in HF order, and `delta` `[H_v, D_v, D_k]`, the delta-rule state. Their size does not grow with `n_tokens`. llama.cpp stores V heads tiled by K head; XKV regroups them in HF order when it parses the state.

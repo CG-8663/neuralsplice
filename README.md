@@ -160,6 +160,8 @@ All CLI entrypoints (`splice`, `neuralsplice`, `hc-composer`) share the exact sa
 | **Apple M1 Max** (Qwen4-35B-A3B IQ2X-mix, Vulkan) | Managed decode, ngram-simple drafter | **1.14x** over plain decode | **48/48 managed** legs (**84/84 total** incl. stock reference and repeats) |
 | **NVIDIA RTX 5060 Ti** (Qwen4-35B-A3B IQ2X-mix) | Managed decode, ngram-simple drafter | **1.06x** over plain decode | **48/48 managed** legs (**84/84 total** incl. stock reference and repeats) |
 
+**Same-worker prefix reuse vs cross-engine handoff (240K, independent retest):** an [independent RTX 3090 retest](https://gist.github.com/wjarka/2b59912554fb0513dc6a6a2a01677413) ran `splice up` with zero flags across three ~245K-token histories. Warm cached-vs-cached, the median 240K code follow-up took **1.13 s** on managed Q4 vs **1.79 s** production MTP-3 and **2.09 s** plain Q4, decoding at **256.7 tok/s** (**2.28x** plain, +46% prod). The managed worker's `reused=245760` same-worker prefix turned a **93.84 s** forced-fresh request into **1.13 s** cached - **83.3x** with no KV on the wire. That is a different mechanism from `xkv-bridge`'s cross-engine OECP-1 handoff, which moves live KV between engines and hosts (**7.16x** at 64K, **33.1x** at the 16K hybrid). Full table and scope notes: [docs/BENCHMARKS.md](docs/BENCHMARKS.md#independent-rtx-3090-retest-at-240k-context-2567-toks-warm-code-decode--833x-same-worker-prefix-reuse).
+
 ---
 
 ## Supported Engines (Zero Modifications Required) + OECP-1

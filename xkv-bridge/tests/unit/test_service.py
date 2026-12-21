@@ -32,7 +32,7 @@ def svc(request, prefill_node, tmp_path):
 
 def _on_disk(srv) -> bool:
     entries = [p for e in srv.prefix_cache.values() for p in e.values()]
-    return len(entries) == 1 and isinstance(entries[0].layers, ssd_kv.SpilledLayers)
+    return len(entries) >= 1 and all(isinstance(p.layers, ssd_kv.SpilledLayers) for p in entries)
 
 
 def _call(srv, method, path, body=None):
@@ -174,7 +174,7 @@ def test_prefix_reuse_checks_tokens_and_actual_kv(svc, prefill_node):
     body["prompt"][0] += 1
     call(False)
     body["prefix_tokens"] = 5
-    call(False)
+    call(True)  # a claim past the held prefix hits at the snapshot's whole length
     assert call(True) < full
     assert _on_disk(svc) is (svc.prefix_spill is not None)
     for n in (-1, True, 6):

@@ -340,7 +340,7 @@ class PrefixSpill:
                 self.store.free(rec)
             raise
         layers = SpilledLayers(self.store, self._pool, self.depth, tuple(records), tuple(metas))
-        return _Prefix(prefix.layout, prefix.tokens, layers)
+        return _Prefix(prefix.layout, prefix.tokens, layers, prefix.desc)
 
     def close(self) -> None:
         self._pool.shutdown(wait=True)
