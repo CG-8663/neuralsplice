@@ -20,6 +20,11 @@ This module is the canonical home for that vocabulary:
   encoding is deterministic byte-for-byte.
 * ``transfer_plan`` — the page set each layer class actually transfers,
   with exact accounting against the dense baseline.
+* ``summary_from_ids`` / ``verify_summary`` / ``masks_agree`` —
+  cross-source verification: a parked page-id list (the composer
+  ParkedRoot form) and the wire bitset, or two independently declared
+  configs, must name the same pages/layers or the mismatch is reported
+  by name, never merged.
 
 Like ``desc.py`` this module is stdlib-only so other lanes can run it as
 a subprocess: the lane boundary (tools/boundaries.py) forbids importing
@@ -35,6 +40,7 @@ import struct
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 SCHEMA = "kvqsa-bitset/1"
 _MAGIC = b"KQS1"
@@ -226,6 +232,71 @@ def summarize_scores(scores: Sequence[float], page_tokens: int, top_k: int,
                                             min_score=min_score))
 
 
+def summary_from_ids(page_ids: Sequence[int], page_tokens: int,
+                     n_pages: int, top_k: int) -> QsaSummary:
+    """Canonicalize a page-id list (the composer ParkedRoot form) into a
+    QsaSummary: sorted and deduplicated. Out-of-range ids and selections
+    over budget are refused by the summary itself."""
+    ids = tuple(sorted({int(p) for p in page_ids}))
+    return QsaSummary(page_tokens=page_tokens, n_pages=n_pages,
+                      top_k=top_k, selected=ids)
+
+
+def verify_summary(page_ids: Sequence[int], blob: bytes) -> dict:
+    """Cross-source verification: does a wire bitset name exactly the
+    page set an id-list summary parked? ``ok`` only when the decoded
+    selection equals the canonicalized id set. Malformed blobs report
+    the decode error instead of raising."""
+    ids = sorted({int(p) for p in page_ids})
+    try:
+        decoded = decode_summary(blob)
+    except ValueError as e:
+        return {"ok": False, "reason": str(e), "selected_ids": ids,
+                "canonical": False}
+    sel = set(decoded.selected)
+    id_set = set(ids)
+    out = {
+        "schema": SCHEMA,
+        "page_tokens": decoded.page_tokens,
+        "n_pages": decoded.n_pages,
+        "top_k": decoded.top_k,
+        "selected_ids": ids,
+        "decoded_ids": list(decoded.selected),
+        "missing_in_blob": [p for p in ids if p not in sel],
+        "extra_in_blob": sorted(sel - id_set),
+        "canonical": True,
+    }
+    out["ok"] = not out["missing_in_blob"] and not out["extra_in_blob"]
+    return out
+
+
+def masks_agree(config_a: Mapping, config_b: Mapping) -> dict:
+    """Cross-source mask agreement: build the layer mask from each
+    config independently and compare the resolved layer sets. A config
+    that is refused, or two configs that resolve to different masks,
+    report ``ok`` false — never merged or guessed."""
+    out: dict = {"ok": False}
+    try:
+        mask_a = mask_from_config(config_a)
+        out["mask_a"] = mask_a.as_dict()
+    except (ValueError, KeyError, TypeError) as e:
+        out["reason"] = f"config A refused: {e}"
+        return out
+    try:
+        mask_b = mask_from_config(config_b)
+        out["mask_b"] = mask_b.as_dict()
+    except (ValueError, KeyError, TypeError) as e:
+        out["reason"] = f"config B refused: {e}"
+        return out
+    if (mask_a.n_layer == mask_b.n_layer
+            and mask_a.swa_window_tokens == mask_b.swa_window_tokens
+            and mask_a.global_layers == mask_b.global_layers):
+        out["ok"] = True
+    else:
+        out["reason"] = "configs resolve to different masks"
+    return out
+
+
 def encode_summary(summary: QsaSummary) -> bytes:
     """Canonical wire form: magic + header + one bit per page, MSB-first
     per byte, tail bits zeroed. Byte-deterministic for a given summary."""
@@ -306,9 +377,21 @@ def transfer_plan(mask: LayerMask, summary: QsaSummary,
     }
 
 
+def _summary_from_dict(summ_d: Mapping) -> QsaSummary:
+    return QsaSummary(page_tokens=int(summ_d["page_tokens"]),
+                      n_pages=int(summ_d["n_pages"]),
+                      top_k=int(summ_d["top_k"]),
+                      selected=tuple(int(p) for p in summ_d["selected"]))
+
+
 def main(argv: list[str] | None = None) -> int:
     """Cross-lane CLI: `kvqsa.py mask CONFIG_JSON` prints the layer mask;
-    `kvqsa.py plan MASK_JSON SUMMARY_JSON` prints the transfer plan."""
+    `kvqsa.py plan MASK_JSON SUMMARY_JSON` prints the transfer plan;
+    `kvqsa.py encode SUMMARY_JSON` prints the wire bitset as hex;
+    `kvqsa.py verify IDS_JSON BITSET_HEX` checks an id list against a
+    wire blob; `kvqsa.py verify-mask A_JSON B_JSON` checks two configs
+    resolve to the same mask. Verify verbs exit 0 on agreement, 1 on
+    a clean mismatch, 2 on a refused/malformed input."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("mask", help="model config JSON -> layer mask")
@@ -316,25 +399,44 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("plan", help="mask JSON + summary JSON -> transfer plan")
     p.add_argument("mask")
     p.add_argument("summary")
+    e = sub.add_parser("encode", help="summary JSON -> wire bitset hex")
+    e.add_argument("summary")
+    v = sub.add_parser("verify", help="page ids + wire bitset hex -> verdict")
+    v.add_argument("ids", help="page-id list JSON or @path")
+    v.add_argument("bitset", help="encode_summary hex output or @path")
+    vm = sub.add_parser("verify-mask",
+                        help="two config JSONs -> mask-agreement verdict")
+    vm.add_argument("config_a")
+    vm.add_argument("config_b")
     args = ap.parse_args(argv)
 
     def load(raw: str):
         return json.loads(open(raw[1:]).read() if raw.startswith("@") else raw)
 
+    def load_hex(raw: str) -> bytes:
+        text = Path(raw[1:]).read_text() if raw.startswith("@") else raw
+        return bytes.fromhex(text.strip())
+
     try:
         if args.cmd == "mask":
             print(json.dumps(mask_from_config(load(args.config)).as_dict()))
             return 0
+        if args.cmd == "encode":
+            print(encode_summary(_summary_from_dict(load(args.summary))).hex())
+            return 0
+        if args.cmd == "verify":
+            verdict = verify_summary(load(args.ids), load_hex(args.bitset))
+            print(json.dumps(verdict))
+            return 0 if verdict["ok"] else (2 if not verdict.get("canonical") else 1)
+        if args.cmd == "verify-mask":
+            verdict = masks_agree(load(args.config_a), load(args.config_b))
+            print(json.dumps(verdict))
+            return 0 if verdict["ok"] else (2 if "mask_a" not in verdict or "mask_b" not in verdict else 1)
         mask_d = load(args.mask)
-        summ_d = load(args.summary)
         mask = LayerMask(n_layer=int(mask_d["n_layer"]),
                          swa_window_tokens=int(mask_d["swa_window_tokens"]),
                          global_layers=tuple(mask_d["global_layers"]))
-        summary = QsaSummary(page_tokens=int(summ_d["page_tokens"]),
-                             n_pages=int(summ_d["n_pages"]),
-                             top_k=int(summ_d["top_k"]),
-                             selected=tuple(summ_d["selected"]))
-        print(json.dumps(transfer_plan(mask, summary)))
+        print(json.dumps(transfer_plan(mask, _summary_from_dict(load(args.summary)))))
         return 0
     except (ValueError, KeyError, TypeError, OSError, json.JSONDecodeError) as e:
         print(f"kvqsa: {e}", file=sys.stderr)
