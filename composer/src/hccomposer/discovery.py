@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hccomposer import native_draft, tensorfold, yasakani
+from hccomposer import augur, native_draft, tensorfold, yasakani
 from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff, post_json
 from hccomposer.hardware import Accelerator, HostInventory, probe_host
 from hccomposer.linkprobe import (
@@ -44,6 +44,7 @@ from hccomposer.system import Clock, run_command
 
 GetJson = Callable[[str, float], Mapping[str, Any]]
 GetText = Callable[[str, float], str]
+GetHeaders = Callable[[str, float], Mapping[str, str]]
 
 HEALTH_TIMEOUT_S = 2.0
 MODELS_TIMEOUT_S = 3.0
@@ -91,6 +92,10 @@ ENGINE_PORTS: dict[str, tuple[int, ...]] = {
     # identity via the /health schema (draft_accept_rate et al.), never the
     # port alone.
     "yasakani": (yasakani.DEFAULT_PORT,),
+    # R4ZZ3/Augur (Workbook #225): OpenAI-compatible engine on :30255.
+    # Per-URL identity comes from GET /ready, x-augur-* response headers,
+    # or augur_telemetry, never the port alone.
+    "augur": (augur.DEFAULT_PORT,),
 }
 
 
@@ -120,6 +125,12 @@ def _get_text(url: str, timeout_s: float) -> str:
     request = urllib.request.Request(url, method="GET")
     with urllib.request.urlopen(request, timeout=timeout_s) as response:
         return response.read().decode("utf-8", "replace")
+
+
+def _get_headers(url: str, timeout_s: float) -> Mapping[str, str]:
+    request = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(request, timeout=timeout_s) as response:
+        return {str(name).lower(): str(value) for name, value in response.headers.items()}
 
 
 def _model_entries(models_reply: Mapping[str, Any]) -> tuple[tuple[str, ...], dict[str, str]]:
@@ -158,6 +169,7 @@ def _owned_by_has(models_reply: Mapping[str, Any], needle: str) -> bool:
 
 
 def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _get_json,
+                  get_headers: GetHeaders | None = None,
                   timeout_s: float = HEALTH_TIMEOUT_S) -> str:
     """Name the engine family from what the endpoint exposes, not its port.
 
@@ -201,6 +213,22 @@ def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _
     for family in ENGINE_PORTS:
         if family.replace("-", "") in served_by.replace("-", ""):
             return family
+    # R4ZZ3/Augur: /ready readiness JSON, x-augur-* response headers, or
+    # augur_telemetry. The port is only where it usually listens.
+    if augur.is_augur_models_reply(models_reply):
+        return "augur"
+    try:
+        if augur.is_augur_ready(get(f"{root}{augur.READY_PATH}", timeout_s)):
+            return "augur"
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    if get_headers is not None:
+        try:
+            headers = get_headers(f"{root}{augur.READY_PATH}", timeout_s)
+            if augur.parse_augur_headers(headers):
+                return "augur"
+        except (OSError, ValueError, urllib.error.URLError):
+            pass
     # MTPLX stamps `owned_by: "mtplx"` on each /v1/models entry (jit_router);
     # Strata stamps `owned_by: "strata"` the same way — that marker decides a
     # Strata whose /props did not match the llama.cpp shape either.
@@ -369,7 +397,8 @@ def _parallelism_by_model(entries: list[Any]) -> dict[str, Any]:
 
 
 def probe_endpoint(url: str, *, get: GetJson = _get_json,
-                   get_text: GetText = _get_text, clock: Clock,
+                   get_text: GetText = _get_text, get_headers: GetHeaders | None = None,
+                   clock: Clock,
                    now: Callable[[], datetime], timeout_s: float = MODELS_TIMEOUT_S,
                    family_hint: str | None = None) -> DiscoveredEngine:
     """One endpoint's health and model list. Health means /v1/models answers with a data list inside timeout.
@@ -380,10 +409,13 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
     family — the native-draft delegation decision reads the same probe."""
     base = url.rstrip("/")
     start = clock()
+    headers_getter = get_headers
+    if headers_getter is None and get is _get_json:
+        headers_getter = _get_headers
     try:
         reply = get(f"{base}/v1/models", timeout_s)
         latency = clock() - start
-        family = family_hint or detect_family(base, reply, get=get)
+        family = family_hint or detect_family(base, reply, get=get, get_headers=headers_getter)
         if not isinstance(reply.get("data"), list):
             return DiscoveredEngine(
                 base, family, (), False, latency, now().isoformat(),
@@ -411,6 +443,12 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
             )
             yk_deleg = yasakani.delegation_policy(yk_caps)
             capabilities = {**yk_caps.as_dict(), "delegation": yk_deleg.as_dict()}
+        elif family == "augur":
+            ag_caps = augur.probe_capabilities(
+                base, get_json=get, get_headers=headers_getter,
+                timeout_s=min(timeout_s, HEALTH_TIMEOUT_S), models_reply=reply,
+            )
+            capabilities = ag_caps.as_dict()
         elif family in native_draft.NATIVE_DRAFT_FAMILIES or family == "openai":
             # omarchy-mlx / mlx-serve: an advertisement (never an assumption)
             # decides delegation; a plain OpenAI-shaped engine probes to
@@ -455,6 +493,7 @@ def discover(
     peer_port: int = DEFAULT_PORT,
     link_target_s: float = 0.5,
     get: GetJson = _get_json,
+    get_headers: GetHeaders | None = None,
     clock: Clock,
     nonce: Callable[[], str],
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -472,7 +511,8 @@ def discover(
     engines = tuple(
         replace(engine, family=hints[engine.url]) if engine.url in hints else engine
         for engine in probe_all(urls, lambda url: probe_endpoint(
-            url, get=get, clock=clock, now=now, family_hint=hints.get(url)))
+            url, get=get, get_headers=get_headers, clock=clock, now=now,
+            family_hint=hints.get(url)))
     )
     links = []
     for peer in peers:
@@ -491,14 +531,16 @@ def discover(
     return TopologySnapshot(now().isoformat(), inventory, engines, tuple(links))
 
 
-def refresh_health(snapshot: TopologySnapshot, *, get: GetJson = _get_json, clock: Clock,
+def refresh_health(snapshot: TopologySnapshot, *, get: GetJson = _get_json,
+                   get_headers: GetHeaders | None = None, clock: Clock,
                    now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> TopologySnapshot:
     """Re-probe every engine's health; costs and links carry over unchanged. A newly dead engine stays listed
     (family/models kept, healthy=False) so the failover surface is visible."""
     engines = []
     known = {e.url: e.family for e in snapshot.engines}
     probes = probe_all([e.url for e in snapshot.engines], lambda url: probe_endpoint(
-        url, get=get, clock=clock, now=now, family_hint=known.get(url) or None))
+        url, get=get, get_headers=get_headers, clock=clock, now=now,
+        family_hint=known.get(url) or None))
     for engine, fresh in zip(snapshot.engines, probes, strict=True):
         engines.append(replace(fresh, family=fresh.family if fresh.healthy else engine.family,
                                models=fresh.models if fresh.healthy else engine.models,
