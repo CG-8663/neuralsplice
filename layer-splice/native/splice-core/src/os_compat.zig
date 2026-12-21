@@ -893,9 +893,9 @@ pub const ArgsList = struct {
 // Unit tests
 // ---------------------------------------------------------------------------
 test "hashNormalizedPath64 normalizes slashes, drive case, and trailing separators" {
-    const h1 = hashNormalizedPath64("C:\\Users\\Josh\\AppData\\Local\\Temp\\layersplice-s1\\drv2a.shm");
-    const h2 = hashNormalizedPath64("c:/users/josh/appdata/local/temp/layersplice-s1/drv2a.shm");
-    const h3 = hashNormalizedPath64("\\\\?\\C:\\Users\\Josh\\AppData\\Local\\Temp\\layersplice-s1\\drv2a.shm");
+    const h1 = hashNormalizedPath64("C:\\Temp\\layersplice-s1\\drv2a.shm");
+    const h2 = hashNormalizedPath64("c:/temp/layersplice-s1/drv2a.shm");
+    const h3 = hashNormalizedPath64("\\\\?\\C:\\Temp\\layersplice-s1\\drv2a.shm");
     try std.testing.expectEqual(h1, h2);
     try std.testing.expectEqual(h1, h3);
 
