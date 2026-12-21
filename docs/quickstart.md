@@ -7,6 +7,7 @@ Use an explicit model path to start managed decode, then check the live counters
 ## What you need
 
 - Linux or macOS, Python 3.11+, `make`, C/C++ compilers, CMake and Zig 0.17.1. This is a source build.
+- On Windows 11, install the prebuilt v1.1.0 bundle instead: clone the repo, create the venv and copy the verified exes into `.venv\Scripts\` as shown in the [README install block](../README.md#1-install). The bundle ships `splice-core.exe`, so step 3's source build is not needed on that platform.
 - A compatible GGUF for llama.cpp, or a [Strata Compact pack and its companion files](standing-service.md#serve-qwen4-compact-on-an-rtx-3090) for the CUDA path.
 
 Use local endpoints and a model you chose. NeuralSplice never installs a driver, downloads weights or replaces a running service without being asked.

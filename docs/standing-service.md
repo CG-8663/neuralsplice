@@ -181,8 +181,9 @@ tokens with eight decode tokens. Use `--rediscover` to refresh measurements.
 `up`/`install` share the same prepare: engines and links are probed,
 costs measured on first run and carried across snapshots after (a re-run
 is cheap), and `route.json`/`plan.json` land under
-`~/.local/state/splice/`. `install` picks the platform — systemd user
-units on Linux, launchd agents on macOS — copies them into place and
+`~/.local/state/splice/`. `install` picks the platform (systemd user
+units on Linux, launchd agents on macOS, unprivileged Task Scheduler
+entries on Windows), copies the files into place and
 enables the door plus the readiness watchdog. `--dry-run` on either
 command stops after the render report; `--no-bench` never measures
 (unmeasured engines are reported, not guessed); `--endpoints`/`--peers`
@@ -217,6 +218,16 @@ systemctl --user enable --now splice-frontdoor-healthcheck.timer
   host mid-eval — the render rewrites route.json under the service.
 - **`splice doctor --url …`** is the same readiness check by hand (exit
   1 when not ready) — useful in scripts and pre-flight.
+- **Windows**: no services manager is needed. `install` registers two
+  unprivileged tasks (`/RL LIMITED`, no elevation): `NeuralSpliceFrontdoor`
+  runs `splice-frontdoor.cmd` at logon (`/SC ONLOGON`), and
+  `NeuralSpliceWatchdog` runs `splice-healthcheck.ps1` every minute
+  (`/SC MINUTE /MO 1`) and restarts the frontdoor task after three
+  failed readiness probes. Both scripts live under
+  `%USERPROFILE%\.local\share\splice\deploy\`; delete the tasks with
+  `schtasks /Delete /TN <name>` to uninstall. The bundled
+  `splice-windows-smoke.ps1` verifies this exact registration shape
+  before you install.
 
 ## Files
 
@@ -230,6 +241,8 @@ systemctl --user enable --now splice-frontdoor-healthcheck.timer
 | `deploy/litellm.splice.yaml` | LiteLLM model_list entries |
 | `composer/src/hccomposer/deploy/local.splice.frontdoor.plist` | the door under launchd: RunAtLoad + KeepAlive on crash, logs to the state dir |
 | `composer/src/hccomposer/deploy/local.splice.watchdog.plist` | 60 s readiness probe; `launchctl kickstart -k` on failure |
+| `composer/src/hccomposer/deploy/splice-healthcheck.ps1` | the Windows readiness probe; restarts the frontdoor Scheduled Task after three failures |
+| `packaging/windows/splice-windows-smoke.ps1` | release-payload self-check: hashes, PE headers, LIMITED task registration (shipped inside the zip) |
 | `tools/dogfood.py` | dogfooding harness: agent-shaped traffic vs the strongest single baseline, receipts speedup + parity |
 
 `splice install` does the copying and enabling by platform — it finds the
