@@ -995,8 +995,13 @@ pub fn runPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *Chann
         try noteCommit(&hooks, step, 1);
         try trimKv(drv_in, try emitBatch(alloc, &hooks, &stats, &tokens, n_decode, st, 1, 0));
     }
+    const decode_us: u64 = @intCast(@max(nowUs() - t1, 0));
     stats.t_prefill_s = @as(f64, @floatFromInt(t1 - t0)) / 1e6;
-    stats.t_decode_s = @as(f64, @floatFromInt(nowUs() - t1)) / 1e6;
+    stats.t_decode_s = @as(f64, @floatFromInt(decode_us)) / 1e6;
+    stats.arm_toks[0] = @intCast(tokens.items.len);
+    stats.arm_offered[0] = @intCast(stats.offered);
+    stats.arm_accepted[0] = @intCast(stats.accepted);
+    stats.arm_decode_us[0] = decode_us;
     const exact = try alloc.dupe(u32, tokens.items);
     tokens.deinit(alloc);
     return .{ .tokens = exact, .stats = stats };
@@ -1084,8 +1089,13 @@ pub fn runSampledPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
             tok = try sampleStep(stage_out, req.sampler, &hooks, &can_sample);
         }
     }
+    const decode_us: u64 = @intCast(@max(nowUs() - t1, 0));
     stats.t_prefill_s = @as(f64, @floatFromInt(t1 - t0)) / 1e6;
-    stats.t_decode_s = @as(f64, @floatFromInt(nowUs() - t1)) / 1e6;
+    stats.t_decode_s = @as(f64, @floatFromInt(decode_us)) / 1e6;
+    stats.arm_toks[0] = @intCast(tokens.items.len);
+    stats.arm_offered[0] = @intCast(stats.offered);
+    stats.arm_accepted[0] = @intCast(stats.accepted);
+    stats.arm_decode_us[0] = decode_us;
     const exact = try alloc.dupe(u32, tokens.items);
     tokens.deinit(alloc);
     return .{ .tokens = exact, .stats = stats };
@@ -1387,7 +1397,12 @@ pub fn runSpecPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *C
         }
         if (done) break;
     }
-    stats.t_decode_s = @as(f64, @floatFromInt(nowUs() - t1)) / 1e6;
+    const decode_us: u64 = @intCast(@max(nowUs() - t1, 0));
+    stats.t_decode_s = @as(f64, @floatFromInt(decode_us)) / 1e6;
+    stats.arm_toks[0] = @intCast(tokens.items.len);
+    stats.arm_offered[0] = @intCast(stats.offered);
+    stats.arm_accepted[0] = @intCast(stats.accepted);
+    stats.arm_decode_us[0] = decode_us;
     return .{ .tokens = tokens.items, .stats = stats };
 }
 
@@ -1462,8 +1477,13 @@ pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
     }
     // The last round is not known in advance: END rides an empty COMMIT.
     if (end_last) try feed(drv_in, &.{0}, FLAG.FLAG_COMMIT, true);
+    const decode_us: u64 = @intCast(@max(nowUs() - t1, 0));
     stats.t_prefill_s = @as(f64, @floatFromInt(t1 - t0)) / 1e6;
-    stats.t_decode_s = @as(f64, @floatFromInt(nowUs() - t1)) / 1e6;
+    stats.t_decode_s = @as(f64, @floatFromInt(decode_us)) / 1e6;
+    stats.arm_toks[0] = @intCast(tokens.items.len);
+    stats.arm_offered[0] = @intCast(stats.offered);
+    stats.arm_accepted[0] = @intCast(stats.accepted);
+    stats.arm_decode_us[0] = decode_us;
     const exact = try alloc.dupe(u32, tokens.items);
     tokens.deinit(alloc);
     return .{ .tokens = exact, .stats = stats };
@@ -2641,6 +2661,9 @@ test "managed rounds emit the plain decode's tokens and report the worker's own 
         try std.testing.expectEqual(@as(u64, got.stage.rounds), got.stats.managed.rounds);
         try std.testing.expectEqual(got.stats.accepted + got.stage.rounds, got.stats.managed.rows);
         try std.testing.expectEqual(@as(u64, 18 * got.stage.rounds + 3 * got.stage.offered), got.stats.managed.verify_us);
+        try std.testing.expectEqual(@as(u32, @intCast(got.tokens.len)), got.stats.arm_toks[0]);
+        try std.testing.expectEqual(@as(u32, @intCast(got.stats.offered)), got.stats.arm_offered[0]);
+        try std.testing.expectEqual(@as(u32, @intCast(got.stats.accepted)), got.stats.arm_accepted[0]);
         // One target token per round plus the prefill token account for every emitted ID.
         try std.testing.expectEqual(@as(usize, 40), 1 + got.stage.rounds + got.stats.accepted);
         if (k == 0) try std.testing.expectEqual(@as(usize, 0), got.stats.offered);

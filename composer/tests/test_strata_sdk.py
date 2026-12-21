@@ -17,7 +17,8 @@ def make_strata(tmp_path: Path) -> Path:
     subprocess.run(["git", "init", "-q"], cwd=strata, check=True)
     subprocess.run(["git", "add", "-A"], cwd=strata, check=True)
     subprocess.run(
-        ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+         "-c", "user.email=t@t", "-c", "user.name=t",
          "commit", "-qm", "init"], cwd=strata, check=True)
     return strata
 
@@ -131,3 +132,151 @@ def test_cli_dry_run(tmp_path, capsys, monkeypatch):
     assert rc == 0
     out = capsys.readouterr().out
     assert "strata" in out
+
+
+def _make_overlapping_series(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a synthetic 5-patch chain where later patches edit context
+    adjacent to earlier patches (reproducing the real Strata 5-patch chain)."""
+    strata = make_strata(tmp_path)
+    (strata / "engine/src/q4lite/core.cu").write_text(
+        "line0\nline1\nline2\nline3\nline4\nline5\n"
+    )
+    subprocess.run(["git", "add", "."], cwd=strata, check=True, capture_output=True)
+    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "add core"], cwd=strata, check=True, capture_output=True)
+
+    root = tmp_path / "ns-overlap"
+    (root / "layer-splice/native").mkdir(parents=True)
+    (root / "composer").mkdir()
+    (root / "receipts/2026-12-19-rtx3090-strata-e2e-managed").mkdir(parents=True)
+
+    patches = [
+        """\
+diff --git a/engine/src/q4lite/core.cu b/engine/src/q4lite/core.cu
+--- a/engine/src/q4lite/core.cu
++++ b/engine/src/q4lite/core.cu
+@@ -1,4 +1,4 @@
+ line0
+-line1
++line1_p0
+ line2
+ line3
+""",
+        """\
+diff --git a/engine/src/q4lite/added.hpp b/engine/src/q4lite/added.hpp
+new file mode 100644
+--- /dev/null
++++ b/engine/src/q4lite/added.hpp
+@@ -0,0 +1,2 @@
++#pragma once
++int added_flag = 1;
+""",
+        """\
+diff --git a/engine/src/q4lite/core.cu b/engine/src/q4lite/core.cu
+--- a/engine/src/q4lite/core.cu
++++ b/engine/src/q4lite/core.cu
+@@ -2,4 +2,4 @@
+ line1_p0
+ line2
+-line3
++line3_p2
+ line4
+""",
+        """\
+diff --git a/engine/src/q4lite/core.cu b/engine/src/q4lite/core.cu
+--- a/engine/src/q4lite/core.cu
++++ b/engine/src/q4lite/core.cu
+@@ -1,4 +1,4 @@
+ line0
+-line1_p0
++line1_p3
+ line2
+ line3_p2
+""",
+        """\
+diff --git a/engine/src/q4lite/core.cu b/engine/src/q4lite/core.cu
+--- a/engine/src/q4lite/core.cu
++++ b/engine/src/q4lite/core.cu
+@@ -1,5 +1,5 @@
+ line0
+ line1_p3
+-line2
++line2_p4
+ line3_p2
+ line4
+""",
+    ]
+    for (rel, _), body in zip(strata_sdk.PATCHES, patches, strict=True):
+        (root / rel).write_text(body)
+    return strata, root
+
+
+def test_overlapping_series_install_then_no_build_is_idempotent(tmp_path):
+    strata, root = _make_overlapping_series(tmp_path)
+
+    # Even dry-run on clean tree resolves the overlapping forward chain as clean.
+    dry, rc = strata_sdk.install(strata, root=root, dry_run=True)
+    assert rc == 0
+    assert [p["state"] for p in dry["patches"]] == ["clean"] * 5
+    assert dry["already_applied"] is False
+
+    # First real install applies all 5 patches cleanly.
+    plan1, rc1 = strata_sdk.install(strata, root=root, no_build=True)
+    assert rc1 == 0
+    assert len(plan1["applied"]) == 5
+    assert plan1["already_applied"] is False
+
+    # Individual reverse-check on patch 0 would fail (overlapping patches 3+4),
+    # yet a second `splice install strata --no-build` succeeds cleanly with rc=0.
+    assert strata_sdk.patch_state(strata, root / strata_sdk.PATCHES[0][0]) == "conflict"
+    plan2, rc2 = strata_sdk.install(strata, root=root, no_build=True)
+    assert rc2 == 0
+    assert plan2["applied"] == []
+    assert plan2["already_applied"] is True
+    assert [p["state"] for p in plan2["patches"]] == ["applied"] * 5
+
+    # Corrupting a patched line is still caught and refused with rc=3.
+    (strata / "engine/src/q4lite/core.cu").write_text("corrupted\n")
+    plan3, rc3 = strata_sdk.install(strata, root=root, no_build=True)
+    assert rc3 == 3
+    assert plan3["applied"] == []
+
+
+def test_overlapping_series_partial_resume(tmp_path):
+    strata, root = _make_overlapping_series(tmp_path)
+    for rel, _ in strata_sdk.PATCHES[:2]:
+        subprocess.run(["git", "apply", str(root / rel)], cwd=strata, check=True)
+    plan, rc = strata_sdk.install(strata, root=root, no_build=True)
+    assert rc == 0
+    assert plan["applied"] == [rel for rel, _ in strata_sdk.PATCHES[2:]]
+    assert plan["already_applied"] is False
+
+    plan_again, rc_again = strata_sdk.install(strata, root=root, no_build=True)
+    assert rc_again == 0
+    assert plan_again["applied"] == []
+    assert plan_again["already_applied"] is True
+
+
+def test_default_run_streams_progress_to_stderr(tmp_path):
+    import io
+    import sys
+
+    buf = io.StringIO()
+    strata_sdk._default_run(
+        [sys.executable, "-c", "print('[ 50%] Building object'); print('[100%] Built target q4lite_gpu')"],
+        tmp_path,
+        30.0,
+        err=buf,
+    )
+    out = buf.getvalue()
+    assert "[ 50%] Building object" in out
+    assert "[100%] Built target q4lite_gpu" in out
+
+
+def test_package_version_matches_pyproject():
+    import tomllib
+    import hccomposer
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    meta = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    assert hccomposer.__version__ == meta["project"]["version"]
+    assert hccomposer.__version__ == "1.1.0"

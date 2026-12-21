@@ -63,7 +63,7 @@ index 01bdb2bd8..b5913c6eb 100644
                  static const int halo_win_grp = halo_q4_env_sub_int("STRATA_HALO_Q4_WIN_GRP", 4);   // STRATA_HALO_Q4: verify windows take the grouped kernel from this many rows
                  if (I.halo && I.win_mode && halo_win_grp > 0) eff_grp_min = halo_win_grp;
 -                moe_routed(*m_, I.moe, eff_grp_min, il, N, I.ridx, I.xr, I.gu, I.act, I.ye, st, eff_slabs, q8_in, q8_act, xr_q8_ready);
-+                moe_routed(*m_, I.moe, eff_grp_min, il, N, I.ridx, I.xr, I.gu, I.act, I.ye, st, eff_slabs, q8_in, q8_act, xr_q8_ready, bw::exact_mode(opt.device));
++                moe_routed(*m_, I.moe, eff_grp_min, il, N, I.ridx, I.xr, I.gu, I.act, I.ye, st, eff_slabs, q8_in, q8_act, xr_q8_ready, (I.win_mode || I.spec_verify) && bw::exact_mode(opt.device));
              }
  #if !defined(STRATA_USE_HIP)
              if (pf_stage_active) {

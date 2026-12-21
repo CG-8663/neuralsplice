@@ -162,14 +162,15 @@ struct Q4LiteWorkerAdapter {
     strata::q4lite::Q4Engine & eng;
     strata::q4lite::Q4Dflash2 & df2;
     strata::q4lite::Q4Dflash2Runner & df2_runner;
+    const strata::q4lite::KvElastic * kv_el;
     bool use_df2;
     int tree_n;
     float eff_draft_conf;
     LsQ4SampleScratch sampling{};
     LsQ4Images<LsQ4CudaImage> images;
     // Host tier: snapshots over the device budget are parked in pinned
-    // host RAM instead of being dropped. Bound by half of available RAM
-    // (fallback 16 GiB) — cold copies must not starve the box either.
+    // host RAM instead of being dropped. Dynamically bounded from live
+    // MemAvailable with a safety floor so cold copies never starve the box.
     LsQ4Images<LsQ4CudaImage> host_images;
     struct SnapStats {
         uint64_t saves = 0, device = 0, host = 0, rejected = 0;
@@ -177,22 +178,44 @@ struct Q4LiteWorkerAdapter {
     } snap_stats{};
 
     Q4LiteWorkerAdapter(strata::q4lite::Q4Engine& e, strata::q4lite::Q4Dflash2& d,
-                        strata::q4lite::Q4Dflash2Runner& r, bool use, int tree, float conf)
-        : eng(e), df2(d), df2_runner(r), use_df2(use), tree_n(tree), eff_draft_conf(conf) {
-        size_t free_bytes = 0, total_bytes = 0;
-        if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess)
-            images.set_byte_limit(free_bytes / 2);
-        host_images.set_byte_limit(host_snap_limit());
+                        strata::q4lite::Q4Dflash2Runner& r, const strata::q4lite::KvElastic* kv,
+                        bool use, int tree, float conf)
+        : eng(e), df2(d), df2_runner(r), kv_el(kv), use_df2(use), tree_n(tree), eff_draft_conf(conf) {
+        refresh_device_snap_budget();
+        refresh_host_snap_budget();
     }
 
-    static size_t host_snap_limit() {
+    size_t kv_unmapped_bytes() const {
+        if (!kv_el) return 0;
+        const uint64_t full = kv_el->full_bytes_total();
+        const uint64_t mapped = kv_el->mapped_bytes();
+        return full > mapped ? static_cast<size_t>(full - mapped) : 0;
+    }
+
+    void refresh_device_snap_budget() {
+        size_t free_bytes = 0, total_bytes = 0;
+        if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) return;
+        const size_t held = images.byte_count();
+        const size_t avail = held > std::numeric_limits<size_t>::max() - free_bytes
+                                 ? std::numeric_limits<size_t>::max()
+                                 : free_bytes + held;
+        images.set_byte_limit(ls_q4_device_snap_limit(avail, kv_unmapped_bytes()));
+        images.trim_to_limit();
+    }
+
+    void refresh_host_snap_budget() {
+        host_images.set_byte_limit(host_snap_limit(host_images.byte_count()));
+        host_images.trim_to_limit();
+    }
+
+    static size_t host_snap_limit(size_t held_bytes = 0) {
         size_t limit = size_t{16} << 30;
 #if defined(__linux__)
         struct sysinfo si;
         if (sysinfo(&si) == 0 && si.mem_unit > 0)
             limit = static_cast<size_t>(si.freeram) * si.mem_unit / 2;
         std::ifstream meminfo("/proc/meminfo");
-        limit = ls_q4_host_snap_limit(meminfo, limit);
+        limit = ls_q4_host_snap_limit(meminfo, limit, held_bytes);
 #endif
         return limit;
     }
@@ -252,6 +275,8 @@ struct Q4LiteWorkerAdapter {
             fprintf(stderr, "ls-worker-strata-q4: snap n=%d rejected=visit\n", n);
             return false;
         }
+        refresh_device_snap_budget();
+        refresh_host_snap_budget();
         const bool on_device = bytes <= images.byte_limit();
         auto& store = on_device ? images : host_images;
         // Evict before the closure allocates: save() admits the fresh
@@ -361,6 +386,9 @@ struct Q4LiteWorkerAdapter {
     }
 
     bool prefill(const int32_t * ids, int S, std::vector<float> * logits, int & next_tok, std::string & err) {
+        if (kv_el && static_cast<int64_t>(eng.pos()) + S > kv_el->cells_mapped()) {
+            refresh_device_snap_budget();
+        }
         const int chunk = chunk_size();
         for (int off = 0; off < S; off += chunk) {
             const int nb = std::min(chunk, S - off);
@@ -674,7 +702,7 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     fprintf(stderr, "ls-worker-strata-q4: serving session=%s in=%s out=%s\n",
             session.c_str(), chan_in.c_str(), chan_out.c_str());
 
-    Q4LiteWorkerAdapter adapter{ eng, df2, df2_runner, use_df2, tree_n, eff_draft_conf };
+    Q4LiteWorkerAdapter adapter{ eng, df2, df2_runner, el_mode ? &kv_el : nullptr, use_df2, tree_n, eff_draft_conf };
     const LsStrataQ4Stats st = ls_strata_q4_serve(adapter, in, out, pt, eog_ids, &g_stop);
 
     if (!report_path.empty()) {

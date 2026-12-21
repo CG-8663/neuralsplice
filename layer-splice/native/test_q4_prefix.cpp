@@ -352,6 +352,74 @@ static void test_host_snapshot_budget() {
     }
 }
 
+static void test_device_kv_headroom_and_mixed_context_eviction() {
+    constexpr size_t GiB = size_t{1} << 30;
+    // RTX 3090 24 GiB profile: ~6.5 GiB free VRAM with ~5.5 GiB unmapped
+    // 262K elastic KV + 1 GiB driver keep leaves 0 GiB for device snapshots,
+    // keeping 100% of VRAM headroom for elastic KV instead of displacing experts.
+    assert(ls_q4_device_snap_limit(6 * GiB + 512 * (size_t{1} << 20),
+                                   5 * GiB + 512 * (size_t{1} << 20)) == 0);
+    // Larger card (e.g. 32 GiB / 48 GiB): half of true surplus above KV + driver keep.
+    assert(ls_q4_device_snap_limit(14 * GiB, 5 * GiB) == 4 * GiB);
+    // Overflow safety when kv_unmapped is near SIZE_MAX.
+    assert(ls_q4_device_snap_limit(14 * GiB, SIZE_MAX - 16) == 0);
+
+    // Mixed-context progression 8K -> 64K -> 128K -> 240K (scaled 1:1024):
+    // when device budget shrinks ahead of elastic KV growth, trim_to_limit()
+    // proactively evicts oldest device snapshots while host snapshots stay bounded.
+    CpuQ4Engine e;
+    LsQ4Prefix p;
+    int next = 0, reused = 0;
+    e.images.set_byte_limit(24 * sizeof(int32_t));      // fits 8 + 16 initially
+    e.host_images.set_byte_limit(80 * sizeof(int32_t)); // fits one 64-token snap, not two
+
+    std::vector<int32_t> s8(8), s16(16), s32(32), s64a(64), s64b(64);
+    for (int i = 0; i < 8; ++i) s8[i] = 100 + i;
+    for (int i = 0; i < 16; ++i) s16[i] = 200 + i;
+    for (int i = 0; i < 32; ++i) s32[i] = 300 + i;
+    for (int i = 0; i < 64; ++i) { s64a[i] = 400 + i; s64b[i] = 500 + i; }
+
+    run_prefix(p, e, s8, next, reused);
+    e.reset();
+    run_prefix(p, e, s16, next, reused);
+    assert(e.images.byte_count() == 24 * sizeof(int32_t));
+
+    // Elastic KV needs headroom for larger context: shrink device cap to 0 and trim.
+    e.images.set_byte_limit(0);
+    assert(e.images.trim_to_limit() == 2);
+    assert(e.images.byte_count() == 0 && e.images.size() == 0);
+
+    // Larger contexts spill cleanly to bounded host tier without leaking RAM.
+    e.reset();
+    run_prefix(p, e, s32, next, reused);
+    e.reset();
+    run_prefix(p, e, s64a, next, reused);
+    assert(e.images.byte_count() == 0);
+    assert(e.host_images.byte_count() == 64 * sizeof(int32_t));
+    e.reset();
+    run_prefix(p, e, s64b, next, reused);
+    assert(e.host_images.byte_count() == 64 * sizeof(int32_t));
+    assert(e.save_peak <= e.host_images.byte_limit());
+
+    // Live host RAM pressure on a 48 GiB LXC (MemTotal = 48 GiB):
+    // effective available 17.69 GiB (= 7.65 GiB MemAvailable + 10.04 GiB held)
+    // enforces the 10 GiB floor -> 7.69 GiB cap, fitting one 5.35 GiB 240K snap
+    // while rejecting two (10.70 GiB) so MemAvailable stays >= 10 GiB.
+    std::istringstream lxc48(
+        "MemTotal: 50331648 kB\n"
+        "MemAvailable: 8019600 kB\n");
+    const size_t held = 10781008216ULL;
+    const size_t lxc_cap = ls_q4_host_snap_limit(lxc48, 0, held);
+    assert(lxc_cap >= 5345939628ULL);
+    assert(lxc_cap < 2 * 5345939628ULL);
+
+    // Below the 10 GiB floor, host snapshot cap drops to 0.
+    std::istringstream low_ram(
+        "MemTotal: 50331648 kB\n"
+        "MemAvailable: 8000000 kB\n");
+    assert(ls_q4_host_snap_limit(low_ram, 12345, 0) == 0);
+}
+
 int main() {
     test_short_and_chunk_replay();
     test_owner_epoch_and_root_aba();
@@ -361,5 +429,6 @@ int main() {
     test_longest_match_across_tiers();
     test_save_peak_stays_in_budget();
     test_host_snapshot_budget();
+    test_device_kv_headroom_and_mixed_context_eviction();
     std::cout << "Q4 prefix cache behavior: ok\n";
 }
