@@ -1464,9 +1464,9 @@ extern "c" fn proc_listallpids(buffer: ?*anyopaque, buffersize: c_int) c_int;
 
 /// A surviving consumer would race the replacement on the SPSC mailbox.
 /// Never match a supervisor or a draft/alternate with the same session.
-fn reapSessionWorkers(alloc: std.mem.Allocator, io: std.Io, session_name: []const u8, chan_in: []const u8, job: *os.Job) !void {
+fn reapSessionWorkers(alloc: std.mem.Allocator, session_name: []const u8, chan_in: []const u8, job: *os.Job) !void {
     if (builtin.os.tag == .windows) {
-        // Workers this door spawned die with the job; the CIM sweep below
+        // Workers this door spawned die with the job; the sweep below
         // covers workers a supervisor started before the door took over.
         job.terminateAll();
         // A terminated job is not reused for the next respawn cycle:
@@ -1474,7 +1474,7 @@ fn reapSessionWorkers(alloc: std.mem.Allocator, io: std.Io, session_name: []cons
         // worker can be spawned without KILL_ON_JOB_CLOSE ownership.
         job.close();
         job.* = try os.Job.create();
-        return reapSessionWorkersWindows(alloc, io, session_name, chan_in);
+        return reapSessionWorkersWindows(session_name, chan_in);
     } else {
         return reapSessionWorkersPosix(alloc, session_name, chan_in);
     }
@@ -1557,38 +1557,26 @@ fn matchesWorkerCmdline(cmdline: []const u8, session: []const u8, channel: []con
     return session_hit and chan_hit;
 }
 
-/// Windows has no /proc cmdline scan. Win32_Process exposes each process's
-/// command line; spawn it once, match in Zig (never in the PS string), and
-/// terminate matches. Best-effort parity with the POSIX sweep: a missing or
+/// Windows has no /proc cmdline scan. A Toolhelp snapshot enumerates every
+/// pid in-kernel; each live process's command line is then read back through
+/// its PEB — the same field the Win32_Process CIM class exposed — so the
+/// sweep needs no spawned shell. Best-effort parity with the POSIX sweep: a
 /// failed enumeration is an error, not a kill — the job teardown above
 /// already covered every worker this door spawned.
-fn reapSessionWorkersWindows(alloc: std.mem.Allocator, io: std.Io, session_name: []const u8, chan_in: []const u8) !void {
-    const argv = [_][]const u8{
-        "powershell.exe",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId.ToString() + [char]9 + $_.CommandLine }",
-    };
-    var child = std.process.spawn(io, .{ .argv = &argv, .stdout = .pipe, .stderr = .ignore, .create_no_window = true }) catch return error.ProcessList;
-    // Any error or failed wait must not leak powershell.exe and its handles;
-    // in Zig 0.17 child.kill(io) already waits and is a no-op once wait() succeeds.
-    defer child.kill(io);
-    var out = child.stdout orelse return error.ProcessList;
-    var rbuf: [4096]u8 = undefined;
-    var rd = out.reader(io, &rbuf);
-    const text = rd.interface.allocRemaining(alloc, .limited(4 << 20)) catch return error.ProcessList;
-    defer alloc.free(text);
-    _ = child.wait(io) catch {};
+fn reapSessionWorkersWindows(session_name: []const u8, chan_in: []const u8) !void {
+    const snap = os.w32.CreateToolhelp32Snapshot(os.w32.TH32CS_SNAPPROCESS, 0);
+    if (snap == null or snap == os.w32.INVALID_HANDLE_VALUE) return error.ProcessList;
+    defer _ = os.w32.CloseHandle(snap);
     const self_pid = os.getpid();
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        const t = std.mem.trim(u8, line, " \t\r");
-        const tab = std.mem.indexOfScalar(u8, t, '\t') orelse continue;
-        const pid = std.fmt.parseInt(u32, t[0..tab], 10) catch continue;
+    var pe: os.w32.PROCESSENTRY32W = std.mem.zeroes(os.w32.PROCESSENTRY32W);
+    pe.dwSize = @sizeOf(os.w32.PROCESSENTRY32W);
+    var wbuf: [4096]u16 = undefined;
+    var cbuf: [3 * 4096]u8 = undefined;
+    var more = os.w32.Process32FirstW(snap, &pe) != 0;
+    while (more) : (more = os.w32.Process32NextW(snap, &pe) != 0) {
+        const pid = pe.th32ProcessID;
         if (pid == 0 or pid == self_pid) continue;
-        const cmdline = t[tab + 1 ..];
-        if (cmdline.len == 0) continue;
+        const cmdline = os.processCmdline(pid, &wbuf, &cbuf) orelse continue;
         if (matchesWorkerCmdline(cmdline, session_name, chan_in)) _ = os.terminatePid(pid);
     }
 }
@@ -1639,7 +1627,7 @@ fn respawnWorker(door: *Door, alloc: std.mem.Allocator, io: std.Io) !void {
     const cmd = cfg.worker_cmd orelse return error.NoWorkerCmd;
     const session = door.session;
     const wc = try splitWorkerCmd(alloc, cmd);
-    try reapSessionWorkers(alloc, io, cfg.session_name, wc.chan_in orelse session.in_name, &door.job);
+    try reapSessionWorkers(alloc, cfg.session_name, wc.chan_in orelse session.in_name, &door.job);
     reapDeadChildren();
     // Unlinking a channel leaves the old mapping valid until we commit both replacements.
     if (cfg.chans) |spec| {
@@ -2617,7 +2605,6 @@ test "a final restart that fails leaves the session refused, not reading a dead 
     try std.testing.expectEqual(error.NoHealthyEngine, refused);
 }
 
-
 test "Darwin worker matching excludes environment and sibling channels" {
     const data = "\x05\x00\x00\x00/bin/w\x00\x00w\x00--session\x00s 1\x00--chan-in\x00a\x00--chan-in\x00b\x00";
     const argv = darwinArgv(data).?;
@@ -2626,6 +2613,20 @@ test "Darwin worker matching excludes environment and sibling channels" {
     try std.testing.expect(!matchesWorker(argv, "s", "a"));
     try std.testing.expect(darwinArgv(data[0..30]) == null);
     try std.testing.expect(darwinArgv(data[0..3]) == null);
+}
+
+test "Windows worker matching needs session and channel as whole tokens" {
+    const worker = "\"C:\\tools\\splice-worker.exe\" --session alpha --chan-in req-0 --chan-out rsp-0";
+    try std.testing.expect(matchesWorkerCmdline(worker, "alpha", "req-0"));
+    try std.testing.expect(!matchesWorkerCmdline(worker, "alpha", "req-1")); // another channel
+    try std.testing.expect(!matchesWorkerCmdline(worker, "beta", "req-0")); // another session
+    // a supervisor on the same session carries no --chan-in: never matched
+    try std.testing.expect(!matchesWorkerCmdline("\"C:\\door.exe\" --session alpha", "alpha", "req-0"));
+    // --session=alpha and suffix-glued values are not the token
+    try std.testing.expect(!matchesWorkerCmdline("w.exe --session=alpha --chan-in req-0", "alpha", "req-0"));
+    try std.testing.expect(!matchesWorkerCmdline("w.exe --session alpha2 --chan-in req-0", "alpha", "req-0"));
+    // quoted values still tokenize as one arg
+    try std.testing.expect(matchesWorkerCmdline("w.exe --session \"alpha\" --chan-in \"req-0\"", "alpha", "req-0"));
 }
 
 test "Config respawn defaults" {
@@ -2868,7 +2869,7 @@ test "failed job assignment aborts respawn and kills the spawned worker" {
     );
     const dead_pid = rejecting.seen_id orelse return error.TestUnexpectedResult;
     // errdefer child.kill(io) must have terminated and reaped the child.
-    try std.testing.expectEqual(@as(c_int, -1), std.c.kill(dead_pid, @enumFromInt(0)));
+    try std.testing.expectEqual(@as(c_int, -1), std.c.kill(dead_pid, @fromBackingInt(@intCast(0))));
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

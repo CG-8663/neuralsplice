@@ -204,11 +204,103 @@ pub const w32 = struct {
 
     pub extern "kernel32" fn TerminateProcess(hProcess: HANDLE, uExitCode: DWORD) callconv(.winapi) BOOL;
 
+    pub extern "kernel32" fn ReadProcessMemory(
+        hProcess: HANDLE,
+        lpBaseAddress: ?*const anyopaque,
+        lpBuffer: ?*anyopaque,
+        nSize: usize,
+        lpNumberOfBytesRead: ?*usize,
+    ) callconv(.winapi) BOOL;
+
+    pub const PROCESS_VM_READ: DWORD = 0x0010;
+    pub const TH32CS_SNAPPROCESS: DWORD = 0x00000002;
+    pub const MAX_PATH: usize = 260;
+
+    pub const PROCESSENTRY32W = extern struct {
+        dwSize: DWORD,
+        cntUsage: DWORD,
+        th32ProcessID: DWORD,
+        th32DefaultHeapID: usize, // ULONG_PTR
+        th32ModuleID: DWORD,
+        cntThreads: DWORD,
+        th32ParentProcessID: DWORD,
+        pcPriClassBase: i32, // LONG
+        dwFlags: DWORD,
+        szExeFile: [MAX_PATH]u16,
+    };
+
+    pub extern "kernel32" fn CreateToolhelp32Snapshot(
+        dwFlags: DWORD,
+        th32ProcessID: DWORD,
+    ) callconv(.winapi) HANDLE;
+    pub extern "kernel32" fn Process32FirstW(hSnapshot: HANDLE, lppe: *PROCESSENTRY32W) callconv(.winapi) BOOL;
+    pub extern "kernel32" fn Process32NextW(hSnapshot: HANDLE, lppe: *PROCESSENTRY32W) callconv(.winapi) BOOL;
+
     pub extern "kernel32" fn SetConsoleCtrlHandler(
         HandlerRoutine: ?*const fn (dwCtrlType: DWORD) callconv(.winapi) BOOL,
         Add: BOOL,
     ) callconv(.winapi) BOOL;
 };
+
+// ntdll (compiled only when target OS is Windows): process cmdline lives in
+// the target's PEB, which Toolhelp snapshots do not carry.
+pub const ntdll = struct {
+    pub const UNICODE_STRING = extern struct {
+        Length: u16,
+        MaximumLength: u16,
+        Buffer: ?[*]u16,
+    };
+
+    pub const PROCESS_BASIC_INFORMATION = extern struct {
+        ExitStatus: i32, // NTSTATUS
+        PebBaseAddress: ?*anyopaque,
+        AffinityMask: usize, // KAFFINITY
+        BasePriority: i32, // KPRIORITY (LONG)
+        UniqueProcessId: usize, // ULONG_PTR
+        InheritedFromUniqueProcessId: usize, // ULONG_PTR
+    };
+
+    /// x86_64 PEB offsets: ProcessParameters at 0x20, and inside
+    /// RTL_USER_PROCESS_PARAMETERS the CommandLine UNICODE_STRING at 0x70.
+    /// A WOW64 process queried from an x86_64 caller still exposes the x64
+    /// PEB, so the same offsets read its real command line.
+    pub const PEB_PROCESS_PARAMETERS: usize = 0x20;
+    pub const PARAMS_COMMAND_LINE: usize = 0x70;
+
+    pub extern "ntdll" fn NtQueryInformationProcess(
+        ProcessHandle: w32.HANDLE,
+        ProcessInformationClass: u32, // ProcessBasicInformation = 0
+        ProcessInformation: ?*anyopaque,
+        ProcessInformationLength: u32,
+        ReturnLength: ?*u32,
+    ) callconv(.winapi) i32; // NTSTATUS
+};
+
+/// Read another process's command line through its PEB — the same field the
+/// Win32_Process CIM class exposes, without spawning a shell. wbuf/out are
+/// caller scratch (wbuf holds the UTF-16 read). Returns null on any access
+/// failure: an exited or protected process is skipped, never killed.
+pub fn processCmdline(pid: u32, wbuf: []u16, out: []u8) ?[]u8 {
+    if (!is_windows) return null;
+    const h = w32.OpenProcess(w32.PROCESS_QUERY_INFORMATION | w32.PROCESS_VM_READ, 0, pid);
+    if (h == null) return null;
+    defer _ = w32.CloseHandle(h);
+    var pbi: ntdll.PROCESS_BASIC_INFORMATION = std.mem.zeroes(ntdll.PROCESS_BASIC_INFORMATION);
+    if (ntdll.NtQueryInformationProcess(h, 0, &pbi, @sizeOf(ntdll.PROCESS_BASIC_INFORMATION), null) != 0) return null;
+    const peb = pbi.PebBaseAddress orelse return null;
+    var params: usize = 0;
+    const peb_params: *const anyopaque = @ptrFromInt(@intFromPtr(peb) + ntdll.PEB_PROCESS_PARAMETERS);
+    if (w32.ReadProcessMemory(h, peb_params, &params, @sizeOf(usize), null) == 0 or params == 0) return null;
+    var us: ntdll.UNICODE_STRING = std.mem.zeroes(ntdll.UNICODE_STRING);
+    const params_cmdline: *const anyopaque = @ptrFromInt(params + ntdll.PARAMS_COMMAND_LINE);
+    if (w32.ReadProcessMemory(h, params_cmdline, &us, @sizeOf(ntdll.UNICODE_STRING), null) == 0) return null;
+    const src = us.Buffer orelse return null;
+    const n = @min(@as(usize, us.Length) / 2, wbuf.len);
+    if (n == 0) return null;
+    const remote: *const anyopaque = @ptrFromInt(@intFromPtr(src));
+    if (w32.ReadProcessMemory(h, remote, wbuf.ptr, n * 2, null) == 0) return null;
+    return utf16ToUtf8Buf(out, wbuf[0..n]) catch null;
+}
 
 // macOS futex equivalent: shared-page ulock (see lsp1.c notes — the private
 // opcode cannot cross processes). Extern libSystem symbols, no SDK needed.
@@ -956,7 +1048,7 @@ pub const CrossProcessEvents = struct {
                 to = @intCast(left);
             }
             if (is_macos) {
-                _ = __ulock_wait(UL_WAIT_SHARED, @constCast(@ptrCast(seq_word)), still_eq, ulockTimeout(to));
+                _ = __ulock_wait(UL_WAIT_SHARED, @ptrCast(@constCast(seq_word)), still_eq, ulockTimeout(to));
             } else {
                 var ts: std.os.linux.timespec = undefined;
                 var tsp: ?*const std.os.linux.timespec = null;
@@ -991,7 +1083,7 @@ pub const CrossProcessEvents = struct {
         }
         seq_word.store(new_seq, .release);
         if (is_macos) {
-            _ = __ulock_wake(UL_WAIT_SHARED | UL_WAKE_ALL, @constCast(@ptrCast(seq_word)), 0);
+            _ = __ulock_wake(UL_WAIT_SHARED | UL_WAKE_ALL, @ptrCast(@constCast(seq_word)), 0);
         } else {
             _ = std.os.linux.futex(@ptrCast(seq_word), .{ .cmd = .WAKE, .private = false }, 1, .{ .timeout = null }, null, 0);
         }
