@@ -341,6 +341,7 @@ jobs:
           for exe in splice-core splice-engine-door splm-dump splice-heat-replay tier2-shm-tool; do
             test -f "zig-out/windows/$exe.exe"
           done
+          python3 -m pytest -q ../../tests/unit/test_windows_packaging.py
 
       - name: metacontroller python suite
         run: |
