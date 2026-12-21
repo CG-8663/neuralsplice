@@ -3,13 +3,16 @@
 Covers hccomposer.native_draft (capability probe + zero-conflict delegation),
 discovery's per-endpoint attach, the router's SpecFabric delegation gate, the
 `engines recommend` inkling rows, and `splice up`'s auto-probe. Unit tests
-only: every HTTP reply is a stubbed mapping.
+only: HTTP replies are stubbed mappings, except the auto-probe regression
+which serves a real loopback endpoint so probe_endpoint runs unmocked.
 """
 
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from hccomposer import cli, discovery, native_draft, recommend
@@ -184,11 +187,15 @@ def test_discovery_attaches_capabilities_for_mlx_families(monkeypatch):
     assert engine.family == "omarchy-mlx"
     assert engine.capabilities["spec_mechanisms"] == ["dflash2"]
     assert engine.capabilities["delegation"]["delegate_speculation"] is True
-    # Without the hint the wire names no family, so nothing is probed/attached.
+    # Without the hint the wire names no family — detect_family lands on
+    # "openai", and the generic-endpoint probe still picks up the same
+    # /health advertisement (this is the mlx-serve-on-the-wire case).
     engine = discovery.probe_endpoint(
         "http://127.0.0.1:8085", get=get, clock=lambda: 0.0, now=lambda: datetime.now(UTC)
     )
-    assert engine.family != "omarchy-mlx" and engine.capabilities is None
+    assert engine.family == "openai"
+    assert engine.capabilities["spec_mechanisms"] == ["dflash2"]
+    assert engine.capabilities["delegation"]["delegate_speculation"] is True
 
 
 def test_router_delegates_specfabric_to_native_dflash2_row(tmp_path):
@@ -345,3 +352,58 @@ def test_up_probes_only_advertised_engines(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(cli.discovery, "default_endpoint_urls", lambda *a, **k: (stock.url,))
     assert cli._native_dflash2_running(weights) is None
+
+
+def _generic_openai_server(health: dict):
+    """A real loopback endpoint with a pure OpenAI surface: /v1/models plus
+    whatever /health the caller supplies; every other path 404s. Returns
+    (url, server) — the caller shuts the server down."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/v1/models":
+                reply = {"data": [{"id": "inkling-2-mini-4bit"}]}
+            elif self.path == "/health":
+                reply = health
+            else:
+                self.send_error(404)
+                return
+            data = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}", server
+
+
+def test_native_dflash2_running_probes_unmarked_openai_endpoints(tmp_path, monkeypatch):
+    """Regression for the masked probe: an mlx-serve-style server exposes no
+    family marker, so detect_family answers "openai". _native_dflash2_running
+    must still find its /health DFlash2 advertisement through the real
+    probe_endpoint — and a silent generic endpoint must not delegate."""
+    weights = tmp_path / "Inkling-2-Mini.gguf"
+    weights.write_bytes(b"GGUF" + bytes(96))
+    advert_url, advert_server = _generic_openai_server(
+        {"status": "ok", "native_speculation": True, "spec_mechanisms": ["dflash2"]}
+    )
+    stock_url, stock_server = _generic_openai_server({"status": "ok"})
+    try:
+        monkeypatch.setattr(
+            cli.discovery, "default_endpoint_urls", lambda *a, **k: (advert_url,)
+        )
+        assert cli._native_dflash2_running(weights) == f"openai @ {advert_url}"
+
+        monkeypatch.setattr(
+            cli.discovery, "default_endpoint_urls", lambda *a, **k: (stock_url,)
+        )
+        assert cli._native_dflash2_running(weights) is None
+    finally:
+        advert_server.shutdown()
+        stock_server.shutdown()

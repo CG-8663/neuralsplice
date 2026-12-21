@@ -411,16 +411,24 @@ def probe_endpoint(url: str, *, get: GetJson = _get_json,
             )
             yk_deleg = yasakani.delegation_policy(yk_caps)
             capabilities = {**yk_caps.as_dict(), "delegation": yk_deleg.as_dict()}
-        elif family in native_draft.NATIVE_DRAFT_FAMILIES:
+        elif family in native_draft.NATIVE_DRAFT_FAMILIES or family == "openai":
             # omarchy-mlx / mlx-serve: an advertisement (never an assumption)
             # decides delegation; a plain OpenAI-shaped engine probes to
             # empty capabilities and keeps its own drafter discovery.
+            # mlx-lm lines expose no family marker on the wire, so an
+            # mlx-serve server that detect_family cannot name lands here
+            # as "openai" — it gets the same probe, and only an actual
+            # advertisement attaches capabilities (a silent generic
+            # endpoint keeps capabilities=None exactly as before).
             nd_caps = native_draft.probe_capabilities(
                 base, family=family, get_json=get,
                 timeout_s=min(timeout_s, HEALTH_TIMEOUT_S), models_reply=reply,
             )
-            nd_deleg = native_draft.delegation_policy(nd_caps)
-            capabilities = {**nd_caps.as_dict(), "delegation": nd_deleg.as_dict()}
+            if (family in native_draft.NATIVE_DRAFT_FAMILIES
+                    or nd_caps.native_speculation or nd_caps.spec_mechanisms
+                    or nd_caps.draft_sources):
+                nd_deleg = native_draft.delegation_policy(nd_caps)
+                capabilities = {**nd_caps.as_dict(), "delegation": nd_deleg.as_dict()}
         if groups := _parallelism_by_model(reply["data"]):
             capabilities = {**(capabilities or {}), "parallelism_by_model": groups}
         return DiscoveredEngine(base, family, models, True, latency, now().isoformat(),

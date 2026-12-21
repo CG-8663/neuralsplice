@@ -176,7 +176,12 @@ def _native_dflash2_running(weights: Path) -> str | None:
             url, clock=time.monotonic, now=lambda: datetime.now(UTC),
             timeout_s=discovery.HEALTH_TIMEOUT_S,
         )
-        if engine.family not in (*native_draft.NATIVE_DRAFT_FAMILIES, "tensorfold"):
+        # "openai" joins the gate because mlx-lm lines expose no family
+        # marker: an mlx-serve server advertising native DFlash2 is
+        # detected as generic "openai". The capability checks below still
+        # decide — a silent generic endpoint carries no delegation and is
+        # skipped exactly as before.
+        if engine.family not in (*native_draft.NATIVE_DRAFT_FAMILIES, "tensorfold", "openai"):
             continue
         if not engine.healthy or not any(
             stem and (stem in m.lower() or Path(m).stem.lower() == stem) for m in engine.models
