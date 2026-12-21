@@ -44,6 +44,24 @@ policy or `--tier2-shm PATH` for a fresh advisory page. Start the optional
 that page. Missing or stale advice never blocks decoding. On the managed
 path, check `splice doctor` and `GET /v1/splice/stats` on port 18092.
 
+### Serve Ternary-Bonsai
+
+Set `LLAMA_SRC` to the `prism` branch of [PrismML's llama.cpp](https://github.com/PrismML-Eng/llama.cpp).
+Set `LLAMA_BUILD` to its shared build directory. Use that same build for the tokenizer and the worker.
+
+```sh
+cmake --build "$LLAMA_BUILD" --target llama-common llama-tokenize -j4
+make -C layer-splice/native LLAMA_SRC="$LLAMA_SRC" LLAMA_BUILD="$LLAMA_BUILD" ls-worker-prismml ls-tokenizer
+splice up MODEL.gguf --draft-spec draft-mtp
+```
+
+Use `draft-mtp` with a PTQ1_0 model that includes a NextN head.
+For a model without that head, supply a matching `--draft-model HEAD.gguf` or use `--draft-spec ngram-simple`.
+The worker checks every logit against serial decode, including the token after each test batch.
+`verify_limit=1` means serial verification. A larger limit allows batching but does not guarantee a speedup.
+To check parity without downloading weights, export both paths and run
+`python test_bonsai_live.py` from `layer-splice/native` with the fork's `gguf-py` dependencies installed.
+
 ### Find a compatible drafter
 
 Run `splice init --model thinkingmachines/Inkling-2-Mini` to see candidate

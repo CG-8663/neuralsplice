@@ -40,6 +40,7 @@ from dataclasses import dataclass, field, asdict
 from . import adapters, checkout, release_models, stage_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SPECIAL_GGUF_FILE_TYPES = adapters.SPECIAL_GGUF_FILE_TYPES
 LS_ROOT = str(checkout.LS_ROOT)
 REPO_ROOT = os.path.dirname(LS_ROOT)
 
@@ -89,6 +90,7 @@ class ModelProfile:
     loop_start: int = 0
     loop_end: int = 0
     loop_count: int = 0
+    file_type: int = -1            # GGUF general.file_type; zero means F32
 
     @property
     def is_looped(self) -> bool:
@@ -374,9 +376,9 @@ def profile_gguf(path: str) -> ModelProfile:
     if p.params_total <= 0 and p.size_bytes and cfg["num_hidden_layers"]:
         # last resort: infer weights size at ~2 bits slack-free lower bound
         pass
-    ftype = meta.get("general.file_type")
+    p.file_type = int(meta.get("general.file_type", -1))
     p.quant_bits = {0: 32, 1: 16, 7: 8, 10: 4.5, 12: 5, 14: 6,
-                    15: 4, 18: 8, 19: 6, 20: 4, 24: 4.5, 38: 4}.get(ftype, 0)
+                    15: 4, 18: 8, 19: 6, 20: 4, 24: 4.5, 38: 4, 143: 1.75}.get(p.file_type, 0)
     return p
 
 
@@ -682,12 +684,24 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
     if p.profile_only:
         r.reasons.append(p.profile_only)
         return r
-    whole_only = p.model_type in release_models.FAMILIES
+    whole_only = p.model_type in release_models.FAMILIES or p.file_type in SPECIAL_GGUF_FILE_TYPES
     # drop engines whose spec pins a model_types set the pack fails — the
     # worker would spawn, die on parse, and leave requests hanging
     keep = []
     for e in spawn:
         spec = adapters.SPECS.get(e, {})
+        fts = spec.get("file_types", ())
+        if p.fmt == "gguf" and p.file_type in SPECIAL_GGUF_FILE_TYPES:
+            if p.file_type not in fts:
+                r.reasons.append(
+                    f"{e} skipped: general.file_type={p.file_type} needs its "
+                    "dedicated fork worker")
+                continue
+        elif fts:
+            r.reasons.append(
+                f"{e} skipped: its worker only loads general.file_type "
+                f"{sorted(fts)}, this pack is {p.file_type}")
+            continue
         if whole_only and e not in adapters.WHOLE_MODEL_WORKERS.get(p.fmt, ()):
             r.reasons.append(f"{e} skipped: no whole-model adapter for {p.model_type} ({p.fmt})")
             continue
@@ -714,8 +728,14 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
         keep.append(e)
     spawn = keep
     if not spawn:
-        r.reasons.append("no spawnable engines (adapters.SPECS paths or "
-                         "LS_*_BIN/_PY env missing)")
+        if p.fmt == "gguf" and p.file_type in SPECIAL_GGUF_FILE_TYPES:
+            r.reasons.append(
+                f"no spawnable worker decodes general.file_type={p.file_type} "
+                "(PTQ1_0 and PQ2_0 need the PrismML worker ls-worker-prismml; build it "
+                "or set LS_PRISMML_BIN)")
+        else:
+            r.reasons.append("no spawnable engines (adapters.SPECS paths or "
+                             "LS_*_BIN/_PY env missing)")
         return r
 
     # prefer a verify-capable engine for the target; llamacpp family first

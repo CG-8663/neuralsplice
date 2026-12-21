@@ -1,11 +1,12 @@
 """Managed decode parity from native/, on any host with a llama.cpp build:
 
-    python3 test_managed_live.py TARGET.gguf [--draft-spec TYPES] [--draft-model DRAFT.gguf]
+        python3 test_managed_live.py TARGET.gguf [--draft-spec TYPES] [--draft-model DRAFT.gguf]
                                  [--n-gpu-layers N] [--n-ctx N] [--k K] [--n N] [--min-accepted N]
-                                 [--prompts N] [--raw] [-- WORKER FLAGS]
+                                 [--prompts N] [--raw] [--prismml-bonsai] [-- WORKER FLAGS]
 
-Needs ./ls-worker-llamacpp built against llama-common, the splice-core binary and
-llama-tokenize (LLAMA_TOKENIZE, or $LLAMA_BUILD/bin/llama-tokenize).
+Needs ./ls-worker-llamacpp built against llama-common (./ls-worker-prismml for
+--prismml-bonsai), the splice-core binary and llama-tokenize (LLAMA_TOKENIZE,
+or $LLAMA_BUILD/bin/llama-tokenize).
 
 Reference: a worker with no drafter attached, decoding one token per record. The
 managed worker must return the same raw IDs through LSP1_MANAGED rounds, through
@@ -13,6 +14,12 @@ its own plain decode, across a rollback, through `splice-core drive
 --managed-decode` and through the HTTP door (`serve --managed-decode`, three
 requests on one resident worker). Any difference fails. Extra worker flags
 follow `--`.
+
+`--prismml-bonsai` drives ./ls-worker-prismml with --draft-spec draft-mtp
+(defaulted when omitted) and requires multi-row VERIFY admission
+(verify_limit > 1), positive offered/accepted proposals, and a managed
+round whose stats show a rejected suffix verified in one batch
+(rows > accepted + 1). A worker that claims a batch but runs scalar fails.
 """
 import argparse
 import json
@@ -44,10 +51,53 @@ STATS = 6  # LSP1_MANAGED_STATS: offered, accepted, rows, draft_us, verify_us, c
 RESET = [0xFFFFFFFF]
 
 
+VERIFY_LIMIT_RE = re.compile(r"^ls-worker-llamacpp: verify_limit=(-?\d+)$", re.MULTILINE)
+
+
 def worker_argv(args, session, chan_in, chan_out, extra):
-    return ["./ls-worker-llamacpp", "--model", args.target, "--layers", "0:-1", "--first", "--last",
+    binary = getattr(args, "binary", "./ls-worker-llamacpp")
+    return [binary, "--model", args.target, "--layers", "0:-1", "--first", "--last",
             "--session", session, "--chan-in", chan_in, "--chan-out", chan_out, "--n-ctx", str(args.n_ctx),
             "--n-gpu-layers", str(args.n_gpu_layers), *extra, *args.worker]
+
+
+def configure_mode(args):
+    """Opt-in PrismML Bonsai: ./ls-worker-prismml with the in-target MTP drafter."""
+    args.binary = "./ls-worker-prismml" if args.prismml_bonsai else "./ls-worker-llamacpp"
+    if args.prismml_bonsai:
+        args.draft_spec = args.draft_spec or "draft-mtp"
+        assert args.draft_spec == "draft-mtp", "--prismml-bonsai requires --draft-spec draft-mtp"
+        assert not args.draft_model, "--prismml-bonsai tests the embedded NextN head"
+        assert not {"--draft-model", "--draft-spec"} & set(args.worker), "pass draft options before --"
+
+
+def parse_verify_limit(text):
+    """Return the worker's startup verify width; fail closed on an absent or conflicting report."""
+    limits = [int(v) for v in VERIFY_LIMIT_RE.findall(text)]
+    assert limits, "worker never reported verify_limit"
+    assert len(set(limits)) == 1, f"conflicting verify_limit reports: {limits}"
+    return limits[0]
+
+
+def require_batched_verify(text, rounds):
+    """Fail closed unless multi-row VERIFY was admitted and a round verified a rejected suffix.
+
+    `rounds` holds each LSP1_MANAGED round's (offered, accepted, rows) stats. Scalar
+    prefix verification stops at the correction row, so rows == accepted + 1; a batch
+    that rejected inside its rows keeps rows > accepted + 1, proving the suffix was
+    verified together rather than inferred from offered proposals.
+    """
+    assert "ls-worker-prismml: PTQ1_0" in text, "worker did not load a PTQ1_0 target"
+    limit = parse_verify_limit(text)
+    assert limit > 1, f"multi-row verify not admitted: verify_limit={limit}"
+    offered = sum(o for o, _, _ in rounds)
+    accepted = sum(a for _, a, _ in rounds)
+    assert offered > 0 and accepted > 0, (offered, accepted)
+    for o, a, r in rounds:
+        assert 0 <= a <= o and a + 1 <= r <= o + 1 <= limit, (o, a, r)
+    proof = [(o, a, r) for o, a, r in rounds if a < o and r > a + 1]
+    assert proof, f"scalar-only or fully-accepted rounds, no batched rejected suffix: verify_limit={limit} {rounds}"
+    return proof
 
 
 class Worker:
@@ -107,11 +157,13 @@ class Worker:
         assert (flags >> 16) <= len(toks), "EOG ordinal past the emitted prefix"
         return toks, stats
 
-    def managed(self, prompt, n, k, rollback=False):
+    def managed(self, prompt, n, k, rollback=False, trace=None):
         out, total = self.start(prompt), np.zeros(STATS, np.int64)
         rounds = 0
         while len(out) < n:
             toks, stats = self.round(out[-1], min(k, n - len(out) - 1))
+            if trace is not None:
+                trace.append(tuple(int(x) for x in stats[:3]))
             out += toks
             total += stats
             rounds += 1
@@ -173,9 +225,12 @@ def drive(args, extra, prompt):
         worker.terminate()
         worker.wait(timeout=30)
         mb.destroy(session)
-    tokens = list(map(int, re.search(r"tokens: ([0-9 ]+)", err)[1].split()))
+    ids = re.search(r"tokens: ([0-9 ]+)", err)
+    managed = re.search(r"managed: .*", err)
+    assert ids and managed, err
+    tokens = list(map(int, ids[1].split()))
     spec = re.search(r"spec: (\d+)/(\d+) drafts accepted", err)
-    return tokens, (int(spec[1]), int(spec[2])) if spec else (0, 0), re.search(r"managed: .*", err)[0]
+    return tokens, (int(spec[1]), int(spec[2])) if spec else (0, 0), managed[0]
 
 
 def serve(args, extra, prompts, expected):
@@ -227,10 +282,13 @@ def main():
     ap.add_argument("--min-accepted", type=int, default=1)
     ap.add_argument("--prompts", type=int, default=len(PROMPTS), help="use the first N prompts (large targets)")
     ap.add_argument("--raw", action="store_true", help="prompts without the ChatML wrapper")
+    ap.add_argument("--prismml-bonsai", action="store_true",
+                    help="PrismML Bonsai via ./ls-worker-prismml with draft-mtp and batched verify proof")
     argv = sys.argv[1:]
     cut = argv.index("--") if "--" in argv else len(argv)
     args = ap.parse_args(argv[:cut])
     args.worker = argv[cut + 1:]
+    configure_mode(args)
     chonk = "--chonk-cache-mib" in args.worker
     if chonk:
         assert args.draft_spec == "draft-mtp" and args.draft_model and args.k == 2 and args.n_gpu_layers > 0
@@ -246,13 +304,16 @@ def main():
             ref.finish_chonk(False)
     finally:
         ref.close()
+    if args.prismml_bonsai:
+        assert parse_verify_limit(ref.text()) == 1, "Bonsai reference must stay scalar"
     print(f"reference: {len(prompts)} prompts x {args.n} IDs from the drafter-free serial worker", flush=True)
 
     offered = accepted = 0
+    trace = [] if args.prismml_bonsai else None
     w = Worker(f"managed-{os.getpid()}", args, extra)
     try:
         for i, (p, want) in enumerate(zip(prompts, expected)):
-            got, total, rounds = w.managed(p, args.n, args.k)
+            got, total, rounds = w.managed(p, args.n, args.k, trace=trace)
             assert got == want, f"prompt {i}: managed IDs differ at {next(j for j, (a, b) in enumerate(zip(got, want)) if a != b)}"
             assert len(got) == 1 + rounds + total[1], "a token no round accounts for"
             offered += int(total[0])
@@ -263,6 +324,10 @@ def main():
             assert w.managed(p, args.n, 0)[0] == want and w.plain(p, args.n) == want, f"prompt {i}: plain IDs differ"
             assert w.managed(p, args.n, args.k, rollback=True)[0] == want, f"prompt {i}: IDs differ after a rollback"
         assert "in-worker drafter admitted" in w.text(), w.text()[-2000:]
+        if args.prismml_bonsai:
+            proof = require_batched_verify(w.text(), trace)
+            print(f"bonsai batch proof: verify_limit={parse_verify_limit(w.text())} "
+                  f"rejected-suffix rounds={len(proof)} first={proof[0]}", flush=True)
         if chonk:
             assert offered > accepted > 0, "need both accepted and rejected MTP proposals"
             w.finish_chonk(True)
