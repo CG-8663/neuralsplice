@@ -7,6 +7,7 @@
 // watchdog observe token + draft-acceptance signals, and a wall-clock deadline
 // stop generation early — all off the default path.
 const std = @import("std");
+const os = @import("os_compat.zig");
 const mailbox = @import("mailbox.zig");
 const coherence = @import("coherence.zig");
 const telemetry = @import("telemetry.zig");
@@ -22,9 +23,7 @@ pub const TargetChannels = struct {
 };
 
 fn nowUs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
+    return os.nowUs();
 }
 
 /// Worker-side counters of one MANAGED round, in the record order lsp1.h fixes.
@@ -1443,7 +1442,7 @@ pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
     const t1 = nowUs();
     var reflex = ManagedReflex{};
     // LS_MANAGED_REFLEX=0 opts out: every round asks for the ceiling.
-    const fixed_k = if (std.c.getenv("LS_MANAGED_REFLEX")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
+    const fixed_k = os.getEnvEq("LS_MANAGED_REFLEX", "0");
     while (!stats.stopped and tokens.items.len < n_decode) {
         if (deadlineHit(&hooks)) {
             if (!end_last) return error.Deadline;
@@ -2049,31 +2048,32 @@ const suffix_residual = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 const suffix_good = [_]u8{ 9, 0, 0, 0 };
 const suffix_bad = [_]u8{ 8, 0, 0, 0 };
 
-fn openSuffix(path: *[80:0]u8, tag: u8, name: []const u8) !Channel {
-    const z = try std.fmt.bufPrintSentinel(path, "/tmp/lsp-m10-{d}-{c}-{s}", .{ std.c.getpid(), tag, name }, 0);
-    _ = std.c.unlink(z);
+fn openSuffix(path: *[256:0]u8, tag: u8, name: []const u8) !Channel {
+    var tbuf: [256]u8 = undefined;
+    const z = try std.fmt.bufPrintSentinel(path, "{s}/lsp-m10-{d}-{c}-{s}", .{ os.tempDir(&tbuf), os.getpid(), tag, name }, 0);
+    os.unlink(z);
     return mailbox.Channel.create(z, name, 256, mailbox.DTYPE_U32, 3);
 }
 
 test "routeSuffix payback stays pinned and refuses a divergent sampler" {
     const tags = [_]u8{ 'p', 's', 'd' };
-    var paths: [5][80:0]u8 = undefined;
+    var paths: [5][256:0]u8 = undefined;
     for (tags, 0..) |tag, case| {
         var src = try openSuffix(&paths[0], tag, "src");
         defer src.close();
-        defer _ = std.c.unlink(&paths[0]);
+        defer os.unlink(std.mem.sliceTo(&paths[0], 0));
         var a_in = try openSuffix(&paths[1], tag, "ain");
         defer a_in.close();
-        defer _ = std.c.unlink(&paths[1]);
+        defer os.unlink(std.mem.sliceTo(&paths[1], 0));
         var a_out = try openSuffix(&paths[2], tag, "aout");
         defer a_out.close();
-        defer _ = std.c.unlink(&paths[2]);
+        defer os.unlink(std.mem.sliceTo(&paths[2], 0));
         var b_in = try openSuffix(&paths[3], tag, "bin");
         defer b_in.close();
-        defer _ = std.c.unlink(&paths[3]);
+        defer os.unlink(std.mem.sliceTo(&paths[3], 0));
         var b_out = try openSuffix(&paths[4], tag, "bout");
         defer b_out.close();
-        defer _ = std.c.unlink(&paths[4]);
+        defer os.unlink(std.mem.sliceTo(&paths[4], 0));
 
         var r = component_router.ComponentRouter.init();
         r.transfer_us = 500;
@@ -2432,30 +2432,30 @@ fn openLiveChan(alloc: std.mem.Allocator, session: []const u8, name: []const u8)
     var buf: [mailbox.lsp1.LSP1_PATH_MAX]u8 = undefined;
     const path = try alloc.dupeSentinel(u8, try mailbox.channelPath(&buf, session, name), 0);
     errdefer alloc.free(path);
-    _ = std.c.unlink(path);
+    os.unlink(path);
     const ch = try mailbox.Channel.create(path, name, 4096, mailbox.DTYPE_U32, 2);
     return .{ .ch = ch, .path = path };
 }
 
 fn runTwoStage(alloc: std.mem.Allocator, chunks: []const []const u32, trace: *LiveTrace) ![]u32 {
     var sbuf: [48]u8 = undefined;
-    const session = try std.fmt.bufPrint(&sbuf, "m6{d}{d}", .{ std.c.getpid(), chunks.len });
+    const session = try std.fmt.bufPrint(&sbuf, "m6{d}{d}", .{ os.getpid(), chunks.len });
     var inn = try openLiveChan(alloc, session, "in");
     defer {
         inn.ch.close();
-        _ = std.c.unlink(inn.path);
+        os.unlink(inn.path);
         alloc.free(inn.path);
     }
     var mid = try openLiveChan(alloc, session, "mid");
     defer {
         mid.ch.close();
-        _ = std.c.unlink(mid.path);
+        os.unlink(mid.path);
         alloc.free(mid.path);
     }
     var out = try openLiveChan(alloc, session, "out");
     defer {
         out.ch.close();
-        _ = std.c.unlink(out.path);
+        os.unlink(out.path);
         alloc.free(out.path);
     }
     var hop = LiveStage{ .in_ch = &inn.ch, .out_ch = &mid.ch, .hop = true };
@@ -2594,17 +2594,17 @@ const ManagedRun = struct { tokens: []u32, stats: Stats, stage: ManagedStage };
 
 fn runManagedStage(alloc: std.mem.Allocator, tag: u8, k: ?usize, fault: enum { none, lie, hopeless }) !ManagedRun {
     var sbuf: [48]u8 = undefined;
-    const session = try std.fmt.bufPrint(&sbuf, "mg{d}{c}", .{ std.c.getpid(), tag });
+    const session = try std.fmt.bufPrint(&sbuf, "mg{d}{c}", .{ os.getpid(), tag });
     var inn = try openLiveChan(alloc, session, "in");
     defer {
         inn.ch.close();
-        _ = std.c.unlink(inn.path);
+        os.unlink(inn.path);
         alloc.free(inn.path);
     }
     var out = try openLiveChan(alloc, session, "out");
     defer {
         out.ch.close();
-        _ = std.c.unlink(out.path);
+        os.unlink(out.path);
         alloc.free(out.path);
     }
     var stage = ManagedStage{ .in_ch = &inn.ch, .out_ch = &out.ch, .lie = fault == .lie, .hopeless = fault == .hopeless };
@@ -2661,17 +2661,17 @@ test "a client that hung up ends the decode between rounds, with nothing left in
     const alloc = std.testing.allocator;
     for ([_]?usize{ null, 3 }) |k| {
         var sbuf: [48]u8 = undefined;
-        const session = try std.fmt.bufPrint(&sbuf, "gone{d}k{d}", .{ std.c.getpid(), k orelse 0 });
+        const session = try std.fmt.bufPrint(&sbuf, "gone{d}k{d}", .{ os.getpid(), k orelse 0 });
         var inn = try openLiveChan(alloc, session, "in");
         defer {
             inn.ch.close();
-            _ = std.c.unlink(inn.path);
+            os.unlink(inn.path);
             alloc.free(inn.path);
         }
         var out = try openLiveChan(alloc, session, "out");
         defer {
             out.ch.close();
-            _ = std.c.unlink(out.path);
+            os.unlink(out.path);
             alloc.free(out.path);
         }
         var stage = ManagedStage{ .in_ch = &inn.ch, .out_ch = &out.ch };
@@ -2801,13 +2801,13 @@ test "a sampled request decodes from the logits row, feeds its own draws back, a
     var inn = try openLiveChan(alloc, "smp-in", "in");
     defer {
         inn.ch.close();
-        _ = std.c.unlink(inn.path);
+        os.unlink(inn.path);
         alloc.free(inn.path);
     }
     var out = try openLiveChan(alloc, "smp-out", "out");
     defer {
         out.ch.close();
-        _ = std.c.unlink(out.path);
+        os.unlink(out.path);
         alloc.free(out.path);
     }
     var stage = SampledStage{ .in_ch = &inn.ch, .out_ch = &out.ch };
@@ -2842,13 +2842,13 @@ test "a sampled request stops between draws when the client hangs up" {
     var inn = try openLiveChan(alloc, "smpg-in", "in");
     defer {
         inn.ch.close();
-        _ = std.c.unlink(inn.path);
+        os.unlink(inn.path);
         alloc.free(inn.path);
     }
     var out = try openLiveChan(alloc, "smpg-out", "out");
     defer {
         out.ch.close();
-        _ = std.c.unlink(out.path);
+        os.unlink(out.path);
         alloc.free(out.path);
     }
     var stage = SampledStage{ .in_ch = &inn.ch, .out_ch = &out.ch };
@@ -2884,13 +2884,13 @@ test "a managed reply without the ack or with counts that contradict its tokens 
     var inn = try openLiveChan(alloc, "mglegacy", "in");
     defer {
         inn.ch.close();
-        _ = std.c.unlink(inn.path);
+        os.unlink(inn.path);
         alloc.free(inn.path);
     }
     var out = try openLiveChan(alloc, "mglegacy", "out");
     defer {
         out.ch.close();
-        _ = std.c.unlink(out.path);
+        os.unlink(out.path);
         alloc.free(out.path);
     }
     var legacy = LiveStage{ .in_ch = &inn.ch, .out_ch = &out.ch, .hop = false };

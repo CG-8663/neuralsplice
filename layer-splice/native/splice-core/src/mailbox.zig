@@ -6,7 +6,7 @@
 // lsp1.h arrives via translate-c (build.zig) so this file and the C impl
 // can never disagree on flags/dtypes/layout.
 const std = @import("std");
-const builtin = @import("builtin");
+const os = @import("os_compat.zig");
 pub const lsp1 = @import("lsp1");
 
 // Header field offsets (ABI.md §2).
@@ -16,6 +16,8 @@ const OFF_DTYPE: usize = 8;
 const OFF_NDIM: usize = 12;
 const OFF_CAP: usize = 16;
 const OFF_NAME: usize = 24;
+const OFF_W_WAITERS: usize = 48;
+const OFF_R_WAITERS: usize = 52;
 const OFF_WSEQ: usize = 64;
 const OFF_RSEQ: usize = 128;
 const OFF_SHAPE: usize = 192;
@@ -38,24 +40,20 @@ pub const DTYPE_U32: u32 = lsp1.LSP1_DTYPE_U32;
 
 const SPIN_NS: u64 = lsp1.LSP1_SPIN_NS;
 
-// macOS futex equivalent: shared-page ulock (see lsp1.c notes — the private
-// opcode cannot cross processes). Extern libSystem symbols, no SDK needed.
-extern "c" fn __ulock_wait(op: u32, addr: ?*anyopaque, value: u64, timeout_us: u32) c_int;
-extern "c" fn __ulock_wake(op: u32, addr: ?*anyopaque, wake_value: u64) c_int;
-const UL_WAIT_SHARED: u32 = 3; // UL_COMPARE_AND_WAIT_SHARED
-const UL_WAKE_ALL: u32 = 0x00000100; // ULF_WAKE_ALL
-
 fn nowNs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+    return os.nowNs();
 }
 
 fn sleepNs(ns: u64) void {
-    var ts: std.c.timespec = .{ .sec = @intCast(ns / std.time.ns_per_s), .nsec = @intCast(ns % std.time.ns_per_s) };
-    _ = std.c.nanosleep(&ts, null);
+    os.sleepNs(ns);
 }
 
+fn wWaiters(ch: *const Channel) *std.atomic.Value(u32) {
+    return @ptrCast(@alignCast(ch.mm.ptr + OFF_W_WAITERS));
+}
+fn rWaiters(ch: *const Channel) *std.atomic.Value(u32) {
+    return @ptrCast(@alignCast(ch.mm.ptr + OFF_R_WAITERS));
+}
 fn wseq(ch: *const Channel) *std.atomic.Value(u32) {
     return @ptrCast(@alignCast(ch.mm.ptr + OFF_WSEQ));
 }
@@ -70,32 +68,7 @@ fn wr32(ch: *Channel, off: usize, v: u32) void {
 }
 
 fn ulockTimeout(timeout_ns: ?u64) u32 {
-    const ns = timeout_ns orelse return 0; // 0 means wait forever on Darwin.
-    return @intCast(std.math.clamp(ns / 1000, 1, std.math.maxInt(u32)));
-}
-
-fn futexWait(addr: *const anyopaque, expect: u32, timeout_ns: ?u64) void {
-    if (builtin.os.tag == .macos) {
-        const us = ulockTimeout(timeout_ns);
-        _ = __ulock_wait(UL_WAIT_SHARED, @constCast(addr), expect, us);
-    } else {
-        var ts: std.os.linux.timespec = undefined;
-        var tsp: ?*const std.os.linux.timespec = null;
-        if (timeout_ns) |t| {
-            ts = .{ .sec = @intCast(t / 1_000_000_000), .nsec = @intCast(t % 1_000_000_000) };
-            tsp = &ts;
-        }
-        // FUTEX_WAIT, private=false: the key must resolve to the shared page.
-        _ = std.os.linux.futex(addr, .{ .cmd = .WAIT, .private = false }, expect, .{ .timeout = tsp }, null, 0);
-    }
-}
-
-fn futexWake(addr: *const anyopaque) void {
-    if (builtin.os.tag == .macos) {
-        _ = __ulock_wake(UL_WAIT_SHARED | UL_WAKE_ALL, @constCast(addr), 0);
-    } else {
-        _ = std.os.linux.futex(addr, .{ .cmd = .WAKE, .private = false }, 1, .{ .timeout = null }, null, 0);
-    }
+    return os.ulockTimeout(timeout_ns);
 }
 
 fn dtypeSize(dt: u32) u64 {
@@ -119,6 +92,8 @@ pub const Rec = struct {
 
 pub const Channel = struct {
     mm: []align(std.heap.page_size_min) u8,
+    mapping: os.MappedFile = .{},
+    events: os.CrossProcessEvents = .{},
     capacity: u64,
     seen: u32 = 0,
     /// Absolute MONOTONIC budget shared by all produces in a request.
@@ -127,57 +102,42 @@ pub const Channel = struct {
     /// Spin LSP1_SPIN_NS for the seq word at `word` to differ from
     /// `still_eq`, then park on the STALE observed value until deadline
     /// (deadline_ns < 0 = forever). Same lost-wake-safe pattern as lsp1.c.
-    fn spinOrPark(_: *Channel, word: *const std.atomic.Value(u32), still_eq: u32, deadline_ns: i128) bool {
-        const t0 = nowNs();
-        while (word.load(.acquire) == still_eq) {
-            if (nowNs() - t0 > SPIN_NS) break;
-            std.atomic.spinLoopHint();
-        }
-        if (word.load(.acquire) != still_eq) return true;
-        while (true) {
-            var to: ?u64 = null;
-            if (deadline_ns >= 0) {
-                const left = deadline_ns - nowNs();
-                if (left <= 0) return word.load(.acquire) != still_eq;
-                to = @intCast(left);
-            }
-            futexWait(@ptrCast(word), still_eq, to);
-            if (word.load(.acquire) != still_eq) return true;
-            if (deadline_ns >= 0 and nowNs() >= deadline_ns) return false;
-        }
-    }
-
-    fn statSize(fd: std.c.fd_t) ?usize {
-        switch (builtin.os.tag) {
-            .linux => {
-                var sx: std.os.linux.Statx = undefined;
-                if (std.c.statx(fd, "", std.os.linux.AT.EMPTY_PATH, std.os.linux.STATX.BASIC_STATS, &sx) != 0) return null;
-                return @intCast(sx.size);
-            },
-            else => {
-                var st: std.c.Stat = undefined;
-                if (std.c.fstat(fd, &st) != 0) return null;
-                return @intCast(st.size);
-            },
-        }
+    fn spinOrPark(
+        self: *Channel,
+        is_write_seq: bool,
+        word: *const std.atomic.Value(u32),
+        waiters: *std.atomic.Value(u32),
+        still_eq: u32,
+        deadline_ns: i128,
+    ) bool {
+        return self.events.waitWord(is_write_seq, word, waiters, still_eq, deadline_ns, SPIN_NS);
     }
 
     fn mapFile(path: [*:0]const u8, capacity: u64, is_create: bool) !Channel {
-        var ch = Channel{ .mm = &.{}, .capacity = 0 };
         if (capacity > std.math.maxInt(i64) - HEADER) return error.Truncate;
-        const fd = std.c.open(path, .{ .ACCMODE = .RDWR, .CREAT = is_create, .TRUNC = is_create }, @as(std.c.mode_t, 0o600));
-        if (fd < 0) {
-            if (!is_create and std.c.errno(fd) == .NOENT) return error.NotReady;
-            return error.Open;
-        }
-        defer _ = std.c.close(fd);
-        const size: usize = if (is_create) HEADER + @max(capacity, 1) else statSize(fd) orelse return error.Stat;
-        if (size <= HEADER) return error.NotReady;
-        if (is_create and std.c.ftruncate(fd, @intCast(size)) != 0) return error.Truncate;
-        ch.capacity = if (is_create) capacity else size - HEADER;
-        ch.mm = try std.posix.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
-        errdefer std.posix.munmap(ch.mm);
-        // O_TRUNC followed by ftruncate zero-fills the header, including MAGIC.
+        const path_slice = std.mem.span(path);
+        var mapping = if (is_create)
+            os.MappedFile.create(path_slice, HEADER + @max(capacity, 1), false) catch |err| return switch (err) {
+                error.TruncateFailed => error.Truncate,
+                else => error.Open,
+            }
+        else
+            os.MappedFile.openExisting(path_slice, HEADER + 1) catch |err| return switch (err) {
+                error.NotFound, error.FileTooSmall, error.NotReady => error.NotReady,
+                error.StatFailed => error.Stat,
+                else => error.Open,
+            };
+        errdefer mapping.close();
+
+        var events = try os.CrossProcessEvents.open(path_slice);
+        errdefer events.close();
+
+        const ch = Channel{
+            .mm = mapping.bytes,
+            .mapping = mapping,
+            .events = events,
+            .capacity = if (is_create) capacity else mapping.bytes.len - HEADER,
+        };
         if (!is_create) {
             const magic: *const std.atomic.Value(u32) = @ptrCast(@alignCast(ch.mm.ptr + OFF_MAGIC));
             if (magic.load(.acquire) != lsp1.LSP1_MAGIC) return error.NotReady;
@@ -192,6 +152,8 @@ pub const Channel = struct {
         wr32(&ch, OFF_NDIM, ndim);
         @memset(ch.mm[OFF_NAME..][0..24], 0);
         @memcpy(ch.mm[OFF_NAME..][0..@min(name.len, 23)], name[0..@min(name.len, 23)]);
+        wr32(&ch, OFF_W_WAITERS, 0);
+        wr32(&ch, OFF_R_WAITERS, 0);
         std.mem.writeInt(u64, ch.mm[OFF_CAP..][0..8], capacity, .little);
         wr32(&ch, OFF_ABI, lsp1.LSP1_ABI_VERSION);
         const mg: *std.atomic.Value(u32) = @ptrCast(@alignCast(ch.mm.ptr + OFF_MAGIC));
@@ -219,8 +181,8 @@ pub const Channel = struct {
     }
 
     pub fn close(ch: *Channel) void {
-        if (ch.mm.len == 0) return;
-        std.posix.munmap(ch.mm);
+        ch.events.close();
+        ch.mapping.close();
         ch.mm = &.{};
     }
 
@@ -233,7 +195,7 @@ pub const Channel = struct {
             const w = wseq(ch).load(.acquire);
             const r = rseq(ch).load(.acquire);
             if (r == w) break;
-            if (!ch.spinOrPark(rseq(ch), r, deadline)) return error.Timeout;
+            if (!ch.spinOrPark(false, rseq(ch), rWaiters(ch), r, deadline)) return error.Timeout;
         }
         const seq = wseq(ch).load(.acquire) + 1;
         wr32(ch, OFF_SHAPE + 0, shape[0]);
@@ -242,15 +204,14 @@ pub const Channel = struct {
         wr32(ch, OFF_NDIM, if (shape[2] != 0) 3 else if (shape[1] != 0) 2 else if (shape[0] != 0) 1 else 0);
         wr32(ch, OFF_FLAGS, flags | (if (end) FLAG_END else 0));
         @memcpy(ch.mm[HEADER..][0..payload.len], payload);
-        wseq(ch).store(seq, .release); // payload visible before seq
-        futexWake(@ptrCast(wseq(ch)));
+        ch.events.publishAndWake(true, wseq(ch), wWaiters(ch), seq); // payload visible before seq
         return seq;
     }
 
     /// Wait for the next record (peek/ack then valid). timeout_s<0 = forever.
     pub fn wait(ch: *Channel, timeout_s: f64) !void {
         const deadline: i128 = if (timeout_s < 0) -1 else nowNs() + @as(i128, @intFromFloat(timeout_s * 1e9));
-        if (!ch.spinOrPark(wseq(ch), ch.seen, deadline)) return error.Timeout;
+        if (!ch.spinOrPark(true, wseq(ch), wWaiters(ch), ch.seen, deadline)) return error.Timeout;
         ch.seen = wseq(ch).load(.acquire);
     }
 
@@ -291,19 +252,17 @@ pub const Channel = struct {
     }
 
     pub fn ack(ch: *Channel) void {
-        rseq(ch).store(ch.seen, .release);
-        futexWake(@ptrCast(rseq(ch)));
+        ch.events.publishAndWake(false, rseq(ch), rWaiters(ch), ch.seen);
     }
 };
 
-/// /dev/shm on Linux; /tmp on macOS (LSP1_SHM_DIR overrides both) —
+/// /dev/shm on Linux; /tmp on macOS; %TEMP% on Windows (LSP1_SHM_DIR overrides all) —
 /// same mapping as lsp1.c / mailbox.py.
 pub fn sessionDir(buf: []u8, session: []const u8) ![]u8 {
-    const env = std.c.getenv("LSP1_SHM_DIR");
-    const base: []const u8 = if (env) |e| std.mem.span(e) else if (builtin.os.tag == .macos) "/tmp" else "/dev/shm";
+    var base_buf: [lsp1.LSP1_PATH_MAX]u8 = undefined;
+    const base = os.defaultShmDir(&base_buf);
     const path = try std.fmt.bufPrint(buf, "{s}/layersplice-{s}", .{ base, session });
-    const z = try std.posix.toPosixPath(path);
-    _ = std.c.mkdir(&z, 0o700);
+    os.mkdir(path);
     return path;
 }
 
@@ -345,7 +304,7 @@ fn createChannelEntry(alloc: std.mem.Allocator, session: []const u8, ent: []cons
     const path = try channelPath(&pbuf, session, name);
     const pz = try alloc.dupeSentinel(u8, path, 0);
     defer alloc.free(pz);
-    _ = std.c.unlink(pz);
+    os.unlink(path);
     var ch = try Channel.create(pz, name, cap, dt, ndim);
     ch.close();
 }
@@ -383,19 +342,14 @@ pub fn attachNamed(alloc: std.mem.Allocator, session: []const u8, name: []const 
 }
 
 pub fn pathExists(path: [*:0]const u8) bool {
-    return std.c.access(path, std.c.F_OK) == 0;
+    return os.pathExists(std.mem.span(path));
 }
 
 /// Do not publish to a slot whose reader failed during model loading.
 pub fn waitReady(child: *std.process.Child, path: ?[:0]const u8, timeout_s: f64) !void {
     const deadline = nowNs() + @as(i128, @intFromFloat(timeout_s * 1e9));
     while (true) {
-        const pid = child.id orelse return error.WorkerExited;
-        var status: c_int = 0;
-        if (std.c.waitpid(pid, &status, std.c.W.NOHANG) == pid) {
-            child.id = null;
-            return error.WorkerExited;
-        }
+        if (os.childHasExited(child)) return error.WorkerExited;
         if (path) |p| {
             if (pathExists(p)) return;
             if (nowNs() >= deadline) return error.WorkerNotReady;
@@ -412,10 +366,11 @@ test "only an absent ulock deadline means forever" {
 }
 
 test "open waits for publication, not just ftruncate" {
-    var buf: [128]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&buf, "/tmp/lsp-publish-{d}-{d}", .{ std.c.getpid(), nowNs() }, 0);
+    var tbuf: [lsp1.LSP1_PATH_MAX]u8 = undefined;
+    var buf: [lsp1.LSP1_PATH_MAX]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&buf, "{s}/lsp-publish-{d}-{d}", .{ os.tempDir(&tbuf), os.getpid(), nowNs() }, 0);
     var ch = try Channel.mapFile(path, 4, true);
-    defer _ = std.c.unlink(path);
+    defer os.unlink(path);
     defer ch.close();
     try std.testing.expectError(error.Timeout, Channel.open(path, false, 0.002));
     const writer = struct {
@@ -434,10 +389,11 @@ test "open waits for publication, not just ftruncate" {
 }
 
 test "replacement consumer resumes from the last ack, not sequence zero" {
-    var buf: [128]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&buf, "/tmp/lsp-resume-{d}-{d}", .{ std.c.getpid(), nowNs() }, 0);
+    var tbuf: [lsp1.LSP1_PATH_MAX]u8 = undefined;
+    var buf: [lsp1.LSP1_PATH_MAX]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&buf, "{s}/lsp-resume-{d}-{d}", .{ os.tempDir(&tbuf), os.getpid(), nowNs() }, 0);
     var prod = try Channel.create(path, "resume", 4, DTYPE_U32, 3);
-    defer _ = std.c.unlink(path);
+    defer os.unlink(path);
     defer prod.close();
     _ = try prod.produce("prev", .{ 1, 1, 1 }, 0, false);
     var first = try Channel.open(path, false, 1);
@@ -470,17 +426,18 @@ test "channelPath composes the session shm path" {
     try std.testing.expect(std.mem.endsWith(u8, p, "layersplice-sess1/drv2a.shm"));
 }
 
-extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-
 test "sessionDir honors LSP1_SHM_DIR on every OS" {
-    _ = setenv("LSP1_SHM_DIR", "/tmp/ns-test-shm", 1);
-    defer _ = unsetenv("LSP1_SHM_DIR");
+    var tbuf: [lsp1.LSP1_PATH_MAX]u8 = undefined;
+    var root_buf: [lsp1.LSP1_PATH_MAX]u8 = undefined;
+    const root = try std.fmt.bufPrintSentinel(&root_buf, "{s}/ns-test-shm", .{os.tempDir(&tbuf)}, 0);
+    os.setEnv("LSP1_SHM_DIR", root);
+    defer os.unsetEnv("LSP1_SHM_DIR");
     var b: [lsp1.LSP1_PATH_MAX]u8 = undefined;
     const p = try sessionDir(&b, "envsess");
-    try std.testing.expectEqualStrings("/tmp/ns-test-shm/layersplice-envsess", p);
-    const pz = std.posix.toPosixPath(p) catch return;
-    _ = std.c.rmdir(&pz);
+    var exp_buf: [lsp1.LSP1_PATH_MAX]u8 = undefined;
+    const expected = try std.fmt.bufPrint(&exp_buf, "{s}/layersplice-envsess", .{root});
+    try std.testing.expectEqualStrings(expected, p);
+    os.rmdir(p);
 }
 
 test "peek saturates nbytes on a corrupt shape product" {

@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const os = @import("os_compat.zig");
 const listen = @import("listen.zig");
 
 const Engine = struct {
@@ -306,72 +307,14 @@ fn writeJson(req: *std.http.Server.Request, status: std.http.Status, body: []con
 }
 
 fn nowUs() i128 {
-    if (builtin.os.tag == .windows) {
-        // QueryPerformanceCounter: monotonic, ~100 ns resolution
-        var qpc: w32.LARGE_INTEGER = undefined;
-        _ = QueryPerformanceCounter(&qpc);
-        var freq: w32.LARGE_INTEGER = undefined;
-        _ = QueryPerformanceFrequency(&freq);
-        const f: i128 = @intCast(freq);
-        return @divTrunc(@as(i128, qpc) * 1_000_000, f);
-    }
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
+    return os.nowUs();
 }
 
 fn realUs() i128 {
-    if (builtin.os.tag == .windows) {
-        // Unix epoch via FILETIME (1601-based, 100 ns ticks)
-        var ft: w32.FILETIME = undefined;
-        GetSystemTimeAsFileTime(&ft);
-        const ticks: i128 = (@as(i128, ft.dwHighDateTime) << 32) | @as(i128, ft.dwLowDateTime);
-        return @divTrunc(ticks - 116_444_736_000_000_000, 10);
-    }
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.REALTIME, &ts);
-    return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
+    return os.realUs();
 }
 
-extern "kernel32" fn CloseHandle(hObject: w32.HANDLE) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
-
-extern "kernel32" fn QueryPerformanceCounter(lpPerformanceCount: *w32.LARGE_INTEGER) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
-extern "kernel32" fn QueryPerformanceFrequency(lpFrequency: *w32.LARGE_INTEGER) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
-extern "kernel32" fn GetSystemTimeAsFileTime(lpSystemTimeAsFileTime: *w32.FILETIME) callconv(.{ .x86_64_win = .{} }) void;
-
-extern "kernel32" fn WriteFile(
-    hFile: w32.HANDLE,
-    lpBuffer: [*]const u8,
-    nNumberOfBytesToWrite: w32.DWORD,
-    lpNumberOfBytesWritten: ?*w32.DWORD,
-    lpOverlapped: ?*anyopaque,
-) callconv(.{ .x86_64_win = .{} }) w32.BOOL;
-
-extern "kernel32" fn CreateFileW(
-    lpFileName: [*:0]const u16,
-    dwDesiredAccess: w32.DWORD,
-    dwShareMode: w32.DWORD,
-    lpSecurityAttributes: ?*anyopaque,
-    dwCreationDisposition: w32.DWORD,
-    dwFlagsAndAttributes: w32.DWORD,
-    hTemplateFile: ?*anyopaque,
-) callconv(.{ .x86_64_win = .{} }) w32.HANDLE;
-
-const w32 = struct {
-    const DWORD = u32;
-    const HANDLE = ?*anyopaque;
-    const INVALID_HANDLE_VALUE: HANDLE = @ptrFromInt(~@as(usize, 0)); // -1 as handle
-    const FILE_WRITE_DATA: DWORD = 0x0002;
-    const FILE_APPEND_DATA: DWORD = 0x0004;
-    const FILE_SHARE_READ: DWORD = 0x0001;
-    const OPEN_ALWAYS: DWORD = 4;
-    const FILE_ATTRIBUTE_NORMAL: DWORD = 0x80;
-    const BOOL = c_int;
-    const SOCKET = usize;
-    const LARGE_INTEGER = i64;
-    const FILETIME = extern struct { dwLowDateTime: DWORD, dwHighDateTime: DWORD };
-    const ULONG = u32;
-};
+const w32 = os.w32;
 
 var log_mutex: std.Io.Mutex = .init;
 var telem_mutex: std.Io.Mutex = .init;
@@ -400,7 +343,7 @@ fn printAccess(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, telem_fd
             var off: usize = 0;
             while (off < line_buf.len) {
                 var written: w32.DWORD = 0;
-                if (WriteFile(fd, line_buf.ptr + off, @intCast(line_buf.len - off), &written, null) == 0 or written == 0) return;
+                if (w32.WriteFile(fd, line_buf.ptr + off, @intCast(line_buf.len - off), &written, null) == 0 or written == 0) return;
                 off += written;
             }
         } else {
@@ -408,7 +351,11 @@ fn printAccess(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, telem_fd
                 .{ .base = json.ptr, .len = json.len },
                 .{ .base = &nl, .len = 1 },
             };
-            _ = std.os.linux.writev(fd, @ptrCast(&bufs), bufs.len);
+            if (builtin.os.tag == .linux) {
+                _ = std.os.linux.writev(fd, @ptrCast(&bufs), bufs.len);
+            } else {
+                _ = std.c.writev(fd, @ptrCast(&bufs), @intCast(bufs.len));
+            }
         }
     }
 }
@@ -429,7 +376,7 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
             // UTF-16 path, append-only handle; INVALID_HANDLE_VALUE -> null
             const wpath_len = std.unicode.utf8ToUtf16LeAllocZ(alloc, p) catch break :blk null;
             defer alloc.free(wpath_len);
-            const handle = CreateFileW(
+            const handle = w32.CreateFileW(
                 wpath_len.ptr,
                 w32.FILE_APPEND_DATA,
                 w32.FILE_SHARE_READ,
@@ -458,9 +405,11 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
     } else null;
     defer if (telem_fd) |fd| {
         if (builtin.os.tag == .windows) {
-            _ = CloseHandle(fd);
-        } else {
+            _ = w32.CloseHandle(fd);
+        } else if (builtin.os.tag == .linux) {
             _ = std.os.linux.close(fd);
+        } else {
+            _ = std.c.close(fd);
         }
     };
     var route_file = try std.Io.Dir.cwd().openFile(io, cfg.route_json_path, .{});

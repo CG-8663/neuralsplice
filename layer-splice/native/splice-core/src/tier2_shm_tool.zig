@@ -1,18 +1,18 @@
 // tier2_shm_tool.zig — CLI helper for cross-process Zig <-> Python SHM tests
 // and <50 ns pollAdvisory microbenchmarking.
 const std = @import("std");
+const os = @import("os_compat.zig");
 const bridge = @import("tier2_bridge.zig");
 
 fn nowNs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+    return os.nowNs();
 }
 
 pub fn main(init: std.process.Init) !void {
     const alloc = init.gpa;
-    const args = try init.minimal.args.toSlice(alloc);
-    defer alloc.free(args);
+    var args_list = try os.ArgsList.init(alloc, init.minimal.args);
+    defer args_list.deinit();
+    const args = args_list.items;
 
     if (args.len < 3) {
         std.debug.print("usage: tier2-shm-tool <create|push-and-poll|bench> <shm_path> [step_or_iters]\n", .{});
@@ -37,7 +37,7 @@ pub fn main(init: std.process.Init) !void {
         });
         var buf: [256]u8 = undefined;
         const msg = try std.fmt.bufPrint(&buf, "{{\"ok\":true,\"cmd\":\"create\",\"telem_seq\":{d},\"step\":16}}\n", .{b.regionConst().telemetry.telem_seq});
-        _ = std.c.write(1, msg.ptr, msg.len);
+        os.FileHandle.stdout().writeAll(msg) catch {};
         return;
     }
 
@@ -62,7 +62,7 @@ pub fn main(init: std.process.Init) !void {
             try std.fmt.bufPrint(&buf, "{{\"ok\":true,\"hit\":false,\"poll_ns\":{d},\"stale\":{d},\"torn\":{d}}}\n", .{
                 poll_ns, b.local_stale, b.local_torn,
             });
-        _ = std.c.write(1, msg.ptr, msg.len);
+        os.FileHandle.stdout().writeAll(msg) catch {};
         return;
     }
 
@@ -101,7 +101,7 @@ pub fn main(init: std.process.Init) !void {
         const ns_per_poll = @as(f64, @floatFromInt(t1 - t0)) / @as(f64, @floatFromInt(iters));
         var buf: [256]u8 = undefined;
         const msg = try std.fmt.bufPrint(&buf, "{{\"ok\":true,\"iters\":{d},\"ns_per_poll\":{d:.3},\"acc\":{d}}}\n", .{ iters, ns_per_poll, acc });
-        _ = std.c.write(1, msg.ptr, msg.len);
+        os.FileHandle.stdout().writeAll(msg) catch {};
         return;
     }
 

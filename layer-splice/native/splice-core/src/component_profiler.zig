@@ -1,4 +1,5 @@
 const std = @import("std");
+const os = @import("os_compat.zig");
 const mailbox = @import("mailbox.zig");
 const metacontroller = @import("metacontroller.zig");
 const router = @import("component_router.zig");
@@ -374,9 +375,7 @@ const WorkerRun = struct {
 var probe_serial: u32 = 0;
 
 fn nowUs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
+    return os.nowUs();
 }
 
 fn attachChannel(alloc: std.mem.Allocator, session: []const u8, name: []const u8) !*mailbox.Channel {
@@ -402,13 +401,15 @@ fn startWorker(
     want_report: bool,
 ) !WorkerRun {
     probe_serial += 1;
-    const session = try std.fmt.allocPrint(alloc, "prof-{d}-{d}-{s}", .{ std.c.getpid(), probe_serial, label });
+    const pid = os.getpid();
+    const session = try std.fmt.allocPrint(alloc, "prof-{d}-{d}-{s}", .{ pid, probe_serial, label });
     errdefer alloc.free(session);
     const out_spec = if (last) "in:u32:1x512;out:u32:1x512" else "in:u32:1x512;out:fp32:1x1x65536";
     try mailbox.createChannelsSpec(alloc, session, out_spec);
 
+    var tbuf: [256]u8 = undefined;
     const report_path = if (want_report)
-        try std.fmt.allocPrint(alloc, "/tmp/component-profiler-report-{d}-{d}.json", .{ std.c.getpid(), probe_serial })
+        try std.fmt.allocPrint(alloc, "{s}/component-profiler-report-{d}-{d}.json", .{ os.tempDir(&tbuf), pid, probe_serial })
     else
         null;
     errdefer if (report_path) |p| alloc.free(p);
@@ -432,7 +433,7 @@ fn startWorker(
     errdefer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
     const ready = try std.fmt.allocPrintSentinel(alloc, "{s}/ready", .{dir}, 0);
     defer alloc.free(ready);
-    _ = std.c.unlink(ready);
+    os.unlink(ready);
     try argv.appendSlice(alloc, &.{ "--ready-file", ready });
     var threads: [16]u8 = undefined;
     var gpu: [16]u8 = undefined;
@@ -776,7 +777,8 @@ test "engine discovery finds only executable local workers" {
     defer th.deinit();
     const io = th.io();
 
-    const root = try std.fmt.allocPrint(alloc, "/tmp/component-profiler-test-{d}", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const root = try std.fmt.allocPrint(alloc, "{s}/component-profiler-test-{d}", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(root);
     const cwd = std.Io.Dir.cwd();
     cwd.deleteTree(io, root) catch {};
@@ -821,7 +823,8 @@ test "hardware profile persists atomically and round-trips" {
     profile.components[@intFromEnum(Component.prefill)] = .{ .samples = 5, .p50_us = 1200.0, .p95_us = 1500.0, .jitter = 1.25, .mem_mib = 900.0 };
     profile.components[@intFromEnum(Component.attention)] = .{ .samples = 5, .p50_us = 80.0, .p95_us = 95.0, .jitter = 1.1875, .mem_mib = 900.0 };
 
-    const path = try std.fmt.allocPrint(alloc, "/tmp/component-profile-{d}.json", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const path = try std.fmt.allocPrint(alloc, "{s}/component-profile-{d}.json", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(path);
     defer std.Io.Dir.deleteFileAbsolute(io, path) catch {};
     const tmp_path = try std.fmt.allocPrint(alloc, "{s}.tmp", .{path});

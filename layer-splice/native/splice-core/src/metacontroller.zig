@@ -18,6 +18,7 @@
 // using `telemetry.MetaFeatures.toTraceFeatures()` matching `docs/metacontroller-formats.md`.
 const std = @import("std");
 const builtin = @import("builtin");
+const os = @import("os_compat.zig");
 const telemetry = @import("telemetry.zig");
 const splm = @import("splm.zig");
 const trace = @import("trace.zig");
@@ -534,9 +535,7 @@ pub const ControllerStats = struct {
 };
 
 fn nowNs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+    return os.nowNs();
 }
 
 /// Live Splice Metacontroller Head (Pillar A Telemetry + Pillar B Lossless Steering
@@ -1987,7 +1986,8 @@ test "host profile: a file loads the fields a decision reads and refuses other v
 }
 test "host profile: loadHostProfile reads a file and names why it could not" {
     const alloc = std.testing.allocator;
-    const path = try std.fmt.allocPrint(alloc, "/tmp/host-profile-{d}.json", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const path = try std.fmt.allocPrint(alloc, "{s}/host-profile-{d}.json", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(path);
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
 
@@ -2494,7 +2494,7 @@ test "Metacontroller ReleaseFast decision under 5 us and SPLM load under 1 ms" {
         samples[2][i] = res.splm_bandit_mean_us;
         samples[3][i] = res.weight_load_us;
     }
-    const strict = if (std.c.getenv("SPLICE_STRICT_BENCH")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
+    const strict = os.getEnvEq("SPLICE_STRICT_BENCH", "1");
     const budgets: [4]f64 = if (strict)
         .{ 10, 5, 5, 1000 }
     else
@@ -2511,7 +2511,8 @@ test "--mc-state roundtrip preserves bandit arrays" {
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = try std.fmt.allocPrint(alloc, "/tmp/mc-state-roundtrip-{d}.json", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const path = try std.fmt.allocPrint(alloc, "{s}/mc-state-roundtrip-{d}.json", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(path);
     std.Io.Dir.cwd().deleteFile(io, path) catch {};
     defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
@@ -2544,7 +2545,8 @@ test "--mc-state: a checkpoint this build cannot trust starts the bandit cold, a
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = try std.fmt.allocPrint(alloc, "/tmp/mc-state-refuse-{d}.json", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const path = try std.fmt.allocPrint(alloc, "{s}/mc-state-refuse-{d}.json", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(path);
     defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
 
@@ -2582,7 +2584,8 @@ test "adaptive: a rejecting request parks on monolith, and a restart resumes the
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = try std.fmt.allocPrint(alloc, "/tmp/mc-adaptive-{d}.json", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const path = try std.fmt.allocPrint(alloc, "{s}/mc-adaptive-{d}.json", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(path);
     std.Io.Dir.cwd().deleteFile(io, path) catch {};
     defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
@@ -3110,7 +3113,8 @@ test "online bandit: reward learning, regime-shift re-explore, persistence" {
     defer threaded.deinit();
     const io = threaded.io();
 
-    const path = try std.fmt.allocPrint(alloc, "/tmp/mc-state-online-{d}.json", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const path = try std.fmt.allocPrint(alloc, "{s}/mc-state-online-{d}.json", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(path);
     std.Io.Dir.cwd().deleteFile(io, path) catch {};
     defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
@@ -3245,7 +3249,8 @@ test "Expert plan checkpoint: emitted plan round-trips with identical remap" {
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = try std.fmt.allocPrint(alloc, "/tmp/expert-plan-{d}.json", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const path = try std.fmt.allocPrint(alloc, "{s}/expert-plan-{d}.json", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(path);
     std.Io.Dir.cwd().deleteFile(io, path) catch {};
     defer std.Io.Dir.cwd().deleteFile(io, path) catch {};

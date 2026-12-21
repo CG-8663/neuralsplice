@@ -36,6 +36,7 @@
 // metacontroller.zig — neither is imported here.
 
 const std = @import("std");
+const os = @import("os_compat.zig");
 
 pub const N_FEATURES = 8;
 pub const RING_CAP = 4096; // power of two
@@ -79,35 +80,15 @@ pub const Options = struct {
 };
 
 fn sleepNs(ns: u64) void {
-    var ts: std.c.timespec = .{ .sec = @intCast(ns / 1_000_000_000), .nsec = @intCast(ns % 1_000_000_000) };
-    _ = std.c.nanosleep(&ts, null);
+    os.sleepNs(ns);
 }
 
-fn writeAll(fd: std.c.fd_t, bytes: []const u8) !void {
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const n = std.c.write(fd, bytes.ptr + off, bytes.len - off);
-        if (n < 0 and std.c.errno(n) == .INTR) continue;
-        if (n <= 0) return error.Write;
-        off += @intCast(n);
-    }
+fn writeAll(file: os.FileHandle, bytes: []const u8) !void {
+    try file.writeAll(bytes);
 }
 
 fn readAll(alloc: std.mem.Allocator, path: []const u8, max: usize) ![]u8 {
-    const pz = try std.posix.toPosixPath(path);
-    const fd = std.c.open(&pz, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
-    if (fd < 0) return error.Open;
-    defer _ = std.c.close(fd);
-    const buf = try alloc.alloc(u8, max);
-    errdefer alloc.free(buf);
-    var n: usize = 0;
-    while (n < max) {
-        const r = std.c.read(fd, buf.ptr + n, max - n);
-        if (r < 0) return error.Read;
-        if (r == 0) break;
-        n += @intCast(r);
-    }
-    return try alloc.realloc(buf, n);
+    return os.readFileAlloc(alloc, path, max);
 }
 
 pub const Trace = struct {
@@ -122,7 +103,7 @@ pub const Trace = struct {
     dropped: std.atomic.Value(u64) = .init(0),
     emitted: std.atomic.Value(u64) = .init(0),
     running: std.atomic.Value(bool) = .init(true),
-    file: std.c.fd_t,
+    file: os.FileHandle,
     format: SinkFormat,
     flush_ms: u64,
     thr: ?std.Thread = null,
@@ -132,10 +113,8 @@ pub const Trace = struct {
         errdefer alloc.destroy(self);
         const ring = try alloc.alloc(Episode, RING_CAP);
         errdefer alloc.free(ring);
-        const pz = try std.posix.toPosixPath(path);
-        const file = std.c.open(&pz, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(std.c.mode_t, 0o644));
-        if (file < 0) return error.Open;
-        errdefer _ = std.c.close(file);
+        const file = try os.FileHandle.openWriteTrunc(path);
+        errdefer file.close();
         self.* = .{
             .alloc = alloc,
             .ring = ring,
@@ -221,16 +200,16 @@ pub const Trace = struct {
             sleepNs(self.flush_ms * std.time.ns_per_ms);
         }
         self.flushOnce() catch {};
-        _ = std.c.fsync(self.file);
+        self.file.sync();
     }
 
     pub fn deinit(self: *Trace) void {
         self.running.store(false, .release);
         if (self.thr) |thr| thr.join() else {
             self.flushOnce() catch {};
-            _ = std.c.fsync(self.file);
+            self.file.sync();
         }
-        _ = std.c.close(self.file);
+        self.file.close();
         self.alloc.free(self.ring);
         self.alloc.destroy(self);
     }
