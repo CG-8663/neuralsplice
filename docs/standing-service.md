@@ -89,6 +89,7 @@ git -C "$STRATA" apply "$PWD/receipts/2026-12-19-rtx3090-strata-e2e-managed/stra
 git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-prefix.patch"
 git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-prefill.patch"
 git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-parity.patch"
+git -C "$STRATA" apply "$PWD/layer-splice/native/strata-q4-sm86-win-exact.patch"
 cmake -S "$STRATA/engine/src/q4lite" -B "$STRATA/build" -DCMAKE_BUILD_TYPE=Release -DQ4LITE_BW_Q4=ON -DQ4LITE_CUDA_ARCH=86
 cmake --build "$STRATA/build" --target q4lite_gpu q4lite_core strata_zstd_dec -j8
 make -B -C layer-splice/native ls-worker-strata-q4 STRATA_SRC="$STRATA/engine" STRATA_Q4_BUILD="$STRATA/build"
@@ -101,6 +102,15 @@ multiple tokens. Exact mode now matches the serial GDN activation and
 shared-expert reduction order. Leave `STRATA_BW_Q4_WIN_TC_EXACT` unset:
 forcing tensor-core verification can change greedy tokens on the 3090.
 This trades some verification throughput for parity.
+
+The SM86 exact-window patch reclaims most of that throughput: exact verify
+windows take the grouped MoE kernels (each expert slab read once per tile,
+bit-identical to the per-pair kernels — `q4_win_grouped_test` proves 0 ULP
+at N = 1..64 on an RTX 3090) instead of re-decoding every expert per token
+pair, and re-enable the Wide-32/64 linear-suffix verify path that exact mode
+had collateral-disabled (all its ops are the same per-row kernels at any N).
+The tensor-core expert path stays off in exact windows — it is lossy off
+Blackwell.
 
 Keep the PLE GGUF, DFlash2 pack and `tokenizer.json` beside the model.
 The 3090 build uses the optimized cold prefill path by default. It keeps FP16 KV
