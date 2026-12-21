@@ -65,3 +65,17 @@ def test_proxy_passthrough_and_stats(stack):
 def test_proxy_health(stack):
     with urllib.request.urlopen(stack + "/health", timeout=10) as resp:
         assert resp.status == 200
+
+
+def test_state_topology_advertises_kvqsa_without_gguf(stack):
+    status, caps = http_json(stack + "/v1/oecp/capabilities")
+    assert status == 200
+    kvqsa = caps["models"][0]["state_topology"]["kvqsa"]
+    # no GGUF was declared: facts stay null, never guessed — only the wire
+    # encoding the adapter speaks is named.
+    assert kvqsa == {
+        "summary_encoding": "xkv-kvqsa-bitset/1",
+        "kv_layers_declared": None,
+        "swa_window_tokens": None,
+        "swa_global_pattern": None,
+    }

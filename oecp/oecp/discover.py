@@ -17,7 +17,7 @@ import urllib.request
 from typing import Any
 
 from . import OECP_VERSION, OECP_VOCAB_PROBE_V1
-from .fingerprint import compute_vocab_fingerprint, gguf_model_facts
+from .fingerprint import compute_vocab_fingerprint, gguf_attention_facts, gguf_model_facts
 from .parallelism import parse_parallelism
 
 TIMEOUT_S = 5.0
@@ -185,6 +185,7 @@ def build_capabilities(
             entry["tokenizer"] = {"vocab_fingerprint": None, "probe_version": 1}
         arch = entry["architecture"]
         topology_kind = _ARCH_TOPOLOGY.get(arch, "unknown")
+        attn = gguf_attention_facts(gguf_path) if gguf_path else {}
         entry["state_topology"] = {
             "kind": topology_kind,
             "kv_layers": [],
@@ -196,6 +197,16 @@ def build_capabilities(
             "dim_order": "undeclared",
             "hadamard_k": 0,
             "hadamard_v": 0,
+            # KVQSA (#15780): the hybrid SWA/global mask facts a top-K page
+            # handoff needs. Fields the GGUF does not declare stay null;
+            # "encoding" names the wire format the adapter speaks, not a
+            # claim the upstream can produce the summary.
+            "kvqsa": {
+                "summary_encoding": "xkv-kvqsa-bitset/1",
+                "kv_layers_declared": attn.get("n_layer"),
+                "swa_window_tokens": attn.get("sliding_window"),
+                "swa_global_pattern": attn.get("sliding_window_pattern"),
+            },
         }
         # An L0 shim cannot substantiate any exactness claim beyond the
         # fail-closed defaults; batched verify width 1 is always honest.
