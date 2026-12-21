@@ -193,11 +193,36 @@ class _Prefix:
     layout: tuple
     tokens: bytes
     layers: abc.Sequence[tuple[EncodedTensor, EncodedTensor]]  # in memory, or ssd_kv.SpilledLayers
+    desc: "Descriptor | None" = None  # the reply's descriptor; lets a shorter slice re-digest
 
 
 def _prefix_layout(d: Descriptor) -> tuple:
     return (d.tail_offset_tokens, d.n_layer, tuple(d.kv_layers), d.n_head_kv, d.head_dim,
             d.head_dim_v, d.rope_style, d.rope_theta, d.pos0)
+
+
+def slice_prefix(snap: _Prefix, end: int) -> _Prefix:
+    """A `snap` trimmed to `end` tokens: views into its arrays plus a desc for the new tail.
+
+    Only in-memory layers slice free of charge; callers refuse disk-spilled snapshots."""
+    if snap.desc is None:
+        raise ValueError("prefix snapshot carries no descriptor to slice by")
+    if not 0 < end <= len(snap.tokens) // 4:
+        raise ValueError("prefix slice length outside the snapshot")
+    desc = replace(snap.desc, tail_offset_tokens=end, n_tokens=end)
+    layers = [(slice_tokens(k, 0, end), slice_tokens(v, 0, end)) for k, v in snap.layers]
+    return _Prefix(_prefix_layout(desc), snap.tokens[: 4 * end], layers, desc)
+
+
+def slice_digest(snap: _Prefix, end: int, ids) -> str:
+    """The digest a producer computes for `snap`'s first `end` tokens, without a round trip.
+
+    `ids` are the request's token ids; snap.tokens[:end] == ids[:end] must already hold."""
+    if snap.desc is None:
+        raise ValueError("prefix snapshot carries no descriptor to re-digest")
+    ks = [k for k, _ in snap.layers]
+    vs = [v for _, v in snap.layers]
+    return prefix_digest(replace(snap.desc, tail_offset_tokens=end), ids, ks, vs)
 
 
 def _copy_prefix(tensor: EncodedTensor, end: int) -> EncodedTensor:
@@ -409,7 +434,7 @@ class Reader:
         ids = self.tokens[:tail].tobytes()
         if self._prefix is None:
             layers = [(_copy_prefix(k, tail), _copy_prefix(v, tail)) for k, v in pairs]
-            self._prefix_cache[self._cache_key] = _Prefix(_prefix_layout(desc), ids, layers)
+            self._prefix_cache[self._cache_key] = _Prefix(_prefix_layout(desc), ids, layers, desc)
         elif self._prefix.tokens != ids:
             raise ValueError("XKV prefix token IDs changed")
 

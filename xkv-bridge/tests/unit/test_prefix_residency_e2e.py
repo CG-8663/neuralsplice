@@ -141,20 +141,25 @@ def test_a_prefix_kept_on_disk_restores_byte_identically(tmp_path, n):
         spill.close()
 
 
-def test_a_rewritten_prefix_frees_the_old_pages(tmp_path):
+def test_a_rewritten_prefix_is_kept_until_lru_eviction_frees_its_pages(tmp_path):
     n = 4096
     shared = np.arange(n - TAIL, dtype=np.int64)
     spill = ssd_kv.PrefixSpill(ssd_kv.BlockStore(str(tmp_path), 64 * 1024))
     try:
         with positional_server(tmp_path) as (_engine, addr):
             cache: dict = {}
-            node.fetch(addr, np.concatenate([shared, np.arange(TAIL)]), prefix_tokens=len(shared),
-                       prefix_cache=cache, prefix_spill=spill)
+            prompts = [np.concatenate([shared + i * n, np.arange(TAIL)])
+                       for i in range(node.PREFIX_CACHE_SLOTS + 1)]
+            node.fetch(addr, prompts[0], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
             one = spill.store.used_pages
-            node.fetch(addr, np.concatenate([shared + n, np.arange(TAIL)]), prefix_tokens=len(shared),
-                       prefix_cache=cache, prefix_spill=spill)
-            assert len(cache[addr]) == 1 and spill.store.used_pages == one
-            assert spill.store.file_pages == 2 * one  # the new prefix lands before the old one is freed
+            node.fetch(addr, prompts[1], prefix_tokens=len(shared), prefix_cache=cache, prefix_spill=spill)
+            # The LRU keeps both rewritten prefixes: reusing the old one no longer costs a miss.
+            assert len(cache[addr]) == 2 and spill.store.used_pages == 2 * one
+            for prompt in prompts[2:]:
+                node.fetch(addr, prompt, prefix_tokens=len(shared), prefix_cache=cache,
+                           prefix_spill=spill)
+            assert len(cache[addr]) == node.PREFIX_CACHE_SLOTS
+            assert spill.store.used_pages == node.PREFIX_CACHE_SLOTS * one
     finally:
         spill.close()
 
@@ -211,17 +216,16 @@ def test_a_full_disk_keeps_the_prefix_in_memory_and_the_request_succeeds(tmp_pat
         spill.close()
 
 
-def test_tail_is_never_held_and_a_rewritten_prefix_evicts(tmp_path):
+def test_tail_is_never_held_and_a_rewritten_prefix_is_kept_too(tmp_path):
     n = 16384
     shared = np.arange(n - TAIL, dtype=np.int64)
     other = np.concatenate([shared + n, np.arange(TAIL)])  # a rewritten prefix is unusable
     with positional_server(tmp_path) as (_engine, addr):
         cache: dict = {}
         node.fetch(addr, np.concatenate([shared, np.arange(TAIL)]), prefix_tokens=len(shared), prefix_cache=cache)
-        snap = dict(cache[addr])
         node.fetch(addr, other, prefix_tokens=len(shared), prefix_cache=cache)
-        # APP: the stale snapshot is evicted first; only the new prefix survives.
-        assert set(cache[addr]) != set(snap) and len(cache[addr]) == 1
+        # Multi-slot: the rewritten snapshot only leaves under LRU pressure, so both stay.
+        assert len(cache[addr]) == 2
         s: dict = {}
         hit, _ = node.fetch(
             addr,
@@ -232,3 +236,12 @@ def test_tail_is_never_held_and_a_rewritten_prefix_evicts(tmp_path):
         )
         assert hit.desc.extra["prefix_hit"] is True
         assert s["rx_bytes"] == costmodel.stream_bytes(hit.desc, node.CHUNK_TOKENS)
+        # The original conversation prefix still hits as well.
+        again, _ = node.fetch(
+            addr,
+            np.concatenate([shared, 4_000_000 + np.arange(TAIL)]),
+            prefix_tokens=len(shared),
+            prefix_cache=cache,
+        )
+        assert again.desc.extra["prefix_hit"] is True
+        assert again.desc.tail_offset_tokens == len(shared)

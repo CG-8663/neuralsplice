@@ -20,6 +20,7 @@ import socket
 import struct
 import sys
 import time
+from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
 
@@ -33,6 +34,8 @@ PREFIX_FLAG = 1 << 31  # older nodes reject this count before reading a differen
 PREFIX = struct.Struct("<I32s")  # shared token count and digest already held by the receiver
 CHUNK_TOKENS = 1024
 MAX_TOKENS = 1 << 20  # a request above this is refused before its ids are read
+PREFIX_BLOCK_TOKENS = 256  # a partial prefix salvage keeps whole token blocks only
+PREFIX_CACHE_SLOTS = 4  # snapshots kept per prefill node; the least recently hit goes first
 F16 = wire.TensorFormat("f16")
 
 
@@ -258,13 +261,83 @@ def recurrent_ok(seq: wire.Sequence) -> bool:
     return True
 
 
+def _lcp_tokens(a: bytes, ids: np.ndarray, cap: int) -> int:
+    """Tokens shared by stored ids `a` and the request `ids`, capped at `cap`."""
+    n = min(len(a) // 4, len(ids), cap)
+    if n <= 0:
+        return 0
+    neq = np.nonzero(np.frombuffer(a, "<u4", n) != ids[:n])[0]
+    return int(neq[0]) if len(neq) else n
+
+
+def _advertise(entries, ids, claim: int, block: int = PREFIX_BLOCK_TOKENS):
+    """Pick the best cached prefix for this prompt: the longest block-aligned common prefix.
+
+    Returns (cache_key, prefix) to advertise, or None when nothing block-aligned is shared.
+    A whole snapshot advertises its stored digest as is; a partial salvage slices views of
+    the stored arrays and re-digests at the shorter end. A disk-spilled snapshot only ever
+    reuses its full length: slicing it would read back what spilling was meant to avoid.
+    """
+    end, snap, key = 0, None, None
+    for k, s in (entries or {}).items():
+        if not isinstance(s, wire._Prefix):
+            continue  # a stale digest-only entry can never advertise bytes
+        snap_len = len(s.tokens) // 4
+        lcp = _lcp_tokens(s.tokens, ids, claim)
+        usable = lcp if lcp == snap_len else (lcp // block) * block
+        if usable > end and (usable == snap_len
+                             or (s.desc is not None and not isinstance(s.layers, ssd_kv.SpilledLayers))):
+            end, snap, key = usable, s, k
+    if snap is None:
+        return None
+    if end == len(snap.tokens) // 4:
+        return key, snap
+    sliced = wire.slice_prefix(snap, end)
+    return (key[0], wire.slice_digest(snap, end, ids)), sliced
+
+
+def _publish(prefix_cache: dict, addr, key, kept, slots: int = PREFIX_CACHE_SLOTS) -> None:
+    """Insert `kept` as the most recent snapshot at `addr`; LRU evicts past `slots`."""
+    entries = prefix_cache.get(addr)
+    if not isinstance(entries, OrderedDict):  # a caller-seeded plain dict becomes the LRU map
+        entries = OrderedDict(entries or ())
+        prefix_cache[addr] = entries
+    for k, s in list(entries.items()):
+        if not isinstance(s, wire._Prefix):
+            del entries[k]  # a stale digest-only entry holds no KV and earns no slot
+    old = entries.pop(key, None)
+    if old is not None and old is not kept:
+        ssd_kv.release(old)
+    entries[key] = kept
+    entries.move_to_end(key)
+    while len(entries) > slots:
+        ssd_kv.release(entries.popitem(last=False)[1])
+
+
+def _drop(prefix_cache: dict | None, addr, key) -> None:
+    """Drop one snapshot at `addr`, freeing the disk pages of a spilled one."""
+    if not prefix_cache:
+        return
+    entries = prefix_cache.get(addr)
+    old = entries.pop(key, None) if entries else None
+    if old is not None:
+        ssd_kv.release(old)
+    if entries is not None and not entries:
+        prefix_cache.pop(addr, None)
+
+
 def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
           prefix_tokens: int = 0, prefix_cache: dict | None = None,
           proof: dict | None = None, decode_weight_hash: str | None = None,
-          stats: dict | None = None, prefix_spill=None) -> tuple[wire.Sequence, float]:
+          stats: dict | None = None, prefix_spill=None,
+          cache_slots: int = PREFIX_CACHE_SLOTS,
+          prefix_block: int = PREFIX_BLOCK_TOKENS) -> tuple[wire.Sequence, float]:
     """Request a prefill; returns the sequence and the perf_counter time its descriptor arrived.
 
     With a prefix_spill (ssd_kv.PrefixSpill), the kept prefix lives on disk between requests.
+    `prefix_cache[addr]` is a multi-slot LRU keyed on (model_id, prefix digest); a request
+    advertises the longest block-aligned prefix it can prove, so a partially shared prompt
+    still salvages whole blocks instead of falling back to a full handoff.
 
     A proof is an exact pair record. Without one this still moves bytes for a
     caller that has not asked to admit the offload. With one, an unbound pair
@@ -276,13 +349,17 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
     if ids.ndim != 1 or not 0 < len(ids) <= MAX_TOKENS or not 0 <= prefix_tokens <= len(ids):
         raise ValueError("invalid token or prefix count")
     request = REQUEST.pack(len(ids), tokens_per_chunk)
-    pending = None
+    pending: dict = {}
+    shared, have, advertised = prefix_tokens, b"", None
     if prefix_tokens:
         if prefix_cache is None:
             raise ValueError("prefix reuse requires a receiver cache")
-        pending = prefix_cache.get(addr, {}).copy()
-        have = next((bytes.fromhex(key[1]) for key in pending), b"")
-        request = REQUEST.pack(len(ids) | PREFIX_FLAG, tokens_per_chunk) + PREFIX.pack(prefix_tokens, have)
+        match = _advertise(prefix_cache.get(addr), ids, prefix_tokens, prefix_block)
+        if match is not None:
+            advertised, snap = match
+            shared, have = len(snap.tokens) // 4, bytes.fromhex(advertised[1])
+            pending[advertised] = snap
+        request = REQUEST.pack(len(ids) | PREFIX_FLAG, tokens_per_chunk) + PREFIX.pack(shared, have)
     t_send = time.perf_counter()
     try:
         with socket.create_connection(addr, timeout=120) as sock:
@@ -291,7 +368,8 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
             seq = transport.receive(sock, on_descriptor=lambda d: marks.append(time.perf_counter()),
                                     prefix_cache=pending, stats=stats)
     except ssd_kv.KVReadError:
-        _forget(prefix_cache)  # a snapshot the disk cannot return must not answer the next hit
+        if advertised is not None:  # a snapshot the disk cannot return must not answer the next hit
+            _drop(prefix_cache, addr, advertised)
         raise
     t_done = time.perf_counter()
     if not marks:
@@ -321,11 +399,11 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
         })
         if reason:
             raise admit.AdmissionError(reason)
-    if pending is not None:
+    if prefix_tokens:
         d = seq.desc
         if d.extra.get("prefix_hit") is not (have.hex() == d.prefix_hash):
             raise ValueError("inconsistent prefill prefix hit")
-        if d.tail_offset_tokens != prefix_tokens or d.prefix_hash != wire.prefix_digest(d, ids, seq.k, seq.v):
+        if d.tail_offset_tokens != shared or d.prefix_hash != wire.prefix_digest(d, ids, seq.k, seq.v):
             raise ValueError("prefill prefix digest mismatch")
         # Single serving thread, one owned snapshot. Never publish a partial or rejected fetch.
         key = (d.model_id, d.prefix_hash)
@@ -335,20 +413,24 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
                 kept = prefix_spill.spill(kept)
             except OSError as e:  # the KV is good; keep it in memory and try the disk again next time
                 print(f"xkv: prefix kept in memory, spill failed: {e}", file=sys.stderr, flush=True)
-        _forget(prefix_cache, keep=kept)
-        prefix_cache[addr] = {key: kept}
+        _publish(prefix_cache, addr, key, kept, cache_slots)
+        if shared < prefix_tokens:
+            # A partial hit reassembled the whole claimed prefix anyway: snapshot it at
+            # the claim as well so a later request matching deeper starts from there.
+            grown_desc = replace(d, tail_offset_tokens=prefix_tokens, n_tokens=prefix_tokens)
+            grown = wire._Prefix(
+                wire._prefix_layout(grown_desc), ids[:prefix_tokens].tobytes(),
+                [(wire._copy_prefix(k, prefix_tokens), wire._copy_prefix(v, prefix_tokens))
+                 for k, v in zip(seq.k, seq.v)],
+                grown_desc)
+            gkey = (d.model_id, wire.prefix_digest(grown_desc, ids, seq.k, seq.v))
+            if prefix_spill is not None:
+                try:
+                    grown = prefix_spill.spill(grown)
+                except OSError as e:
+                    print(f"xkv: prefix kept in memory, spill failed: {e}", file=sys.stderr, flush=True)
+            _publish(prefix_cache, addr, gkey, grown, cache_slots)
     return seq, marks[0]
-
-
-def _forget(prefix_cache: dict | None, keep=None) -> None:
-    """Drop every cached snapshot but `keep`, freeing the disk pages of spilled ones."""
-    if prefix_cache is None:
-        return
-    for entries in prefix_cache.values():
-        for old in entries.values():
-            if old is not keep:
-                ssd_kv.release(old)
-    prefix_cache.clear()
 
 
 def until_token(start: float, end: float, step_ms: list[float], k: int) -> float:
@@ -362,7 +444,8 @@ def _weight_hash(engine) -> str | None:
 
 
 def run_remote(engine, addr, tokens, n_gen: int, *, prefix_tokens: int = 0, prefix_cache=None,
-               proof: dict | None = None, queue_s: float = 0.0, overlap_s: float = 0.0, prefix_spill=None) -> dict:
+               proof: dict | None = None, queue_s: float = 0.0, overlap_s: float = 0.0, prefix_spill=None,
+               cache_slots: int = PREFIX_CACHE_SLOTS) -> dict:
     """Prefill on the node at addr, decode here; times on this host's wall clock from the request.
 
     ttft_s: the descriptor (with the first token) arrives; kv_s: the last KV byte arrives;
@@ -376,6 +459,7 @@ def run_remote(engine, addr, tokens, n_gen: int, *, prefix_tokens: int = 0, pref
         seq, t_desc = fetch(
             addr, tokens, prefix_tokens=prefix_tokens, prefix_cache=prefix_cache,
             proof=proof, decode_weight_hash=_weight_hash(engine), prefix_spill=prefix_spill,
+            cache_slots=cache_slots,
         )
     except admit.AdmissionError:
         raise

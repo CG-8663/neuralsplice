@@ -39,6 +39,48 @@ From the repository root, check the recorded runs without loading weights:
 python3 scripts/sync_paper_tables.py --check && python3 tools/check_engine_ratios.py
 ```
 
+## Independent RTX 3090 retest at 240K context (`256.7 tok/s` warm code decode / `83.3x` same-worker prefix reuse)
+
+An independent third-party retest ([full report](https://gist.github.com/wjarka/2b59912554fb0513dc6a6a2a01677413),
+commit `3ed1dbe6`) launched `splice up Qwen4-35B-A3B-Compact.strata` with zero
+serving flags and zero `STRATA_*`/`LS_*` variables across three
+245,760-245,909-token histories in the default 262,144-token window. Single RTX
+3090 24 GB, 20.3 GiB RAM-locked Q8 PLE, peak 22,906 MiB VRAM, 50 requests, 0 respawns.
+
+| Workload (occupied 240K context) | Production MTP-3 | Plain Q4 control | Managed Q4 (`splice up`) |
+|---|---:|---:|---:|
+| Warm code follow-up decode (192 tok) | 175.8 tok/s | 112.5 tok/s | **256.7 tok/s** (2.28x plain, +46% prod) |
+| Warm marker retrieval decode (60 tok) | 235.5 tok/s | 113.8 tok/s | **373.0 tok/s** (3.28x plain) |
+| Median cached 240K code follow-up (HTTP wall) | 1.79 s | 2.09 s | **1.13 s** (-37% vs prod) |
+| Complete warm 3-turn round (2 rounds) | 6.04-8.00 s | 4.95-4.97 s | **2.85-2.89 s** (2.1-2.8x faster) |
+| Streaming 192-tok code TTFT / wall | 0.775 / 1.768 s | 0.388 / 2.095 s | **0.377 / 1.113 s** (-51% TTFT) |
+| Cold 240K parser (HTTP wall) | **59.20 s** | 94.85 s | 93.80 s (1.58x slower) |
+
+The managed-vs-plain column is a warm cached-vs-cached comparison: all three
+arms served from their own warm session state, so the 1.13 s follow-up isolates
+managed decode's gain over an already-cached production stack.
+
+**Same-worker prefix reuse, not a cross-engine handoff.** The managed worker
+keeps the conversation's KV resident between requests: its logs confirmed
+`reused=245760` across follow-ups, cutting full-request code latency from
+93.84 s forced-fresh to 1.13 s cached - an **83.3x** reuse speedup on the same
+GPU with no KV on the wire. That mechanism is distinct from `xkv-bridge`'s
+OECP-1 handoff, which moves live KV between different engines and hosts:
+**7.16x** on the 64K CUDA `llama.cpp` to M1 Max Vulkan MLX transfer (47.48 s vs
+339.90 s local prefill) and **33.1x** on the 16K-token hybrid to the same Mac
+(6.77 s vs 223.95 s). See [xkv-bridge](../xkv-bridge/README.md).
+
+**Parity:** exact raw-token-ID and UTF-8 byte parity passed 12/12 managed vs
+plain (1,776 positions) and 18/18 cached vs fresh (2,664 positions).
+
+**Scope and open gaps:** fixed-order workload test (not ABBA or repeated cold
+trials). Production runs IQ4_XS weights rather than Compact Q4, so
+cross-production raw-ID parity is not claimed. Cold 240K prefill trails
+production (93.80 s vs 59.20 s). `.strata` managed decode covers greedy
+(`temperature=0`) text; OpenAI tool calling, reasoning controls, local GPU
+vision and non-zero temperature speculative rejection sampling are active
+follow-ups.
+
 ## Held-out RTX 5090
 
 [320 calls, full token streams and nine gate results](../layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json).
