@@ -197,7 +197,7 @@ def build_capabilities(
             "dim_order": "undeclared",
             "hadamard_k": 0,
             "hadamard_v": 0,
-            # KVQSA (#15780): the hybrid SWA/global mask facts a top-K page
+            # KVQSA: the hybrid SWA/global mask facts a top-K page
             # handoff needs. Fields the GGUF does not declare stay null;
             # "encoding" names the wire format the adapter speaks, not a
             # claim the upstream can produce the summary.

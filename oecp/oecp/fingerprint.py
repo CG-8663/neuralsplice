@@ -143,7 +143,7 @@ def gguf_model_facts(model_path: str | Path) -> dict[str, Any]:
 
 def gguf_attention_facts(model_path: str | Path) -> dict[str, Any]:
     """Hybrid SWA/global mask facts for OECP state_topology.kvqsa
-    (#15780): sliding window, global-layer pattern, block count. Two
+    (KVQSA): sliding window, global-layer pattern, block count. Two
     targeted header reads — tensor data is never touched, and absent
     keys stay absent rather than guessed."""
     try:

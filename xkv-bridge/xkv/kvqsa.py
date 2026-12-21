@@ -1,5 +1,5 @@
 """KVQSA: query-selected-attention routing summaries and hybrid SWA/global
-layer masks for xkv state transfer (#15780).
+layer masks for xkv state transfer.
 
 A cross-box KV handoff or a host-RAM park of a 512K-1M-token context
 should not have to move the full dense KV. A hybrid sliding-window/global

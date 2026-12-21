@@ -1,5 +1,5 @@
 """xkv/kvqsa.py — KVQSA routing summaries and hybrid SWA/global layer masks
-(#15780). The module is the canonical cross-lane surface (stdlib-only, run
+The module is the canonical cross-lane surface (stdlib-only, run
 as a subprocess like desc.py); these tests need no numpy and drive both the
 API and the CLI."""
 

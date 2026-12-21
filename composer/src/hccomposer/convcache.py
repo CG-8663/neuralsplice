@@ -44,7 +44,7 @@ class ParkedRoot:
     """One parked conversation root: composer-side evidence of a lease.
 
     ``kvqsa_pages``/``kvqsa_page_tokens`` carry the optional KVQSA routing
-    summary (#15780): the selected top-K global page indices a resuming
+    summary (KVQSA): the selected top-K global page indices a resuming
     session needs instead of the full dense root. Still accounting only —
     the composer never holds KV bytes, it just records which pages a
     cross-box or host-RAM resume would import."""
@@ -108,7 +108,7 @@ class ConversationCache:
         Re-parking an existing key refreshes it in place (newest boundary
         wins — the parked copy is advisory, never a resurrection).
         ``kvqsa_pages`` is the optional top-K page set a resuming session
-        would import (Workbook #15780); it costs the same 4 bytes per id
+        would import; it costs the same 4 bytes per id
         as a root token."""
         ids = tuple(int(i) for i in root_ids)
         pages = tuple(int(p) for p in kvqsa_pages)

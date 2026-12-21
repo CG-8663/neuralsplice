@@ -1,4 +1,4 @@
-"""KVQSA routing summaries parked with conversation roots (#15780):
+"""KVQSA routing summaries parked with conversation roots:
 a resuming session re-admits only the selected top-K global pages."""
 
 from hccomposer.convcache import BYTES_PER_TOKEN, ENTRY_OVERHEAD_BYTES, ConversationCache
