@@ -23,8 +23,8 @@ def make_strata(tmp_path: Path) -> Path:
 
 
 def make_root(tmp_path: Path, patch_text: str) -> Path:
-    """A fake checkout root carrying the three patch paths (only the first
-    has real content; the other two are empty no-op patches)."""
+    """A fake checkout root carrying every patch path, each with the same
+    diff: the first applies and the rest then re-detect as already applied."""
     root = tmp_path / "repo"
     (root / "layer-splice/native").mkdir(parents=True)
     (root / "composer").mkdir()
@@ -62,7 +62,7 @@ def test_install_dry_run_reports_states(tmp_path):
     root = make_root(tmp_path, PATCH)
     plan, rc = strata_sdk.install(strata, root=root, dry_run=True)
     assert rc == 0 and plan["dry_run"] is True
-    assert [p["state"] for p in plan["patches"]] == ["clean"] * 3
+    assert [p["state"] for p in plan["patches"]] == ["clean"] * len(strata_sdk.PATCHES)
     assert any("not the verified" in n for n in plan["notes"])   # unpinned HEAD
     assert (strata / "engine/src/q4lite/flag.txt").read_text() == "old\n"
 
@@ -76,10 +76,10 @@ def test_install_applies_and_builds(tmp_path):
         run=lambda argv, cwd, t: ran.append(list(map(str, argv))))
     assert rc == 0
     assert (strata / "engine/src/q4lite/flag.txt").read_text() == "new\n"
-    # the fake repo carries three identical diffs, so the first applies and
-    # the other two re-detect as already applied
+    # the fake repo carries the same diff for every patch, so the first
+    # applies and the rest re-detect as already applied
     assert plan["applied"] == [strata_sdk.PATCHES[0][0]]
-    assert [p["state"] for p in plan["patches"]] == ["clean", "applied", "applied"]
+    assert [p["state"] for p in plan["patches"]] == ["clean"] + ["applied"] * (len(strata_sdk.PATCHES) - 1)
     kinds = [a[0] for a in ran]
     assert kinds[:3] == ["cmake", "cmake", "make"]
     assert "ls-worker-strata-q4" in ran[2]
@@ -93,7 +93,7 @@ def test_install_is_idempotent(tmp_path):
         strata, root=root, run=lambda *a: None)
     assert rc == 0
     assert plan["applied"] == []          # every patch detected as applied
-    assert [p["state"] for p in plan["patches"]] == ["applied"] * 3
+    assert [p["state"] for p in plan["patches"]] == ["applied"] * len(strata_sdk.PATCHES)
 
 
 def test_install_conflict_refuses(tmp_path):
