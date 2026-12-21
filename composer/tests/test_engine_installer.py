@@ -92,7 +92,9 @@ def test_windows_nvidia_probe_flows_into_the_same_cuda_plan(tmp_path, monkeypatc
     assert hw.cls == "nvidia-cuda"
 
     recs = recommend.recommendations(inv, [], "*")
-    assert [r.engine for r in recs] == ["vllm", "sglang", "llamacpp"]
+    # Linux-only engines (vLLM/SGLang) are OS-filtered on Windows: an
+    # engine that cannot serve on this OS is never recommended.
+    assert [r.engine for r in recs] == ["llamacpp"]
     assert all(recommend.plan_install(r.engine) is not None for r in recs)
 
 
