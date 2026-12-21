@@ -9,7 +9,95 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const os = @import("os_compat.zig");
-pub const abi = @import("oecp_shm");
+
+// The C99 ABI surface is declared inline (like tier2_bridge's externs) rather
+// than via translateC so `zig build-exe src/engine_door.zig` — the composer
+// first-run door build (hccomposer.cli._engine_door) — works with no module
+// graph: only the C objects are needed at link time on POSIX targets.
+pub const abi = struct {
+    pub const OECP_CXL_VERSION: u32 = 1;
+    pub const OECP_CXL_SLOT_VALID: u32 = 1 << 0;
+    pub const OECP_CXL_SLOT_SEALED: u32 = 1 << 1;
+
+    pub const OECP_OK: c_int = 0;
+    pub const OECP_ERR_UNSUPPORTED: c_int = 1;
+    pub const OECP_ERR_INVALID_ARG: c_int = 2;
+    pub const OECP_ERR_VOCAB_MISMATCH: c_int = 3;
+    pub const OECP_ERR_EXACTNESS_LIMIT: c_int = 4;
+    pub const OECP_ERR_ROLLBACK_RANGE: c_int = 5;
+    pub const OECP_ERR_STATE_FORMAT: c_int = 6;
+    pub const OECP_ERR_INTEGRITY: c_int = 7;
+    pub const OECP_ERR_CARRIER_MISMATCH: c_int = 8;
+    pub const OECP_ERR_CAPACITY: c_int = 9;
+    pub const OECP_ERR_BUSY: c_int = 10;
+    pub const OECP_ERR_INTERNAL: c_int = 11;
+
+    pub const oecp_cxl_region_t = opaque {};
+
+    pub const oecp_cxl_slot_info_t = extern struct {
+        slot_id: u64,
+        prefix_hash_lo: u64,
+        data_offset: u64,
+        payload_len: u64,
+        epoch: u64,
+        payload_crc32: u32,
+        state_flags: u32,
+        layer_index: u32,
+        token_count: u32,
+    };
+
+    pub const oecp_cxl_header_info_t = extern struct {
+        version: u32,
+        cache_line_bytes: u32,
+        max_slots: u32,
+        region_size: u64,
+        dir_offset: u64,
+        data_offset: u64,
+        data_capacity: u64,
+        publish_epoch: u64,
+        fabric_lease_owner: u64,
+        write_cursor: u64,
+        active_slots: u64,
+    };
+
+    pub extern fn oecp_cxl_shm_create(
+        path: [*c]const u8,
+        data_capacity: u64,
+        max_slots: u32,
+        unlink_existing: bool,
+        out_region: *?*oecp_cxl_region_t,
+    ) c_int;
+    pub extern fn oecp_cxl_shm_open(
+        path: [*c]const u8,
+        require_private_mode: bool,
+        out_region: *?*oecp_cxl_region_t,
+    ) c_int;
+    pub extern fn oecp_cxl_shm_close(region: ?*oecp_cxl_region_t) void;
+    pub extern fn oecp_cxl_shm_header(
+        region: ?*oecp_cxl_region_t,
+        out_info: *oecp_cxl_header_info_t,
+    ) c_int;
+    pub extern fn oecp_cxl_shm_lease_acquire(region: ?*oecp_cxl_region_t, owner_id: u64) c_int;
+    pub extern fn oecp_cxl_shm_lease_release(region: ?*oecp_cxl_region_t, owner_id: u64) c_int;
+    pub extern fn oecp_cxl_shm_publish(
+        region: ?*oecp_cxl_region_t,
+        owner_id: u64,
+        slot_id: u64,
+        prefix_hash_lo: u64,
+        layer_index: u32,
+        token_count: u32,
+        payload: [*c]const u8,
+        payload_len: usize,
+        out_slot: *oecp_cxl_slot_info_t,
+    ) c_int;
+    pub extern fn oecp_cxl_shm_read_view(
+        region: ?*oecp_cxl_region_t,
+        slot_id: u64,
+        out_slot: *oecp_cxl_slot_info_t,
+        out_ptr: *[*c]const u8,
+    ) c_int;
+    pub extern fn oecp_cxl_shm_reset(region: ?*oecp_cxl_region_t, owner_id: u64) c_int;
+};
 
 pub const supported = builtin.os.tag != .windows;
 
@@ -27,7 +115,7 @@ pub const Error = error{
     Internal,
 };
 
-pub fn check(status: abi.oecp_status_t) Error!void {
+pub fn check(status: c_int) Error!void {
     return switch (status) {
         abi.OECP_OK => {},
         abi.OECP_ERR_UNSUPPORTED => error.Unsupported,

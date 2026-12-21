@@ -26,15 +26,12 @@ pub fn build(b: *std.Build) void {
     const seqlock: std.Build.Module.CSourceFile = .{ .file = b.path("../../tier2-ane/tier2_ane/seqlock.c") };
 
     // OECP-1 cxl_shm zero-copy fabric (oecp/c, merged #279): ISO C99 + POSIX
-    // mmap/flock/msync — wired only on POSIX targets. engine_door.zig gates
-    // every call site on `builtin.os.tag != .windows` so dead-branch analysis
-    // keeps the Windows build clean without the module.
+    // mmap/flock/msync — compiled only on POSIX targets. The Zig bridge
+    // declares the ABI as externs (no translateC) so standalone
+    // `zig build-exe src/engine_door.zig` works; engine_door.zig gates every
+    // call site on `builtin.os.tag != .windows` so dead-branch analysis
+    // keeps the Windows build clean with no C objects.
     const oecp_posix = target.result.os.tag != .windows;
-    const oecp_shm = b.addTranslateC(.{
-        .root_source_file = b.path("../../../oecp/c/oecp_shm.h"),
-        .target = target,
-        .optimize = optimize,
-    });
     const oecp_flags: []const []const u8 = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic" };
     const oecp_src: std.Build.Module.CSourceFile = .{ .file = b.path("../../../oecp/c/oecp.c"), .flags = oecp_flags };
     const oecp_shm_src: std.Build.Module.CSourceFile = .{ .file = b.path("../../../oecp/c/oecp_shm.c"), .flags = oecp_flags };
@@ -98,7 +95,6 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
         });
-        oecp_tool_mod.addImport("oecp_shm", oecp_shm.createModule());
         oecp_tool_mod.addCSourceFile(oecp_src);
         oecp_tool_mod.addCSourceFile(oecp_shm_src);
         const oecp_tool = b.addExecutable(.{
@@ -137,7 +133,6 @@ pub fn build(b: *std.Build) void {
         tmod.addImport("tier2_shm", tier2_shm.createModule());
         tmod.addCSourceFile(seqlock);
         if (oecp_posix) {
-            tmod.addImport("oecp_shm", oecp_shm.createModule());
             tmod.addCSourceFile(oecp_src);
             tmod.addCSourceFile(oecp_shm_src);
         }
@@ -164,7 +159,6 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     if (oecp_posix) {
-        door_mod.addImport("oecp_shm", oecp_shm.createModule());
         door_mod.addCSourceFile(oecp_src);
         door_mod.addCSourceFile(oecp_shm_src);
     }
@@ -212,19 +206,12 @@ pub fn build(b: *std.Build) void {
         .target = win_target,
         .optimize = .ReleaseFast,
     });
-    // Header is pure C99 types; imported (never linked) so engine_door's
-    // CxlFabric decl analyzes on Windows where every call site is dead.
-    const win_oecp_shm = b.addTranslateC(.{
-        .root_source_file = b.path("../../../oecp/c/oecp_shm.h"),
-        .target = win_target,
-        .optimize = .ReleaseFast,
-    });
-    const win_oecp_mod = win_oecp_shm.createModule();
+
     const win_lsp1_mod = win_lsp1.createModule();
     const win_tier2_mod = win_tier2_shm.createModule();
 
-    const win_bins = [_]struct { name: []const u8, src: []const u8, needs_t2: bool, needs_lsp1: bool, needs_oecp: bool = false }{
-        .{ .name = "splice-engine-door", .src = "src/engine_door.zig", .needs_t2 = false, .needs_lsp1 = false, .needs_oecp = true },
+    const win_bins = [_]struct { name: []const u8, src: []const u8, needs_t2: bool, needs_lsp1: bool }{
+        .{ .name = "splice-engine-door", .src = "src/engine_door.zig", .needs_t2 = false, .needs_lsp1 = false },
         .{ .name = "splm-dump", .src = "src/splm_dump.zig", .needs_t2 = false, .needs_lsp1 = false },
         .{ .name = "splice-heat-replay", .src = "src/heat_replay.zig", .needs_t2 = false, .needs_lsp1 = false },
         .{ .name = "tier2-shm-tool", .src = "src/tier2_shm_tool.zig", .needs_t2 = true, .needs_lsp1 = false },
@@ -242,7 +229,6 @@ pub fn build(b: *std.Build) void {
             wmod.addImport("tier2_shm", win_tier2_mod);
             wmod.addCSourceFile(seqlock);
         }
-        if (spec.needs_oecp) wmod.addImport("oecp_shm", win_oecp_mod);
         const wexe = b.addExecutable(.{
             .name = spec.name,
             .root_module = wmod,
@@ -281,7 +267,6 @@ pub fn build(b: *std.Build) void {
         });
         wtmod.addImport("lsp1", win_lsp1_mod);
         wtmod.addImport("tier2_shm", win_tier2_mod);
-        wtmod.addImport("oecp_shm", win_oecp_mod);
         wtmod.addCSourceFile(seqlock);
         const wt = b.addTest(.{ .root_module = wtmod });
         windows_step.dependOn(&wt.step);
