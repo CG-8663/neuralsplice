@@ -214,6 +214,21 @@ def test_cxl_shm_negative_controls_corruption_version_truncation_permissions(tmp
         CxlShmRegion.open(mag_path)
     assert exc.value.code is OECP_ERR_INTEGRITY
 
+    # Crafted dir_offset wraparound (2^64 - 2048, max_slots = 32) with valid CRC-32 -> OECP_ERR_INTEGRITY
+    import zlib
+
+    wrap_path = tmp_path / "wrap.cxlshm"
+    with CxlShmRegion.create(wrap_path, data_capacity=4096, max_slots=32):
+        pass
+    wrap_prefix = struct.pack("<4sIIIQQQQ", b"OCXL", 1, 64, 32, 8192, (1 << 64) - 2048, 4096, 4096)
+    wrap_crc = zlib.crc32(wrap_prefix) & 0xFFFFFFFF
+    with open(wrap_path, "r+b") as f:
+        f.seek(0)
+        f.write(wrap_prefix + struct.pack("<I", wrap_crc))
+    with pytest.raises(OecpError) as exc:
+        CxlShmRegion.open(wrap_path)
+    assert exc.value.code is OECP_ERR_INTEGRITY
+
     # Truncated file -> OECP_ERR_INTEGRITY
     trunc_path = tmp_path / "trunc.cxlshm"
     with CxlShmRegion.create(trunc_path, data_capacity=4096, max_slots=4):

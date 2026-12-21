@@ -178,6 +178,9 @@ oecp_status_t oecp_validate_managed_req(const oecp_managed_req_t *req) {
     if (!req || req->size < sizeof(oecp_managed_req_t)) {
         return OECP_ERR_INVALID_ARG;
     }
+    if (req->max_k == UINT32_MAX) {
+        return OECP_ERR_CAPACITY;
+    }
     return OECP_OK;
 }
 
@@ -191,9 +194,10 @@ oecp_status_t oecp_validate_managed_resp(const oecp_managed_resp_t *resp, uint32
     /* Hard protocol invariants (SPEC.md section 4.2.5):
      *   offered <= max_k
      *   accepted <= offered
-     *   n_emitted == accepted + 1
+     *   n_emitted == accepted + 1  (guard UINT32_MAX against wrap)
      */
-    if (resp->offered > max_k ||
+    if (resp->accepted == UINT32_MAX ||
+        resp->offered > max_k ||
         resp->accepted > resp->offered ||
         resp->n_emitted != resp->accepted + 1u) {
         return OECP_ERR_INTERNAL;
@@ -477,7 +481,9 @@ oecp_status_t oecp_managed_round(oecp_session_t *sid, const oecp_managed_req_t *
         return OECP_ERR_INVALID_ARG;
     }
     effective_max_k = (req->flags & OECP_MANAGED_FLAG_DISABLE_SPEC) ? 0u : req->max_k;
-    if (effective_max_k + 1u > sid->max_ctx || sid->pos > sid->max_ctx - (effective_max_k + 1u)) {
+    if (effective_max_k == UINT32_MAX ||
+        effective_max_k >= sid->max_ctx ||
+        sid->pos > sid->max_ctx - (effective_max_k + 1u)) {
         return OECP_ERR_CAPACITY;
     }
     st = sid->eng->ops.managed_round(sid->sess_ctx, req, resp);

@@ -158,7 +158,7 @@ static oecp_status_t validate_mapped_header(const uint8_t *mm, uint64_t file_siz
     uint64_t data_cap;
     uint32_t stored_crc;
     uint32_t calc_crc;
-    uint64_t dir_end;
+    uint64_t dir_bytes;
 
     if (file_size < OECP_CXL_PAGE_BYTES) {
         return OECP_ERR_INTEGRITY;
@@ -186,7 +186,8 @@ static oecp_status_t validate_mapped_header(const uint8_t *mm, uint64_t file_siz
     if (calc_crc != stored_crc) {
         return OECP_ERR_INTEGRITY;
     }
-    if (max_slots == 0u || region_size > file_size || region_size < OECP_CXL_PAGE_BYTES) {
+    if (max_slots == 0u || max_slots > OECP_CXL_MAX_SLOTS ||
+        region_size > file_size || region_size < OECP_CXL_PAGE_BYTES) {
         return OECP_ERR_INTEGRITY;
     }
     if ((dir_offset % OECP_CXL_CACHE_LINE) != 0u || dir_offset < OECP_CXL_DIR_OFFSET) {
@@ -195,8 +196,11 @@ static oecp_status_t validate_mapped_header(const uint8_t *mm, uint64_t file_siz
     if ((data_offset % OECP_CXL_PAGE_BYTES) != 0u || data_offset < OECP_CXL_PAGE_BYTES) {
         return OECP_ERR_STATE_FORMAT;
     }
-    dir_end = dir_offset + (uint64_t)max_slots * (uint64_t)OECP_CXL_SLOT_BYTES;
-    if (dir_end > data_offset || data_offset > region_size || data_cap != region_size - data_offset) {
+    if (data_offset > region_size || dir_offset > data_offset) {
+        return OECP_ERR_INTEGRITY;
+    }
+    dir_bytes = (uint64_t)max_slots * (uint64_t)OECP_CXL_SLOT_BYTES;
+    if (dir_bytes > data_offset - dir_offset || data_cap != region_size - data_offset) {
         return OECP_ERR_INTEGRITY;
     }
     *out_max_slots   = max_slots;
@@ -229,7 +233,10 @@ oecp_status_t oecp_cxl_shm_create(const char *path,
     if (max_slots == 0u) {
         max_slots = OECP_CXL_DEFAULT_SLOTS;
     }
-    if (max_slots > 4096u) {
+    if (max_slots > OECP_CXL_MAX_SLOTS) {
+        return OECP_ERR_CAPACITY;
+    }
+    if (data_capacity > UINT64_MAX - (OECP_CXL_PAGE_BYTES - 1u)) {
         return OECP_ERR_CAPACITY;
     }
 
@@ -541,7 +548,15 @@ oecp_status_t oecp_cxl_shm_publish(oecp_cxl_region_t *region,
         return OECP_ERR_CAPACITY;
     }
 
-    cursor      = rd_le64(region->mm + OFF_WRITE_CURSOR);
+    cursor = rd_le64(region->mm + OFF_WRITE_CURSOR);
+    if ((uint64_t)payload_len > region->data_capacity ||
+        (uint64_t)payload_len > UINT64_MAX - (OECP_CXL_CACHE_LINE - 1u)) {
+        if (!had_lease) {
+            wr_le64(region->mm + OFF_LEASE_OWNER, 0u);
+        }
+        (void)fcntl_lock(region->fd, F_UNLCK);
+        return OECP_ERR_CAPACITY;
+    }
     aligned_len = align_up((uint64_t)payload_len, OECP_CXL_CACHE_LINE);
     if (aligned_len == 0u) {
         aligned_len = OECP_CXL_CACHE_LINE;

@@ -329,6 +329,24 @@ static void test_engine_and_session_lifecycle(void) {
         assert(oecp_managed_round(sid, &mreq, &mresp) == OECP_OK);
         assert(mresp.offered == 4u && mresp.accepted == 2u && mresp.n_emitted == 3u);
 
+        /* Overflow guard: max_k == UINT32_MAX must never wrap max_k + 1 to 0 */
+        mreq.max_k = UINT32_MAX;
+        assert(oecp_validate_managed_req(&mreq) == OECP_ERR_CAPACITY);
+        assert(oecp_managed_round(sid, &mreq, &mresp) == OECP_ERR_CAPACITY);
+        mreq.max_k = 4u;
+
+        /* Overflow guard: accepted == UINT32_MAX, n_emitted == 0 must not pass */
+        {
+            oecp_managed_resp_t wrap_resp;
+            memset(&wrap_resp, 0, sizeof(wrap_resp));
+            wrap_resp.size           = (uint32_t)sizeof(wrap_resp);
+            wrap_resp.emitted_tokens = emitted;
+            wrap_resp.offered        = UINT32_MAX;
+            wrap_resp.accepted       = UINT32_MAX;
+            wrap_resp.n_emitted      = 0u;
+            assert(oecp_validate_managed_resp(&wrap_resp, UINT32_MAX) == OECP_ERR_INTERNAL);
+        }
+
         assert(oecp_session_reset(sid) == OECP_OK);
         oecp_session_close(sid);
         sid = NULL;
@@ -410,16 +428,67 @@ static void test_cxl_shm_roundtrip_and_negative_controls(void) {
     oecp_cxl_shm_close(reader);
     oecp_cxl_shm_close(writer);
 
-    /* Negative controls: bad version -> OECP_ERR_STATE_FORMAT, bad magic -> OECP_ERR_INTEGRITY */
+    /* Negative controls: crafted dir_offset wraparound (2^64 - 2048, max_slots = 32)
+     * and oversized max_slots (> OECP_CXL_MAX_SLOTS) with VALID header CRC-32 must
+     * fail closed with OECP_ERR_INTEGRITY. */
     {
         int fd = open(path, O_RDWR);
-        uint8_t bad_ver[4] = {2u, 0u, 0u, 0u};
-        uint8_t bad_magic[4] = {'N', 'O', 'P', 'E'};
+        uint8_t hdr[52];
+        uint32_t crc;
+        uint64_t wrap_dir = UINT64_MAX - 2047ULL; /* 2^64 - 2048 (64-byte aligned) */
+        uint32_t slots_32 = 32u;
+        uint32_t slots_too_many = OECP_CXL_MAX_SLOTS + 1u;
+        uint64_t orig_dir = OECP_CXL_DIR_OFFSET;
         assert(fd >= 0);
-        assert(pwrite(fd, bad_ver, 4u, 4) == 4);
-        assert(oecp_cxl_shm_open(path, true, &reader) == OECP_ERR_STATE_FORMAT);
-        assert(pwrite(fd, bad_magic, 4u, 0) == 4);
+        assert(pread(fd, hdr, sizeof(hdr), 0) == (ssize_t)sizeof(hdr));
+
+        /* Crafted wraparound dir_offset = 2^64 - 2048, max_slots = 32 */
+        hdr[12] = (uint8_t)(slots_32 & 0xFFu);
+        hdr[13] = (uint8_t)((slots_32 >> 8) & 0xFFu);
+        hdr[14] = (uint8_t)((slots_32 >> 16) & 0xFFu);
+        hdr[15] = (uint8_t)((slots_32 >> 24) & 0xFFu);
+        {
+            unsigned int b;
+            for (b = 0; b < 8u; b++) {
+                hdr[24u + b] = (uint8_t)((wrap_dir >> (8u * b)) & 0xFFu);
+            }
+        }
+        crc = oecp_crc32(0u, hdr, 48u);
+        hdr[48] = (uint8_t)(crc & 0xFFu);
+        hdr[49] = (uint8_t)((crc >> 8) & 0xFFu);
+        hdr[50] = (uint8_t)((crc >> 16) & 0xFFu);
+        hdr[51] = (uint8_t)((crc >> 24) & 0xFFu);
+        assert(pwrite(fd, hdr, sizeof(hdr), 0) == (ssize_t)sizeof(hdr));
         assert(oecp_cxl_shm_open(path, true, &reader) == OECP_ERR_INTEGRITY);
+
+        /* Crafted max_slots > OECP_CXL_MAX_SLOTS with valid dir_offset and CRC-32 */
+        hdr[12] = (uint8_t)(slots_too_many & 0xFFu);
+        hdr[13] = (uint8_t)((slots_too_many >> 8) & 0xFFu);
+        hdr[14] = (uint8_t)((slots_too_many >> 16) & 0xFFu);
+        hdr[15] = (uint8_t)((slots_too_many >> 24) & 0xFFu);
+        {
+            unsigned int b;
+            for (b = 0; b < 8u; b++) {
+                hdr[24u + b] = (uint8_t)((orig_dir >> (8u * b)) & 0xFFu);
+            }
+        }
+        crc = oecp_crc32(0u, hdr, 48u);
+        hdr[48] = (uint8_t)(crc & 0xFFu);
+        hdr[49] = (uint8_t)((crc >> 8) & 0xFFu);
+        hdr[50] = (uint8_t)((crc >> 16) & 0xFFu);
+        hdr[51] = (uint8_t)((crc >> 24) & 0xFFu);
+        assert(pwrite(fd, hdr, sizeof(hdr), 0) == (ssize_t)sizeof(hdr));
+        assert(oecp_cxl_shm_open(path, true, &reader) == OECP_ERR_INTEGRITY);
+
+        /* Bad version -> OECP_ERR_STATE_FORMAT, bad magic -> OECP_ERR_INTEGRITY */
+        {
+            uint8_t bad_ver[4] = {2u, 0u, 0u, 0u};
+            uint8_t bad_magic[4] = {'N', 'O', 'P', 'E'};
+            assert(pwrite(fd, bad_ver, 4u, 4) == 4);
+            assert(oecp_cxl_shm_open(path, true, &reader) == OECP_ERR_STATE_FORMAT);
+            assert(pwrite(fd, bad_magic, 4u, 0) == 4);
+            assert(oecp_cxl_shm_open(path, true, &reader) == OECP_ERR_INTEGRITY);
+        }
         /* Truncated file -> OECP_ERR_INTEGRITY */
         assert(ftruncate(fd, 128) == 0);
         assert(oecp_cxl_shm_open(path, true, &reader) == OECP_ERR_INTEGRITY);

@@ -25,6 +25,7 @@ extern "C" {
 #define OECP_CXL_DIR_OFFSET     256u
 #define OECP_CXL_SLOT_BYTES     64u
 #define OECP_CXL_DEFAULT_SLOTS  32u
+#define OECP_CXL_MAX_SLOTS      4096u
 #define OECP_CXL_PAGE_BYTES     4096u
 
 #define OECP_CXL_SLOT_VALID     (1u << 0)

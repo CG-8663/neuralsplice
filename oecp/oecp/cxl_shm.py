@@ -305,14 +305,16 @@ class CxlShmRegion:
         calc_crc = zlib.crc32(raw[:_HDR_CRC_COVER]) & 0xFFFFFFFF
         if calc_crc != stored_crc:
             raise OecpError(OECP_ERR_INTEGRITY, "cxl_shm header CRC-32 mismatch")
-        if max_slots == 0 or region_size > file_size or region_size < CXL_PAGE_BYTES:
+        if max_slots == 0 or max_slots > CXL_MAX_SLOTS_LIMIT or region_size > file_size or region_size < CXL_PAGE_BYTES:
             raise OecpError(OECP_ERR_INTEGRITY, "cxl_shm region_size bounds violation")
         if dir_offset < CXL_DIR_OFFSET or (dir_offset % CXL_CACHE_LINE) != 0:
             raise OecpError(OECP_ERR_STATE_FORMAT, f"unaligned dir_offset: {dir_offset}")
         if data_offset < CXL_PAGE_BYTES or (data_offset % CXL_PAGE_BYTES) != 0:
             raise OecpError(OECP_ERR_STATE_FORMAT, f"unaligned data_offset: {data_offset}")
-        dir_end = dir_offset + max_slots * CXL_SLOT_BYTES
-        if dir_end > data_offset or data_offset > region_size or data_cap != region_size - data_offset:
+        if data_offset > region_size or dir_offset > data_offset:
+            raise OecpError(OECP_ERR_INTEGRITY, "cxl_shm directory/data bounds inconsistent")
+        dir_bytes = max_slots * CXL_SLOT_BYTES
+        if dir_bytes > data_offset - dir_offset or data_cap != region_size - data_offset:
             raise OecpError(OECP_ERR_INTEGRITY, "cxl_shm directory/data bounds inconsistent")
         return max_slots, region_size, dir_offset, data_offset, data_cap
 

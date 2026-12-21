@@ -223,6 +223,50 @@ def test_uds_wire_oversize_and_corrupt_header_and_unknown_status(tmp_path: Path)
         s_peer.close()
 
 
+def test_uds_timeout_idle_boundary_vs_mid_header_and_mid_payload(tmp_path: Path):
+    import time
+
+    sock_path = tmp_path / "timeout.sock"
+    with UdsBinServer(sock_path, client_timeout=0.1):
+        # 1. Idle connection across multiple timeout ticks stays alive and serves ping.
+        with UdsBinClient(sock_path, timeout=2.0) as client:
+            time.sleep(0.25)
+            assert client.ping(b"after-idle") == b"after-idle"
+
+        # 2. Mid-header stall: send 10 of 24 bytes and wait past client_timeout.
+        # Server MUST fail closed with OECP_ERR_INTEGRITY and close the connection
+        # rather than dropping partial bytes and desyncing the stream.
+        raw_hdr = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        raw_hdr.settimeout(2.0)
+        raw_hdr.connect(os.fspath(sock_path))
+        try:
+            partial_hdr = encode_header(UdsOpcode.OP_PING, 11, 0, 4)[:10]
+            raw_hdr.sendall(partial_hdr)
+            reply = recv_frame(raw_hdr)
+            assert reply.status_or_flags == int(OECP_ERR_INTEGRITY)
+            assert raw_hdr.recv(1) == b""
+        finally:
+            raw_hdr.close()
+
+        # 3. Mid-payload stall: send full 24-byte header (payload_len=32) + only 8 bytes.
+        # Server MUST reply OECP_ERR_INTEGRITY for req_id=42 and close cleanly.
+        raw_pay = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        raw_pay.settimeout(2.0)
+        raw_pay.connect(os.fspath(sock_path))
+        try:
+            full_hdr = encode_header(UdsOpcode.OP_PING, 42, 0, 32)
+            raw_pay.sendall(full_hdr + b"12345678")
+            reply = recv_frame(raw_pay)
+            assert reply.req_id == 42
+            assert reply.status_or_flags == int(OECP_ERR_INTEGRITY)
+            assert raw_pay.recv(1) == b""
+        finally:
+            raw_pay.close()
+
+        # Server stays completely healthy for fresh clients.
+        assert probe_uds_bin(sock_path) is True
+
+
 @pytest.mark.skipif(not hasattr(socket, "SCM_RIGHTS"), reason="SCM_RIGHTS unavailable")
 def test_uds_scm_rights_fd_passing(tmp_path: Path):
     sock_path = tmp_path / "fdpass.sock"

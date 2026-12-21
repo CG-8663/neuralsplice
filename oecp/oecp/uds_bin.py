@@ -195,8 +195,22 @@ def send_frame(
         sock.sendall(wire)
 
 
-def _recv_exact(sock: socket.socket, n: int, *, accept_fds: bool = False, max_fds: int = 8) -> tuple[bytes, list[int]]:
-    """Read exactly `n` bytes from `sock`, collecting any SCM_RIGHTS FDs on the first chunk."""
+def _recv_exact(
+    sock: socket.socket,
+    n: int,
+    *,
+    accept_fds: bool = False,
+    max_fds: int = 8,
+    idle_boundary: bool = False,
+) -> tuple[bytes, list[int]]:
+    """Read exactly `n` bytes from `sock`, collecting any SCM_RIGHTS FDs on the first chunk.
+
+    When `idle_boundary` is True and a socket timeout occurs before any byte of a new
+    frame has been read, `TimeoutError` propagates so server loops can re-check stop state.
+    Any timeout occurring mid-frame (after >=1 byte has been read, or during payload read)
+    closes any received FDs and raises `OecpError(OECP_ERR_INTEGRITY)` so the stream never
+    drops partial bytes and desynchronizes.
+    """
     if n == 0:
         return b"", []
     buf = bytearray()
@@ -206,16 +220,27 @@ def _recv_exact(sock: socket.socket, n: int, *, accept_fds: bool = False, max_fd
 
     while len(buf) < n:
         remaining = n - len(buf)
-        if use_recvmsg and not buf:
-            chunk, ancdata, _flags, _addr = sock.recvmsg(remaining, cmsg_len)
-            for cmsg_level, cmsg_type, cmsg_data in ancdata:
-                if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
-                    arr = array.array("i")
-                    usable = len(cmsg_data) - (len(cmsg_data) % arr.itemsize)
-                    arr.frombytes(cmsg_data[:usable])
-                    fds.extend(int(fd) for fd in arr)
-        else:
-            chunk = sock.recv(remaining)
+        try:
+            if use_recvmsg and not buf:
+                chunk, ancdata, _flags, _addr = sock.recvmsg(remaining, cmsg_len)
+                for cmsg_level, cmsg_type, cmsg_data in ancdata:
+                    if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
+                        arr = array.array("i")
+                        usable = len(cmsg_data) - (len(cmsg_data) % arr.itemsize)
+                        arr.frombytes(cmsg_data[:usable])
+                        fds.extend(int(fd) for fd in arr)
+            else:
+                chunk = sock.recv(remaining)
+        except TimeoutError as exc:
+            for fd in fds:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            if idle_boundary and not buf:
+                raise
+            raise OecpError(
+                OECP_ERR_INTEGRITY,
+                f"timed out mid-frame after {len(buf)} of {n} bytes",
+            ) from exc
         if not chunk:
             for fd in fds:
                 with contextlib.suppress(OSError):
@@ -310,9 +335,11 @@ class UdsBinServer:
         handlers: dict[int, FrameHandler] | None = None,
         *,
         max_payload: int = UDS_MAX_PAYLOAD,
+        client_timeout: float = 5.0,
     ) -> None:
         self.socket_path = Path(socket_path)
         self.max_payload = min(max_payload, UDS_MAX_PAYLOAD)
+        self.client_timeout = client_timeout
         self._handlers: dict[int, FrameHandler] = {
             int(UdsOpcode.OP_PING): self._handle_ping,
         }
@@ -355,7 +382,7 @@ class UdsBinServer:
                 continue
             except OSError:
                 break
-            conn.settimeout(5.0)
+            conn.settimeout(self.client_timeout)
             with self._client_lock:
                 self._active_conns.add(conn)
                 t = threading.Thread(target=self._serve_client, args=(conn,), daemon=True)
@@ -383,14 +410,20 @@ class UdsBinServer:
         try:
             while not self._stop_event.is_set():
                 try:
-                    raw_header, fds = _recv_exact(conn, UDS_HEADER_SIZE, accept_fds=True)
+                    raw_header, fds = _recv_exact(
+                        conn,
+                        UDS_HEADER_SIZE,
+                        accept_fds=True,
+                        idle_boundary=True,
+                    )
                 except TimeoutError:
+                    # Only raised when 0 bytes of the next frame were read; safe to poll stop_event.
                     continue
                 except EOFError:
                     break
                 except OecpError as exc:
                     with contextlib.suppress(OSError):
-                        send_frame(conn, 0, 0, int(exc.code), exc.message.encode("utf-8"), max_payload=self.max_payload)
+                        send_frame(conn, 0, 0, int(exc.code), exc.message.encode(), max_payload=self.max_payload)
                     break
 
                 # Extract req_id / opcode best-effort so error replies correlate cleanly.
@@ -403,7 +436,11 @@ class UdsBinServer:
                         raw_header,
                         max_payload=self.max_payload,
                     )
-                    payload, _ = _recv_exact(conn, payload_len, accept_fds=False) if payload_len else (b"", [])
+                    payload, _ = (
+                        _recv_exact(conn, payload_len, accept_fds=False, idle_boundary=False)
+                        if payload_len
+                        else (b"", [])
+                    )
                 except OecpError as exc:
                     for fd in fds:
                         with contextlib.suppress(OSError):
@@ -414,10 +451,10 @@ class UdsBinServer:
                             parsed_opcode,
                             parsed_req_id,
                             int(exc.code),
-                            exc.message.encode("utf-8"),
+                            exc.message.encode(),
                             max_payload=self.max_payload,
                         )
-                    # Stream is desynced on oversize/corrupt header; close cleanly.
+                    # Stream is desynced on oversize/corrupt/timed-out frame; close cleanly.
                     break
 
                 frame = UdsFrame(

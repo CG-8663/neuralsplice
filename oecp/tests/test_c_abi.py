@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import ctypes
+import os
+import platform
 import shutil
 import subprocess
+import sys
 import zlib
 from pathlib import Path
 
 import pytest
 
-from oecp.cxl_shm import CxlShmRegion, is_cxl_shm_available
-from oecp.errors import ALL_STATUS_CODES, OECP_OK
+from oecp.cxl_shm import CXL_MAGIC, CxlShmRegion, is_cxl_shm_available
+from oecp.errors import ALL_STATUS_CODES, OECP_ERR_INTEGRITY, OECP_OK, OecpError
 from oecp.uds_bin import UDS_HEADER_SIZE, UDS_MAGIC, UdsOpcode, encode_header
 
 CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
@@ -105,6 +108,43 @@ def test_c99_abi_suite_builds_with_strict_werror_and_passes(tmp_path: Path):
     )
     out = subprocess.run([str(test_bin)], check=True, capture_output=True, text=True).stdout
     assert "ALL PASSED" in out
+
+
+def test_c99_abi_suite_passes_under_asan_ubsan(tmp_path: Path):
+    assert CC is not None
+    asan_bin = tmp_path / "test_oecp_asan"
+    compile_res = subprocess.run(
+        [
+            CC,
+            "-std=c99",
+            "-D_POSIX_C_SOURCE=200809L",
+            "-O1",
+            "-g",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-fsanitize=address,undefined",
+            "-fno-omit-frame-pointer",
+            str(C_DIR / "test_oecp.c"),
+            str(C_DIR / "oecp.c"),
+            str(C_DIR / "oecp_shm.c"),
+            "-o",
+            str(asan_bin),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if compile_res.returncode != 0 and ("libasan" in compile_res.stderr or "sanitize" in compile_res.stderr):
+        pytest.skip(f"ASan/UBSan runtime unavailable on host toolchain: {compile_res.stderr.strip()}")
+    assert compile_res.returncode == 0, compile_res.stderr
+    cmd = [str(asan_bin)]
+    if sys.platform.startswith("linux") and shutil.which("setarch"):
+        # Disable high-entropy ASLR (vm.mmap_rnd_bits=32) for GCC libasan compatibility.
+        cmd = ["setarch", platform.machine(), "-R", *cmd]
+    env = dict(os.environ, UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
+    run_res = subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=15, env=env)
+    assert "ALL PASSED" in run_res.stdout
 
 
 def test_c99_python_wire_and_cxl_shm_bit_interop(tmp_path: Path):
@@ -241,3 +281,35 @@ def test_c99_python_wire_and_cxl_shm_bit_interop(tmp_path: Path):
         assert ctypes.string_at(r_ptr, r_slot.payload_len) == py_payload
     finally:
         lib.oecp_cxl_shm_close(c_reg)
+
+    # 5. Parity regression: crafted dir_offset = 2^64 - 2048, max_slots = 32 (valid CRC-32)
+    # MUST be rejected by BOTH C99 and Python with OECP_ERR_INTEGRITY (no wrap/SIGSEGV).
+    import struct
+
+    crafted_path = tmp_path / "crafted_wrap.cxlshm"
+    with CxlShmRegion.create(crafted_path, data_capacity=4096, max_slots=32):
+        pass
+    wrap_dir_offset = (1 << 64) - 2048
+    prefix = struct.pack(
+        "<4sIIIQQQQ",
+        CXL_MAGIC,
+        1,
+        64,
+        32,
+        8192,
+        wrap_dir_offset,
+        4096,
+        4096,
+    )
+    hcrc = zlib.crc32(prefix) & 0xFFFFFFFF
+    with open(crafted_path, "r+b") as f:
+        f.seek(0)
+        f.write(prefix + struct.pack("<I", hcrc))
+
+    lib.oecp_cxl_shm_open.argtypes = [ctypes.c_char_p, ctypes.c_bool, ctypes.POINTER(ctypes.c_void_p)]
+    lib.oecp_cxl_shm_open.restype = ctypes.c_int
+    bad_reg = ctypes.c_void_p()
+    assert lib.oecp_cxl_shm_open(str(crafted_path).encode(), True, ctypes.byref(bad_reg)) == int(OECP_ERR_INTEGRITY)
+    with pytest.raises(OecpError) as exc:
+        CxlShmRegion.open(crafted_path, require_private_mode=True)
+    assert exc.value.code is OECP_ERR_INTEGRITY
