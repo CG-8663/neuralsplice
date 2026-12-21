@@ -731,6 +731,14 @@ def managed_flags(args) -> list:
     return flags
 
 
+def format_worker_cmd(argv: list[str], *, platform: str | None = None) -> str:
+    """Serialize worker argv in the quoting dialect door.workerArgs expects."""
+    plat = sys.platform if platform is None else platform
+    if plat == "win32":
+        return subprocess.list2cmdline(argv)
+    return shlex.join(argv)
+
+
 def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
                    args, tok_port: int | None, params_b: float = 0.0) -> list:
     sv = r.serve
@@ -798,7 +806,7 @@ def build_door_cmd(core: str, plan: dict, r: auto_router.Route,
         if r.engine == r.draft_engine == "llamacpp" and os.getenv("LS_CUDA_VERIFY") != "0":
             cmd.append("--shared-gpu")
     if target_argv:
-        cmd += ["--worker-cmd", shlex.join(target_argv)]
+        cmd += ["--worker-cmd", format_worker_cmd(target_argv)]
     tok_base = args.tokenizer_url.rstrip("/") if args.tokenizer_url else (
         f"http://127.0.0.1:{tok_port}" if tok_port and tok_port > 0 else "")
     if tok_base:

@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shlex
+import subprocess
 import shutil
 import socket
 import sys
@@ -282,6 +283,25 @@ class DoorCmd(unittest.TestCase):
         argv[2] = "/model dir/qwen's model.gguf"
         cmd = splice_cli.build_door_cmd("/bin/splice-core", plan, _route(), _args(), None)
         self.assertEqual(shlex.split(cmd[cmd.index("--worker-cmd") + 1]), argv)
+
+    def test_format_worker_cmd_matches_platform_dialect(self):
+        posix_argv = ["/bin/worker", "/tmp/a\\b", "/model dir/qwen's model.gguf"]
+        posix_str = splice_cli.format_worker_cmd(posix_argv, platform="linux")
+        self.assertEqual(shlex.split(posix_str), posix_argv)
+
+        win_argv = [
+            "C:\\Program Files\\Python\\python.exe",
+            "--dir",
+            "C:\\Temp\\",
+            "--model",
+            "C:\\O'Brien\\foo.gguf",
+            "--chan-in",
+            "drv2a",
+        ]
+        win_str = splice_cli.format_worker_cmd(win_argv, platform="win32")
+        self.assertEqual(win_str, subprocess.list2cmdline(win_argv))
+        self.assertIn("C:\\Temp\\ --model", win_str)
+        self.assertIn("C:\\O'Brien\\foo.gguf", win_str)
 
     def test_single_kv_head_and_nonzero_u64_descriptor_boundary(self):
         p = auto_router.ModelProfile("gemma.gguf", "gguf", arch="gemma3",

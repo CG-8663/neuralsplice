@@ -33,7 +33,7 @@
 
 .PARAMETER Verify
     Do not rebuild: verify an existing OutDir against its SHA256SUMS and
-    the required executable list, then exit.
+    the required payload list, then exit.
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package-release.ps1
@@ -67,45 +67,65 @@ $RequiredExes = @(
     "splm-dump.exe",
     "tier2-shm-tool.exe"
 )
+$RequiredScripts = @(
+    "splice-windows-smoke.ps1"
+)
+$AllowedPayload = @($RequiredExes + $RequiredScripts)
 
 function Assert-Payload {
     param([string]$Dir)
 
     $sumsPath = Join-Path $Dir "SHA256SUMS"
-    if (-not (Test-Path -LiteralPath $sumsPath)) {
+    if (-not (Test-Path -LiteralPath $sumsPath -PathType Leaf)) {
         throw "SHA256SUMS not found in $Dir"
     }
     $listed = @{}
+    $lineNo = 0
     foreach ($line in Get-Content -LiteralPath $sumsPath) {
-        if ($line -match '^([0-9a-fA-F]{64}) [ *](\S+)\s*$') {
-            $listed[$Matches[2]] = $Matches[1].ToLowerInvariant()
+        $lineNo += 1
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            continue
         }
+        if ($line -notmatch '^([0-9a-fA-F]{64}) [ *](\S+)\s*$') {
+            throw "malformed SHA256SUMS entry at line $lineNo`: $line"
+        }
+        $name = $Matches[2]
+        $hash = $Matches[1].ToLowerInvariant()
+        if ($AllowedPayload -notcontains $name) {
+            throw "unexpected or disallowed SHA256SUMS entry at line $lineNo`: $name"
+        }
+        if ($listed.ContainsKey($name)) {
+            throw "duplicate SHA256SUMS entry for $name at line $lineNo"
+        }
+        $listed[$name] = $hash
     }
-    foreach ($exe in $RequiredExes) {
-        if (-not $listed.ContainsKey($exe)) {
-            throw "SHA256SUMS does not list required executable $exe"
+    foreach ($name in $AllowedPayload) {
+        if (-not $listed.ContainsKey($name)) {
+            throw "SHA256SUMS does not list required payload file $name"
         }
-        $path = Join-Path $Dir $exe
-        if (-not (Test-Path -LiteralPath $path)) {
-            throw "required executable missing: $path"
+        $path = Join-Path $Dir $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "required payload file missing: $path"
         }
-        # PE32+ check: every shipped binary is a Windows executable.
-        $fs = [System.IO.File]::OpenRead($path)
-        try {
-            $magic = New-Object byte[] 2
-            [void]$fs.Read($magic, 0, 2)
-        } finally {
-            $fs.Close()
-        }
-        if ($magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) {
-            throw "$exe is not a PE image (missing MZ header)"
+        if ($RequiredExes -contains $name) {
+            # PE32+ check: every shipped binary is a Windows executable.
+            $fs = [System.IO.File]::OpenRead($path)
+            try {
+                $magic = New-Object byte[] 2
+                [void]$fs.Read($magic, 0, 2)
+            } finally {
+                $fs.Close()
+            }
+            if ($magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) {
+                throw "$name is not a PE image (missing MZ header)"
+            }
         }
         $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actual -ne $listed[$exe]) {
-            throw "SHA256 mismatch for $exe`: expected $($listed[$exe]), got $actual"
+        if ($actual -ne $listed[$name]) {
+            throw "SHA256 mismatch for $name`: expected $($listed[$name]), got $actual"
         }
     }
-    Write-Host "package OK: $Dir ($($RequiredExes.Count) executables, SHA256 verified)"
+    Write-Host "package OK: $Dir ($($RequiredExes.Count) executables + $($RequiredScripts.Count) script, SHA256 verified)"
 }
 
 if ($Verify) {
@@ -130,10 +150,13 @@ foreach ($exe in $RequiredExes) {
 }
 
 # Ship the smoke script inside the package so the payload is self-checking.
-$smoke = Join-Path $PSScriptRoot "splice-windows-smoke.ps1"
-if (Test-Path -LiteralPath $smoke -PathType Leaf) {
-    Copy-Item -LiteralPath $smoke -Destination (Join-Path $OutDir "splice-windows-smoke.ps1") -Force
-    $payload += "splice-windows-smoke.ps1"
+foreach ($scriptName in $RequiredScripts) {
+    $src = Join-Path $PSScriptRoot $scriptName
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+        throw "missing required packaging script: $src"
+    }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $OutDir $scriptName) -Force
+    $payload += $scriptName
 }
 
 $sums = foreach ($name in $payload) {

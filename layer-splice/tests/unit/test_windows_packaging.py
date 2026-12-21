@@ -135,3 +135,34 @@ def test_param_block_does_not_invoke_join_path_psscriptroot():
     assert "$OutDir = Join-Path $PSScriptRoot" in pkg_body
     smoke_body = SMOKE_PS1.read_text(encoding="utf-8").split(_top_param_block(SMOKE_PS1), 1)[1]
     assert "$PackageDir = $PSScriptRoot" in smoke_body
+
+
+def test_both_scripts_enforce_fixed_payload_allowlist_and_manifest_hygiene():
+    for ps1 in (PACKAGE_PS1, SMOKE_PS1):
+        text = ps1.read_text(encoding="utf-8")
+        assert '"splice-windows-smoke.ps1"' in text
+        assert "$RequiredScripts" in text
+        assert "$AllowedPayload = @($RequiredExes + $RequiredScripts)" in text
+        # Reject malformed, disallowed (e.g. path traversal), and duplicate entries.
+        assert "-notmatch '^([0-9a-fA-F]{64}) [ *](\\S+)\\s*$'" in text
+        assert "$AllowedPayload -notcontains $name" in text
+        assert "duplicate SHA256SUMS entry" in text
+        # Allowlist check must precede Join-Path inside manifest verification.
+        allow_pos = text.index("$AllowedPayload -notcontains $name")
+        verify_loop_pos = text.index("foreach ($name in $AllowedPayload)")
+        assert allow_pos < verify_loop_pos, (
+            f"{ps1.name}: allowlist rejection must occur before joining payload paths"
+        )
+    pkg_text = PACKAGE_PS1.read_text(encoding="utf-8")
+    assert 'throw "missing required packaging script: $src"' in pkg_text
+
+
+def test_smoke_script_tracks_created_tasks_and_fails_on_delete_error():
+    text = SMOKE_PS1.read_text(encoding="utf-8")
+    assert "$createdTasks" in text
+    assert "$createdTasks.Add($frontdoorTask)" in text
+    assert "$createdTasks.Add($watchdogTask)" in text
+    assert "foreach ($task in $createdTasks)" in text
+    assert "schtasks.exe /Delete /TN $task /F" in text
+    assert "if ($delRc -ne 0)" in text
+    assert 'Add-Failure "schtasks /Delete $task exited' in text
