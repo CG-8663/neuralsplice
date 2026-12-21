@@ -303,3 +303,13 @@ def test_draft_verify_fold_is_order_independent_below_supported():
             assert "draft_verify" in man["zero_engine_patch_modes"]
         elif weakest == "patch-required":
             assert "draft_verify" in man["patch_required_modes"]
+
+
+def test_parallelism_is_not_a_cut():
+    tp = {"tp_size": 2, "vendors": ["nvidia"], "exactness_scope": "engine"}
+    baseline = vc.canonicalize("example", {"embed": "supported"})
+    assert vc.canonicalize("example", {"embed": "supported", "parallelism": tp}) == {
+        **baseline, "parallelism": tp}
+    invalid = vc.canonicalize("example", {"parallelism": dict(tp, tp_size=False)})
+    assert "parallelism" not in invalid
+    assert "parallelism.tp_size" in invalid["violations"][0]

@@ -51,6 +51,22 @@ NeuralSplice works with an engine in one of two ways. Any engine with an OpenAI-
 
 **Parity is compared within a backend.** Two different backends can pick different tokens at a near-tie in bf16. Correctness receipts compare a split against the same backend's whole-model run.
 
+## Can I split a model across GPUs?
+
+| Goal | What the engines must provide |
+|---|---|
+| Shard a layer across GPUs today | Run one TP-capable engine behind `:18092`. Configure ranks in that engine, not in the router. |
+| Prefill on one engine, decode on another | OECP-1 L2 state export and import with compatible KV and, where applicable, recurrent GDN state. |
+| Divide the forward pass | OECP-1 L3 `layer_span` for contiguous layers or `sublayer_parts` for named components, with matching activation layouts. |
+| Shard the same layer across independent engines over RDMA | Not supported by OECP-1. A fast link alone supplies neither synchronized per-layer collectives nor deterministic reduction order. |
+
+Check `models[i].parallelism` on `GET /.well-known/oecp`. For example,
+`{"tp_size":4,"vendors":["nvidia"],"exactness_scope":"engine"}` describes
+four ranks under one engine. Compare against that group's own reference,
+not a one-GPU baseline. An absent descriptor means unknown; `unverified`
+does not certify parity. A vendor list is not a cross-vendor compatibility
+claim. See [where TP lives](architecture.md#where-tensor-parallelism-lives).
+
 ## Exact batched verify
 
 Batched verification is the step that turns accepted drafts into saved forward passes, so it is admitted only where it has been shown bit-exact.

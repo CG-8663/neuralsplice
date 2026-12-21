@@ -516,3 +516,16 @@ def test_probe_endpoint_threads_get_text_on_the_injection_seam():
     assert any(url.endswith("/metrics") for url in seen)
     assert engine.capabilities is not None
     assert engine.capabilities["prefix_caching"] is True
+
+
+def test_parallelism_discovery_is_per_model_and_does_not_change_health():
+    tp = {"tp_size": 1, "vendors": ["amd"], "exactness_scope": "unverified"}
+
+    def get(url, timeout):
+        if url.endswith("/v1/models"):
+            return {"data": [{"id": "one", "parallelism": tp}, {"id": "two", "parallelism": None}]}
+        return {}
+
+    engine = discovery.probe_endpoint("http://localhost:8080", get=get, clock=lambda: 0, now=NOW)
+    assert engine.healthy and engine.models == ("one", "two")
+    assert engine.capabilities == {"parallelism_by_model": {"one": tp}}

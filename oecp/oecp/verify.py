@@ -29,6 +29,7 @@ from typing import Any
 
 from . import OECP_VERSION, OECP_VOCAB_PROBE_V1
 from .fingerprint import compute_vocab_fingerprint
+from .parallelism import parse_parallelism
 
 RECEIPT_SCHEMA = "oecp-conformance-v1"
 
@@ -101,6 +102,12 @@ def t0_1(endpoint: str, caps: dict[str, Any] | None, res: Result, timeout: float
         for k in ("exactness", "features", "state_topology", "tokenizer"):
             if k not in m:
                 res.record("T0.1", FAIL, f"model {m.get('model_id')}: missing {k}")
+                return
+        if "parallelism" in m:
+            try:
+                parse_parallelism(m["parallelism"])
+            except ValueError as exc:
+                res.record("T0.1", FAIL, f"model {m.get('model_id')}: {exc}")
                 return
     try:
         stats = _get_json(endpoint + "/v1/oecp/stats", timeout)
