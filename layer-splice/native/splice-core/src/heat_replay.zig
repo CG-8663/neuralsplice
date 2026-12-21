@@ -12,12 +12,13 @@
 // Exit 0 always; invariant breaks appear in the JSON (never hidden).
 
 const std = @import("std");
+const os = @import("os_compat.zig");
 const eh = @import("expert_heat.zig");
 
-fn argVal(argv: []const [*:0]const u8, i: *usize) ![]const u8 {
+fn argVal(argv: []const []const u8, i: *usize) ![]const u8 {
     i.* += 1;
     if (i.* >= argv.len) return error.MissingValue;
-    return std.mem.span(argv[i.*]);
+    return argv[i.*];
 }
 
 fn loadTrace(alloc: std.mem.Allocator, io: std.Io, cfg: eh.SimConfig, path: []const u8) ![]eh.RouteEvent {
@@ -65,10 +66,12 @@ pub fn main(init: std.process.Init) !void {
     var spec = eh.TraceSpec{ .n_events = 20_000 };
     var trace_path: ?[]const u8 = null;
 
-    const argv = init.minimal.args.vector;
+    var args_list = try os.ArgsList.init(alloc, init.minimal.args);
+    defer args_list.deinit();
+    const argv = args_list.items;
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
-        const a = std.mem.span(argv[i]);
+        const a = argv[i];
         const eq = std.mem.eql;
         if (eq(u8, a, "--events")) {
             spec.n_events = try std.fmt.parseInt(usize, try argVal(argv, &i), 10);
@@ -135,7 +138,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "argVal advances and bounds" {
-    var argv = [_][*:0]const u8{ "x", "--events", "5" };
+    const argv = [_][]const u8{ "x", "--events", "5" };
     var i: usize = 1;
     try std.testing.expectEqualStrings("5", try argVal(&argv, &i));
     try std.testing.expectEqual(@as(usize, 2), i);

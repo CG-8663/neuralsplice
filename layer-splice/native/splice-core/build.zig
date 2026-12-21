@@ -93,7 +93,7 @@ pub fn build(b: *std.Build) void {
     // coherence.zig (Pillar C), telemetry.zig (Pillar A), metacontroller.zig (Pillar B),
     // mailbox/driver/door helpers, and e2e SHM parity/ABBA tests.
     const test_step = b.step("test", "run unit and e2e metacontroller tests");
-    for ([_][]const u8{ "src/trace.zig", "src/splm.zig", "src/coherence.zig", "src/adaptive_k.zig", "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig", "src/door.zig", "src/strata_vision.zig", "src/sampling.zig", "src/engine_door.zig", "src/component_router.zig", "src/component_profiler.zig", "src/tier2_bridge.zig", "src/listen.zig", "src/prefix_scheduler.zig", "src/helios_cost.zig" }) |src| {
+    for ([_][]const u8{ "src/os_compat.zig", "src/trace.zig", "src/splm.zig", "src/coherence.zig", "src/adaptive_k.zig", "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig", "src/door.zig", "src/strata_vision.zig", "src/sampling.zig", "src/engine_door.zig", "src/component_router.zig", "src/component_profiler.zig", "src/tier2_bridge.zig", "src/listen.zig", "src/prefix_scheduler.zig", "src/helios_cost.zig" }) |src| {
         const tmod = b.createModule(.{
             .root_source_file = b.path(src),
             .target = target,
@@ -154,22 +154,77 @@ pub fn build(b: *std.Build) void {
     aarch64_linux.dependOn(&cross_install.step);
 
     // `zig build windows` — ReleaseFast x86_64-windows-gnu cross-compile of
-    // the engine door (engine_door.zig only; other native tools keep POSIX
-    // argv and are not in this step). Artifact lands in zig-out/windows/.
-    const windows_step = b.step("windows", "ReleaseFast x86_64-windows-gnu build of splice-engine-door");
+    // splice-engine-door + ported native tools (splm-dump, splice-heat-replay,
+    // tier2-shm-tool) plus compile-check of all os_compat-ported Zig modules.
+    // Artifacts land in zig-out/windows/.
+    const windows_step = b.step("windows", "ReleaseFast x86_64-windows-gnu build of ported native tools and modules");
     const win_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
-    const win_door_mod = b.createModule(.{
-        .root_source_file = b.path("src/engine_door.zig"),
+    const win_lsp1 = b.addTranslateC(.{
+        .root_source_file = b.path("../lsp1.h"),
         .target = win_target,
         .optimize = .ReleaseFast,
-        .link_libc = true,
     });
-    const win_door = b.addExecutable(.{
-        .name = "splice-engine-door",
-        .root_module = win_door_mod,
+    const win_tier2_shm = b.addTranslateC(.{
+        .root_source_file = b.path("../../tier2-ane/include/tier2_shm.h"),
+        .target = win_target,
+        .optimize = .ReleaseFast,
     });
-    const win_install = b.addInstallArtifact(win_door, .{
-        .dest_dir = .{ .override = .{ .custom = "windows" } },
-    });
-    windows_step.dependOn(&win_install.step);
+    const win_lsp1_mod = win_lsp1.createModule();
+    const win_tier2_mod = win_tier2_shm.createModule();
+
+    const win_bins = [_]struct { name: []const u8, src: []const u8, needs_t2: bool }{
+        .{ .name = "splice-engine-door", .src = "src/engine_door.zig", .needs_t2 = false },
+        .{ .name = "splm-dump", .src = "src/splm_dump.zig", .needs_t2 = false },
+        .{ .name = "splice-heat-replay", .src = "src/heat_replay.zig", .needs_t2 = false },
+        .{ .name = "tier2-shm-tool", .src = "src/tier2_shm_tool.zig", .needs_t2 = true },
+    };
+    for (win_bins) |spec| {
+        const wmod = b.createModule(.{
+            .root_source_file = b.path(spec.src),
+            .target = win_target,
+            .optimize = .ReleaseFast,
+            .link_libc = true,
+        });
+        if (spec.needs_t2) {
+            wmod.addImport("tier2_shm", win_tier2_mod);
+            wmod.addCSourceFile(seqlock);
+        }
+        const wexe = b.addExecutable(.{
+            .name = spec.name,
+            .root_module = wmod,
+        });
+        const winst = b.addInstallArtifact(wexe, .{
+            .dest_dir = .{ .override = .{ .custom = "windows" } },
+        });
+        windows_step.dependOn(&winst.step);
+    }
+
+    // Compile-check all os_compat-ported modules (and their unit tests) for x86_64-windows-gnu.
+    for ([_][]const u8{
+        "src/os_compat.zig",
+        "src/mailbox.zig",
+        "src/tier2_bridge.zig",
+        "src/trace.zig",
+        "src/splm.zig",
+        "src/heat_replay.zig",
+        "src/component_profiler.zig",
+        "src/component_router.zig",
+        "src/driver.zig",
+        "src/metacontroller.zig",
+        "src/telemetry.zig",
+        "src/prefix_scheduler.zig",
+        "src/engine_door.zig",
+    }) |src| {
+        const wtmod = b.createModule(.{
+            .root_source_file = b.path(src),
+            .target = win_target,
+            .optimize = .ReleaseFast,
+            .link_libc = true,
+        });
+        wtmod.addImport("lsp1", win_lsp1_mod);
+        wtmod.addImport("tier2_shm", win_tier2_mod);
+        wtmod.addCSourceFile(seqlock);
+        const wt = b.addTest(.{ .root_module = wtmod });
+        windows_step.dependOn(&wt.step);
+    }
 }

@@ -29,6 +29,7 @@
 //       out_dim, dtype, raw_feat_dim, flags, header_size, reserved; };
 
 const std = @import("std");
+const os = @import("os_compat.zig");
 
 pub const max_in = 128;
 pub const max_hidden = 256;
@@ -207,20 +208,7 @@ pub fn load(alloc: std.mem.Allocator, bytes: []const u8) !Splm {
 }
 
 fn readAll(alloc: std.mem.Allocator, path: []const u8, max: usize) ![]u8 {
-    const pz = try std.posix.toPosixPath(path);
-    const fd = std.c.open(&pz, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
-    if (fd < 0) return error.Open;
-    defer _ = std.c.close(fd);
-    const buf = try alloc.alloc(u8, max);
-    errdefer alloc.free(buf);
-    var n: usize = 0;
-    while (n < max) {
-        const r = std.c.read(fd, buf.ptr + n, max - n);
-        if (r < 0) return error.Read;
-        if (r == 0) break;
-        n += @intCast(r);
-    }
-    return try alloc.realloc(buf, n);
+    return os.readFileAlloc(alloc, path, max);
 }
 
 pub fn loadFile(alloc: std.mem.Allocator, path: []const u8, max_bytes: usize) !Splm {

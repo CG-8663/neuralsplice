@@ -7,6 +7,7 @@
 //
 // Hot-path contract: zero heap allocations, < 10 us/step total extraction overhead.
 const std = @import("std");
+const os = @import("os_compat.zig");
 
 pub const FEATURE_DIM: usize = 32;
 pub const TOP_K: usize = 16;
@@ -930,9 +931,7 @@ pub const TelemetryTap = struct {
 // ============================ Unit Tests ============================
 
 fn testNowNs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+    return os.nowNs();
 }
 
 test "MetaFeatures C-ABI layout and roundtrip" {

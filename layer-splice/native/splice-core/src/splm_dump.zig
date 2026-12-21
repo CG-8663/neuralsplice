@@ -6,29 +6,17 @@
 //   forward output and the elapsed forward-pass time in microseconds.
 
 const std = @import("std");
+const os = @import("os_compat.zig");
 const splm = @import("splm.zig");
-
-fn nowUs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * 1_000_000 + @divTrunc(ts.nsec, 1000);
-}
-
-fn writeAll(fd: std.c.fd_t, bytes: []const u8) void {
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const n = std.c.write(fd, bytes.ptr + off, bytes.len - off);
-        if (n <= 0) return;
-        off += @intCast(n);
-    }
-}
 
 pub fn main(init: std.process.Init) !void {
     const alloc = init.arena.allocator();
-    const args = init.minimal.args.vector;
+    var args_list = try os.ArgsList.init(alloc, init.minimal.args);
+    defer args_list.deinit();
+    const args = args_list.items;
     if (args.len < 2) return error.Usage;
 
-    const path = std.mem.span(args[1]);
+    const path = args[1];
     var m = try splm.loadFile(alloc, path, 64 << 20);
     defer m.deinit();
 
@@ -38,15 +26,15 @@ pub fn main(init: std.process.Init) !void {
 
     if (args.len >= 3) {
         const x = try alloc.alloc(f32, m.in_dim);
-        var it = std.mem.splitScalar(u8, std.mem.span(args[2]), ',');
+        var it = std.mem.splitScalar(u8, args[2], ',');
         var i: usize = 0;
         while (it.next()) |tok| : (i += 1) x[i] = try std.fmt.parseFloat(f32, tok);
         m.normalize(x);
         const scratch = try alloc.alloc(f32, m.hidden_dim);
         const y = try alloc.alloc(f32, m.out_dim);
-        const t0 = nowUs();
+        const t0 = os.nowUs();
         m.forward(x, scratch, y);
-        const us = nowUs() - t0;
+        const us = os.nowUs() - t0;
         try w.print("\n{{\"out\":[", .{});
         for (y, 0..) |v, j| {
             if (j > 0) try w.print(",", .{});
@@ -56,5 +44,5 @@ pub fn main(init: std.process.Init) !void {
     } else {
         try w.print("\n", .{});
     }
-    writeAll(1, out.written());
+    os.FileHandle.stdout().writeAll(out.written()) catch {};
 }

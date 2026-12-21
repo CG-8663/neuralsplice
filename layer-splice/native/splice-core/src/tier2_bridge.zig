@@ -12,7 +12,7 @@
 //      so Tier-1 continues uninterrupted even if Tier-2 dies or lags.
 //   3. Exact EMNLP 2026 Eq. 4 per-token MoE expert rescaling helper.
 const std = @import("std");
-const builtin = @import("builtin");
+const os = @import("os_compat.zig");
 pub const abi = @import("tier2_shm");
 
 // Zig 0.17 has no @fence. Both sides use the same C11 barriers.
@@ -133,6 +133,7 @@ pub const SlidingFeatureWindow = struct {
 
 pub const Tier2Bridge = struct {
     mm: []align(std.heap.page_size_min) u8,
+    mapping: os.MappedFile = .{},
     is_owner: bool,
     window: SlidingFeatureWindow = .{},
     prefix: @import("coherence.zig").Watchdog.Prefix = .{},
@@ -157,24 +158,14 @@ pub const Tier2Bridge = struct {
 
     /// Create and initialize a shared-memory control region at `path` (Tier-1 producer).
     pub fn create(path: []const u8, default_ttl_steps: u32) !Tier2Bridge {
-        const pz = try std.posix.toPosixPath(path);
-        const fd = std.c.open(&pz, .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true }, @as(std.c.mode_t, 0o600));
-        if (fd < 0) return error.OpenFailed;
-        defer _ = std.c.close(fd);
-        if (std.c.ftruncate(fd, @intCast(SHM_BYTES)) != 0) return error.TruncateFailed;
+        var mapping = os.MappedFile.create(path, SHM_BYTES, true) catch |err| return switch (err) {
+            error.TruncateFailed => error.TruncateFailed,
+            else => error.OpenFailed,
+        };
+        errdefer mapping.close();
 
-        const map = try std.posix.mmap(
-            null,
-            SHM_BYTES,
-            .{ .READ = true, .WRITE = true },
-            .{ .TYPE = .SHARED },
-            fd,
-            0,
-        );
-        errdefer std.posix.munmap(map);
-
-        @memset(map, 0);
-        var b = Tier2Bridge{ .mm = map, .is_owner = true };
+        @memset(mapping.bytes, 0);
+        var b = Tier2Bridge{ .mm = mapping.bytes, .mapping = mapping, .is_owner = true };
         const reg = b.region();
         reg.header.magic = SHM_MAGIC;
         reg.header.abi_version = SHM_ABI_VERSION;
@@ -187,38 +178,14 @@ pub const Tier2Bridge = struct {
 
     /// Attach to an existing shared-memory control region (observer/test/Tier-2).
     pub fn open(path: []const u8) !Tier2Bridge {
-        const pz = try std.posix.toPosixPath(path);
-        const fd = std.c.open(&pz, .{ .ACCMODE = .RDWR }, @as(std.c.mode_t, 0));
-        if (fd < 0) return error.OpenFailed;
-        defer _ = std.c.close(fd);
-
-        // A truncated region file (create race, or a stale stub) makes the
-        // fixed-size mmap readable but SIGBUS on first access past EOF.
-        const sz: u64 = switch (builtin.os.tag) {
-            .linux => blk: {
-                var sx: std.os.linux.Statx = undefined;
-                if (std.c.statx(fd, "", std.os.linux.AT.EMPTY_PATH, std.os.linux.STATX.BASIC_STATS, &sx) != 0) return error.StatFailed;
-                break :blk @intCast(sx.size);
-            },
-            else => blk: {
-                var st: std.c.Stat = undefined;
-                if (std.c.fstat(fd, &st) != 0) return error.StatFailed;
-                break :blk @intCast(st.size);
-            },
+        var mapping = os.MappedFile.openExisting(path, SHM_BYTES) catch |err| return switch (err) {
+            error.FileTooSmall => error.FileTooSmall,
+            error.StatFailed => error.StatFailed,
+            else => error.OpenFailed,
         };
-        if (sz < SHM_BYTES) return error.FileTooSmall;
+        errdefer mapping.close();
 
-        const map = try std.posix.mmap(
-            null,
-            SHM_BYTES,
-            .{ .READ = true, .WRITE = true },
-            .{ .TYPE = .SHARED },
-            fd,
-            0,
-        );
-        errdefer std.posix.munmap(map);
-
-        const b = Tier2Bridge{ .mm = map, .is_owner = false };
+        const b = Tier2Bridge{ .mm = mapping.bytes, .mapping = mapping, .is_owner = false };
         const reg = b.regionConst();
         if (reg.header.magic != SHM_MAGIC or reg.header.abi_version != SHM_ABI_VERSION) {
             return error.InvalidHeader;
@@ -234,7 +201,8 @@ pub const Tier2Bridge = struct {
     }
 
     pub fn close(self: *Tier2Bridge) void {
-        std.posix.munmap(self.mm);
+        self.mapping.close();
+        self.mm = &.{};
     }
 
     /// Tier-1 hot path: push one MetaFeatures step and publish the sliding
@@ -394,9 +362,7 @@ pub fn interpretAdvisory(adv: ?Advisory) Tier2SteeringOverride {
 const testing = std.testing;
 
 fn nowNs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+    return os.nowNs();
 }
 
 test "tier2_bridge: sliding window materializes chronologically" {
@@ -564,10 +530,8 @@ test "tier2_bridge: lock-free pollAdvisory microbenchmark (< 50 ns under SPLICE_
     const ns_per_poll = @as(f64, @floatFromInt(t1 - t0)) / @as(f64, @floatFromInt(iters));
     try testing.expect(std.math.isFinite(ns_per_poll) and ns_per_poll > 0.0);
     // Strict < 50 ns wall-clock threshold is opt-in (SPLICE_STRICT_SHM_BENCH=1) so Debug builds and loaded CI hosts do not flake.
-    if (std.c.getenv("SPLICE_STRICT_SHM_BENCH")) |v| {
-        if (std.mem.eql(u8, std.mem.span(v), "1")) {
-            try testing.expect(ns_per_poll < 50.0);
-        }
+    if (os.getEnvEq("SPLICE_STRICT_SHM_BENCH", "1")) {
+        try testing.expect(ns_per_poll < 50.0);
     }
 }
 
@@ -577,10 +541,9 @@ test "open refuses a truncated region file instead of mapping a SIGBUS trap" {
     defer tmp.cleanup();
     const path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/region.bin", .{tmp.sub_path});
     defer alloc.free(path);
-    const pz = try std.posix.toPosixPath(path);
-    const fd = std.c.open(&pz, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, @as(std.c.mode_t, 0o600));
-    try std.testing.expect(fd >= 0);
-    _ = std.c.ftruncate(fd, 16);
-    _ = std.c.close(fd);
+    const fh = try os.FileHandle.openWriteTrunc(path);
+    const zeros: [16]u8 = @splat(0);
+    try fh.writeAll(&zeros);
+    fh.close();
     try std.testing.expectError(error.FileTooSmall, Tier2Bridge.open(path));
 }

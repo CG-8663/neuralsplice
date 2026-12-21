@@ -12,6 +12,7 @@
 // forces the next live arm and the caller transfers KV losslessly via
 // the driver's trim/sync machinery, keeping step output bit-exact.
 const std = @import("std");
+const os = @import("os_compat.zig");
 const telemetry = @import("telemetry.zig");
 const Channel = @import("mailbox.zig").Channel;
 
@@ -123,9 +124,7 @@ pub const CompStats = struct {
 };
 
 fn nowNs() i128 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+    return os.nowNs();
 }
 
 pub const MAX_ROOTS: usize = 64;
@@ -1265,7 +1264,8 @@ test "root eviction: in-flight hold is never the victim" {
 
 test "bandit state round-trips across restart; foreign shapes stay cold" {
     const alloc = std.testing.allocator;
-    const path = try std.fmt.allocPrint(alloc, "/tmp/router-state-{d}.json", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const path = try std.fmt.allocPrint(alloc, "{s}/router-state-{d}.json", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(path);
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
 
@@ -1302,7 +1302,8 @@ test "bandit state round-trips across restart; foreign shapes stay cold" {
 
 test "bandit saveState creates a missing state directory" {
     const alloc = std.testing.allocator;
-    const dir = try std.fmt.allocPrint(alloc, "/tmp/router-state-missing-{d}", .{std.c.getpid()});
+    var tbuf: [256]u8 = undefined;
+    const dir = try std.fmt.allocPrint(alloc, "{s}/router-state-missing-{d}", .{ os.tempDir(&tbuf), os.getpid() });
     defer alloc.free(dir);
     defer std.Io.Dir.cwd().deleteTree(std.testing.io, dir) catch {};
     const path = try std.fmt.allocPrint(alloc, "{s}/nested/router.json", .{dir});

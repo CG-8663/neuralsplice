@@ -31,6 +31,7 @@
 // a few microseconds — inside the <5 us Tier-1 envelope.
 
 const std = @import("std");
+const os = @import("os_compat.zig");
 
 pub const MAX_GAMMA: usize = 12;
 pub const MAX_REQ: usize = 32;
@@ -280,14 +281,10 @@ test "schedule1 stays inside the Tier-1 5us decide budget" {
     }
     for (0..16) |_| ps.observe(3, 6, 8.0);
     var conf: [MAX_GAMMA]f32 = @splat(0.7);
-    var ts0: std.c.timespec = undefined;
-    var ts1: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts0);
+    const t0 = os.nowNs();
     var acc: u32 = 0;
     for (0..1000) |_| acc += ps.schedule1(&conf, @intCast(MAX_GAMMA));
-    _ = std.c.clock_gettime(.MONOTONIC, &ts1);
-    const el = (@as(i128, ts1.sec) * std.time.ns_per_s + ts1.nsec) -
-        (@as(i128, ts0.sec) * std.time.ns_per_s + ts0.nsec);
+    const el = os.nowNs() - t0;
     const ns_per_call: u64 = @intCast(@divTrunc(el, 1000));
     try std.testing.expect(acc > 0);
     // Debug builds run ~10-50x slower than the release path the 5us budget
