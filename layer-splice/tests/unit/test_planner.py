@@ -357,7 +357,7 @@ def test_colocated_solve_free_prefix_and_suffix_still_choose():
 
 
 def test_colocated_solve_accepts_min_unordered_group_input():
-    # w76 review: group_of was built from caller order while the template
+    # Review catch: group_of was built from caller order while the template
     # is indexed in slots (min) order - min-unordered input inverted the
     # assignment. Same groups, same answer regardless of input order.
     stages = _expanded_loop_stages()

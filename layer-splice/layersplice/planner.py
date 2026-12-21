@@ -260,7 +260,7 @@ def _solve_colocated(
         raise ValueError("need at least one stage and one engine")
     # group_of must agree with the slots-order template index: sort the
     # groups the same way slots is built, or caller-supplied min-unordered
-    # groups silently invert the assignment (w76 review on #281).
+    # groups silently invert the assignment (PR #281 review round).
     groups = sorted(groups, key=min)
     group_of: dict[int, int] = {}
     for gi, g in enumerate(groups):
