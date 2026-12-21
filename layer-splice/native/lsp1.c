@@ -47,6 +47,34 @@
 #include <unistd.h>
 #endif
 
+/* Seq words are plain uint32_t cells inside the shared mapping (another
+ * process reads the same layout), so only the ACCESS is atomic. ISO C11
+ * <stdatomic.h> on GCC/Clang; MSVC's C mode has no <stdatomic.h>, where
+ * the Interlocked intrinsics supply the same acquire/seq_cst ordering.
+ * The shared cells carry the same layout and alignment as their _Atomic
+ * forms on every ABI this builds for (x86_64, aarch64). */
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define LSP1_LOAD_ACQ(p)      ((uint32_t)_InterlockedCompareExchange((volatile long *)(p), 0, 0))
+#define LSP1_STORE_REL(p, v)  ((void)_InterlockedExchange((volatile long *)(p), (long)(v)))
+#define LSP1_LOAD_SC(p)       LSP1_LOAD_ACQ(p)
+#define LSP1_STORE_SC(p, v)   LSP1_STORE_REL((p), (v))
+#define LSP1_FETCH_ADD_SC(p, v) ((void)_InterlockedExchangeAdd((volatile long *)(p), (long)(v)))
+#define LSP1_FETCH_SUB_SC(p, v) LSP1_FETCH_ADD_SC((p), (long)(0u - (v)))
+#define LSP1_LOAD64_ACQ(p)    (_InterlockedCompareExchange64((volatile __int64 *)(p), 0, 0))
+#define LSP1_STORE64_REL(p, v) ((void)_InterlockedExchange64((volatile __int64 *)(p), (__int64)(v)))
+#else
+#include <stdatomic.h>
+#define LSP1_LOAD_ACQ(p)      atomic_load_explicit((const _Atomic uint32_t *)(const void *)(p), memory_order_acquire)
+#define LSP1_STORE_REL(p, v)  atomic_store_explicit((_Atomic uint32_t *)(void *)(p), (v), memory_order_release)
+#define LSP1_LOAD_SC(p)       atomic_load_explicit((const _Atomic uint32_t *)(const void *)(p), memory_order_seq_cst)
+#define LSP1_STORE_SC(p, v)   atomic_store_explicit((_Atomic uint32_t *)(void *)(p), (v), memory_order_seq_cst)
+#define LSP1_FETCH_ADD_SC(p, v) ((void)atomic_fetch_add_explicit((_Atomic uint32_t *)(void *)(p), (v), memory_order_seq_cst))
+#define LSP1_FETCH_SUB_SC(p, v) ((void)atomic_fetch_sub_explicit((_Atomic uint32_t *)(void *)(p), (v), memory_order_seq_cst))
+#define LSP1_LOAD64_ACQ(p)    ((int64_t)atomic_load_explicit((const _Atomic int64_t *)(const void *)(p), memory_order_acquire))
+#define LSP1_STORE64_REL(p, v) atomic_store_explicit((_Atomic int64_t *)(void *)(p), (int64_t)(v), memory_order_release)
+#endif
+
 #ifdef __APPLE__
 /* macOS futex equivalent: xnu __ulock_wait/__ulock_wake with the
  * UL_COMPARE_AND_WAIT_SHARED opcode keys on the SHARED page, so it works
@@ -103,17 +131,15 @@ static void wr32(lsp1_channel *ch, size_t off, uint32_t v) {
     memcpy(ch->mm + off, &v, sizeof v);
 }
 
-/* Acquire/release on the seq words. GCC/Clang builtins emit ldar/stlr on
+/* Acquire/release on the seq words. C11 atomics emit ldar/stlr on
  * aarch64, plain mov on x86_64 - the userspace spin path stays correctly
  * ordered without a syscall. */
 static uint32_t load_acq(const lsp1_channel *ch, size_t off) {
-    return __atomic_load_n((const uint32_t *)(ch->mm + off),
-                           __ATOMIC_ACQUIRE);
+    return LSP1_LOAD_ACQ(ch->mm + off);
 }
 
 static void store_rel(lsp1_channel *ch, size_t off, uint32_t v) {
-    __atomic_store_n((volatile uint32_t *)(ch->mm + off), v,
-                     __ATOMIC_RELEASE);
+    LSP1_STORE_REL(ch->mm + off, v);
 }
 
 #ifdef _WIN32
@@ -121,12 +147,12 @@ static void store_rel(lsp1_channel *ch, size_t off, uint32_t v) {
 static int64_t qpc_freq_cached = 0;
 
 static int64_t win_qpc_freq(void) {
-    int64_t f = __atomic_load_n(&qpc_freq_cached, __ATOMIC_ACQUIRE);
+    int64_t f = LSP1_LOAD64_ACQ(&qpc_freq_cached);
     if (f <= 0) {
         LARGE_INTEGER li;
         QueryPerformanceFrequency(&li);
         f = li.QuadPart > 0 ? (int64_t) li.QuadPart : 1;
-        __atomic_store_n(&qpc_freq_cached, f, __ATOMIC_RELEASE);
+        LSP1_STORE64_REL(&qpc_freq_cached, f);
     }
     return f;
 }
@@ -309,14 +335,14 @@ static bool spin_or_park(lsp1_channel *ch, size_t off, uint32_t still_eq,
             wait_ms = win_wait_ms(left);
         }
         /* Dekker step A: announce parked waiter with seq_cst RMW. */
-        __atomic_fetch_add(waiters_ptr, 1u, __ATOMIC_SEQ_CST);
+        LSP1_FETCH_ADD_SC(waiters_ptr, 1u);
         /* Dekker step B: re-check seq word with seq_cst load. */
-        if (__atomic_load_n(seq_ptr, __ATOMIC_SEQ_CST) != still_eq) {
-            __atomic_fetch_sub(waiters_ptr, 1u, __ATOMIC_SEQ_CST);
+        if (LSP1_LOAD_SC(seq_ptr) != still_eq) {
+            LSP1_FETCH_SUB_SC(waiters_ptr, 1u);
             return true;
         }
         WaitForSingleObject(ev, wait_ms);
-        __atomic_fetch_sub(waiters_ptr, 1u, __ATOMIC_SEQ_CST);
+        LSP1_FETCH_SUB_SC(waiters_ptr, 1u);
         if (load_acq(ch, off) != still_eq)
             return true;
         if (deadline >= 0.0 && now_s() >= deadline)
@@ -328,8 +354,8 @@ static void publish_and_wake(lsp1_channel *ch, size_t off, uint32_t new_seq) {
     bool is_w = (off == OFF_WSEQ);
     volatile uint32_t *seq_ptr = (volatile uint32_t *)(ch->mm + off);
     volatile uint32_t *waiters_ptr = (volatile uint32_t *)(ch->mm + (is_w ? OFF_W_WAITERS : OFF_R_WAITERS));
-    __atomic_store_n(seq_ptr, new_seq, __ATOMIC_SEQ_CST);
-    if (__atomic_load_n(waiters_ptr, __ATOMIC_SEQ_CST) != 0) {
+    LSP1_STORE_SC(seq_ptr, new_seq);
+    if (LSP1_LOAD_SC(waiters_ptr) != 0) {
         HANDLE ev = is_w ? ch->w_event : ch->r_event;
         if (ev)
             SetEvent(ev);

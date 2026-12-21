@@ -1,6 +1,6 @@
 /* LSP1 - LayerSplice ABI v1 SPSC shared-memory mailbox.
  *
- * Header-clean C99: linkable from C, C++, Zig (@cImport) with no deps beyond
+ * Header-clean C11: linkable from C, C++, Zig (@cImport) with no deps beyond
  * libc + Linux futex. Implements the frozen ABI in layer-splice/ABI.md:
  * one producer writes payloads, one consumer reads; seq words are
  * release/acquire ordered; bounded spin then futex wait.

@@ -1,6 +1,6 @@
 CC      ?= cc
 CXX     ?= c++
-CFLAGS  ?= -O2 -Wall -Wextra -std=c99
+CFLAGS  ?= -O2 -Wall -Wextra -std=c11
 CXXFLAGS ?= -O2 -Wall -Wextra -std=c++17
 AR      ?= ar
 PYTHON  ?= python3
