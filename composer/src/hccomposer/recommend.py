@@ -75,6 +75,13 @@ class EngineInfo:
     install: InstallSpec | None
     model_families: tuple[str, ...]
     note: str = ""
+    # The `platform.system().lower()` values the engine itself can serve
+    # on — distinct from InstallSpec.platforms, which only names the
+    # *automated* install path. An engine that cannot run on this OS at
+    # all (vLLM/SGLang on Windows: upstream ships Linux wheels and WSL2
+    # is a different host) must never be recommended, not merely flagged
+    # non-installable. None means portable.
+    runs_on: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,12 @@ class RankedEngine:
     # row only makes sense where unified memory can hold it. None means
     # "any size the format allows"; unknown host RAM never gates.
     min_mem_gb: int | None = None
+    # Evidence-backed discrete-VRAM floor for the workload the row
+    # assumes, read from Accelerator.dedicated_memory_bytes — the serving
+    # engines' batched-throughput gains need concurrent KV headroom a
+    # small card does not have. None means "any size"; unknown VRAM never
+    # gates, same honesty rule as min_mem_gb.
+    min_vram_gb: int | None = None
 
 
 @dataclass(frozen=True)
@@ -369,6 +382,7 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         ),
         ("*",),
         note="continuous batching + paged SSD prefix cache, macOS Metal",
+        runs_on=("darwin",),
     ),
     "omarchy-mlx": EngineInfo(
         "omarchy-mlx", "mlx-omarchy", "MIT", "mlx-omarchy",
@@ -438,6 +452,7 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         note="Zig/Metal Sushi Cooler engine (mlx-serve fork) for low-bit STQ "
              "packs; OpenAI-compatible on :12345 — the sealed-pack format fit, "
              "not the model family, is what gates it",
+        runs_on=("darwin",),
     ),
     "vllm": EngineInfo(
         "vllm", "vLLM", "Apache-2.0", "vllm-project/vllm",
@@ -454,6 +469,9 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             platforms=("linux",),
         ),
         ("*",), note="paged continuous batching; strongest CUDA serving path",
+        # upstream ships Linux wheels only — WSL2 is a Linux guest, not
+        # this host; never surface it on Windows or macOS.
+        runs_on=("linux",),
     ),
     "sglang": EngineInfo(
         "sglang", "SGLang", "Apache-2.0", "sgl-project/sglang",
@@ -470,6 +488,7 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             platforms=("linux",),
         ),
         ("*",), note="radix-cached serving; Tier-1 CUDA adapter",
+        runs_on=("linux",),
     ),
     "omarchy-ane": EngineInfo(
         "omarchy-ane", "omarchy-ane", "unverified", "omarchy-ane",
@@ -482,6 +501,7 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             verify_port=8100,
         ),
         ("qwen38",), note="ANE MLP assist, bit-exact parity on Asahi H13/T6001",
+        runs_on=("linux",),
     ),
     "strata": EngineInfo(
         "strata", "Strata", "MIT", "Niko1221/Strata",
@@ -495,6 +515,7 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             verify_port=8200,
         ),
         ("qwen4exp",), note="qwen4exp CUDA path, parity receipt on GB10",
+        runs_on=("linux", "darwin"),
     ),
     "merlin": EngineInfo(
         "merlin", "Merlin", "Apache-2.0", "existential-birds/merlin",
@@ -513,6 +534,7 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         ("*",),
         note="pure-Rust sm_121a runtime for GB10 (DGX Spark, Ascent GX10); "
              "upstream Qwen4-35B-A3B: 2,429 tok/s 32K cold prefill, 136.4 tok/s code decode",
+        runs_on=("linux",),
     ),
     "tensorfold": EngineInfo(
         "tensorfold", "TensorFold", "Apache-2.0", "ashhart/TensorFold",
@@ -562,6 +584,7 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         ("qwen3", "qwen4"),
         note="self-evolving bare-metal + /dev/kfd engine for RDNA4 gfx1201 and Strix Halo gfx1151; "
              "PLL hot-swaps profiled kernels in <1 ms; upstream reports 462 tok/s EXL3-INT8 on R9700",
+        runs_on=("linux",),
     ),
     "prism": EngineInfo(
         "prism", "PrismML llama.cpp", "MIT", "PrismML/llama.cpp",
@@ -595,6 +618,7 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         note="llama.cpp fork tuned for consumer GPUs: unified VMM expert bank, BasinKV "
              "host-backed NVFP4 KV, DFlash2 MXFP4 draft (sagittarius-a) for Qwen4-35B-A3B; "
              "release binary is SM86-only, other SKUs compile-only",
+        runs_on=("linux",),
     ),
     "yasakani": EngineInfo(
         "yasakani", "YASAKANI", "Apache-2.0", "yasakani-dev/yasakani",
@@ -701,12 +725,35 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
         ),
     },
     "nvidia-cuda": {
+        # Lead row for a discrete card with <=12 GiB dedicated VRAM — the
+        # batched-serving engines' gains need concurrent KV headroom these
+        # cards do not have; GGUF quants are the honest fit. Surfaced ahead
+        # of the family/gen rows in recommendations().
+        "small-vram": (
+            RankedEngine(
+                "llamacpp",
+                "GGUF Q4_K quants keep a 7-13B model inside 8-12 GB of VRAM; "
+                "llama.cpp's CUDA path is the measured portable baseline "
+                "where the serving engines cannot batch",
+                "tier1",
+            ),
+            RankedEngine(
+                "ollama",
+                "llama.cpp cores behind a packaged installer — the lowest-"
+                "friction serve path on a consumer card, Windows included",
+                "upstream",
+            ),
+        ),
         "*": (
             RankedEngine(
                 "vllm", "paged continuous batching; ~2x serving throughput vs llama.cpp on CUDA (upstream benches)",
                 "upstream", gain=2.0, gain_scope="batched CUDA serving throughput vs llama.cpp",
+                # The ~2x number is batched serving: model + concurrent KV
+                # must share the card, which needs more than a consumer
+                # tier's VRAM.
+                min_vram_gb=15,
             ),
-            RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1"),
+            RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1", min_vram_gb=15),
             RankedEngine(
                 "tqllm", "TurboQuant C++ path for Qwen4/Inkling/Gemma/Nemotron-H",
                 "upstream",
@@ -717,8 +764,9 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
             RankedEngine(
                 "vllm", "paged continuous batching; ~2x serving throughput vs llama.cpp on CUDA (upstream benches)",
                 "upstream", gain=2.0, gain_scope="batched CUDA serving throughput vs llama.cpp",
+                min_vram_gb=15,
             ),
-            RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1"),
+            RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1", min_vram_gb=15),
             RankedEngine(
                 "tqllm", "TurboQuant C++ path for Qwen4/Inkling/Gemma/Nemotron-H",
                 "upstream",
@@ -741,8 +789,9 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
             RankedEngine(
                 "vllm", "paged continuous batching; ~2x serving throughput vs llama.cpp on CUDA (upstream benches)",
                 "upstream", gain=2.0, gain_scope="batched CUDA serving throughput vs llama.cpp",
+                min_vram_gb=15,
             ),
-            RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1"),
+            RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1", min_vram_gb=15),
             RankedEngine(
                 "tqllm", "TurboQuant C++ path for Qwen4/Inkling/Gemma/Nemotron-H",
                 "upstream",
@@ -885,6 +934,30 @@ def _supports(info: EngineInfo, model_family: str) -> bool:
     return "*" in info.model_families or model_family in info.model_families
 
 
+# A discrete card at or under this much dedicated VRAM cannot hold a
+# model plus concurrent KV — the batched-serving rows' gains do not
+# transfer, so the portable llama.cpp path leads instead.
+SMALL_DISCRETE_VRAM_GB = 12
+
+
+def _discrete_vram_gb(host: HostInventory) -> float | None:
+    """Largest dedicated VRAM across the host's non-unified GPUs, in GiB.
+
+    Unified-memory accelerators (Apple Silicon, GB10's LPDDR pool) report
+    through host RAM, not this field; an accelerator that reports no
+    dedicated bytes is skipped — unknown VRAM never gates."""
+    best: float | None = None
+    for accel in host.accelerators:
+        if accel.kind != "gpu" or accel.unified_memory:
+            continue
+        if accel.dedicated_memory_bytes is None or accel.dedicated_memory_bytes <= 0:
+            continue
+        gb = accel.dedicated_memory_bytes / (1 << 30)
+        if best is None or gb > best:
+            best = gb
+    return best
+
+
 def recommendations(
     host: HostInventory,
     present_families: Sequence[str],
@@ -901,6 +974,7 @@ def recommendations(
     Metal plugins, GGUF surfaces llama.cpp and safetensors vLLM/SGLang.
     """
     hw = classify_host(host)
+    vram_gb = _discrete_vram_gb(host)
     rows = _MATRIX.get(hw.cls, _MATRIX["cpu"])
     ranked = rows.get(model_family) or rows.get("*", ())
     if hw.gen and isinstance(rows.get(hw.gen), tuple):
@@ -908,6 +982,13 @@ def recommendations(
         gen_ranked = rows.get(hw.gen)
         if not any(r.family in {f.lower() for f in present_families} for r in gen_ranked[:1]):
             ranked = gen_ranked
+    if hw.cls == "nvidia-cuda" and vram_gb is not None and vram_gb <= SMALL_DISCRETE_VRAM_GB:
+        # An 8-12 GB card cannot run the serving engines' batched
+        # workload; the portable llama.cpp path (and its packaged sibling)
+        # leads whatever family/gen row survived, which fills in behind it.
+        lead = rows.get("small-vram", ())
+        seen = {r.family for r in lead}
+        ranked = tuple(lead) + tuple(r for r in ranked if r.family not in seen)
     present = {f.lower() for f in present_families}
 
     # The weight format names its native engines first — the match is the
@@ -948,8 +1029,17 @@ def recommendations(
             # ~477 GB pack). Unknown RAM never gates — the probe is the
             # honest signal, not a guess.
             continue
+        if r.min_vram_gb is not None and vram_gb is not None and vram_gb < r.min_vram_gb:
+            # The row assumes batched-serving headroom this card does not
+            # have — same honesty rule as min_mem_gb.
+            continue
         info = ENGINE_CATALOG.get(r.family)
         if info is None or not _supports(info, model_family):
+            continue
+        if info.runs_on is not None and host.os not in info.runs_on:
+            # The engine cannot serve on this OS at all (vLLM/SGLang are
+            # Linux-only; WSL2 is a different host). Do not recommend what
+            # cannot run — a manual-steps footnote is not support.
             continue
         spec = info.install
         out.append(

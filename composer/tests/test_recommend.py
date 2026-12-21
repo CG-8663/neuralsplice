@@ -17,8 +17,8 @@ def host(os="darwin", machine="arm64", cpu="Apple M4 Pro", accels=()):
     )
 
 
-def gpu(vendor, name, driver="x"):
-    return Accelerator(kind="gpu", vendor=vendor, name=name, driver=driver)
+def gpu(vendor, name, driver="x", **kw):
+    return Accelerator(kind="gpu", vendor=vendor, name=name, driver=driver, **kw)
 
 
 def npu(name="Apple Neural Engine"):
@@ -797,3 +797,148 @@ def test_intel_xe_host_drops_cuda_and_metal_fits(tmp_path):
     engines = [r.engine for r in recs]
     assert engines[0] == "prism"
     assert "tqllm" not in engines
+
+
+# ------------------------------------------------ small-VRAM + OS gating ---
+
+def win_cuda_host(vram_gb, name="NVIDIA GeForce RTX 4070"):
+    """@NotisNetwork's box: a consumer discrete NVIDIA card on Windows."""
+    return host(os="windows", machine="x86_64", cpu="x86",
+                accels=(gpu("nvidia", name,
+                            dedicated_memory_bytes=vram_gb * 2**30),))
+
+
+def small_cuda_host(vram_gb=8, os="linux", name="NVIDIA GeForce RTX 4070"):
+    return host(os=os, machine="x86_64", cpu="x86",
+                accels=(gpu("nvidia", name,
+                            dedicated_memory_bytes=vram_gb * 2**30),))
+
+
+def test_8gb_windows_4070_ranks_llamacpp_ollama_not_vllm():
+    """The @NotisNetwork catch: an 8 GB RTX 4070 on Windows used to get a
+    ~2x vLLM install hint. The batched-serving gain needs KV headroom the
+    card lacks and the engine cannot install on Windows at all."""
+    recs = recommend.recommendations(win_cuda_host(8), [], "*")
+    engines = [r.engine for r in recs]
+    assert engines[0] == "llamacpp"
+    assert "ollama" in engines[:2]
+    assert "vllm" not in engines and "sglang" not in engines
+
+
+def test_8gb_linux_4070_ranks_llamacpp_ollama_not_vllm():
+    recs = recommend.recommendations(small_cuda_host(8), [], "*")
+    engines = [r.engine for r in recs]
+    assert engines[:2] == ["llamacpp", "ollama"]
+    assert "vllm" not in engines and "sglang" not in engines
+
+
+def test_small_vram_hint_never_names_a_serving_engine():
+    recs = recommend.recommendations(win_cuda_host(8), [], "*")
+    line = recommend.hint_line(recs)
+    # no quantified gain survives on the small card -> silent, and vLLM's
+    # ~2x claim can never print for an engine that cannot run here
+    assert line is None
+
+
+def test_small_vram_rank_holds_for_supported_tqllm_families():
+    """Even a family tqllm accelerates keeps the GGUF engines on top."""
+    recs = recommend.recommendations(small_cuda_host(8), [], "qwen4")
+    assert recs[0].engine == "llamacpp"
+    assert recs[1].engine == "ollama"
+
+
+def test_12gb_ampere_keeps_llamacpp_lead_with_specialist_behind():
+    """A 12 GB RTX 3060 is still small-VRAM; the SM86 specialist fills in
+    behind the portable leads for the family it accelerates."""
+    recs = recommend.recommendations(
+        small_cuda_host(12, name="NVIDIA GeForce RTX 3060"), [], "qwen4exp",
+    )
+    engines = [r.engine for r in recs]
+    assert engines[:2] == ["llamacpp", "ollama"]
+    assert "betelgeuse" in engines
+    assert "vllm" not in engines
+
+
+def test_12gb_boundary_still_small_vram():
+    recs = recommend.recommendations(small_cuda_host(12), [], "*")
+    assert recs[0].engine == "llamacpp"
+    assert "vllm" not in {r.engine for r in recs}
+
+
+def test_16gb_card_restores_vllm_lead():
+    recs = recommend.recommendations(small_cuda_host(16), [], "*")
+    assert recs[0].engine == "vllm"
+
+
+def test_real_16gb_card_16311_mib_restores_vllm_lead():
+    # nvidia-smi reports real 16 GB cards as 16311-16380 MiB, not 16384:
+    # 16311 MiB = 15.996 GiB must clear the 15 GiB floor, not be filtered.
+    inv = host(os="linux", machine="x86_64", cpu="x86",
+               accels=(gpu("nvidia", "NVIDIA GeForce RTX 5060 Ti",
+                           dedicated_memory_bytes=16311 * 2**20),))
+    recs = recommend.recommendations(inv, [], "*")
+    assert recs[0].engine == "vllm"
+    # the sglang rows share the same floor: a real 16 GB card keeps them
+    assert "sglang" in {r.engine for r in recs}
+
+
+def test_zero_vram_probe_never_gates():
+    # a 0-byte probe is an unknown, not a 0.0 GiB card
+    inv = host(os="linux", machine="x86_64", cpu="x86",
+               accels=(gpu("nvidia", "NVIDIA GeForce RTX 4070",
+                           dedicated_memory_bytes=0),))
+    recs = recommend.recommendations(inv, [], "*")
+    assert recs[0].engine == "vllm"
+
+
+def test_negative_vram_sentinel_never_gates():
+    # a negative sentinel is an unknown probe, not a 0 GiB card
+    inv = host(os="linux", machine="x86_64", cpu="x86",
+               accels=(gpu("nvidia", "NVIDIA GeForce RTX 4070",
+                           dedicated_memory_bytes=-1),))
+    recs = recommend.recommendations(inv, [], "*")
+    assert recs[0].engine == "vllm"
+
+
+def test_unknown_vram_never_gates():
+    # no dedicated_memory_bytes reported -> the probe is the honest
+    # signal, so the serving rows keep their normal order
+    recs = recommend.recommendations(cuda_host(), [], "*")
+    assert recs[0].engine == "vllm"
+
+
+def test_unified_memory_not_counted_as_discrete_vram():
+    inv = host(os="linux", machine="x86_64", cpu="x86",
+               accels=(gpu("nvidia", "NVIDIA GB10",
+                           dedicated_memory_bytes=8 * 2**30,
+                           unified_memory=True),))
+    recs = recommend.recommendations(inv, [], "*")
+    assert recs[0].engine == "vllm"
+
+
+def test_windows_filters_linux_only_engines_on_big_card():
+    """OS gating is independent of VRAM: a 24 GB card on Windows still
+    cannot run the Linux-only serving engines."""
+    recs = recommend.recommendations(win_cuda_host(24), [], "*")
+    engines = {r.engine for r in recs}
+    assert "vllm" not in engines and "sglang" not in engines
+    assert "llamacpp" in engines
+
+
+def test_windows_filters_format_fits_too(tmp_path):
+    """A safetensors dir on Windows cannot surface vLLM/SGLang via the
+    format-fit path either — runs_on gates every row."""
+    d = tmp_path / "hf"
+    d.mkdir()
+    (d / "model.safetensors").write_bytes(b"{}")
+    recs = recommend.recommendations(
+        win_cuda_host(24), [], "*", model_path=d)
+    engines = {r.engine for r in recs}
+    assert "vllm" not in engines and "sglang" not in engines
+
+
+def test_installable_flag_marks_brew_specs_off_windows():
+    recs = recommend.recommendations(win_cuda_host(8), [], "*")
+    by_engine = {r.engine: r for r in recs}
+    assert by_engine["llamacpp"].installable is False  # brew has no Windows path
+    assert by_engine["ollama"].installable is False

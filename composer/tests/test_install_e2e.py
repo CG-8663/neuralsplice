@@ -250,7 +250,10 @@ def test_engines_install_auto_pick_blocked_on_windows(monkeypatch, capsys):
     assert rc == 2
     plan = json.loads(capsys.readouterr().out)
     assert plan["platform_blocked"] == "windows"
-    assert plan["engine"] == "vllm"  # top of the nvidia matrix
+    # vLLM is Linux-only and filtered on Windows; llama.cpp tops the list
+    # and its brew spec is platform-blocked, so the user still gets the
+    # upstream manual path rather than a failed subprocess.
+    assert plan["engine"] == "llamacpp"
 
 
 def test_engines_install_cli_command_failure_is_a_clean_error(
