@@ -683,3 +683,75 @@ def test_spec_executor_maps_error_codes_and_validates_metadata():
         executor._consume(BytesIO(bad_reply), deltas.append)
     assert deltas == []
 
+
+
+def _header_spy(splice):
+    """Replace instance `complete` with a recorder; returns captured headers."""
+    captured: list = []
+
+    def spy(body, on_text=None, headers=None):
+        captured.append(headers)
+        if on_text is not None:
+            on_text("ok")
+        return {
+            "id": "spied", "model": "m", "created": 0,
+            "choices": [{"index": 0, "text": "ok",
+                         "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}],
+            "usage": {}, "handoff": {}, "splice": {},
+        }
+
+    splice.complete = spy
+    return captured
+
+
+def test_stream_forwards_headers_to_handoff_complete(lab):
+    _route_file(lab)
+    splice, _ = _splice_url(lab)
+    captured = _header_spy(splice)
+    splice._router.uses_handoff = lambda model: True
+    sent: list[str] = []
+    splice.stream(
+        {"model": "handoff", "messages": [{"role": "user", "content": "hi"}]},
+        sent.append, headers={"x-session-id": "sess-1"})
+    assert captured == [{"x-session-id": "sess-1"}]
+    assert sent and sent[-1] == "data: [DONE]\n\n"
+
+
+def test_stream_forwards_headers_to_complete_emit(lab):
+    _route_file(lab)
+    splice, _ = _splice_url(lab)
+    captured = _header_spy(splice)
+    sent: list[str] = []
+    splice.stream({"model": "single:apple", "prompt": PROMPT, "max_tokens": 4},
+                  sent.append, headers={"x-session-id": "sess-2"})
+    assert captured == [{"x-session-id": "sess-2"}]
+
+
+def test_specfabric_fallback_forwards_headers(lab):
+    # A specfabric leg that fails before emitting falls back to a single
+    # engine through self.complete — the request's session headers must
+    # reach that delegation too.
+    _route_file(lab)
+
+    class Boom:
+        def run(self, *args, **kwargs):
+            raise RouteError(502, "spec leg dead")
+
+    splice, _ = _splice_url(lab, spec=Boom())
+    captured = _header_spy(splice)
+    splice._decide = lambda prompt, max_tokens, model: {
+        "mode": "specfabric:b60->apple via shm", "forced": False,
+        "prompt_tokens": 3,
+        "specfabric": {"draft": {"url": "http://d"},
+                       "target": {"url": "http://t"}},
+    }
+    splice._router._best_single = lambda request, model, failed: "single:apple"
+    # Call the unbound method so the real complete runs while its inner
+    # self.complete resolves to the spy.
+    result = Splice.complete(splice,
+                             {"model": "auto", "prompt": PROMPT,
+                              "max_tokens": 4},
+                             headers={"x-session-id": "sess-3"})
+    assert captured == [{"x-session-id": "sess-3"}]
+    assert result["splice"]["fallback"]["from"] == "specfabric:b60->apple via shm"

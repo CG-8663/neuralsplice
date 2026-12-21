@@ -41,6 +41,7 @@ from .http_limits import LimitedHandler, LimitedServer
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import augur
 from .handoff import HANDOFF_MODEL, stream_frames
 from .planner import Request, Single, XKVBridge, estimate
 from .router import AUTO, RouteError, Router, load_router
@@ -281,9 +282,13 @@ class HttpSpecExecutor:
         return SpecOutcome(token_ids, "".join(text_parts), finish, logprobs)
 
 
-def _post_json(url: str, body: Mapping[str, Any], timeout: float = 30.0) -> dict[str, Any]:
+def _post_json(url: str, body: Mapping[str, Any], timeout: float = 30.0,
+               headers: Mapping[str, str] | None = None) -> dict[str, Any]:
+    request_headers = {"Content-Type": "application/json"}
+    if headers:
+        request_headers.update(dict(headers))
     req = urllib.request.Request(
-        url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
+        url, data=json.dumps(body).encode(), headers=request_headers
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -407,7 +412,8 @@ class Splice:
                 return endpoint.url, endpoint.model, decision
         raise RouteError(503, "no HTTP engine can serve a chat passthrough request")
 
-    def _chat_passthrough(self, body: Mapping[str, Any]) -> dict[str, Any]:
+    def _chat_passthrough(self, body: Mapping[str, Any],
+                          headers: Mapping[str, str] | None = None) -> dict[str, Any]:
         """Tool/format-bearing chat requests take the engine's native chat
         endpoint: the flatten path drops the tool protocol (tools never
         reach apply-template, the reply carries no tool_calls) and any
@@ -424,7 +430,8 @@ class Splice:
             forward["stream_options"] = {"include_usage": True}
         else:
             forward.pop("stream_options", None)
-        reply = _post_json(f"{engine}/v1/chat/completions", forward, timeout=600.0)
+        reply = _post_json(f"{engine}/v1/chat/completions", forward, timeout=600.0,
+                           headers=augur.forward_session_headers(headers))
         if not isinstance(reply.get("choices"), list) or not reply["choices"]:
             raise RouteError(502, "chat passthrough: engine returned no choices")
         resp = {
@@ -441,10 +448,13 @@ class Splice:
         return resp
 
     def _chat_passthrough_stream(
-        self, body: Mapping[str, Any], send: Callable[[str], None]
+        self, body: Mapping[str, Any], send: Callable[[str], None],
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         """Relay the engine's native chat SSE frames: deltas stream as they
-        arrive and tool_call deltas pass through unmodified."""
+        arrive, tool_call deltas pass through unmodified, and SSE comment
+        heartbeats such as ': keep-alive' pass through instead of being
+        dropped as malformed input."""
         engine, wire_model, _decision = self._passthrough_engine(body)
         model = str(body.get("model", SPLICE_MODEL))
         created = int(time.time())
@@ -454,10 +464,12 @@ class Splice:
         if wire_model:
             forward["model"] = wire_model
         forward.setdefault("stream_options", {"include_usage": True})
+        request_headers = {"Content-Type": "application/json"}
+        request_headers.update(augur.forward_session_headers(headers))
         req = urllib.request.Request(
             f"{engine}/v1/chat/completions",
             data=json.dumps(forward).encode(),
-            headers={"Content-Type": "application/json"})
+            headers=request_headers)
         try:
             resp = urllib.request.urlopen(req, timeout=600.0)
         except urllib.error.HTTPError as error:
@@ -468,6 +480,9 @@ class Splice:
             usage = None
             finish_sent = False
             for raw in resp:
+                if augur.is_sse_comment(raw):
+                    send(augur.sse_comment_frame(raw))
+                    continue
                 if not raw.startswith(b"data:"):
                     continue
                 payload = raw[5:].strip()
@@ -506,6 +521,7 @@ class Splice:
         self,
         body: Mapping[str, Any],
         on_text: Callable[[str], None] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         self.validate(body)
         max_tokens = int(body.get("max_tokens", 16))
@@ -516,7 +532,7 @@ class Splice:
                 on_text(answer["choices"][0]["message"]["content"])
             return answer
         if self._native_chat(body):
-            return self._chat_passthrough(body)
+            return self._chat_passthrough(body, headers=headers)
         # A token-id array is the root-lease path: ids are exact already and
         # forward verbatim (never detok/retok a cache boundary), along with
         # the session contract - session, root_prefix, cache_prompt,
@@ -553,7 +569,8 @@ class Splice:
                 from hccomposer.planner import Request
                 single = self._router._best_single(Request(decision["prompt_tokens"], max_tokens),
                                                    AUTO if model in AUTO_MODELS else model, label)
-                result = self.complete({**body, "model": single}, on_text)
+                result = self.complete({**body, "model": single}, on_text,
+                                       headers=headers)
                 result["model"] = model
                 result["splice"]["fallback"] = {"from": label, "error": str(error)}
                 return result
@@ -688,18 +705,19 @@ class Splice:
             resp["token_ids"] = list(token_ids)
         return resp
 
-    def stream(self, body: Mapping[str, Any], send: Callable[[str], None]) -> None:
+    def stream(self, body: Mapping[str, Any], send: Callable[[str], None],
+               headers: Mapping[str, str] | None = None) -> None:
         """Streaming request: each SSE frame goes through `send` the moment
         its delta is produced (spec emits per-session deltas; buffered
         upstreams emit a single content frame)."""
         parts: list[str] = []
         chat = "messages" in body
         if body.get("model") == HANDOFF_MODEL and self._router.uses_handoff(HANDOFF_MODEL):
-            for chunk in stream_frames(self.complete(body)):
+            for chunk in stream_frames(self.complete(body, headers=headers)):
                 send(chunk)
             return
         if self._native_chat(body):
-            self._chat_passthrough_stream(body, send)
+            self._chat_passthrough_stream(body, send, headers=headers)
             return
         obj = "chat.completion.chunk" if chat else "text_completion"
         model = str(body.get("model", SPLICE_MODEL))
@@ -722,7 +740,7 @@ class Splice:
             parts.append(text)
             send(frame(text))
 
-        resp = self.complete(body, on_text=emit)
+        resp = self.complete(body, on_text=emit, headers=headers)
         choice = resp["choices"][0]
         text = choice.get("text") or (choice.get("message") or {}).get("content") or ""
         emitted = "".join(parts)
