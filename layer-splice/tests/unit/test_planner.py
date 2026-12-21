@@ -354,3 +354,23 @@ def test_colocated_solve_free_prefix_and_suffix_still_choose():
     assert r.assignment[0] == r.assignment[1] == "cpu"
     assert r.assignment[10] == r.assignment[11] == "gpu"
     assert len(r.assignment) == len(stages)
+
+
+def test_colocated_solve_accepts_min_unordered_group_input():
+    # w76 review: group_of was built from caller order while the template
+    # is indexed in slots (min) order - min-unordered input inverted the
+    # assignment. Same groups, same answer regardless of input order.
+    stages = _expanded_loop_stages()
+    engines = ["gpu", "cpu"]
+    lat_map = {("*", "gpu"): 5.0, ("*", "cpu"): 10.0,
+               (4, "cpu"): 1.0, (8, "gpu"): 100.0}
+    lat, sw, par = _loop_inputs(engines, stages, lat_map)
+    groups = planner.loop_colocate_groups(stages, 2, 6, 2)
+    shuffled = [groups[1], groups[0]] + groups[2:]
+    assert [min(g) for g in shuffled] != sorted(min(g) for g in shuffled)
+    r_sorted = planner.solve(stages, engines, lat, sw, par, colocate=groups)
+    r_shuffled = planner.solve(stages, engines, lat, sw, par, colocate=shuffled)
+    assert r_shuffled.assignment == r_sorted.assignment
+    assert r_shuffled.total_us == r_sorted.total_us
+    for g in shuffled:
+        assert len({r_shuffled.assignment[i] for i in g}) == 1
