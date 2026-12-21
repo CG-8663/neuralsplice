@@ -6,7 +6,7 @@ ASAN_FLAGS  := -std=c99 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=addres
 
 .PHONY: all test test-asan clean
 
-all: liboecp.a test_oecp
+all: liboecp.a test_oecp oecp-shm-cli
 
 oecp.o: oecp.c oecp.h
 	$(CC) $(CFLAGS) -fPIC -c -o $@ $<
@@ -20,6 +20,11 @@ liboecp.a: oecp.o oecp_shm.o
 test_oecp: test_oecp.c oecp.o oecp_shm.o oecp.h oecp_shm.h
 	$(CC) $(CFLAGS) $(POSIX_FLAGS) -o $@ test_oecp.c oecp.o oecp_shm.o
 
+# C99 CLI sibling of splice-core's oecp-shm-tool — the C99 leg of the
+# three-language cxl_shm round-trip parity test.
+oecp-shm-cli: oecp_shm_cli.c oecp.o oecp_shm.o oecp.h oecp_shm.h
+	$(CC) $(CFLAGS) $(POSIX_FLAGS) -o $@ oecp_shm_cli.c oecp.o oecp_shm.o
+
 test: test_oecp
 	./test_oecp
 
@@ -32,4 +37,4 @@ test-asan: test_oecp.c oecp.c oecp_shm.c oecp.h oecp_shm.h
 	fi
 
 clean:
-	rm -f oecp.o oecp_shm.o liboecp.a liboecp.so test_oecp test_oecp_asan
+	rm -f oecp.o oecp_shm.o liboecp.a liboecp.so test_oecp test_oecp_asan oecp-shm-cli

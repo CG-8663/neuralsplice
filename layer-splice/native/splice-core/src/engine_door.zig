@@ -32,6 +32,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const os = @import("os_compat.zig");
 const listen = @import("listen.zig");
+const cxl = @import("oecp_shm_bridge.zig");
 
 const Engine = struct {
     name: []const u8,
@@ -368,6 +369,21 @@ pub const ServeConfig = struct {
     /// workload telemetry needed for fleet capacity
     /// proofs. Unset = zero file I/O on the hot path.
     telemetry_path: ?[]const u8 = null,
+    /// Optional OECP-1 cxl_shm fabric region path (POSIX only). When set the
+    /// door opens + validates the region at startup and advertises its live
+    /// header state on /v1/splice/stats, matching the transports.cxl_shm
+    /// contract the Python adapter advertises. Fail-open: a missing or
+    /// invalid region never stops the door.
+    cxl_shm_path: ?[]const u8 = null,
+};
+
+/// One attached cxl_shm region shared across connection threads. The C
+/// region carries no process-local lock, so header reads are serialized
+/// here (flock discipline inside the transport covers cross-process only).
+const CxlFabric = struct {
+    path: []const u8,
+    region: cxl.Region,
+    mutex: std.Io.Mutex = .init,
 };
 
 pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeConfig, log: *std.Io.Writer) !void {
@@ -423,6 +439,34 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
     var routes = std.heap.ArenaAllocator.init(alloc);
     defer routes.deinit();
     const engines = try loadEngines(routes.allocator(), route_json);
+    // --cxl-shm: attach to a live OECP-1 cxl_shm region the KV producer owns.
+    // Fail-open like --telemetry — a bad path dims the stats advert to null.
+    var cxl_fabric: ?*CxlFabric = null;
+    defer if (cxl_fabric) |f| {
+        f.region.close();
+        alloc.destroy(f);
+    };
+    if (builtin.os.tag != .windows) {
+        if (cfg.cxl_shm_path) |p| blk: {
+            const f = alloc.create(CxlFabric) catch break :blk;
+            const path_z = alloc.dupeSentinel(u8, p, 0) catch {
+                alloc.destroy(f);
+                break :blk;
+            };
+            defer alloc.free(path_z);
+            if (cxl.Region.open(path_z, true)) |region| {
+                f.* = .{ .path = p, .region = region };
+                cxl_fabric = f;
+                const h = f.region.header() catch null;
+                if (h) |hdr| {
+                    log.print("engine-door: cxl_shm attached {s} (epoch={d} slots={d}/{d} cap={d})\n", .{ p, hdr.publish_epoch, hdr.active_slots, hdr.max_slots, hdr.data_capacity }) catch {};
+                }
+            } else |e| {
+                alloc.destroy(f);
+                log.print("engine-door: cxl_shm open {s}: {s} — continuing without it\n", .{ p, @errorName(e) }) catch {};
+            }
+        }
+    }
     var connections = std.atomic.Value(u32).init(0);
     const addr = try std.Io.net.IpAddress.parseIp4(cfg.listen, cfg.port);
     var server = try listen.listenFree(io, &addr);
@@ -442,7 +486,7 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
             stream.close(io);
             continue;
         }
-        const t = std.Thread.spawn(.{}, connThreadME, .{ alloc, io, &engines, stream, log, telem_fd, &connections }) catch {
+        const t = std.Thread.spawn(.{}, connThreadME, .{ alloc, io, &engines, stream, log, telem_fd, cxl_fabric, &connections }) catch {
             _ = connections.fetchSub(1, .monotonic);
             stream.close(io);
             continue;
@@ -451,7 +495,7 @@ pub fn serveMultiEngine(alloc: std.mem.Allocator, io: std.Io, cfg: *const ServeC
     }
 }
 
-fn connThreadME(alloc: std.mem.Allocator, io: std.Io, engines: *const Engines, stream: std.Io.net.Stream, log: *std.Io.Writer, telem_fd: ?std.posix.fd_t, connections: *std.atomic.Value(u32)) void {
+fn connThreadME(alloc: std.mem.Allocator, io: std.Io, engines: *const Engines, stream: std.Io.net.Stream, log: *std.Io.Writer, telem_fd: ?std.posix.fd_t, cxl_fabric: ?*CxlFabric, connections: *std.atomic.Value(u32)) void {
     defer _ = connections.fetchSub(1, .monotonic);
     defer stream.close(io);
     if (builtin.os.tag == .windows) {
@@ -475,7 +519,7 @@ fn connThreadME(alloc: std.mem.Allocator, io: std.Io, engines: *const Engines, s
     var hs = std.http.Server.init(&reader.interface, &writer.interface);
     while (true) {
         var req = hs.receiveHead() catch return;
-        handleReqME(arena.allocator(), io, engines, log, telem_fd, &req) catch return;
+        handleReqME(arena.allocator(), io, engines, log, telem_fd, cxl_fabric, &req) catch return;
         _ = arena.reset(.free_all);
         if (!req.head.keep_alive) return;
     }
@@ -753,12 +797,37 @@ test "forwardBody preserves multimodal content blocks" {
     );
 }
 
+/// Live cxl_shm fabric advert for /v1/splice/stats — mirrors the
+/// transports.cxl_shm fields the Python adapter declares (path, supported,
+/// version) plus the header counters a fabric consumer needs. null when the
+/// door was started without --cxl-shm or the region failed to attach.
+fn writeCxlStats(io: std.Io, w: *std.Io.Writer, fabric: ?*CxlFabric) !void {
+    if (builtin.os.tag == .windows) {
+        try w.writeAll("null");
+        return;
+    }
+    const f = fabric orelse {
+        try w.writeAll("null");
+        return;
+    };
+    f.mutex.lockUncancelable(io);
+    defer f.mutex.unlock(io);
+    const h = f.region.header() catch {
+        try w.writeAll("null");
+        return;
+    };
+    try w.print("{{\"supported\":true,\"version\":{d},\"path\":{f},\"mode\":\"0600\",\"publish_epoch\":{d},\"fabric_lease_owner\":{d},\"write_cursor\":{d},\"active_slots\":{d},\"max_slots\":{d},\"data_capacity\":{d}}}", .{
+        h.version, std.json.fmt(f.path, .{}), h.publish_epoch, h.fabric_lease_owner, h.write_cursor, h.active_slots, h.max_slots, h.data_capacity,
+    });
+}
+
 fn handleReqME(
     alloc: std.mem.Allocator,
     io: std.Io,
     engines: *const Engines,
     log: *std.Io.Writer,
     telem_fd: ?std.posix.fd_t,
+    cxl_fabric: ?*CxlFabric,
     req: *std.http.Server.Request,
 ) !void {
     const started = nowUs();
@@ -791,7 +860,9 @@ fn handleReqME(
             first = false;
             try sb.writer.print("{{\"name\":{f},\"model\":{f}}}", .{ std.json.fmt(e.name, .{}), std.json.fmt(e.model, .{}) });
         }
-        try sb.writer.writeAll("],\"spec_decode_active\":false}");
+        try sb.writer.writeAll("],\"spec_decode_active\":false,\"cxl_shm\":");
+        try writeCxlStats(io, &sb.writer, cxl_fabric);
+        try sb.writer.writeAll("}");
         try writeJson(req, .ok, sb.written());
         printAccess(alloc, io, log, telem_fd, .{ .ts_us = realUs(), .method = method, .path = path, .model = "-", .engine = "-", .status = 200, .wall_us = nowUs() - started });
         return;
@@ -1299,7 +1370,7 @@ pub fn main(init: std.process.Init) !void {
         argv = argv_buf[0 .. argv.len + 1];
     }
     if (argv.len < 4) {
-        std.Io.File.stderr().writeStreamingAll(io, "usage: splice-engine-door <route.json> <listen> <port> [--telemetry <path.jsonl>] [--head-timeout <seconds>]\n") catch {};
+        std.Io.File.stderr().writeStreamingAll(io, "usage: splice-engine-door <route.json> <listen> <port> [--telemetry <path.jsonl>] [--cxl-shm <path.shm>] [--head-timeout <seconds>]\n") catch {};
         return error.MissingArgs;
     }
     var cfg = ServeConfig{
@@ -1314,6 +1385,9 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, argv[i], "--telemetry")) {
             if (i + 1 >= argv.len) fail("engine-door: --telemetry needs a value\n", .{});
             cfg.telemetry_path = argv[i + 1];
+        } else if (std.mem.eql(u8, argv[i], "--cxl-shm")) {
+            if (i + 1 >= argv.len) fail("engine-door: --cxl-shm needs a value\n", .{});
+            cfg.cxl_shm_path = argv[i + 1];
         } else if (std.mem.eql(u8, argv[i], "--head-timeout")) {
             if (i + 1 >= argv.len) fail("engine-door: --head-timeout needs a value\n", .{});
             relay_head_deadline_us = parseHeadTimeout(argv[i + 1]) orelse

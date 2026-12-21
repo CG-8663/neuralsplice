@@ -25,6 +25,17 @@ pub fn build(b: *std.Build) void {
     });
     const seqlock: std.Build.Module.CSourceFile = .{ .file = b.path("../../tier2-ane/tier2_ane/seqlock.c") };
 
+    // OECP-1 cxl_shm zero-copy fabric (oecp/c, merged #279): ISO C99 + POSIX
+    // mmap/flock/msync — compiled only on POSIX targets. The Zig bridge
+    // declares the ABI as externs (no translateC) so standalone
+    // `zig build-exe src/engine_door.zig` works; engine_door.zig gates every
+    // call site on `builtin.os.tag != .windows` so dead-branch analysis
+    // keeps the Windows build clean with no C objects.
+    const oecp_posix = target.result.os.tag != .windows;
+    const oecp_flags: []const []const u8 = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic" };
+    const oecp_src: std.Build.Module.CSourceFile = .{ .file = b.path("../../../oecp/c/oecp.c"), .flags = oecp_flags };
+    const oecp_shm_src: std.Build.Module.CSourceFile = .{ .file = b.path("../../../oecp/c/oecp_shm.c"), .flags = oecp_flags };
+
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -75,6 +86,24 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(t2_exe);
 
+    // oecp-shm-tool: CLI helper for cross-language C99 <-> Zig <-> Python
+    // cxl_shm round-trip parity tests (one JSON object per invocation).
+    if (oecp_posix) {
+        const oecp_tool_mod = b.createModule(.{
+            .root_source_file = b.path("src/oecp_shm_tool.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        oecp_tool_mod.addCSourceFile(oecp_src);
+        oecp_tool_mod.addCSourceFile(oecp_shm_src);
+        const oecp_tool = b.addExecutable(.{
+            .name = "oecp-shm-tool",
+            .root_module = oecp_tool_mod,
+        });
+        b.installArtifact(oecp_tool);
+    }
+
     // splice-heat-replay: offline equal-byte static/EMA/oracle replay of routed
     // expert traces (Astra #4), emits per-policy telemetry JSON for receipts.
     const hr_mod = b.createModule(.{
@@ -93,7 +122,7 @@ pub fn build(b: *std.Build) void {
     // coherence.zig (Pillar C), telemetry.zig (Pillar A), metacontroller.zig (Pillar B),
     // mailbox/driver/door helpers, and e2e SHM parity/ABBA tests.
     const test_step = b.step("test", "run unit and e2e metacontroller tests");
-    for ([_][]const u8{ "src/os_compat.zig", "src/trace.zig", "src/splm.zig", "src/coherence.zig", "src/adaptive_k.zig", "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig", "src/door.zig", "src/strata_vision.zig", "src/sampling.zig", "src/engine_door.zig", "src/component_router.zig", "src/component_profiler.zig", "src/tier2_bridge.zig", "src/listen.zig", "src/prefix_scheduler.zig", "src/helios_cost.zig" }) |src| {
+    for ([_][]const u8{ "src/os_compat.zig", "src/trace.zig", "src/splm.zig", "src/coherence.zig", "src/adaptive_k.zig", "src/expert_heat.zig", "src/heat_replay.zig", "src/mailbox.zig", "src/driver.zig", "src/door.zig", "src/strata_vision.zig", "src/sampling.zig", "src/engine_door.zig", "src/component_router.zig", "src/component_profiler.zig", "src/tier2_bridge.zig", "src/listen.zig", "src/prefix_scheduler.zig", "src/helios_cost.zig", "src/oecp_shm_bridge.zig" }) |src| {
         const tmod = b.createModule(.{
             .root_source_file = b.path(src),
             .target = target,
@@ -103,6 +132,10 @@ pub fn build(b: *std.Build) void {
         tmod.addImport("lsp1", lsp1.createModule());
         tmod.addImport("tier2_shm", tier2_shm.createModule());
         tmod.addCSourceFile(seqlock);
+        if (oecp_posix) {
+            tmod.addCSourceFile(oecp_src);
+            tmod.addCSourceFile(oecp_shm_src);
+        }
         const t = b.addTest(.{ .root_module = tmod });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
@@ -125,6 +158,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    if (oecp_posix) {
+        door_mod.addCSourceFile(oecp_src);
+        door_mod.addCSourceFile(oecp_shm_src);
+    }
     const door_exe = b.addExecutable(.{
         .name = "splice-engine-door",
         .root_module = door_mod,
@@ -169,6 +206,7 @@ pub fn build(b: *std.Build) void {
         .target = win_target,
         .optimize = .ReleaseFast,
     });
+
     const win_lsp1_mod = win_lsp1.createModule();
     const win_tier2_mod = win_tier2_shm.createModule();
 

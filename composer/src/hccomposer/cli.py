@@ -737,6 +737,12 @@ def _engine_door() -> str:
     with tempfile.TemporaryDirectory(dir=output.parent) as stage:
         candidate = Path(stage) / name
         cmd = [zig, "build-exe", str(source), "-lc", "-O", "ReleaseSmall", f"-femit-bin={candidate}"]
+        # engine_door.zig calls the OECP-1 cxl_shm transport via externs; the
+        # objects must link on POSIX. Windows call sites are dead branches, so
+        # the mmap/flock C99 sources stay out of the Windows build.
+        oecp_c = core.parents[2] / "oecp" / "c"
+        if sys.platform != "win32" and (oecp_c / "oecp_shm.c").is_file():
+            cmd[2:2] = [str(oecp_c / "oecp.c"), str(oecp_c / "oecp_shm.c")]
         # Skip LLVM's cold startup on the host where we test Zig's native backend.
         if sys.platform == "linux" and platform.machine() == "x86_64":
             cmd.append("-fno-llvm")
