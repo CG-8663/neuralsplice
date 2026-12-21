@@ -235,16 +235,24 @@ def _locate(family: str, which: Which, build_dirs: Sequence[str]) -> tuple[str |
     return _off_path(family, build_dirs), False
 
 
+def detect_installed(which: Which = _which, env: Mapping[str, str] | None = None,
+                     build_dirs: Sequence[str] | None = None) -> tuple[str, ...]:
+    """Families whose binary exists regardless of any running server — the
+    'installed, maybe not serving' half of detect_engines. Cheap: no ports
+    are probed, so callers that already know the ports are silent use this."""
+    env = os.environ if env is None else env
+    build_dirs = BUILD_DIRS if build_dirs is None else build_dirs
+    return tuple(
+        family for family, names in BINARIES.items()
+        if any(which(n) for n in names) or _off_path(family, build_dirs)
+        or (family == PORTABLE and env.get("LS_LLAMA_SERVER_BIN"))
+    )
+
+
 def detect_engines(which: Which = _which, probe: Probe | None = None,
                    env: Mapping[str, str] | None = None, build_dirs: Sequence[str] | None = None) -> dict[str, str]:
     """family -> "running" | "installed". Running wins: a server that answers is the strongest evidence."""
-    env = os.environ if env is None else env
-    build_dirs = BUILD_DIRS if build_dirs is None else build_dirs
-    found: dict[str, str] = {}
-    for family, names in BINARIES.items():
-        if (any(which(n) for n in names) or _off_path(family, build_dirs)
-                or (family == PORTABLE and env.get("LS_LLAMA_SERVER_BIN"))):
-            found[family] = "installed"
+    found: dict[str, str] = {family: "installed" for family in detect_installed(which, env, build_dirs)}
     probe = probe or (lambda url: discovery.probe_endpoint(
         url, clock=time.perf_counter, now=lambda: datetime.now(UTC)))
     for engine in discovery.probe_all(discovery.default_endpoint_urls(), probe):

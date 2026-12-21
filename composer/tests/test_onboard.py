@@ -177,6 +177,16 @@ def test_manual_engines_carry_pinned_upstream_steps():
     assert "MLX_OMARCHY_ALLOW_NON_APPLE" in " ".join(plan_for("amd-rdna3")["engines"][1]["get"]["steps"])
 
 
+def test_detect_installed_needs_no_ports(monkeypatch):
+    """The binary half of detection, for callers that already know the
+    watched ports are silent."""
+    which = lambda n: "/bin/x" if n in ("llama-server", "omlx") else None  # noqa: E731
+    assert onboard.detect_installed(which, env={}, build_dirs=[]) == ("llamacpp", "omlx")
+    assert onboard.detect_installed(lambda n: None, env={"LS_LLAMA_SERVER_BIN": "/opt/llama-server"},
+                                    build_dirs=[]) == ("llamacpp",)
+    assert onboard.detect_installed(lambda n: None, env={}, build_dirs=[]) == ()
+
+
 def test_detect_engines_reads_path_env_and_running_servers():
     which = lambda n: "/bin/x" if n in ("llama-server", "strata") else None  # noqa: E731
     probe = lambda url: type("E", (), {"healthy": url.endswith(":8002"), "family": "omlx"})()  # noqa: E731
@@ -373,10 +383,13 @@ def test_failed_install_does_not_mark_the_engine_present(monkeypatch, capsys):
 
 def test_doctor_not_ready_points_a_new_user_at_init(monkeypatch, capsys, tmp_path):
     import hccomposer.service as svc
-    monkeypatch.setattr(svc, "readiness", lambda url, timeout_s=2.0: (False, {"ready": False}))
+    from hccomposer import cli
+    monkeypatch.setattr(svc, "readiness",
+                        lambda url, timeout_s=2.0: (False, {"error": "OSError: connection refused"}))
+    monkeypatch.setattr(cli.onboard, "detect_engines", lambda *a, **k: {})
     assert main(["doctor", "--state", str(tmp_path / "none.json")]) == 1
     cap = capsys.readouterr()
-    assert json.loads(cap.out) == {"ready": False}
+    assert json.loads(cap.out)["next"].startswith("no engine detected")
     assert "`splice init`" in cap.err
 
 

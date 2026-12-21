@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -77,6 +77,54 @@ def _nonce() -> str:
     return secrets.token_hex(8)
 
 
+def _baseline_url(arg: str, own_url: str) -> str | None:
+    """The baseline engine's URL. "auto" probes the watched ports and takes
+    the first healthy endpoint that is not the engine under bench."""
+    if arg != "auto":
+        return arg
+    own = own_url.rstrip("/")
+    probe = lambda url: discovery.probe_endpoint(  # noqa: E731 - same shape onboard.detect_engines uses
+        url, clock=time.perf_counter, now=lambda: datetime.now(UTC))
+    for engine in discovery.probe_all(discovery.default_endpoint_urls(), probe):
+        if engine.healthy and engine.url.rstrip("/") != own:
+            return engine.url
+    return None
+
+
+def _vs_baseline(points: Sequence[Any], base_points: Sequence[Any]) -> list[dict[str, Any]]:
+    """Per-length side-by-side of the bench and the baseline: >1 speedup means
+    the engine under test is faster than the baseline on that leg."""
+    rows = []
+    for p, b in zip(points, base_points):
+        rows.append({
+            "prompt_tokens": p.prompt_tokens,
+            "prefill_s": p.prefill_s,
+            "baseline_prefill_s": b.prefill_s,
+            "prefill_speedup": b.prefill_s / p.prefill_s if p.prefill_s > 0 else None,
+            "decode_s_per_token": p.decode_s_per_token,
+            "baseline_decode_s_per_token": b.decode_s_per_token,
+            "decode_speedup": (b.decode_s_per_token / p.decode_s_per_token
+                               if p.decode_s_per_token > 0 else None),
+        })
+    return rows
+
+
+def _bench_table(name: str, points: Sequence[Any], baseline: Mapping[str, Any] | None) -> None:
+    """One stderr line per measured length: the timing breakdown a JSON
+    receipt cannot glance at. Speedups read engine/baseline."""
+    head = f"{'tokens':>8} {'prefill_s':>10} {'decode_tok/s':>13}"
+    if baseline:
+        head += f" {'base_prefill_s':>15} {'base_tok/s':>11} {'prefill_x':>10} {'decode_x':>9}"
+    print(f"bench {name}:", head, sep="\n", file=sys.stderr)
+    for i, p in enumerate(points):
+        row = f"{p.prompt_tokens:>8} {p.prefill_s:>10.3f} {1 / p.decode_s_per_token:>13.1f}"
+        if baseline:
+            b = baseline["points"][i]
+            row += (f" {b['prefill_s']:>15.3f} {1 / b['decode_s_per_token']:>11.1f}"
+                    f" {b['prefill_s'] / p.prefill_s:>9.2f}x {b['decode_s_per_token'] / p.decode_s_per_token:>8.2f}x")
+        print(row, file=sys.stderr)
+
+
 def _bench(args: argparse.Namespace) -> int:
     engine = OpenAICompletions(args.url, args.model)
     points = bench(engine, args.lengths, decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
@@ -89,7 +137,22 @@ def _bench(args: argparse.Namespace) -> int:
             receipt["kv"] = asdict(kv)
         except (OSError, ValueError) as error:
             receipt["kv_error"] = f"{type(error).__name__}: {error}"
-    _emit({"engine": asdict(cost_from_bench(args.name, points, kv)), **receipt})
+    out: dict[str, Any] = {"engine": asdict(cost_from_bench(args.name, points, kv)), **receipt}
+    baseline = None
+    if args.baseline:
+        url = _baseline_url(args.baseline, args.url)
+        if url is None:
+            print("splice bench: --baseline auto found no other healthy engine on the watched ports",
+                  file=sys.stderr)
+        else:
+            base_points = bench(OpenAICompletions(url, ""), args.lengths,
+                                decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
+            baseline = {"url": url, "engine": asdict(cost_from_bench(url, base_points)),
+                        "points": [asdict(p) for p in base_points]}
+            out["baseline"] = baseline
+            out["vs_baseline"] = _vs_baseline(points, base_points)
+    _emit(out)
+    _bench_table(args.name, points, baseline)
     return 0
 
 
@@ -457,13 +520,44 @@ def _engine_hint(state: Path) -> None:
         pass
 
 
+def _launch_hint(family: str) -> str:
+    """The catalog's serve command for an installed-but-idle engine, or ""."""
+    spec = recommend.ENGINE_CATALOG.get(family)
+    return spec.install.launch if spec and spec.install else ""
+
+
+def _recovery(found: Mapping[str, str]) -> str:
+    """The single next command for a dead or absent door, from what engine
+    detection found on this host."""
+    running = sorted(f for f, s in found.items() if s == "running")
+    if running:
+        return (f"{', '.join(running)} answering on watched ports — "
+                "route them through the front door: `splice up`")
+    if found:
+        launches = [f"{f}: `{_launch_hint(f)}`" for f in sorted(found) if _launch_hint(f)]
+        first = f"start one, e.g. {launches[0]}; " if launches else "start a model server; "
+        return (f"{', '.join(sorted(found))} installed but nothing serving — "
+                f"{first}then `splice up`")
+    return ("no engine detected — `splice init` picks the engine pair for this "
+            "hardware and finishes the install")
+
+
 def _doctor(args: argparse.Namespace) -> int:
     ok, body = service.readiness(args.url)
+    if not ok:
+        found = onboard.detect_engines()
+        if "error" not in body:
+            # The door answered JSON but is not ready: its engines or worker
+            # are down, the door process itself is fine.
+            status = body.get("status") or "not ready"
+            nudge = (f"the front door answers but is not ready ({status}); start or restart "
+                     "its model engine — re-run `splice up MODEL` for managed decode")
+        else:
+            nudge = _recovery(found)
+        body = {**body, "engines_detected": found, "next": nudge}
+        print(f"splice: {nudge}", file=sys.stderr)
     _emit(body)
     _engine_hint(args.state)
-    if not ok:
-        print("splice: no ready front door. New here, or no engine installed yet? "
-              "`splice init` picks the engine pair for this hardware and finishes the install.", file=sys.stderr)
     return 0 if ok else 1
 
 
@@ -502,12 +596,25 @@ def _prepare(args: argparse.Namespace, *, prior_route=None, prior_plan=None) -> 
     )
     if getattr(args, "run", None) is _up and not (snapshot.healthy_engines() or args.engines or args.modes):
         choice = _install_choice(recommend.recommendations(snapshot.host, []))
-        print(
-            f"No local model is serving. Recommended: {choice.title}. "
-            "Run `splice init` for the engine pair and install steps for this hardware "
-            "(or `splice engines install` for this one), start a model, then run `splice up`.",
-            file=sys.stderr,
-        )
+        # The ports were just probed and are silent; binaries are the cheap
+        # half of detection. Name what's installed and the one command that
+        # starts it, so the next step is never a hunt.
+        installed = onboard.detect_installed()
+        if installed:
+            launches = [_launch_hint(f) for f in installed if _launch_hint(f)]
+            start = f"start one, e.g. `{launches[0]}`; " if launches else "start a model server; "
+            print(
+                f"No local model is serving ({', '.join(installed)} installed, no watched port answering). "
+                f"{start}then `splice up`.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"No local model is serving. Recommended: {choice.title}. "
+                "Run `splice init` for the engine pair and install steps for this hardware "
+                "(or `splice engines install` for this one), start a model, then run `splice up`.",
+                file=sys.stderr,
+            )
         return None, 1
     costs = {(e.url, e.models): e.cost for e in stored.engines if e.cost} if stored else {}
     engines = []
@@ -1225,6 +1332,12 @@ def _parser() -> argparse.ArgumentParser:
         "needs --slot-save-path and must serve only this bench, because the checks compare sizes, not prompts",
     )
     command.add_argument("--kv-tokens", type=int, default=4096, help="prompt length whose KV state --kv-file moves")
+    command.add_argument(
+        "--baseline",
+        metavar="URL|auto",
+        help="also bench this engine as the baseline and report per-length speedups against it; "
+        "'auto' probes the watched ports and picks the first other healthy engine",
+    )
     command.set_defaults(run=_bench)
 
     command = commands.add_parser("plan", help="crossover segments and the chosen mode from a plan file")
