@@ -371,13 +371,17 @@ def test_install_leaves_manual_engines_to_their_steps(monkeypatch, capsys):
 
 
 def test_failed_install_does_not_mark_the_engine_present(monkeypatch, capsys):
+    """A nonzero `brew install` returns an exit code — it must not crash
+    `splice init`, and the engine stays 'missing' in the report."""
     def boom(argv, timeout_s):
         raise RuntimeError("exit 1")
     monkeypatch.setattr("shutil.which", lambda n: "/bin/brew" if n == "brew" else None)
     monkeypatch.setattr(recommend, "_default_runner", boom)
     assert _cli(monkeypatch, "macos-apple-silicon", {}, ["--install", "--yes"]) == 1
     captured = capsys.readouterr()
-    assert "install of" in captured.err and "failed" in captured.err
+    # run_install catches the runner's RuntimeError and reports rc 5 itself —
+    # init continues and the engine stays missing.
+    assert "splice engines install: exit 1" in captured.err
     assert "llama.cpp: missing" in captured.out and "oMLX: missing" in captured.out
 
 

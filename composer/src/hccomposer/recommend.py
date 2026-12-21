@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -52,7 +53,9 @@ class InstallSpec:
     direct-download kind carries a pinned sha256 for the same reason.
     `launch` is the serve command the user runs afterwards; `verify_port`
     is where a self-started server answers for the re-profile probe.
-    """
+    `platforms` names the `platform.system().lower()` values the automated
+    commands actually support — None means portable. A host outside the
+    set gets the manual path, not a confusing "brew: not found"."""
 
     kind: Kind
     commands: tuple[tuple[str, ...], ...] = ()
@@ -60,6 +63,7 @@ class InstallSpec:
     launch: str = ""
     verify_port: int | None = None
     notes: str = ""
+    platforms: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,11 @@ class RankedEngine:
     evidence: Evidence
     gain: float | None = None  # expected speedup vs the portable baseline
     gain_scope: str = ""       # what the number covers, e.g. "long-prompt prefill"
+    # Evidence-backed host-RAM floor for the workload the row assumes —
+    # e.g. the lossless DeepSeek-V4.1 pack is ~477 GB of weights, so the
+    # row only makes sense where unified memory can hold it. None means
+    # "any size the format allows"; unknown host RAM never gates.
+    min_mem_gb: int | None = None
 
 
 @dataclass(frozen=True)
@@ -289,9 +298,16 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         InstallSpec(
             kind="brew",
             commands=(("brew", "install", "llama.cpp"),),
+            manual_steps=(
+                "no packaged install on this OS — build upstream: git clone "
+                "https://github.com/ggml-org/llama.cpp && cmake -B build && "
+                "cmake --build build -j",
+                "serve: ./build/bin/llama-server -m MODEL.gguf --port 8080",
+            ),
             launch="llama-server -m MODEL.gguf --port 8080",
             verify_port=8080,
             notes="brew covers macOS and Linuxbrew; elsewhere build upstream",
+            platforms=("darwin", "linux"),
         ),
         ("*",), note="portable baseline on every backend",
     ),
@@ -302,9 +318,15 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             commands=(("brew", "install", "ollama"),),
             launch="ollama serve",
             verify_port=11434,
+            manual_steps=(
+                "Linux without Homebrew: https://ollama.com/install.sh — read it, "
+                "then run it; Windows/macOS: the installers at https://ollama.com",
+                "serve: ollama serve",
+            ),
             notes="brew formula covers macOS and Linuxbrew; elsewhere "
                   "https://ollama.com/install.sh. `ollama pull MODEL` fetches "
                   "weights into Ollama's own store — it does not serve a GGUF path",
+            platforms=("darwin", "linux"),
         ),
         ("*",),
         note="llama.cpp + MLX cores behind an OpenAI-compatible API on :11434",
@@ -335,8 +357,15 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             ),
             launch="omlx serve --model MODEL --port 8234",
             verify_port=8234,
+            manual_steps=(
+                "macOS only — the Homebrew tap (no custom kernels, which need full "
+                "Xcode), the macOS app, or `make install` from source; see "
+                "github.com/jundot/omlx",
+                "serve: omlx serve --model MODEL --port 8234",
+            ),
             notes="upstream ships no PyPI package: Homebrew (no custom kernels, "
                   "which need full Xcode), the macOS app, or `make install` from source",
+            platforms=("darwin",),
         ),
         ("*",),
         note="continuous batching + paged SSD prefix cache, macOS Metal",
@@ -370,9 +399,15 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             ),
             launch="mlx-serve --model MODEL --serve --port 8080",
             verify_port=8080,
+            manual_steps=(
+                "brew formula covers macOS; Linux/Windows ship release binaries — "
+                "see docs/building.md in github.com/ddalcu/mlx-serve",
+                "serve: mlx-serve --model MODEL --serve --port 8080",
+            ),
             notes="brew formula covers the macOS CLI server (`--cask mlx-serve` "
                   "for the app); Linux/Windows ship release binaries — see "
                   "docs/building.md upstream",
+            platforms=("darwin",),
         ),
         ("qwen3", "qwen35", "qwen3-next", "qwen4exp", "deepseek_v41", "inkling"),
         note="Tier-1 native Metal; family plugin table serves the Qwen lines + "
@@ -388,10 +423,16 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             commands=(("brew", "install", "beamivalice/tap/sushi"),),
             launch="sushi serve --model PACK",
             verify_port=12345,
+            manual_steps=(
+                "Apple Silicon M1+, macOS 26.2+ only — the brew tap is the only "
+                "packaged install; see github.com/beamivalice/sushi",
+                "serve: sushi serve --model PACK",
+            ),
             notes="Apple Silicon M1+, macOS 26.2+ only — the brew tap is the "
                   "only packaged install. `sushi pull <alias>` fetches STQ/EXL3 "
                   "packs into ~/.sushi/models; it does not serve GGUF or "
                   "safetensors",
+            platforms=("darwin",),
         ),
         ("*",),
         note="Zig/Metal Sushi Cooler engine (mlx-serve fork) for low-bit STQ "
@@ -403,8 +444,14 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         InstallSpec(
             kind="pip",
             commands=(("pipx", "install", "vllm"),),
+            manual_steps=(
+                "upstream ships Linux wheels only — on Windows use WSL2, on macOS "
+                "use llama.cpp or oMLX; see github.com/vllm-project/vllm",
+                "serve: vllm serve MODEL --port 8000",
+            ),
             launch="vllm serve MODEL --port 8000",
             verify_port=8000,
+            platforms=("linux",),
         ),
         ("*",), note="paged continuous batching; strongest CUDA serving path",
     ),
@@ -413,8 +460,14 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         InstallSpec(
             kind="pip",
             commands=(("pipx", "install", "sglang[all]"),),
+            manual_steps=(
+                "upstream targets Linux — on Windows use WSL2; see "
+                "github.com/sgl-project/sglang",
+                "serve: sglang serve --model-path MODEL --port 8000",
+            ),
             launch="sglang serve --model-path MODEL --port 8000",
             verify_port=8000,
+            platforms=("linux",),
         ),
         ("*",), note="radix-cached serving; Tier-1 CUDA adapter",
     ),
@@ -590,10 +643,15 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
             RankedEngine(
                 "mlx-serve", "Tier-1 native Metal engine; runs the ddalcu lossless pack in stock mlx-serve",
                 "upstream",
+                # The pack is ~477 GB of weights (288 GB resident + 189 GB
+                # Engram); the receipt host is a 512 GB unified-memory Mac.
+                min_mem_gb=500,
             ),
             RankedEngine(
                 "omlx", "continuous batching; oMLX path needs Engram SSD offload on for the 189 GB tables",
                 "upstream",
+                # Engram streams 189 GB from SSD but the resident trunk is ~288 GB.
+                min_mem_gb=320,
             ),
             RankedEngine("llamacpp", "portable baseline", "tier1"),
         ),
@@ -878,14 +936,22 @@ def recommendations(
         ranked = tuple(fmt_ranked) + tuple(ranked)
 
     best_present = next((i for i, r in enumerate(ranked) if r.family in present), len(ranked))
+    ram_gb = host.ram_bytes / (1 << 30) if host.ram_bytes else None
     out: list[Recommendation] = []
     for i, r in enumerate(ranked):
         if r.family in present or i >= max(best_present, 1):
             # already installed, or ranked no better than what is running
             continue
+        if r.min_mem_gb is not None and ram_gb is not None and ram_gb < r.min_mem_gb:
+            # The row assumes a workload whose resident weights alone do
+            # not fit this host's memory tier (a 16 GB Mac cannot serve a
+            # ~477 GB pack). Unknown RAM never gates — the probe is the
+            # honest signal, not a guess.
+            continue
         info = ENGINE_CATALOG.get(r.family)
         if info is None or not _supports(info, model_family):
             continue
+        spec = info.install
         out.append(
             Recommendation(
                 engine=r.family,
@@ -895,7 +961,11 @@ def recommendations(
                 evidence=r.evidence,
                 gain=r.gain,
                 gain_scope=r.gain_scope,
-                installable=info.install is not None and info.install.kind != "manual",
+                # "installable" means the automated path can run HERE —
+                # a brew spec on Windows or a pipx spec for a Linux-only
+                # engine is a manual path on this host.
+                installable=(spec is not None and spec.kind != "manual"
+                             and (spec.platforms is None or host.os in spec.platforms)),
                 install_command=f"splice engines install {r.family}",
             )
         )
@@ -935,6 +1005,23 @@ def wait_healthy(port: int, wait_s: float, *, probe: Callable[[int], bool] = hea
     return probe(port)
 
 
+# How to get each installer tool when the probe finds it missing. The
+# hint names the tool AND the next action — "install the tool first" is
+# not a plan.
+_TOOL_INSTALL_HINTS: dict[str, str] = {
+    "brew": "install Homebrew first: https://brew.sh — "
+            "or use the engine's manual path",
+    "pipx": "install pipx first: `python3 -m pip install --user pipx` "
+            "(or `brew install pipx`)",
+    "pip": "install Python's pip first: https://pip.pypa.io",
+    "curl": "install curl via your OS package manager",
+}
+
+
+def _tool_hint(tool: str) -> str:
+    return _TOOL_INSTALL_HINTS.get(tool, f"install {tool} first")
+
+
 def plan_install(family: str) -> dict[str, Any] | None:
     info = ENGINE_CATALOG.get(family)
     if info is None or info.install is None:
@@ -949,6 +1036,7 @@ def plan_install(family: str) -> dict[str, Any] | None:
         "launch": spec.launch,
         "verify_port": spec.verify_port,
         "notes": spec.notes,
+        "platforms": list(spec.platforms) if spec.platforms else None,
     }
 
 
@@ -959,12 +1047,21 @@ def run_install(
     dry_run: bool,
     run: Callable[[Sequence[str], float], None] | None = None,
     confirm: Callable[[str], bool] | None = None,
-    err=sys.stderr,
+    err=None,
+    system: str | None = None,
+    which: Callable[[str], str | None] | None = None,
 ) -> tuple[dict[str, Any] | None, int]:
     """Execute an engine's InstallSpec. Never silent: a TTY answers one
     confirm prompt, a non-TTY caller needs --auto-install, --dry-run
     always just prints. Returns (plan, exit_code); plan is None when the
-    engine has no install spec at all."""
+    engine has no install spec at all. Command failures return an exit
+    code, never raise — a failed install must not crash `splice init`.
+
+    Exit codes: 0 installed/dry-run, 1 declined, 2 usage (unknown engine,
+    manual path, platform the spec does not cover, non-interactive
+    without --auto-install), 3 installer tool missing, 4 timeout,
+    5 command exited nonzero."""
+    err = err or sys.stderr  # looked up per call so redirected stderr is honoured
     spec_plan = plan_install(family)
     if spec_plan is None:
         print(f"splice engines install: unknown engine or no install spec for {family!r}",
@@ -975,12 +1072,21 @@ def run_install(
     if dry_run:
         spec_plan["dry_run"] = True
         return spec_plan, 0
+    system = (system or platform.system()).lower()
     if spec.kind == "manual" or not spec.commands:
         steps = spec.manual_steps or ("see upstream docs: " + ENGINE_CATALOG[family].upstream,)
         spec_plan["manual"] = True
         print(f"splice: {spec_plan['title']} has no automated installer — upstream steps:",
               file=err)
         for i, step in enumerate(steps, 1):
+            print(f"  {i}. {step}", file=err)
+        return spec_plan, 2
+    if spec.platforms is not None and system not in spec.platforms:
+        covered = "/".join(spec.platforms)
+        spec_plan["platform_blocked"] = system
+        print(f"splice: {spec_plan['title']}'s automated install ({spec.kind}) covers "
+              f"{covered} only — this host is {system}. Upstream path:", file=err)
+        for i, step in enumerate(spec.manual_steps or ("see: " + ENGINE_CATALOG[family].upstream,), 1):
             print(f"  {i}. {step}", file=err)
         return spec_plan, 2
     if not auto:
@@ -996,20 +1102,33 @@ def run_install(
         if not confirm(question):
             print("splice engines install: declined", file=err)
             return spec_plan, 1
+    probe = which or shutil.which
+    missing = sorted({c[0] for c in spec.commands if probe(c[0]) is None})
+    if missing:
+        spec_plan["missing_tools"] = missing
+        for tool in missing:
+            print(f"splice engines install: {tool!r} not found — {_tool_hint(tool)}, "
+                  f"then re-run `splice engines install {family}`", file=err)
+        return spec_plan, 3
     runner = run or _default_runner
+    argv: Sequence[str] = spec.commands[0]
     try:
         for argv in spec.commands:
             runner(argv, INSTALL_TIMEOUT_S)
-    except FileNotFoundError:
-        print(f"splice engines install: {spec.commands[0][0]!r} not found — "
-              f"install the tool first, then re-run "
-              f"`splice engines install {family}`", file=err)
+    except FileNotFoundError as error:
+        tool = str(error.filename or argv[0])
+        spec_plan["missing_tools"] = [tool]
+        print(f"splice engines install: {tool!r} not found — {_tool_hint(tool)}, "
+              f"then re-run `splice engines install {family}`", file=err)
         return spec_plan, 3
     except subprocess.TimeoutExpired:
-        print(f"splice engines install: {spec.commands[0][0]!r} timed out "
+        print(f"splice engines install: {argv[0]!r} timed out "
               f"after {INSTALL_TIMEOUT_S:.0f}s — retry or check the network",
               file=err)
         return spec_plan, 4
+    except RuntimeError as error:
+        print(f"splice engines install: {error}", file=err)
+        return spec_plan, 5
     return spec_plan, 0
 
 

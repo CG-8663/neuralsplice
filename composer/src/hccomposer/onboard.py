@@ -457,8 +457,10 @@ def run(args: Any, *, host: HostInventory | None = None, found: Mapping[str, str
                 continue
             try:
                 _, rc = recommend.run_install(engine["family"], auto=args.yes, dry_run=False,
-                                              run=runner, err=err)
+                                              run=runner, err=err, system=host.os)
             except RuntimeError as error:
+                # A custom runner can still raise; one engine's failed
+                # install must not abort the whole init.
                 print(f"splice init: install of {engine['title']} failed — {error}", file=err)
                 continue
             if rc == 0:
