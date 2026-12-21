@@ -3,9 +3,13 @@
 One shared OECP-1 cxl_shm region file is written and read by all three
 transport bindings against the identical binary layout:
 
-  - C99:    oecp/c/oecp-shm-cli      (oecp_shm.h, the reference implementation)
-  - Zig:    splice-core oecp-shm-tool (translateC of oecp_shm.h + oecp_shm_bridge)
-  - Python: oecp.oecp.cxl_shm.CxlShmRegion
+  - C99:    oecp/c/oecp-shm-cli       (oecp_shm.h, the reference implementation)
+  - Zig:    splice-core oecp-shm-tool (oecp_shm_bridge externs over the C ABI)
+  - Python: oecp.cxl_shm.CxlShmRegion
+
+The test lives in the oecp lane because the lane-boundary gate forbids
+layer-splice Python code from importing the oecp package; the sibling
+tool binaries are driven through subprocess, which crosses lanes freely.
 
 Every leg asserts the same slot tuple (id, prefix_hash_lo, data_offset,
 payload_len, epoch, payload_crc32, state_flags, layer_index, token_count),
@@ -20,22 +24,18 @@ import mmap
 import os
 import shutil
 import subprocess
-import sys
 import zlib
 from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 OECP_C_DIR = REPO_ROOT / "oecp" / "c"
 SPLICE_CORE_DIR = REPO_ROOT / "layer-splice" / "native" / "splice-core"
 OECP_SHM_CLI = OECP_C_DIR / "oecp-shm-cli"
 OECP_SHM_TOOL = SPLICE_CORE_DIR / "zig-out" / "bin" / "oecp-shm-tool"
 
-if str(REPO_ROOT / "oecp") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "oecp"))
-
-from oecp.cxl_shm import CxlShmRegion, is_cxl_shm_available  # noqa: E402
+from oecp.cxl_shm import CxlShmRegion, is_cxl_shm_available
 
 
 def _find_zig() -> Path | None:
