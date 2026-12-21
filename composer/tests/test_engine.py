@@ -106,6 +106,47 @@ def test_bench_rejects_an_engine_that_stops_early():
         run_bench(SimulatedServer(TRUTH, max_generated=1))
 
 
+@pytest.mark.parametrize(
+    "bad_usage",
+    [[], "many", {"total_tokens": 3}, {"prompt_tokens": "64"}, {"prompt_tokens": 8, "completion_tokens": "x"}],
+)
+def test_bench_rejects_usage_counts_it_cannot_read(bad_usage):
+    """A non-llama engine's usage block in an unexpected shape is a ValueError, never a KeyError/TypeError."""
+
+    class BadUsage(SimulatedServer):
+        def post(self, url, body, timeout_s):
+            reply = super().post(url, body, timeout_s)
+            reply["usage"] = bad_usage
+            return reply
+
+    with pytest.raises(ValueError, match="usage"):
+        run_bench(BadUsage(TRUTH))
+
+
+@pytest.mark.parametrize(
+    "bad_timings",
+    [
+        "fast",
+        {"predicted_ms": 12.0},
+        {"predicted_n": "64", "predicted_ms": 12.0},
+        {"predicted_n": 1, "predicted_ms": 12.0},
+        {"predicted_n": 64, "predicted_ms": 0},
+    ],
+)
+def test_bench_falls_back_to_the_client_clock_on_foreign_timings(bad_timings):
+    """A timings block that is not llama.cpp's shape is ignored, not a crash."""
+
+    class ForeignTimings(SimulatedServer):
+        def post(self, url, body, timeout_s):
+            reply = super().post(url, body, timeout_s)
+            reply["timings"] = bad_timings
+            return reply
+
+    points = run_bench(ForeignTimings(TRUTH))
+    assert {p.decode_clock for p in points} == {"client"}
+    assert all(p.decode_s_per_token > 0 for p in points)
+
+
 def run_handoff(server: SimulatedServer):
     engine = OpenAICompletions("http://engine:8080/v1/", "m", post=server.post)
     return kv_handoff(engine, 4096, "kv.bin", clock=server.clock, nonce=lambda: "n")

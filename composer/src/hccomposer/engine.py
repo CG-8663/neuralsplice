@@ -122,24 +122,37 @@ class KVHandoff:
     import_s: float
 
 
-def _usage(response: Mapping[str, Any]) -> Mapping[str, int]:
+def _usage(response: Mapping[str, Any]) -> Mapping[str, Any]:
     usage = response.get("usage")
-    if not usage:
+    if not isinstance(usage, Mapping) or not usage:
         raise ValueError("the engine response has no usage block, so prompt and output sizes are unknown")
     return usage
 
 
+def _token_count(usage: Mapping[str, Any], key: str) -> int:
+    value = usage.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"the engine's usage block has no {key} count: {usage}")
+    return value
+
+
 def _tokens_per_filler(engine: OpenAICompletions, nonce: Callable[[], str], max_tokens: int) -> float:
-    return _usage(engine.complete(f"[{nonce()}] {FILLER * 64}", max_tokens, ignore_eos=True))["prompt_tokens"] / 64
+    usage = _usage(engine.complete(f"[{nonce()}] {FILLER * 64}", max_tokens, ignore_eos=True))
+    return _token_count(usage, "prompt_tokens") / 64
 
 
 def _decode_s_per_token(
-    timings: Mapping[str, Any], generated: int, prefill_s: float, total_s: float
+    timings: Any, generated: int, prefill_s: float, total_s: float
 ) -> tuple[float, Literal["server", "client"]]:
     """llama.cpp times generation over its decode steps; the first token is free, it comes from the prompt's
-    logits. Without those timings, two requests' wall clocks differ by the decode plus their prefill noise."""
-    if timings.get("predicted_n", 0) >= 2 and "predicted_ms" in timings:
-        return timings["predicted_ms"] / 1000 / (timings["predicted_n"] - 1), "server"
+    logits. Without those timings, two requests' wall clocks differ by the decode plus their prefill noise.
+    A timings block of the wrong shape (a non-llama engine's own field) falls back to the client clock
+    rather than failing the bench."""
+    predicted_n = timings.get("predicted_n") if isinstance(timings, Mapping) else None
+    predicted_ms = timings.get("predicted_ms") if isinstance(timings, Mapping) else None
+    numeric = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    if numeric(predicted_n) and predicted_n >= 2 and numeric(predicted_ms) and predicted_ms > 0:
+        return predicted_ms / 1000 / (predicted_n - 1), "server"
     return (total_s - prefill_s) / (generated - 1), "client"
 
 
@@ -165,15 +178,15 @@ def bench(
         repeats = max(1, round(length / tokens_per_filler))
         prefill_s, first = timed(repeats, 1)
         total_s, full = timed(repeats, decode_tokens)
-        generated = _usage(full)["completion_tokens"]
+        generated = _token_count(_usage(full), "completion_tokens")
         if generated < 2:
             raise ValueError(f"the engine stopped after {generated} token(s); the decode rate is unmeasurable")
         decode_s, decode_clock = _decode_s_per_token(full.get("timings") or {}, generated, prefill_s, total_s)
         points.append(
             BenchPoint(
-                prompt_tokens=_usage(first)["prompt_tokens"],
+                prompt_tokens=_token_count(_usage(first), "prompt_tokens"),
                 prefill_s=prefill_s,
-                decode_context=_usage(full)["prompt_tokens"] + generated / 2,
+                decode_context=_token_count(_usage(full), "prompt_tokens") + generated / 2,
                 decode_s_per_token=decode_s,
                 decode_clock=decode_clock,
             )
@@ -196,7 +209,8 @@ def kv_handoff(
     and import. The server must serve only this bench: llama.cpp's slot replies carry counters, not prompts, so
     the checks below compare sizes and cannot tell another prompt of the probe's length."""
     repeats = max(1, round(prompt_tokens / _tokens_per_filler(engine, nonce, 1)))
-    prompt = _usage(engine.complete(f"[{nonce()}] {FILLER * repeats}", 1, id_slot=KV_SLOT))["prompt_tokens"]
+    prompt = _token_count(
+        _usage(engine.complete(f"[{nonce()}] {FILLER * repeats}", 1, id_slot=KV_SLOT)), "prompt_tokens")
 
     def timed(action: str) -> tuple[Mapping[str, Any], float]:
         start = clock()
