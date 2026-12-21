@@ -447,7 +447,12 @@ def run(args: Any, *, host: HostInventory | None = None, found: Mapping[str, str
             got = engine["get"]
             if not got or not got["commands"]:
                 continue
-            _, rc = recommend.run_install(engine["family"], auto=args.yes, dry_run=False, run=runner, err=err)
+            try:
+                _, rc = recommend.run_install(engine["family"], auto=args.yes, dry_run=False,
+                                              run=runner, err=err)
+            except RuntimeError as error:
+                print(f"splice init: install of {engine['title']} failed — {error}", file=err)
+                continue
             if rc == 0:
                 found[engine["family"]] = "installed"
         plan = build_plan(host, found, model=args.model, which=which, partner=args.partner,
