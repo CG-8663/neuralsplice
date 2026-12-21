@@ -18,22 +18,22 @@
 \def\UrlBreaks{\do\/\do\_\do\-\do\.}
 \urlstyle{tt}
 \setlength{\emergencystretch}{2em}
-\setlength{\textfloatsep}{5.5pt plus 1.5pt minus 1.5pt}
-\setlength{\dbltextfloatsep}{6.5pt plus 1.5pt minus 1.5pt}
-\setlength{\abovecaptionskip}{2.5pt}
-\setlength{\belowcaptionskip}{1.5pt}
-\setlist{itemsep=0.5pt,parsep=0pt,topsep=1.5pt,leftmargin=1.25em}
+\setlength{\textfloatsep}{4.5pt plus 1.5pt minus 1.5pt}
+\setlength{\dbltextfloatsep}{5.5pt plus 1.5pt minus 1.5pt}
+\setlength{\abovecaptionskip}{2pt}
+\setlength{\belowcaptionskip}{1pt}
+\setlist{itemsep=0.25pt,parsep=0pt,topsep=1pt,leftmargin=1.2em}
 
 \lstset{
-  basicstyle=\ttfamily\fontsize{6.5}{7.4}\selectfont,
+  basicstyle=\ttfamily\fontsize{6.4}{7.3}\selectfont,
   breaklines=true,
   columns=fullflexible,
   frame=single,
   framesep=2pt,
   xleftmargin=2pt,
   xrightmargin=2pt,
-  aboveskip=3pt,
-  belowskip=3pt,
+  aboveskip=2.5pt,
+  belowskip=2.5pt,
   keepspaces=true
 }
 
@@ -41,7 +41,7 @@
 \newcommand{\fpath}[1]{\nolinkurl{#1}}
 \newcommand{\cat}{\mathbin{+\!\!+}}
 \newcommand{\pre}{\preceq}
-\newcommand{\roomy}{\renewcommand{\arraystretch}{1.08}}
+\newcommand{\roomy}{\renewcommand{\arraystretch}{1.04}}
 
 \begin{document}
 
@@ -54,42 +54,40 @@
 \maketitle
 
 \begin{abstract}
-Local and disaggregated large language model (LLM) serving increasingly splits a single generation across separately built engines, moving key-value (KV) caches, hybrid recurrent states, speculative proposals, and accelerator advisories across process and host boundaries. Ad hoc metadata, implicit tensor layouts, and uncalibrated batched kernels turn those boundaries into classic Language-Theoretic Security (LangSec) parser differentials, length-smuggling surfaces, silent precision downgrades, and recurrent-state corruptions. We present the fail-closed protocol design and machine-checked verification of \code{XKV1} (a bounded-length framed wire format for KV and hybrid recurrent state) and \code{OECP-1} (Open Engine Composition Protocol, defining canonical tokenizer fingerprinting via \code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1}, the Honest Quantization Rule, calibrated verify widths, and a 12-code \code{OECP\_\allowbreak ERR\_\allowbreak *} refusal taxonomy with zero silent downgrade). We verify the protocol core with 44 Lean 4.35.0 theorems across six frozen specification modules (\code{Chunks}, \code{Rollback}, \code{Ring}, \code{Seqlock}, \code{Boundary}, and \code{Bandit/Wht}) and a bounded TLA+ model with three planted-fault controls. Addressing the \texorpdfstring{AI$\times$FM}{AIxFM} verification hazard, we enforce an independent contract auditor (\code{TwinAudit.lean} and \code{verify.py}) against immutable git-anchored specs and pin 10 production sources across Python, Zig, C/C++, and kernel patches by SHA-256 (\code{verify\_\allowbreak pin.py}). Formalizing \code{NeuralSplice.Ring} exposed a real shipped rollback-trim defect in guarded scalar replay. Strictly as verification evidence, calibrated exactness gates eliminate stock batched divergence (0/36--4/36 rows matching serial decode) while holding protocol and ring overhead to 0.7\%--2.0\% and lock-free advisory polls to 2.0\,ns.
+Local and disaggregated large language model (LLM) serving increasingly splits one generation across separately built engines, moving key-value (KV) caches, hybrid recurrent states, speculative proposals, and accelerator advisories across process and host boundaries. Ad hoc metadata, implicit tensor layouts, and uncalibrated batched kernels turn those seams into Language-Theoretic Security (LangSec) parser differentials, length-smuggling surfaces, silent precision downgrades, and recurrent-state corruptions. We present the fail-closed protocol design and machine-checked verification of \code{XKV1} (a Regular outer frame grammar with Calc-Regular length-prefixed frames and $O(N + C \log C)$ post-parse CRC-32 and cavity/overlap-free tiling) and \code{OECP-1} (Open Engine Composition Protocol, defining canonical tokenizer fingerprinting via \code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1}, the Honest Quantization Rule, calibrated verify widths, and a 12-code \code{OECP\_\allowbreak ERR\_\allowbreak *} refusal taxonomy with zero silent downgrade). We verify both the \code{XKV1} wire recognizer and the protocol state core with 54 Lean 4.35.0 theorems across seven frozen specification modules (\code{XkvWire}, \code{Chunks}, \code{Rollback}, \code{Ring}, \code{Seqlock}, \code{Boundary}, and \code{Bandit/Wht}), a compiled Lean oracle binary (\code{xkv-wire-oracle}) differentially tested against Python \fpath{xkv/wire.py} across 34 valid and adversarial byte streams (100\% agreement), a hardened strict-JSON descriptor validator (\fpath{xkv/desc.py}), and a bounded TLA+ model falsifying three planted bugs. Addressing the \texorpdfstring{AI$\times$FM}{AIxFM} verification hazard, an independent contract auditor (\code{TwinAudit.lean} and \code{verify.py}) enforces git-anchored immutable specs and pins 10 production sources by SHA-256 (\code{verify\_\allowbreak pin.py}). Formalizing \code{NeuralSplice.Ring} exposed a real shipped rollback-trim defect in guarded scalar replay. Strictly as verification evidence, calibrated exactness gates eliminate stock batched divergence (0/36--4/36 rows matching serial decode) while holding protocol overhead to 0.7\%--2.0\% and lock-free advisory polls to 2.0\,ns.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Language-theoretic security, parser differentials, formal verification, Lean 4, TLA+, \texorpdfstring{AI$\times$FM}{AIxFM}, LLM inference protocols.
+Language-theoretic security, parser differentials, Calc-Regular grammars, Lean 4, TLA+, \texorpdfstring{AI$\times$FM}{AIxFM}, LLM inference.
 \end{IEEEkeywords}
 
 \section{Introduction}
 \label{sec:intro}
 
-Language-Theoretic Security (LangSec) diagnoses chronic systems vulnerabilities as an input-handling failure: any module that consumes data across a trust or component boundary acts as an interpreter, and ad hoc validation invites parser differentials and unintended state transitions (``weird machines'')~\cite{sassaman2011halting,bratus2011exploit,sassaman2013formal,momot2016seven}. While LangSec has historically targeted network protocols, X.509 certificates, and binary or archive formats~\cite{brubaker2014frankencerts,bangert2014nail,ramananandro2019everparse}, modern AI infrastructure has quietly erected an equally fragile multi-engine boundary inside LLM serving stacks.
+Language-Theoretic Security (LangSec) diagnoses chronic systems vulnerabilities as an input-handling failure: any module consuming data across a trust or component boundary acts as an interpreter, and ad hoc validation invites parser differentials and unintended state transitions (``weird machines'')~\cite{sassaman2011halting,bratus2011exploit,sassaman2013formal,momot2016seven}. While LangSec has historically focused on network protocols, X.509 certificates, binary archives, and ML serialization formats~\cite{brubaker2014frankencerts,bangert2014nail,ramananandro2019everparse,applegate2026picklefuzzer}, modern AI serving stacks have quietly erected an equally fragile multi-engine boundary.
 
-Contemporary local and disaggregated inference no longer runs inside a single monolithic binary. Systems split prompt prefill from sequential decode across heterogeneous engines (\code{llama.cpp}, MLX, vLLM, Strata), pair an external drafter with a target verifier for speculative decoding~\cite{leviathan2023speculative,chen2023speculative}, or overlap off-GPU accelerator advisories (such as an Apple Neural Engine sidecar) with GPU verification. At every seam, structured state crosses a process or network boundary: quantized KV cache blocks, hybrid Gated DeltaNet (GDN)~\cite{yang2025gateddeltanet} convolution and delta matrices, token-ID proposals, rollback trim counts, and shared-memory advisory cells.
-
-In practice, these seams suffer from the exact anti-patterns cataloged by LangSec~\cite{momot2016seven}:
+Contemporary local and disaggregated inference splits prompt prefill from decode across heterogeneous engines (\code{llama.cpp}, MLX, vLLM, Strata), pairs an external drafter with a target verifier for speculative decoding~\cite{leviathan2023speculative,chen2023speculative}, or overlaps off-GPU accelerator advisories (such as an Apple Neural Engine sidecar) with GPU verification. At every seam, structured state crosses a process or host boundary: quantized KV cache blocks, hybrid Gated DeltaNet (GDN)~\cite{yang2025gateddeltanet} convolution and delta matrices, token-ID proposals, rollback trim counts, and shared-memory advisory cells. These seams reproduce classic LangSec anti-patterns~\cite{momot2016seven}:
 \begin{enumerate}
-  \item \textbf{Shotgun parsing and ambiguous wire semantics.} Engines serialize KV caches with implicit assumptions about head-dimension permutation (\code{hf} vs.\ \code{ggml\_\allowbreak llama\_\allowbreak permuted}), post-RoPE Walsh-Hadamard block rotation, or floating-point rounding order (fused multiply-add vs.\ two-step rounding in quantized affine formats). Two engines parsing the same payload silently compute different attention keys.
-  \item \textbf{Length and tiling smuggling.} Chunked tensor streams that validate only total received byte counts fail to reject cancelling gaps and overlaps, trailing bytes after end-of-stream, or oversized length headers checked only after buffer allocation.
-  \item \textbf{Uncalibrated state transitions and silent downgrade.} Stock batched decode kernels change floating-point reduction order with batch width, matching serial decode on only 0/36 to 4/36 logit rows across tested GPUs. In deterministic agent replay or shared prefix caching, a single flipped token ID invalidates the downstream prefix and masks genuine state-machine bugs behind rounding noise.
+  \item \textbf{Shotgun parsing and ambiguous wire semantics.} Engines serialize KV caches with implicit assumptions about head-dimension permutation (\code{hf} vs.\ \code{ggml\_\allowbreak llama\_\allowbreak permuted}), post-RoPE Walsh-Hadamard block rotation, or floating-point rounding order (fused multiply-add vs.\ two-step rounding in quantized affine formats). Even JSON metadata parsers diverge silently on duplicate keys or non-finite numbers (\code{NaN}/\code{Infinity}) unless restricted to a strict canonical subset.
+  \item \textbf{Length and tiling smuggling.} Chunked tensor streams validating only total byte counts fail to reject cancelling cavities and overlaps~\cite{tullsen2024optiml}, trailing bytes after end-of-stream, or oversized length headers checked only after buffer allocation.
+  \item \textbf{Uncalibrated state transitions and silent downgrade.} Stock batched decode kernels alter floating-point reduction order with batch width, matching serial decode on only 0/36--4/36 logit rows across tested GPUs. One flipped token invalidates downstream prefix caches and masks state-machine bugs behind rounding noise.
 \end{enumerate}
 
-Applying formal methods to multi-language inference protocols also raises a methodological hazard tied to the LangSec 2027 \emph{\texorpdfstring{AI$\times$FM}{AIxFM}} theme. AI-assisted proof engineering makes it practical to formalize dozens of invariants alongside evolving Python, Zig, and C++ codebases, yet delegating proofs to automated provers introduces an integrity threat at the verification boundary: a prover can weaken a theorem statement, add a hidden \code{False} hypothesis, introduce an axiom or \code{sorry}, drop a module from the build, or co-edit spec and proof in one commit. Formal assurance holds only if the specification boundary itself is fail-closed.
+Applying formal methods to multi-language inference protocols also raises a methodological hazard at the center of the LangSec 2027 \emph{\texorpdfstring{AI$\times$FM}{AIxFM}} theme. AI-assisted proof engineering makes it practical to maintain dozens of proofs alongside evolving Python, Zig, and C++ codebases, yet delegating proofs or specifications to LLMs risks circular verification~\cite{vanegue2026llmspec} and 1:1 denotational specs that mirror bugs rather than abstracting invariants~\cite{xu2024move}: a prover can weaken a claim, add a \code{False} hypothesis, sneak an axiom or \code{sorry} into a helper, drop a module, or co-edit spec and proof together. Formal assurance holds only if the specification boundary itself is fail-closed.
 
-This paper reports our design, formalization, and operational verification of \code{XKV1} and \code{OECP-1} inside the open-source NeuralSplice reference implementation (\fpath{joshuaswarren/neuralsplice}). We make four contributions:
+This paper reports our design, formalization, and verification of \code{XKV1} and \code{OECP-1} inside NeuralSplice (\url{https://github.com/joshuaswarren/neuralsplice}). We make four contributions:
 \begin{itemize}
-  \item \textbf{Fail-closed cross-engine protocols (Sections~\ref{sec:threat}--\ref{sec:protocol}):} the \code{XKV1} bounded-length framed wire grammar (pre-read caps, monotonic framing, non-overlapping chunk tiling, atomic post-\code{END} prefix publication) and \code{OECP-1} (plane separation, \code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1} tokenizer fingerprinting, the Honest Quantization Rule, and 12 \code{OECP\_\allowbreak ERR\_\allowbreak *} refusal codes).
-  \item \textbf{Machine-checked proofs with \texorpdfstring{AI$\times$FM}{AIxFM} auditing (Section~\ref{sec:formal}):} 44 Lean 4.35.0 theorems across six frozen specification modules plus a bounded TLA+ model falsifying three planted bugs, guarded by \code{TwinAudit.lean}, \code{verify.py}, \code{leanchecker}, and 10 SHA-256 source pins (\code{verify\_\allowbreak pin.py}).
-  \item \textbf{Defect case study and multi-language recognizer roadmap (Section~\ref{sec:casestudy}):} a real shipped rollback-trim bug caught by \code{NeuralSplice.Ring}, ARM64 torn-read and Vulkan FMA differentials, and a roadmap for one verified \code{XKV1} recognizer shared across Python (\fpath{xkv/wire.py}) and Zig (\code{splice-core}).
-  \item \textbf{Verification and overhead evidence (Section~\ref{sec:eval}):} negative-control coverage, fail-closed exactness-gate refusal across five GPU architectures, and isolated protocol/ring overhead (0.7\%--2.0\%, 2.0\,ns advisory poll, 40\,B/chunk).
+  \item \textbf{Fail-closed cross-engine protocols (Sections~\ref{sec:threat}--\ref{sec:protocol}):} the \code{XKV1} Regular + Calc-Regular~\cite{grosch2017calcregular} wire grammar with hardened strict-JSON descriptors (\fpath{xkv/desc.py}), non-overlapping region tiling, and atomic post-\code{END} publication, plus \code{OECP-1} (plane separation, \code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1}, Honest Quantization Rule, and 12 \code{OECP\_\allowbreak ERR\_\allowbreak *} codes).
+  \item \textbf{Verified wire recognizer and protocol core with \texorpdfstring{AI$\times$FM}{AIxFM} auditing (Section~\ref{sec:formal}):} 54 Lean 4.35.0 theorems across seven frozen specs (including \code{Specs/XkvWire.lean}, 10 theorems + compiled \code{xkv-wire-oracle} differentially verified against \fpath{xkv/wire.py} on 34 streams), a TLA+ model falsifying 3 planted bugs, \code{TwinAudit.lean}/\code{verify.py}/\code{leanchecker}, and 10 SHA-256 source pins.
+  \item \textbf{Defect case study and differential oracle integration (Section~\ref{sec:casestudy}):} a real shipped rollback-trim bug caught by \code{NeuralSplice.Ring}, ARM64 torn-read and Vulkan FMA differentials, and our shipped Lean-to-Python differential oracle with its remaining Zig integration path.
+  \item \textbf{Verification and overhead evidence (Section~\ref{sec:eval}):} negative-control coverage (483 \code{xkv} + 68 \code{oecp} + C99/ASan tests), fail-closed exactness-gate refusal across five GPU architectures, and isolated protocol overhead (0.7\%--2.0\%, 2.0\,ns poll, 40\,B/chunk).
 \end{itemize}
 
 \section{Threat Model and Cross-Engine Failure Taxonomy}
 \label{sec:threat}
 
 \subsection{System Model and Trust Boundaries}
-A composed inference deployment consists of a \emph{Coordinator} (implemented in Zig in \fpath{layer-splice/native/splice-core} and Python in \code{xkv-bridge} and \code{oecp}) mediating between two or more independently compiled \emph{Engines} (such as \code{llama.cpp}, MLX, vLLM, or Strata). To prevent parsing complexity from leaking onto the hot decode path, \code{OECP-1} enforces strict three-plane separation:
+A composed inference deployment pairs a \emph{Coordinator} (Zig in \fpath{layer-splice/native/splice-core} and Python in \code{xkv-bridge}/\code{oecp}) with two or more independently compiled \emph{Engines} (\code{llama.cpp}, MLX, vLLM, Strata). To prevent parsing complexity from leaking onto the hot decode path, \code{OECP-1} enforces strict three-plane separation:
 \begin{itemize}
   \item \textbf{Control Plane (Level 0, HTTP/JSON, \fpath{oecp/}):} Capability discovery (\code{GET /.well-known/oecp}), telemetry (\code{GET /v1/oecp/stats}), live \code{uds\_\allowbreak bin} probing (\fpath{discover.py}), and tokenizer fingerprinting; never carries decode traffic.
   \item \textbf{Token Data Plane (Level 1, \code{LSP1}, \code{oecp.h}, \code{uds\_\allowbreak bin}):} Cache-line-isolated 4\,KiB-header \code{LSP1} SPSC SHM (\code{splice-core}/\code{lsp1.c}), pure ISO C99 ABI (\fpath{oecp/c/oecp.h}, \fpath{oecp.c}), and 24-byte-header \code{uds\_\allowbreak bin} \code{AF\_\allowbreak UNIX} transport (\fpath{oecp/oecp/uds_bin.py}; race-free \code{0600} mode, 64\,KiB cap, \code{SCM\_\allowbreak RIGHTS} FD passing, mid-frame timeout rejection) for \code{prefill}, \code{verify\_\allowbreak batch}, \code{commit\_\allowbreak rewind}, \code{draft}, and \code{managed\_\allowbreak round}.
@@ -97,33 +95,33 @@ A composed inference deployment consists of a \emph{Coordinator} (implemented in
 \end{itemize}
 
 \subsection{Adversary and Fault Model}
-We consider a \emph{malformed, buggy, version-skewed, or adversarially crafted peer boundary} between cooperating local or cluster inference processes. Inputs arriving across a socket, shared-memory ring, or state descriptor are treated as untrusted until recognized. Our design defends against:
+We consider a \emph{malformed, buggy, version-skewed, or adversarially crafted peer boundary} between cooperating local or cluster inference processes. Every socket, shared-memory ring, or state descriptor input is untrusted until recognized. Our design defends against:
 \begin{enumerate}
-  \item Corrupted, truncated, reordered, duplicated, or trailing wire frames (including pre-descriptor memory exhaustion via inflated \code{payload\_\allowbreak len});
-  \item Semantic aliasing between engines (mismatched tokenizer vocabularies, RoPE conventions, head-dimension permutations, Walsh-Hadamard block sizes, or quantization rounding kernels);
-  \item Speculative protocol desynchronization (stale or retransmitted verdicts, uncommitted tokens lingering in KV or recurrent caches, under-trimmed rollbacks, and forged managed-round counters);
-  \item Lock-free visibility failures (torn multi-word advisory reads across an asynchronous sidecar and missing ARM64 release/acquire memory ordering);
-  \item Verification-pipeline subversion in AI-assisted formalization (weakened theorem statements, hidden axioms, or silent drift between Lean specifications and production code).
+  \item Corrupted, truncated, reordered, duplicated, or trailing wire frames (including pre-descriptor memory exhaustion via inflated \code{payload\_\allowbreak len} and JSON duplicate-key/\code{NaN} smuggling);
+  \item Semantic aliasing between engines (mismatched tokenizers, RoPE conventions, head-dimension permutations, Hadamard block sizes, or quantization rounding kernels);
+  \item Speculative protocol desynchronization (stale or retransmitted verdicts, uncommitted KV/recurrent tokens, under-trimmed rollbacks, and forged managed-round counters);
+  \item Lock-free visibility failures (torn multi-word advisory reads and missing ARM64 release/acquire memory ordering);
+  \item Verification-pipeline subversion in AI-assisted formalization (weakened theorem statements, hidden axioms, denotational spec drift, or silent divergence from production code).
 \end{enumerate}
 
-\paragraph{Explicit Non-Goals and Scope.}
-Our claims target \emph{integrity, exactness, and fail-closed refusal} at engine boundaries, not input confidentiality against a compromised host kernel or side-channel eavesdropper. Shipped \code{LSP1} shared-memory files use \code{0600} permissions and are unlinked at creation, shipped HTTP endpoints default to loopback (\code{127.0.0.1}), and shipped \code{uds\_\allowbreak bin} sockets and \code{cxl\_\allowbreak shm} regions enforce race-free \code{0600} permissions, assuming the host OS enforces process isolation. Floating-point kernel correctness, C++/Zig compiler lowering, weak hardware memory models below the seqlock abstraction, and 32-bit sequence counter wrap lie outside the Lean theorems and are bounded in our trust base (Section~\ref{sec:trustbase}).
+\paragraph{Explicit Non-Goals.}
+Our claims target \emph{integrity, exactness, and fail-closed refusal} at engine boundaries, not confidentiality against a compromised host kernel or side-channel eavesdropper. Shipped \code{LSP1} SHM files, \code{uds\_\allowbreak bin} sockets, and \code{cxl\_\allowbreak shm} regions enforce \code{0600} permissions, and HTTP endpoints default to loopback (\code{127.0.0.1}), relying on host OS process isolation.
 
 \subsection{Taxonomy of Inference Parser Differentials}
-Table~\ref{tab:taxonomy} maps five recurring cross-engine inference failure classes onto LangSec error categories~\cite{momot2016seven} and the concrete protocol or formal controls that close each gap.
+Table~\ref{tab:taxonomy} maps five cross-engine inference failure classes onto LangSec anti-patterns~\cite{momot2016seven} and the protocol or formal controls that close each gap.
 
 \begin{table*}[t]
 \centering\scriptsize\roomy
 \caption{Taxonomy of Cross-Engine LLM Inference Parser and State-Boundary Differentials Mapped to LangSec Anti-Patterns and Fail-Closed Mitigations.}
 \label{tab:taxonomy}
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.15\textwidth}>{\raggedright\arraybackslash}p{0.25\textwidth}>{\raggedright\arraybackslash}p{0.21\textwidth}>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.14\textwidth}>{\raggedright\arraybackslash}p{0.26\textwidth}>{\raggedright\arraybackslash}p{0.21\textwidth}>{\raggedright\arraybackslash}X@{}}
 \toprule
 Failure Class & Concrete Inference Manifestation & LangSec Anti-Pattern & Fail-Closed Mitigation \\
 \midrule
-Tokenizer drift & Same \code{model\_\allowbreak id} string with divergent BPE merges or EOS IDs across engines & Implicit out-of-band identity; unvalidated string alias & \code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1} deterministic SHA-256 fingerprint (\code{OECP\_\allowbreak ERR\_\allowbreak VOCAB\_\allowbreak MISMATCH}) \\
-Layout and quant aliasing & \code{hf} vs.\ \code{ggml\_\allowbreak llama\_\allowbreak permuted} K rows; rotated \code{Q8\_\allowbreak 0}; Vulkan FMA vs.\ two-step \code{mlx\_\allowbreak affine} & Ambiguous wire encoding; silent lossy coercion & Explicit \code{TensorFormat} fields; Honest Quantization Rule (\code{OECP\_\allowbreak ERR\_\allowbreak STATE\_\allowbreak FORMAT}) \\
-Length and tiling smuggling & Inflated \code{payload\_\allowbreak len} OOM; cancelling chunk gap + overlap; bytes trailing \code{END} & Validation after allocation; count-only length check; shotgun parsing & Pre-read \code{payload\_\allowbreak len} cap; sorted \code{\_\allowbreak check\_\allowbreak tiling}; zero-trailing check; Lean \code{Chunks.exact\_\allowbreak plane} \\
-Verify and rollback drift & Stock batched reduction drift (0/36--4/36 exact); under-trimmed recurrent rollback & Unchecked post-parse state transition; weird-machine state corruption & Startup exactness calibration (\code{OECP\_\allowbreak ERR\_\allowbreak EXACTNESS\_\allowbreak LIMIT}); Lean \code{Ring} + TLA+ \code{SpecFabricRollback} \\
+Tokenizer drift & Same \code{model\_\allowbreak id} with divergent BPE merges or EOS sets across engines & Implicit out-of-band identity; unvalidated string alias & \code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1} SHA-256 fingerprint (\code{OECP\_\allowbreak ERR\_\allowbreak VOCAB\_\allowbreak MISMATCH}) \\
+Layout and quant aliasing & \code{hf} vs.\ \code{ggml\_\allowbreak llama\_\allowbreak permuted} K rows; rotated \code{Q8\_\allowbreak 0}; Vulkan FMA vs.\ two-step \code{mlx\_\allowbreak affine}; duplicate JSON keys & Ambiguous wire encoding; silent lossy coercion; RFC 8259 parser differential & Strict canonical JSON (\fpath{desc.py}); explicit \code{TensorFormat}; Honest Quantization Rule (\code{OECP\_\allowbreak ERR\_\allowbreak STATE\_\allowbreak FORMAT}) \\
+Length and tiling smuggling & Inflated \code{payload\_\allowbreak len} OOM; cancelling chunk cavity + overlap; bytes trailing \code{END} & Allocation before length check; count-only check; shotgun parsing & Pre-read \code{payload\_\allowbreak len} cap; sorted \code{\_\allowbreak check\_\allowbreak tiling}; zero-trailing check; Lean \code{XkvWire} + \code{Chunks} \\
+Verify and rollback drift & Stock batched reduction drift (0/36--4/36 exact); under-trimmed recurrent rollback & Unchecked post-parse state transition; weird-machine corruption & Startup calibration (\code{OECP\_\allowbreak ERR\_\allowbreak EXACTNESS\_\allowbreak LIMIT}); Lean \code{Ring} + TLA+ \code{SpecFabricRollback} \\
 Visibility and tear faults & Torn multi-word advisory reads; ARM64 spin without acquire/release; non-coherent \code{cxl\_\allowbreak shm} & Non-atomic boundary read; pointer smuggling across address spaces & \code{Seqlock} (\code{no\_\allowbreak tear}, 5-load bound); \code{LSP1} release/acquire; offset-only \code{cxl\_\allowbreak shm} + flush/invalidate \\
 \bottomrule
 \end{tabularx}
@@ -132,55 +130,64 @@ Visibility and tear faults & Torn multi-word advisory reads; ARM64 spin without 
 \section{Protocol Grammar and Fail-Closed Design}
 \label{sec:protocol}
 
-Following the LangSec principle of \emph{recognition before processing}~\cite{sassaman2013formal}, both \code{XKV1} and \code{OECP-1} bound computational power at the wire layer and reject malformed or semantically incompatible payloads before mutating engine state or publishing cache entries.
+Following the LangSec principle of \emph{recognition before processing}~\cite{sassaman2013formal}, both \code{XKV1} and \code{OECP-1} bound computational power at the wire layer and reject malformed or incompatible payloads before mutating engine state or publishing cache entries.
 
-\subsection{XKV1 Wire Format and Recognizer Stratification}
+\subsection{XKV1 Wire Format and Formal-Language Placement}
 \label{sec:xkv1}
 
-\code{XKV1} (specified in \fpath{xkv-bridge/SPEC.md} and implemented in \fpath{xkv-bridge/xkv/desc.py} and \fpath{xkv-bridge/xkv/wire.py}) transfers one sequence's attention KV cache and optional hybrid recurrent states (\code{conv} and \code{delta}) from a prefill engine to a decode engine. All multi-byte integers are little-endian. Every frame opens with a fixed 24-byte header (\code{struct.Struct("<4sBBHIIQ")}):
+\code{XKV1} (\fpath{xkv-bridge/SPEC.md}, \fpath{xkv/desc.py}, \fpath{xkv/wire.py}) transfers one sequence's attention KV cache and optional hybrid recurrent states (\code{conv}, \code{delta}) from a prefill engine to a decode engine. All integers are little-endian. Every frame opens with a fixed 24-byte header (\code{struct.Struct("<4sBBHIIQ")}):
 \begin{lstlisting}
-FRAME (24 B):
-  magic[4]    = "XKV1"       (4 B)
-  ftype       : u8           (1=DESC, 2=TOKENS,
-                              3=CHUNK, 4=END, 5=STATE)
-  flags       : u8           (0)
-  reserved    : u16          (0)
-  seq         : u32          (0, 1, 2, ... strict +1)
-  crc32       : u32          (zlib CRC-32 of payload)
-  payload_len : u64          (checked BEFORE read)
-\end{lstlisting}
-Two typed sub-headers carry fixed-width metadata inside \code{CHUNK} and \code{STATE} payloads:
-\begin{lstlisting}
+FRAME (24 B, "<4sBBHIIQ"):
+  magic[4]="XKV1" | ftype:u8 (1..5: DESC,TOK,CHK,END,ST)
+  flags:u8 (0) | reserved:u16 (0) | seq:u32 (0,1,2,...)
+  crc32:u32 (IEEE CRC-32) | payload_len:u64 (pre-read)
 CHUNK_HEAD (16 B, "<IBBHII"):
-  layer: u32 | which: u8 (0=K,1=V) | res: u8,u16
-  token_start: u32 | token_count: u32
-
+  layer:u32 | which:u8 (0=K,1=V) | res:u8,u16
+  token_start:u32 | token_count:u32
 STATE_HEAD (8 B, "<II"):
-  model_layer: u32 | kind: u32 (0=conv, 1=delta)
+  model_layer:u32 | kind:u32 (0=conv, 1=delta)
 \end{lstlisting}
 
-\paragraph{Stratified Recognizer Power.}
-A core LangSec rule is that the recognizer automaton should be no more powerful than the wire format requires~\cite{sassaman2011halting}. \code{XKV1} splits recognition into two strictly decidable, linear-time layers rather than embedding arbitrary recursive structures or scripts:
+\paragraph{Exact LangSec Hierarchy Placement.}
+A core LangSec discipline is placing the wire recognizer at the lowest adequate class in the post-Chomsky parsing hierarchy~\cite{sassaman2011halting,lucas2026seventy}. Rather than an unrestricted context-sensitive or Turing-complete format (like Python \code{pickle}~\cite{applegate2026picklefuzzer}), \code{XKV1} decomposes recognition into three strictly decidable layers:
 \begin{enumerate}
-  \item \textbf{Outer Frame Sequence (Regular Language).} Ignoring payload contents, the sequence of frame types accepted by \code{Reader} obeys the regular expression
+  \item \textbf{Outer Frame Sequence (Regular Language).} Ignoring payload interiors, accepted frame sequences obey the regular language
   \[
     \mathcal{L}_{\mathrm{frame}} \;=\; \mathsf{DESC} \cdot \mathsf{TOKENS}^{?} \cdot (\mathsf{CHUNK} \mid \mathsf{STATE})^{*} \cdot \mathsf{END},
   \]
-  augmented with a single monotonic counter constraint $\mathsf{seq}_k = k$ starting at $0$, $\mathsf{payload\_len}(\mathsf{END}) = 0$, and zero trailing bytes after $\mathsf{END}$. A second \code{DESCRIPTOR} or any frame after \code{END} transitions immediately to \code{FAIL\_\allowbreak CLOSED}.
-  \item \textbf{Data-Dependent Bounded Payload Recognition (Context-Sensitive Length and Partition Constraints, Decidable in $O(N + C \log C)$ for $N$ stream bytes and $C$ chunks).} Once \code{DESCRIPTOR} is parsed from canonical JSON (strictly capped at \code{MAX\_\allowbreak DESCRIPTOR\_\allowbreak BYTES} $= 1$\,MiB \emph{before} allocation), the descriptor fixes tensor geometry $(L, H_{\mathrm{kv}}, D_k, D_v, T)$ and per-layer \code{TensorFormat} table (\code{layer\_\allowbreak formats}). From that point on, every subsequent frame's maximum legal payload length \code{\_\allowbreak max\_\allowbreak payload} is derived deterministically from the descriptor before a single payload byte is read from the socket.
+  paired with monotonic $\mathsf{seq}_k = k$, $\mathsf{payload\_len}(\mathsf{END}) = 0$, and zero trailing bytes after $\mathsf{END}$.
+  \item \textbf{Length-Prefixed Framing (Calc-Regular \code{LEN}, $O(n)$, zero \code{seek}).} In the Calc-Regular hierarchy of Grosch, K{\"o}nig, and Lucks~\cite{grosch2017calcregular} (revisited in \emph{Seventy Years of Parsing}~\cite{lucas2026seventy}), length-prefixed binary frames sit cleanly just above Regular languages via a bounded numeric accumulator with linear-time $O(n)$ single-pass parsing and zero arbitrary backward \code{seek}. Each \code{XKV1} header declares \code{payload\_\allowbreak len}, validated \emph{before} allocation against 1\,MiB for \code{DESCRIPTOR} and thereafter against the deterministic geometry-derived bound \code{\_\allowbreak max\_\allowbreak payload}.
+  \item \textbf{Post-Parse Integrity and Region Tiling ($O(N + C \log C)$).} For $N$ stream bytes and $C$ chunks, per-frame IEEE 802.3 CRC-32 runs in $O(N)$, while \code{\_\allowbreak check\_\allowbreak tiling} sorts chunk spans $(a_i, t_i)$ per $(l, w)$ plane in $O(C \log C)$ to reject both cavities (gaps) and region overlaps~\cite{tullsen2024optiml} before \code{finish()} publishes any \code{Sequence} or \code{prefix\_\allowbreak cache} snapshot.
 \end{enumerate}
 
-Figure~\ref{fig:xkv-dfa} depicts the fail-closed \code{XKV1} recognizer automaton. Every rejection path fires before mutating completed layers or publishing into the caller-owned \code{prefix\_\allowbreak cache}.
+Table~\ref{tab:complexity} situates \code{XKV1}/\code{OECP-1} against common ML serving formats and LangSec's verified agent protocol \code{CBCL}~\cite{oconnor2026cbcl} across language class, seek/length constructs, cavity/overlap handling, weird-machine exposure, and verification depth. Figure~\ref{fig:xkv-dfa} depicts the fail-closed \code{XKV1} automaton.
+
+\begin{table*}[t]
+\centering\scriptsize\roomy\setlength{\tabcolsep}{4pt}
+\caption{Protocol Complexity Comparison Across ML Serialization, KV Serving, and Verified Agent Protocols (Modeled on \code{CBCL}~\cite{oconnor2026cbcl} and \emph{Seventy Years of Parsing}~\cite{lucas2026seventy}).}
+\label{tab:complexity}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.14\textwidth}>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}>{\raggedright\arraybackslash}p{0.14\textwidth}>{\raggedright\arraybackslash}p{0.16\textwidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Protocol / Format & Grammar Class & Length / Seek & Cavity / Overlap & Weird-Machine Risk & Verification \\
+\midrule
+Python \code{pickle} (checkpoints)~\cite{applegate2026picklefuzzer} & Turing-complete stack VM & Unbounded opcodes; arbitrary calls & N/A (mutable stack/memo) & Critical (RCE; 14 parser discrepancies) & Differential fuzzing (\code{PICKLE\allowbreak FUZZER}) \\
+Ad hoc JSON/HTTP serving & CFG + RFC 8259 ambiguities & Content-Length / chunked TE & Unchecked implicit slices & High (dup keys, \code{NaN}, layout aliasing) & Unit tests only \\
+\code{CacheGen} / \code{LMCache}~\cite{liu2024cachegen,liu2025lmcache} & Unspecified binary / RPC & Implicit tensor shapes & Count-only or trusted sender & Moderate (silent codec/rounding drift) & Empirical throughput eval \\
+\code{CBCL} (SPW26)~\cite{oconnor2026cbcl} & DCFL (LL(1)/LR(1)), self-extending & Bounded prefix tokens; no seek & N/A (structured messages) & Minimal (total recognizer, no eval) & 176 Lean 4 thms + extracted \code{cbcl-\allowbreak parse} + Rust diff \\
+\code{XKV1} / \code{OECP-1} (this work) & Regular + Calc-Regular \code{LEN} + strict JSON desc & Pre-read \code{payload\_\allowbreak len} cap; zero \code{seek} & Explicit $O(C\log C)$ tiling + Lean \code{tiles} & Minimal (fail-closed; 12 \code{OECP\_\allowbreak ERR\_\allowbreak *}) & 54 Lean 4 thms + \code{xkv-\allowbreak wire-\allowbreak oracle} diff + TLA+ \\
+\bottomrule
+\end{tabularx}
+\end{table*}
 
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[
-  font=\fontsize{6.5}{7.5}\selectfont,
-  node distance=5.8mm and 13mm,
-  state/.style={draw, rounded corners=2pt, align=center, minimum height=5.8mm, minimum width=24mm, fill=black!3},
-  fail/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, minimum width=23mm, fill=black!12, thick},
-  accept/.style={draw, double, rounded corners=2pt, align=center, minimum height=5.8mm, minimum width=24mm, fill=black!3},
-  arr/.style={-{Stealth[length=1.8mm]}, semithick}
+  font=\fontsize{6.3}{7.2}\selectfont,
+  node distance=4.8mm and 12mm,
+  state/.style={draw, rounded corners=2pt, align=center, minimum height=5.4mm, minimum width=23.5mm, fill=black!3},
+  fail/.style={draw, rounded corners=2pt, align=center, minimum height=8.5mm, minimum width=22mm, fill=black!12, thick},
+  accept/.style={draw, double, rounded corners=2pt, align=center, minimum height=5.4mm, minimum width=23.5mm, fill=black!3},
+  arr/.style={-{Stealth[length=1.7mm]}, semithick}
 ]
   \node[state] (init) {\textbf{INIT}\\seq=0, cap=1\,MiB};
   \node[state, below=of init] (desc) {\textbf{HAVE\_DESC}\\cap=geom(desc)};
@@ -188,35 +195,28 @@ Figure~\ref{fig:xkv-dfa} depicts the fail-closed \code{XKV1} recognizer automato
   \node[state, below=of recv] (done) {\textbf{END\_SEEN}\\o == len(buf)};
   \node[accept, below=of done] (pub) {\textbf{PUBLISHED}\\Seq + prefix cache};
 
-  \node[fail, right=16mm of recv] (err) {\textbf{FAIL\_CLOSED}\\ValueError\\(zero pub.)};
+  \node[fail, right=15mm of recv] (err) {\textbf{FAIL\_CLOSED}\\ValueError /\\WireErr (0 pub.)};
 
   \draw[arr] (init) -- node[left, align=right]{DESC ok} (desc);
   \draw[arr] (desc) -- node[left, align=right]{TOKENS? /\\CHUNK / STATE} (recv);
-  \draw[arr] (recv) edge[loop left, looseness=3.5] node[left, align=right]{CHUNK/STATE\\len+CRC ok} (recv);
+  \draw[arr] (recv) edge[loop left, looseness=3.4] node[left, align=right]{CHUNK/STATE\\len+CRC ok} (recv);
   \draw[arr] (recv) -- node[left, align=right]{END (len=0)\\zero trail} (done);
   \draw[arr] (done) -- node[left, align=right]{full tiling\\+ all states} (pub);
 
   \draw[arr, dashed] (init.east) -| node[pos=0.25, above, align=center]{bad magic, seq$\neq$0,\\len$>$1\,MiB, non-DESC} (err.north);
-  \draw[arr, dashed] (desc.east) -- ++(5mm,0) |- ([yshift=3.5mm]err.west);
-  \draw[arr, dashed] (recv.east) -- node[below, yshift=-1pt, align=center]{gap/overlap,\\scale/CRC err} (err.west);
+  \draw[arr, dashed] (desc.east) -- ++(4.5mm,0) |- ([yshift=3mm]err.west);
+  \draw[arr, dashed] (recv.east) -- node[below, yshift=-1pt, align=center]{cavity/overlap,\\scale/CRC err} (err.west);
   \draw[arr, dashed] (done.east) -| node[pos=0.25, below, align=center]{trailing bytes,\\missing state/tile} (err.south);
 \end{tikzpicture}
-\caption{Fail-closed \code{XKV1} recognizer automaton (\fpath{xkv-bridge/xkv/wire.py}). Pre-read length bounds, CRC-32 checks, per-layer span tiling, recurrent state completeness, and zero-trailing-byte checks run before \code{finish()} returns a \code{Sequence} or publishes a prefix cache entry, aligning with shipped \code{OECP\_\allowbreak ERR\_\allowbreak *} refusal codes (\fpath{oecp/c/oecp.h}, \fpath{errors.py}).}
+\caption{Fail-closed \code{XKV1} recognizer automaton (\fpath{xkv/wire.py} and \fpath{Specs/XkvWire.lean}). Pre-read caps, CRC-32, per-layer span tiling, state completeness, and zero-trailing checks run before \code{finish()} publishes a \code{Sequence} or prefix entry.}
 \label{fig:xkv-dfa}
 \end{figure}
 
 \paragraph{Exact Payload Sizing and Non-Overlapping Tiling.}
-For each \code{CHUNK} frame targeting KV layer $l$, tensor $w \in \{K, V\}$, head count $H$, token slice $[a, a+t)$, and head dimension $D$, \code{Reader.chunk\_\allowbreak targets} enforces that \code{payload\_\allowbreak len} equals \code{16 + payload\_\allowbreak bytes(fmt, H, t, D)} before copying bytes directly into pre-allocated destination views:
-\begin{itemize}
-  \item Fixed-width floats (\code{f32}, \code{f16}, \code{bf16}): $H \cdot t \cdot D \cdot b_e$ bytes.
-  \item FP8 (\code{f8e4m3}): $4H + H \cdot t \cdot D$ bytes, prepending $H$ little-endian \code{f32} per-head scales; \code{record\_\allowbreak chunk} rejects any subsequent chunk of the same $(l, w)$ whose scale bytes differ.
-  \item Blockwise \code{q8\_\allowbreak 0}: $(H \cdot t \cdot D / 32) \cdot 34$ bytes (\code{block\_\allowbreak q8\_\allowbreak 0}: 2-byte \code{f16} scale plus 32 \code{i8} codes).
-  \item Packed \code{mlx\_\allowbreak affine}: $(H \cdot t \cdot D \cdot \mathrm{bits}/8) + 2 (H \cdot t \cdot D / g) \cdot s_b$ bytes for group size $g$ and scale byte width $s_b$.
-\end{itemize}
-Chunks may arrive in any order to support pipelined layer-by-layer streaming, so \code{Reader} checks two stronger conditions before marking layer $l$ complete: (1) every chunk satisfies $t > 0$ and $a + t \le T$ with $l < L$; (2) once received token counts reach the target span, \code{\_\allowbreak check\_\allowbreak tiling} sorts all spans $(a_i, t_i)$ and verifies exact contiguous partition coverage with zero gaps and zero overlaps. In two-segment prefix handoff, when \code{prefix\_\allowbreak cache} holds an entry matching \code{(model\_\allowbreak id, prefix\_\allowbreak hash)} with identical layout tuple \code{(tail\_\allowbreak offset\_\allowbreak tokens, n\_\allowbreak layer, kv\_\allowbreak layers, n\_\allowbreak head\_\allowbreak kv, head\_\allowbreak dim, head\_\allowbreak dim\_\allowbreak v, rope\_\allowbreak style, rope\_\allowbreak theta, pos0)}, incoming chunks must start at \code{tail\_\allowbreak offset\_\allowbreak tokens} and tile \code{[tail\_\allowbreak offset\_\allowbreak tokens, n\_\allowbreak tokens)} exactly, while prefix token IDs are verified before splicing. Critically, \code{\_\allowbreak finish\_\allowbreak prefix} publishes a new prefix snapshot \emph{only} inside \code{finish()} after \code{END}, full layer tiling, and complete \code{STATE} validation succeed.
+For each \code{CHUNK} frame targeting KV layer $l$, tensor $w \in \{K, V\}$, head count $H$, token slice $[a, a+t)$, and head dimension $D$, \code{Reader.chunk\_\allowbreak targets} enforces \code{payload\_\allowbreak len == 16 + payload\_\allowbreak bytes(fmt, H, t, D)} before copying bytes into destination views: $H t D b_e$ for \code{f32}/\code{f16}/\code{bf16}; $4H + H t D$ for \code{f8e4m3} (rejecting cross-chunk per-head scale drift); $(H t D / 32)\cdot 34$ for \code{q8\_\allowbreak 0}; and $(H t D \cdot \mathrm{bits}/8) + 2(H t D / g)s_b$ for \code{mlx\_\allowbreak affine}. Chunks may arrive out of order, so \code{Reader} enforces $t > 0$, $a + t \le T$, $l < L$, and exact sorted span tiling (\code{\_\allowbreak check\_\allowbreak tiling}) with zero cavities and zero overlaps. In two-segment prefix handoff, a warm \code{prefix\_\allowbreak cache} match on \code{(model\_\allowbreak id, prefix\_\allowbreak hash)} and layout tuple requires incoming chunks to tile \code{[tail\_\allowbreak offset\_\allowbreak tokens, n\_\allowbreak tokens)} exactly with matching prefix token IDs; \code{\_\allowbreak finish\_\allowbreak prefix} publishes new snapshots only after \code{END}, full tiling, and \code{STATE} validation succeed.
 
-\paragraph{Strict Descriptor Schema Validation.}
-In \fpath{xkv/desc.py}, \code{Descriptor.from\_\allowbreak json} enforces exact Python integer types (\code{type(x) is int}, rejecting booleans including \code{version: true}), positive dimensions, valid \code{TensorFormat} parameters (encoding allowlist, power-of-two \code{hadamard}, positive \code{mlx\_\allowbreak affine} \code{group\_\allowbreak size} and \code{bits}), disjoint \code{kv\_\allowbreak layers} and \code{state\_\allowbreak layers}, valid \code{STATE\_\allowbreak KINDS} (\code{"conv"}, \code{"delta"}), and \code{len(layer\_\allowbreak formats) in (0, n\_\allowbreak layer)}. Because \code{desc.py} uses only the standard library and exposes \code{describe}, external lanes (such as the Zig router) share one canonical validator.
+\paragraph{Hardened Strict-JSON Descriptor Validation.}
+Because RFC 8259 JSON parsers notoriously diverge on duplicate keys and non-standard floats, \code{Descriptor.from\_\allowbreak json} and the \code{describe} CLI in \fpath{xkv/desc.py} enforce a strict canonical subset rather than bare \code{json.loads}: both paths reject inputs exceeding \code{MAX\_\allowbreak DESCRIPTOR\_\allowbreak BYTES} (1\,MiB) before decoding, reject invalid UTF-8, reject duplicate object keys at every depth via \code{object\_\allowbreak pairs\_\allowbreak hook}, reject \code{NaN}/\code{Infinity}/\code{-Infinity} via \code{parse\_\allowbreak constant} (and emit with \code{allow\_\allowbreak nan=False}), reject non-finite or non-positive \code{rope\_\allowbreak theta} (including overflowed literals such as \code{1e500}), enforce exact Python integer types (\code{type(x) is int}, blocking boolean \code{version: true}), validate \code{TensorFormat} bounds and disjoint \code{kv\_\allowbreak layers}/\code{state\_\allowbreak layers}, validate \code{extra["prefix\_\allowbreak hit"]} strictly as \code{bool} before it can affect \code{wire\_\allowbreak start}, and bound \code{extra} to at most 64 top-level keys, nesting depth 4, and finite JSON scalars. Because \fpath{desc.py} is stdlib-only, external lanes (including Zig) share this single validator.
 
 \subsection{OECP-1 Canonical Identity, Honest Quantization, and Refusal Taxonomy}
 \label{sec:oecp1}
@@ -224,32 +224,21 @@ In \fpath{xkv/desc.py}, \code{Descriptor.from\_\allowbreak json} enforces exact 
 Whereas \code{XKV1} governs bulk state framing, \code{OECP-1} (\fpath{docs/standard/SPEC.md}) governs discovery, verification contracts, rollback semantics, and cross-engine error handling.
 
 \paragraph{Canonical Tokenizer Fingerprinting (\code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1}).}
-Model strings such as \code{"qwen3-14b-q4\_\allowbreak k\_\allowbreak m"} are advisory labels, not cryptographic identifiers; two engine builds frequently disagree on special-token masks, EOS sets, or Unicode byte-fallback merges. Level~0 of \code{OECP-1} forbids pairing two engines for speculative decoding or KV handoff unless both \code{vocab\_\allowbreak size} and \code{vocab\_\allowbreak fingerprint} match identically. Every L0 engine computes \code{vocab\_\allowbreak fingerprint} (\fpath{oecp/oecp/fingerprint.py}) by tokenizing the fixed UTF-8 probe string (covering ASCII, digits, Greek, CJK, emoji, newline, and tab) with \code{add\_\allowbreak special\_\allowbreak tokens = false}:
+Model strings like \code{"qwen3-14b-q4\_\allowbreak k\_\allowbreak m"} are advisory labels; engine builds often disagree on special-token masks, EOS sets, or Unicode byte-fallback merges. Level~0 forbids pairing two engines unless both \code{vocab\_\allowbreak size} and \code{vocab\_\allowbreak fingerprint} match. Each L0 engine tokenizes the fixed UTF-8 probe string (ASCII, digits, Greek, CJK, emoji, newline, tab) with \code{add\_\allowbreak special\_\allowbreak tokens=false} (\fpath{oecp/oecp/fingerprint.py}):
 \begin{lstlisting}
 OECP_VOCAB_PROBE_V1 =
   "oecp tokenizer probe 0123456789 \u0391\u03b8\u03ae\u03bd\u03b1 \u6771\u4eac \U0001f680\n\t"
 \end{lstlisting}
-It hashes the canonical little-endian byte stream
-\[
-  \mathrm{u32}(V) \parallel \mathrm{u32}(|E|) \parallel \mathrm{sorted}(E) \parallel \mathrm{u32}(|P|) \parallel P
-\]
-with SHA-256 (where $V$ is \code{vocab\_\allowbreak size}, $E$ is \code{eos\_\allowbreak token\_\allowbreak ids}, and $P$ is \code{probe\_\allowbreak token\_\allowbreak ids}) and encodes the first 8 digest bytes as a little-endian \code{u64} hex literal. The \code{oecp-verify} conformance CLI (test \code{T0.2} in \fpath{oecp/oecp/verify.py}) both recomputes the digest from advertised fields and cross-checks \code{probe\_\allowbreak token\_\allowbreak ids} against the engine's live \fpath{/tokenize} endpoint when exposed.
+and SHA-256 hashes $\mathrm{u32}(V) \parallel \mathrm{u32}(|E|) \parallel \mathrm{sorted}(E) \parallel \mathrm{u32}(|P|) \parallel P$ (taking the first 8 bytes as little-endian \code{u64}). Conformance test \code{T0.2} (\fpath{oecp/oecp/verify.py}) recomputes the digest and cross-checks \code{probe\_\allowbreak token\_\allowbreak ids} against \fpath{/tokenize}.
 
-\paragraph{Honest Quantization Rule and Carrier Layouts.}
-Blockwise quantized caches (\code{q8\_\allowbreak 0}, \code{mlx\_\allowbreak affine}) cannot be permuted or un-rotated without dequantizing and re-quantizing, which injects silent numerical drift. Under the \emph{Honest Quantization Rule}, wire descriptors keep the source \code{dim\_\allowbreak order} and \code{hadamard} rotation explicit so compatible peers pass blocks through verbatim. If an engine uses an internal quantization scheme or rounding kernel not bit-for-bit representable in the canonical encoding table (for example, fused multiply-add vs.\ two-step rounding observed in \code{mlx\_\allowbreak affine} between MLX 0.32.3 and Apple M1 Max Vulkan MLX 0.32.4), it must either explicitly dequantize to \code{f16}/\code{bf16}/\code{f32} on export or refuse with \code{OECP\_\allowbreak ERR\_\allowbreak STATE\_\allowbreak FORMAT}; mislabeling is forbidden. Optional Level~3 layer-span hooks declare an explicit \code{carrier\_\allowbreak layout} (\code{residual\_\allowbreak flat}, \code{residual\_\allowbreak split\_\allowbreak pair}, \code{hyper\_\allowbreak connection}, or \code{concat\_\allowbreak attn\_\allowbreak carrier}) and reject mismatches with \code{OECP\_\allowbreak ERR\_\allowbreak CARRIER\_\allowbreak MISMATCH}.
+\paragraph{Honest Quantization Rule and Fail-Closed Refusal Taxonomy.}
+Under the \emph{Honest Quantization Rule}, quantized blocks (\code{q8\_\allowbreak 0}, \code{mlx\_\allowbreak affine}) keep source \code{dim\_\allowbreak order} and \code{hadamard} rotation explicit; if an engine's internal rounding kernel is not bit-exact with a canonical wire encoding (such as FMA vs.\ two-step rounding in \code{mlx\_\allowbreak affine} between MLX 0.32.3 and Vulkan MLX 0.32.4), it must either dequantize to \code{f16}/\code{bf16}/\code{f32} or refuse with \code{OECP\_\allowbreak ERR\_\allowbreak STATE\_\allowbreak FORMAT}. Optional Level~3 hooks declare explicit \code{carrier\_\allowbreak layout} and refuse mismatches with \code{OECP\_\allowbreak ERR\_\allowbreak CARRIER\_\allowbreak MISMATCH}.
 
-\paragraph{Fail-Closed Error Taxonomy and Managed-Round Invariants.}
-The \code{OECP-1} spec (\fpath{docs/standard/SPEC.md}) defines the 12 status codes (\code{0..11}) in Table~\ref{tab:errors}, shipped end-to-end at commit \code{6497d628} across the ISO C99 ABI/SHM library (\fpath{oecp/c/oecp.h}, \fpath{oecp.c}, \fpath{oecp_shm.h}, \fpath{oecp_shm.c}; \code{-std=c99 -O2 -Wall -Wextra -Werror -pedantic}, ASan/UBSan clean), Python \fpath{oecp/oecp/errors.py}, HTTP (\fpath{adapter.py}), \code{uds\_\allowbreak bin}, and \code{cxl\_\allowbreak shm}, alongside \code{LSP1} SHM and \code{XKV1} (\code{ValueError}). Engines never silently downgrade:
-\begin{itemize}
-  \item If a requested \code{verify\_\allowbreak batch} width $W$ exceeds the startup-calibrated \code{greedy\_\allowbreak batched\_\allowbreak exact\_\allowbreak max\_\allowbreak width} without \code{FLAG\_\allowbreak ALLOW\_\allowbreak INEXACT\_\allowbreak VERIFY}, the engine must either internally chunk at width $\le \text{max\_width}$ or refuse with \code{OECP\_\allowbreak ERR\_\allowbreak EXACTNESS\_\allowbreak LIMIT}.
-  \item If \code{commit\_\allowbreak rewind(sid, keep\_\allowbreak pos)} cannot restore every stateful component (KV, GDN conv/delta, SSM hidden states, stateful samplers) exactly, it must return \code{OECP\_\allowbreak ERR\_\allowbreak ROLLBACK\_\allowbreak RANGE} without mutating state.
-  \item In \code{managed\_\allowbreak round}, both \fpath{oecp/c/oecp.c} (with \code{UINT32\_\allowbreak MAX} wrap guards) and the Zig coordinator (\code{ManagedStats.check} in \fpath{driver.zig}) enforce $\mathrm{offered} \le k$, $\mathrm{accepted} \le \mathrm{offered}$, $\mathrm{emitted} = \mathrm{accepted} + 1$, and $\mathrm{emitted} \le \mathrm{rows} \le \mathrm{offered} + 1$, failing closed with \code{OECP\_\allowbreak ERR\_\allowbreak INTERNAL} / \code{error.ProtocolViolation}.
-  \item For non-coherent fabrics (\code{cxl\_\allowbreak shm}), \fpath{oecp_shm.c} and \fpath{cxl_shm.py} ship a \code{0600} POSIX \code{mmap} binding using base-relative 64-bit offsets (no host virtual pointers), 64\,B cache-line isolation, overflow-safe bounds checks, two-tiered locking, and \code{msync} visibility barriers (mirroring \code{clwb}/\code{dc cvac} + commit fences for CXL/Thunderbolt~5 RDMA).
-\end{itemize}
+Table~\ref{tab:errors} lists the 12 shipped status codes (\code{0..11}, commit \code{6497d628}) wired across the ISO C99 ABI/SHM library (\fpath{oecp/c/oecp.h}, \fpath{oecp.c}, \fpath{oecp_shm.h}, \fpath{oecp_shm.c}; \code{-std=c99 -Wall -Wextra -Werror -pedantic}, ASan/UBSan clean), Python \fpath{errors.py}, HTTP (\fpath{adapter.py}), \code{uds\_\allowbreak bin}, and \code{cxl\_\allowbreak shm}. Engines never silently downgrade: uncalibrated verify width $W > \text{max\_width}$ fails closed with \code{OECP\_\allowbreak ERR\_\allowbreak EXACTNESS\_\allowbreak LIMIT}; unreplayable \code{commit\_\allowbreak rewind} returns \code{OECP\_\allowbreak ERR\_\allowbreak ROLLBACK\_\allowbreak RANGE} without mutation; \code{managed\_\allowbreak round} enforces $\mathrm{offered} \le k$, $\mathrm{accepted} \le \mathrm{offered}$, $\mathrm{emitted} = \mathrm{accepted} + 1$, and $\mathrm{emitted} \le \mathrm{rows} \le \mathrm{offered} + 1$ in both \fpath{oecp.c} (with \code{UINT32\_\allowbreak MAX} wrap guards) and \fpath{driver.zig} (\code{ManagedStats.check}); and \code{cxl\_\allowbreak shm} uses base-relative 64-bit offsets, 64\,B cache-line isolation, overflow-safe bounds, and \code{msync} barriers.
 
 \begin{table}[t]
 \centering\scriptsize\roomy
-\caption{Shipped 12-Code \code{OECP-1} Error Taxonomy (\fpath{oecp/c/oecp.h}, \fpath{errors.py}, commit \code{6497d628}), wired across C99 ABI, HTTP, \code{uds\_\allowbreak bin}, and \code{cxl\_\allowbreak shm} (\code{LSP1}/\code{XKV1} retain native errors).}
+\caption{Shipped 12-Code \code{OECP-1} Error Taxonomy (\fpath{oecp/c/oecp.h}, \fpath{errors.py}), Wired Across C99 ABI, HTTP, \code{uds\_\allowbreak bin}, and \code{cxl\_\allowbreak shm}.}
 \label{tab:errors}
 \begin{tabularx}{\columnwidth}{@{}r>{\raggedright\arraybackslash}p{0.39\columnwidth}>{\raggedright\arraybackslash}X@{}}
 \toprule
@@ -271,24 +260,25 @@ Code & Name & Fail-Closed Refusal Condition \\
 \end{tabularx}
 \end{table}
 
-\section{Machine-Checked Proofs, TLA+ Model Checking, and \texorpdfstring{AI$\times$FM}{AIxFM} Source Pinning}
+\section{Machine-Checked Proofs, TLA+ Model Checking, and \texorpdfstring{AI$\times$FM}{AIxFM} Auditing}
 \label{sec:formal}
 
-Formalizing wire formats alone is insufficient if the stateful speculative-decode and lock-free advisory protocols sitting behind the parser can still enter corrupted states. We combine unbounded inductive proofs in Lean 4.35.0~\cite{demoura2021lean4}, bounded exhaustive model checking in TLA+~\cite{lamport2002specifying}, and a tamper-resistant contract auditor designed for AI-assisted verification workflows.
+We combine unbounded inductive proofs in Lean 4.35.0~\cite{demoura2021lean4}, bounded exhaustive model checking in TLA+~\cite{lamport2002specifying}, differential oracle execution, and a tamper-resistant contract auditor built for AI-assisted verification.
 
-\subsection{Lean 4.35.0 Protocol Proofs}
+\subsection{Lean 4.35.0 Wire-Recognizer and Protocol Proofs}
 \label{sec:lean}
 
-Our Lean 4 verification suite (\fpath{formal/lean/}) contains \textbf{44 machine-checked theorems} organized into six frozen specification modules under \fpath{NeuralSplice/Specs/} and 44 isolated per-theorem proof files under \fpath{NeuralSplice/Proofs/}. Table~\ref{tab:lean} summarizes every module, its modeled invariant, and its theorem count.
+Our Lean 4 verification suite (\fpath{formal/lean/}) contains \textbf{54 machine-checked theorems} across seven frozen specification modules in \fpath{NeuralSplice/Specs/} and 54 isolated per-theorem proof files in \fpath{NeuralSplice/Proofs/}. Table~\ref{tab:lean} inventories all seven modules.
 
 \begin{table*}[t]
 \centering\scriptsize\roomy
-\caption{Inventory of the 44 Machine-Checked Lean 4.35.0 Theorems in \fpath{formal/lean/NeuralSplice/}.}
+\caption{Inventory of the 54 Machine-Checked Lean 4.35.0 Theorems in \fpath{formal/lean/NeuralSplice/}.}
 \label{tab:lean}
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.19\textwidth}r>{\raggedright\arraybackslash}p{0.34\textwidth}>{\raggedright\arraybackslash}X@{}}
 \toprule
 Spec Module & Thms & Core Protocol Invariant & Key Theorems (\code{NeuralSplice.*}) \\
 \midrule
+\fpath{Specs/XkvWire.lean} & 10 & Full \code{XKV1} binary wire recognizer: header allowlist, monotonic \code{seq}, pre-read caps, CRC-32, regular outer automaton, \code{CHUNK\_HEAD} bounds, zero trailers, round-trip completeness & \code{header\_\allowbreak roundtrip}, \code{chunk\_\allowbreak head\_\allowbreak roundtrip}, \code{header\_\allowbreak check\_\allowbreak sound}, \code{header\_\allowbreak check\_\allowbreak rejects\_\allowbreak bad}, \code{step\_\allowbreak enforces\_\allowbreak automaton}, \code{step\_\allowbreak chunk\_\allowbreak bounds}, \code{recognize\_\allowbreak sound}, \code{recognize\_\allowbreak implies\_\allowbreak exact\_\allowbreak plane}, \code{zero\_\allowbreak trailer\_\allowbreak rejected}, \code{recognize\_\allowbreak complete} \\
 \fpath{Specs/Chunks.lean} & 1 & Exact \code{XKV1} plane reassembly from cached prefix + sorted non-overlapping spans & \code{Chunks.exact\_\allowbreak plane} \\
 \fpath{Specs/Rollback.lean} & 9 & Lossless speculative commit, draft cache prefix safety, idempotent step dedup & \code{stepCommit\_\allowbreak shape}, \code{run\_\allowbreak lossless}, \code{run\_\allowbreak equiv\_\allowbreak greedy}, \code{draftApply\_\allowbreak cache\_\allowbreak committed}, \code{dedup\_\allowbreak idempotent} \\
 \fpath{Specs/Ring.lean} & 10 & Single-use recurrent ring ($W \le 8$, \code{n\_\allowbreak rs\_\allowbreak seq=7}), exact trim, guarded scalar replay & \code{submit\_\allowbreak layout}, \code{single\_\allowbreak use}, \code{exact\_\allowbreak trim}, \code{trim\_\allowbreak balance}, \code{tie\_\allowbreak serial}, \code{tie\_\allowbreak lossless}, \code{managed\_\allowbreak lossless}, \code{chain\_\allowbreak keeps} \\
@@ -296,13 +286,20 @@ Spec Module & Thms & Core Protocol Invariant & Key Theorems (\code{NeuralSplice.
 \fpath{Specs/Boundary.lean} & 4 & Controller authority bound (width cap only; cannot alter greedy or sampled dist.) & \code{first\_\allowbreak miss}, \code{managed\_\allowbreak serial}, \code{balance}, \code{sampling} \\
 \fpath{Specs/Bandit.lean} & 14 & Reflex bandit reward-unit invariance; exact integer Walsh-Hadamard involution & \code{Bandit.unit\_\allowbreak change}, \code{Bandit.shift\_\allowbreak mean}, \code{Wht.wht\_\allowbreak len}, \code{Wht.wht\_\allowbreak involution} \\
 \midrule
-\textbf{Total} & \textbf{44} & \multicolumn{2}{@{}>{\raggedright\arraybackslash}p{0.73\textwidth}@{}}{All 44 checked under \code{TwinAudit.lean} + \code{leanchecker}; axioms restricted to \{\code{propext}, \code{Quot.sound}, \code{Classical.choice}\}.} \\
+\textbf{Total} & \textbf{54} & \multicolumn{2}{@{}>{\raggedright\arraybackslash}p{0.73\textwidth}@{}}{All 54 checked under \code{TwinAudit.lean} + \code{leanchecker}; axioms restricted to \{\code{propext}, \code{Quot.sound}, \code{Classical.choice}\}.} \\
 \bottomrule
 \end{tabularx}
 \end{table*}
 
-\paragraph{XKV1 Chunk Tiling (\code{NeuralSplice.Chunks}).}
-Figure~\ref{fig:chunks-proof} reproduces the core specification and 14-line inductive proof of \code{NeuralSplice.Chunks.exact\_\allowbreak plane} from \fpath{Specs/Chunks.lean} and \fpath{Proofs/Chunks/exact_plane.lean}. Modeling one encoded $K$ or $V$ plane of one head with byte stride \code{stride}, \code{tiles stop offset spans} mirrors \code{wire.py}'s \code{\_\allowbreak check\_\allowbreak tiling} after sorting spans, requiring each span $(a, t)$ to start at \code{atToken}, carry $t \neq 0$, and end at \code{stop}. Given an intact payload \code{src} of length \code{stop * stride} and a verified prefix cache hit \code{cached = src.take (offset * stride)}, \code{exact\_\allowbreak plane} proves that concatenating \code{cached} with the unpacked spans reproduces \code{src} byte for byte. Crucially, \fpath{Examples/Chunks.lean} checks the negative example \code{tiles 6 2 [(2,2), (3,2)] = false} by \code{decide}: a gap and an overlap can cancel in total received length ($2 + 2 = 4 = 6 - 2$), defeating a naive byte-count check while failing \code{tiles}.
+\paragraph{Verified \code{XKV1} Wire Recognizer (\code{NeuralSplice.XkvWire}) and Chunk Tiling (\code{Chunks}).}
+\fpath{Specs/XkvWire.lean} lifts Figure~\ref{fig:xkv-dfa} directly into a total, structurally recursive Lean 4 recognizer \code{recognize : StreamConfig -> List UInt8 -> Except WireErr ValidStream} with zero \code{partial}, \code{unsafe}, \code{sorry}, or \code{native\_\allowbreak decide}. Its 10 theorems establish:
+\begin{itemize}
+  \item \textbf{Binary codec round-trip:} \code{header\_\allowbreak roundtrip} and \code{chunk\_\allowbreak head\_\allowbreak roundtrip} prove exact little-endian round-trip inversion for 24-byte \code{FRAME} and 16-byte \code{CHUNK\_\allowbreak HEAD} structs.
+  \item \textbf{Header allowlist and pre-read caps:} \code{header\_\allowbreak check\_\allowbreak sound} and \code{header\_\allowbreak check\_\allowbreak rejects\_\allowbreak bad} characterize exact acceptance of \code{magic="XKV1"}, \code{ftype} $\in \{1..5\}$, \code{flags=0}, \code{reserved=0}, monotonic \code{seq}, \code{payload\_\allowbreak len} $\le \mathrm{cap}$, minimum sub-header lengths, and empty \code{END}.
+  \item \textbf{Regular automaton and chunk bounds:} \code{step\_\allowbreak enforces\_\allowbreak automaton} proves rejection of pre-\code{DESC}, duplicate \code{DESC}, duplicate/late \code{TOKENS}, and post-\code{END} frames; \code{step\_\allowbreak chunk\_\allowbreak bounds} proves every accepted chunk satisfies $l < L$, $w < 2$, $r_0 = r_1 = 0$, $t > 0$, $a + t \le T$, and exact \code{payload\_\allowbreak bytes}.
+  \item \textbf{End-to-end soundness, completeness, and non-malleability:} \code{recognize\_\allowbreak sound} proves any accepted stream obeys \code{ValidFrameSeq}, consumes all bytes, tiles every plane, and supplies every declared \code{STATE}; \code{recognize\_\allowbreak implies\_\allowbreak exact\_\allowbreak plane} composes \code{recognize\_\allowbreak sound} with \code{Chunks.exact\_\allowbreak plane} (Figure~\ref{fig:chunks-proof}) to guarantee byte-identical KV reassembly across two-segment prefix hits; \code{zero\_\allowbreak trailer\_\allowbreak rejected} proves appending \emph{any} non-empty suffix \code{extra != []} to an accepted stream always fails; and \code{recognize\_\allowbreak complete} proves every well-formed encoded stream is accepted.
+\end{itemize}
+Alongside \fpath{Examples/Chunks.lean} (proving by \code{decide} that cancelling gap+overlap \code{[(2,2),(3,2)]} fails \code{tiles 6 2}), \fpath{Examples/XkvWire.lean} verifies 9 adversarial smuggling controls (\code{ftype=99}, non-zero \code{flags}/\code{reserved}, duplicate/late \code{TOKENS}, non-monotonic \code{seq}, oversized \code{payload\_\allowbreak len}, truncated stream, and trailing \code{0x00}) by \code{decide}. Compiling \fpath{XkvWireOracle.lean} produces a standalone binary (\code{xkv-wire-oracle}) invoked differentially against Python \fpath{xkv/wire.py} (Section~\ref{sec:roadmap}).
 
 \begin{figure}[t]
 \begin{lstlisting}
@@ -310,13 +307,6 @@ def tiles (stop : Nat) : Nat -> List Span -> Bool
   | atToken, [] => atToken == stop
   | atToken, (a, t) :: rest =>
       a == atToken && t != 0 && tiles stop (a + t) rest
-
-def unpack (src : List UInt8) (stride : Nat)
-    : List Span -> List UInt8
-  | [] => []
-  | (a, t) :: rest =>
-      (src.drop (a * stride)).take (t * stride)
-        ++ unpack src stride rest
 
 theorem exact_plane
     {src cached : List UInt8} {stride stop offset : Nat}
@@ -327,8 +317,7 @@ theorem exact_plane
     : cached ++ unpack src stride spans = src := by
   subst cached
   induction spans generalizing offset with
-  | nil =>
-    simp [tiles] at ok; simp [unpack, ok, <- size]
+  | nil => simp [tiles] at ok; simp [unpack, ok, <- size]
   | cons s rest ih =>
     obtain <a, t> := s
     simp only [tiles, Bool.and_eq_true, beq_iff_eq] at ok
@@ -337,133 +326,89 @@ theorem exact_plane
         <- List.take_add, <- Nat.add_mul]
     exact ih next
 \end{lstlisting}
-\caption{Frozen specification (\fpath{Specs/Chunks.lean}) and inductive proof (\fpath{Proofs/Chunks/exact_plane.lean}) of lossless \code{XKV1} chunk reassembly and two-segment prefix splicing (ASCII-rendered for typesetting).}
+\caption{Frozen tiling spec (\fpath{Specs/Chunks.lean}) and inductive proof (\fpath{Proofs/Chunks/exact_plane.lean}), composed with \code{XkvWire.recognize\_\allowbreak sound} in \code{recognize\_\allowbreak implies\_\allowbreak exact\_\allowbreak plane} (ASCII-rendered).}
 \label{fig:chunks-proof}
 \end{figure}
 
 \paragraph{Lossless Commit, Recurrent Rollback, Seqlock, and Boundary Proofs.}
-In \code{Rollback}, \code{Accepts ref vctx p n} captures the runtime invariant enforced by the target verifier: the committed context \code{vctx} is a prefix of the target's greedy stream \code{ref}, and the first $n$ proposed tokens match \code{ref} at absolute indices $|v| + i$. \code{stepCommit\_\allowbreak shape} proves one step yields $\mathrm{ref}_{<|v|+n+1}$, \code{run\_\allowbreak lossless} and \code{run\_\allowbreak equiv\_\allowbreak greedy} lift this by induction to sessions of arbitrary length, \code{draftApply\_\allowbreak cache\_\allowbreak committed} ensures no uncommitted token survives in the draft cache, and \code{dedup\_\allowbreak idempotent} guarantees retransmitted steps never double-apply.
-
-In \code{Ring}, we model the hybrid recurrent ring (\code{ls\_\allowbreak worker\_\allowbreak llamacpp.cpp}, $W \le 8$, \code{n\_\allowbreak rs\_\allowbreak seq = 7}, subsuming the 4-row ring \code{n\_\allowbreak rs\_\allowbreak seq = 3}) as \code{(base, pending, budget)}. Any nonzero trim rewinds \code{pending} while spending the rollback budget (\code{single\_\allowbreak use}: \code{next.budget = 0}), replays from complete history when \code{complete = true} (\code{exact\_\allowbreak trim}), or returns \code{none}. For any deterministic \code{step} with \code{complete = true} (required at $j = 0$, where \code{trimCount} $= W > W - 1$ exceeds the ring budget and fails closed with \code{none} when \code{complete = false}), \code{tie\_\allowbreak serial} equates a guarded trim at row $j$ plus scalar replay on \code{batch[j]} to the serial fold over \code{prior} $\cat$ \code{batch.take(j+1)}, and \code{tie\_\allowbreak lossless} lifts that via \code{Rollback.Accepts} to $\mathrm{ref}_{<|\mathrm{prior}|+1+j}$.
-
-In \code{Seqlock}, a single writer brackets multi-field updates with odd/even sequence increments. \code{no\_\allowbreak tear} proves that matching even counters (\code{seq \% 2 = 0}) before and after reading \code{issued}, \code{expires}, and \code{val} force all five sampled states to agree; \code{read\_\allowbreak linearizes} and \code{deliver} also require \code{seq != 0} and derive freshness ($\mathrm{epoch} \le \mathrm{issued} \le \mathrm{now} \le \mathrm{expires}$); and \code{fallback\_\allowbreak bound} bounds failed, torn, or stale polls to $\le 5$ reader loads with no writer precondition.
-
-In \code{Boundary}, \code{managed\_\allowbreak serial} and \code{sampling} prove that any controller interface restricted to capping width (\code{cap <= 7}) or allowing/vetoing a round (\code{allow : Bool}) cannot alter committed greedy recurrences or bias rejection-sampling targets ($p_i \cdot z = \mathrm{acc}_i \cdot z + \mathrm{rej} \cdot \mathrm{res}_i$, given normalized integer masses). \code{Bandit} proves reward-unit scale invariance and exact integer Walsh-Hadamard involution ($\mathrm{wht}_n(\mathrm{wht}_n(x)) = 2^n x$) backing rotated \code{XKV1} caches.
+In \code{Rollback}, \code{stepCommit\_\allowbreak shape}, \code{run\_\allowbreak lossless}, \code{run\_\allowbreak equiv\_\allowbreak greedy}, \code{draftApply\_\allowbreak cache\_\allowbreak committed}, and \code{dedup\_\allowbreak idempotent} prove arbitrary-length greedy equivalence, draft-cache prefix safety, and idempotent retransmission. In \code{Ring} ($W \le 8$, \code{n\_\allowbreak rs\_\allowbreak seq=7}), \code{single\_\allowbreak use}, \code{exact\_\allowbreak trim}, \code{tie\_\allowbreak serial}, and \code{tie\_\allowbreak lossless} verify single-use rollback budgets and guarded scalar replay from complete history. In \code{Seqlock}, \code{no\_\allowbreak tear}, \code{read\_\allowbreak linearizes}, \code{deliver}, and \code{fallback\_\allowbreak bound} prove tear-free reads, freshness ($\mathrm{epoch} \le \mathrm{issued} \le \mathrm{now} \le \mathrm{expires}$), and $\le 5$ reader loads on any rejected poll. In \code{Boundary} and \code{Bandit}, \code{managed\_\allowbreak serial}, \code{sampling}, \code{unit\_\allowbreak change}, and \code{wht\_\allowbreak involution} ($\mathrm{wht}_n(\mathrm{wht}_n(x)) = 2^n x$) bound controller authority and certify rotated \code{XKV1} transforms.
 
 \subsection{Bounded TLA+ Model and Planted-Bug Controls}
 \label{sec:tla}
 
-To verify cross-process protocol interleavings (asynchronous message queues \code{c2s}, \code{s2c}, retransmissions, and quiescence), \fpath{formal/SpecFabricRollback.tla} models draft proposal, verification, verdict application, and bounded retransmission. On the checked-in instance (\code{Vocab=\{0,1\}}, \code{MaxLen=4}, \code{Depth=3}, \code{MaxResends=2}), TLC exhaustively verifies six safety invariants (\code{TypeOK}, \code{DraftLossless}, \code{VerifyLossless}, \code{VerifyCacheCommitted}, \code{DraftCacheCommitted}, \code{QuietAgreement}) and the liveness property \code{Finishes} (\code{<>Done}).
-
-To confirm that the invariants actually catch protocol flaws rather than passing vacuously, \fpath{formal/test_spec_fabric_rollback.py} executes TLC against three mutated configurations toggling \code{RollbackBug}, \code{DedupBug}, and \code{StaleVerdictBug} to \code{TRUE}. All three planted faults deterministically violate \code{DraftLossless} in CI.
+To verify asynchronous message-queue interleavings (\code{c2s}, \code{s2c}, retransmissions, quiescence), \fpath{formal/SpecFabricRollback.tla} checks six safety invariants (\code{TypeOK}, \code{DraftLossless}, \code{VerifyLossless}, \code{VerifyCacheCommitted}, \code{DraftCacheCommitted}, \code{QuietAgreement}) and liveness (\code{<>Done}) on \code{Vocab=\{0,1\}}, \code{MaxLen=4}, \code{Depth=3}, \code{MaxResends=2}. Three planted-fault controls (\fpath{test_spec_fabric_rollback.py}: \code{RollbackBug}, \code{DedupBug}, \code{StaleVerdictBug}) deterministically violate \code{DraftLossless} in CI.
 
 \subsection{\texorpdfstring{AI$\times$FM}{AIxFM} Defense: Independent Contract Auditing and Source Pinning}
 \label{sec:aixfm}
 
-A central challenge of \emph{LangSec with \texorpdfstring{AI$\times$FM}{AIxFM}} is trusting the verification harness when LLMs author proofs or refactor code. Without mechanical checks, a prover can discharge a goal by editing the spec, replacing a theorem with \code{True}, adding a \code{False} hypothesis, sneaking \code{sorry} or an axiom into a helper lemma, or dropping an umbrella import. We close these loopholes with a four-layer PR gate in \fpath{.github/workflows/gates.yaml}:
+When LLMs assist with proofs or refactors, a prover can subvert assurance by weakening specs, injecting axioms, dropping imports, or synthesizing circular denotational mirrors~\cite{xu2024move,vanegue2026llmspec}. Our four-layer gate (\fpath{.github/workflows/gates.yaml}) enforces abstracting contracts rather than code-coupled mirrors:
 \begin{enumerate}
-  \item \textbf{Git-Anchored Immutable Specs (\code{verify.py --base}).} Against the PR's base commit, \code{verify.py} runs \code{git diff --diff-filter=MDT} on \fpath{NeuralSplice/Specs/} and \fpath{NeuralSplice/Examples/}. New versioned specification files may be added, but modifying, deleting, or changing the type of an existing frozen contract fails CI immediately.
-  \item \textbf{Acyclic Spec Dependency Check.} \code{verify.py} invokes \code{lean --deps} on every file in \fpath{Specs/} and rejects any import outside Lean's standard library or other \fpath{Specs/*.lean} files, preventing proof artifacts from leaking into specifications.
-  \item \textbf{Metaprogrammed Contract and Axiom Auditor (\code{TwinAudit.lean}).} After compiling proofs with Lake, \code{verify.py} drives Lean in a fresh process importing \code{TwinAudit.lean} and executes three custom elaboration commands:
-  \begin{itemize}
-    \item \code{\#twin\_\allowbreak check proofId claimId}: resolves the frozen \code{Claims.*} definition, universally quantifies its parameters, and verifies definitional equality (\code{isDefEq} at \code{.all} transparency) against the theorem's actual type; no textual substitution or extra hypothesis is permitted.
-    \item \code{\#twin\_\allowbreak module NeuralSplice}: traverses every constant across every module under \code{NeuralSplice} (including unused helpers), rejecting any \code{axiomInfo} declaration and any dependency outside \{\code{propext}, \code{Quot.sound}, \code{Classical.choice}\}.
-    \item \code{\#twin\_\allowbreak import modId}: guarantees the public umbrella module imports every proof and regression module.
-  \end{itemize}
-  Finally, \code{verify.py} runs standalone \code{leanchecker NeuralSplice} to re-verify every \code{.olean}. Six adversarial meta-tests (\fpath{formal/lean/tests/verify_regressions.py}) attack the real Lean compiler (replacing a claim with \code{True}, adding \code{h : False}, injecting \code{sorry} and \code{axiom unusedEscape : True}, removing an umbrella import, co-editing spec and proof in one commit, and adding a forbidden spec import) and assert rejection of all six.
-  \item \textbf{Production Source SHA-256 Pinning (\code{verify\_\allowbreak pin.py}).} To catch drift across Python, Zig, and C++ sources, \fpath{formal/lean/verify_pin.py} pins \textbf{10 files} by SHA-256: \fpath{xkv/wire.py}, \code{spec\_\allowbreak verify\_\allowbreak batch.py}, \code{driver.zig}, \code{ls\_\allowbreak q4\_\allowbreak rejection.h}, \code{ls\_\allowbreak q4\_\allowbreak sample\_\allowbreak window.h}, \code{ls\_\allowbreak bench.py}, \code{ls\_\allowbreak worker\_\allowbreak llamacpp.cpp}, \code{econ\_\allowbreak gate.h}, \code{cuda\_\allowbreak verify.h}, and \code{llama-cuda-verify.patch}. Any single-byte edit fails CI until a reviewer audits the delta against Lean and updates the digest (e.g., when commit \code{ad4b779} ported \code{driver.zig} to \code{os\_\allowbreak compat.zig} for cross-platform clocks and env lookups, CI halted until zero semantic drift was confirmed).
+  \item \textbf{Git-Anchored Immutable Specs (\code{verify.py --base}):} \code{git diff --diff-filter=MDT} forbids modifying, deleting, or retyping any existing file in \fpath{Specs/} or \fpath{Examples/}; only new versioned spec modules (such as \fpath{Specs/XkvWire.lean}) may be added.
+  \item \textbf{Acyclic Spec Dependencies:} \code{lean --deps} restricts every \fpath{Specs/*.lean} import to Lean's standard library or other frozen specs.
+  \item \textbf{Metaprogrammed Contract Auditor (\code{TwinAudit.lean}) + \code{leanchecker}:} A fresh Lean process runs \code{\#twin\_\allowbreak check} (\code{isDefEq} at \code{.all} transparency against frozen \code{Claims.*}), \code{\#twin\_\allowbreak module NeuralSplice} (zero declared axioms; dependencies restricted to \{\code{propext}, \code{Quot.sound}, \code{Classical.choice}\}), \code{\#twin\_\allowbreak import}, and standalone \code{leanchecker NeuralSplice}. Six live compiler meta-tests (\fpath{verify_regressions.py}) verify rejection of \code{True} substitution, \code{h : False}, \code{sorry}, \code{axiom unusedEscape}, dropped imports, coordinated spec/proof edits, and forbidden spec imports.
+  \item \textbf{SHA-256 Source Pinning (\code{verify\_\allowbreak pin.py}):} Pins 10 production files across Python, Zig, C/C++, and kernel patches (\fpath{xkv/wire.py}, \code{spec\_\allowbreak verify\_\allowbreak batch.py}, \code{driver.zig}, \code{ls\_\allowbreak q4\_\allowbreak rejection.h}, \code{ls\_\allowbreak q4\_\allowbreak sample\_\allowbreak window.h}, \code{ls\_\allowbreak bench.py}, \code{ls\_\allowbreak worker\_\allowbreak llamacpp.cpp}, \code{econ\_\allowbreak gate.h}, \code{cuda\_\allowbreak verify.h}, \code{llama-cuda-verify.patch}); any byte change halts CI until audited against Lean.
 \end{enumerate}
 
-\subsection{Honest Trust Base}
+\subsection{Limitations and Threats to Validity}
 \label{sec:trustbase}
 
-Transparency about the trusted computing base (TCB) is mandatory for credible LangSec assurance. Our proofs depend on the Lean 4.35.0 kernel, \code{leanchecker}, TLC, and the Python/git glue in \code{verify.py} and \code{verify\_\allowbreak pin.py}. Crucially, SHA-256 source pins enforce \emph{human/model review on source drift}; they are not a mechanically proven refinement from C++, Zig, or Python ASTs into Lean. Five components remain outside the proofs and are covered by empirical calibration and regression tests: (1) GPU/CPU floating-point arithmetic and reduction order inside CUDA, Metal, and Vulkan kernels; (2) floating-point rounding of Walsh-Hadamard rotations (only the exact integer butterfly involution is proven); (3) weak hardware memory models and 32-bit counter wrap below the ordered \code{Seqlock} model; (4) Strata's 8-node tree speculation worker (outside the linear $W \le 8$ \code{Ring} proof and \code{verify\_\allowbreak pin.py}); and (5) compiler correctness for Zig 0.17.1, C/C++ toolchains, and Python 3.12.
+Credible LangSec assurance requires explicit accounting of its trusted computing base (TCB) and residual threats:
+\begin{enumerate}
+  \item \textbf{TCB and refinement boundary.} Proofs trust the Lean 4.35.0 kernel, \code{leanchecker}, TLC, and Python/git glue in \code{verify.py}/\code{verify\_\allowbreak pin.py}. SHA-256 pins enforce review on drift rather than AST-level refinement from C++, Zig, or Python into Lean. While \code{xkv-wire-oracle} closes the \code{XKV1} binary-framing gap empirically via differential testing against \fpath{wire.py} (34/34 vectors), end-to-end verified compilation of the runtime remains open.
+  \item \textbf{JSON descriptor surface and \code{extra} extensibility.} Although \fpath{xkv/desc.py} now rejects duplicate keys, non-finite constants, non-positive \code{rope\_\allowbreak theta}, oversized payloads, and non-boolean \code{prefix\_\allowbreak hit} while bounding \code{extra} to 64 keys and depth 4, the \code{DESCRIPTOR} payload remains JSON rather than a binary schema, and diagnostic \code{extra} telemetry outside \code{prefix\_\allowbreak hit} is not modeled in \code{XkvWire.lean}.
+  \item \textbf{Empirical vs.\ formal GPU floating-point numerics.} CUDA/Metal/Vulkan reduction order, FP Walsh-Hadamard rounding (Lean proves only exact integer butterflies), weak hardware memory models and 32-bit counter wrap below \code{Seqlock}, Strata's 8-node tree worker, and compiler lowering (Zig 0.17.1, C/C++, Python 3.12) lie outside the Lean proofs and rely on startup calibration and regression gates.
+  \item \textbf{Spec completeness.} As Meng Xu~\cite{xu2024move} observed on Diem, machine-checked proofs certify conformance to stated specs, not completeness of those specs. Our planted TLA+ faults (3/3), \code{verify\_\allowbreak regressions.py} (6/6), 9 \code{decide} wire counterexamples, and differential oracle testing mitigate vacuous contracts but cannot eliminate every modeling omission.
+\end{enumerate}
 
-\section{Case Study and Multi-Language Recognizer Roadmap}
+\section{Case Study and Verified Differential Oracle}
 \label{sec:casestudy}
 
 \subsection{Case Study: Caught Shipped Rollback-Trim Defect}
 \label{sec:bug}
 
-The strongest practical validation of LangSec formalization is catching subtle state-machine bugs that pass conventional unit tests. While formalizing \code{NeuralSplice.Ring} (PRs~\#78--\#79, commits \code{6643b55} and \code{f326ee7e}), modeling the near-tie guard in \fpath{layer-splice/layersplice/ls_bench.py} (\code{run\_\allowbreak spec\_\allowbreak pipeline}) uncovered a real shipped state-corruption defect.
+While formalizing \code{NeuralSplice.Ring} (PRs~\#78--\#79, commits \code{6643b55} and \code{f326ee7e}), modeling the near-tie guard in \fpath{layer-splice/layersplice/ls_bench.py} (\code{run\_\allowbreak spec\_\allowbreak pipeline}) exposed a real shipped state-corruption defect.
 
-\paragraph{Mechanism of the Defect.}
-In parity-gated speculative decoding, a batch of width $W$ feeds $[\mathrm{anchor}, d_1, \dots, d_{W-1}]$ to the target worker. When the optional near-tie guard triggers at batch row $j$ (\code{m\_\allowbreak eff}, where the top-two logit margin falls below threshold $\varepsilon$), the pipeline refuses to trust the batched argmax at row $j$: it emits only the safe prefix of $j$ tokens and executes a single-row scalar decode on the fragile row's input token so that the serial path decides the tie.
-
-Before formalization, the pipeline reused the unguarded \code{COMMIT} trim formula, sending $n_{\mathrm{trim}} = W - 1 - j$ to the worker. In an unguarded round matching $j$ drafts, emitting $j + 1$ tokens (the $j$ drafts plus the target's bonus token) leaves $j + 1$ rows in the KV/recurrent cache, so trimming $W - 1 - j$ rows is correct. In a \emph{guarded} round, however, the pipeline emits only $j$ tokens and then feeds row $j$'s input token again during scalar replay. Trimming $W - 1 - j$ rows left row $j$ resident in the worker's cache, so scalar decode ingested that exact token a \emph{second} time. At $j = 0$, the worker retained the anchor token and re-ingested it, silently corrupting both KV positions and Gated DeltaNet recurrent matrices.
-
-\paragraph{Counterexample, Proof, and Regression Test.}
-In \fpath{formal/lean/NeuralSplice/Examples/Ring.lean}, the defective rule is preserved as a machine-checked counterexample over a 4-row batch \code{[1,2,3,4]} appended to prior context \code{[7]} with a guard at $j = 0$:
+\paragraph{Mechanism, Counterexample, and Fix.}
+In parity-gated speculative decoding over batch width $W$ ($[\mathrm{anchor}, d_1, \dots, d_{W-1}]$), when the near-tie guard fires at row $j$ (\code{m\_\allowbreak eff} below threshold $\varepsilon$), the pipeline emits the safe prefix of $j$ tokens and runs single-row scalar decode on row $j$'s input token so serial execution resolves the tie. Before formalization, the pipeline reused the unguarded \code{COMMIT} trim $n_{\mathrm{trim}} = W - 1 - j$ (correct when emitting $j + 1$ tokens, leaving $j + 1$ rows resident). On a \emph{guarded} round emitting $j$ tokens and re-feeding row $j$'s input, trimming $W - 1 - j$ left row $j$ resident so scalar decode ingested that token \emph{twice}, silently corrupting KV positions and GDN recurrent states at $j = 0$. \fpath{Examples/Ring.lean} preserves the machine-checked counterexample over prior \code{[7]} and batch \code{[1,2,3,4]} at $j = 0$:
 \begin{lstlisting}
-example :
-  ((commit (submit [7] [1,2,3,4]) (4-1-0) true).map
-    logical).map (fun kept => kept ++ [1])
-  != some [7,1] := by decide
+example : ((commit (submit [7] [1,2,3,4]) (4-1-0) true).map
+  logical).map (fun k => k ++ [1]) != some [7,1] := by decide
 \end{lstlisting}
-The old rule leaves \code{[7, 1, 1]} instead of \code{[7, 1]}. Replacing the formula with
-\[
-  \mathrm{trimCount}(W, j, \mathrm{guarded}) =
-  \begin{cases}
-    W - j & \text{if }\mathrm{guarded},\\
-    W - 1 - j & \text{otherwise},
-  \end{cases}
-\]
-restores exact accounting (\code{Ring.trim\_\allowbreak balance}: $\mathrm{trimCount}(W, j, g) + (\text{if } g \text{ then } j \text{ else } j + 1) = W$) and discharges \code{Ring.tie\_\allowbreak serial} and \code{Ring.tie\_\allowbreak lossless} (with \code{complete = true} for history replay at $j = 0$) for every guarded row $0 \le j < W$, including $j = 0$.
-
-This defect survived initial testing because on prompts where near-ties were infrequent or where a repeated anchor did not immediately flip the next greedy argmax, manual text inspection looked plausible. Constructing a deterministic fake verify worker whose argmax depends via SHA-256 on the entire KV sequence (\fpath{layer-splice/tests/unit/test_tie_guard_trim.py}) immediately exposed the failure on pre-fix commit \code{c57d0b8} across every draft depth $n_{\mathrm{draft}} \in \{1, 2, 3, 4\}$ (``\code{diverges at token 1; tie\_\allowbreak guarded=20}'') and passes after the fix while asserting exact cache equality \code{t.kv == PROMPT + toks[:-1]}.
+The old rule leaves \code{[7, 1, 1]} instead of \code{[7, 1]}. Replacing it with $\mathrm{trimCount}(W, j, \mathrm{guarded}) = W - j$ when guarded (else $W - 1 - j$) discharges \code{Ring.trim\_\allowbreak balance}, \code{tie\_\allowbreak serial}, and \code{tie\_\allowbreak lossless} for all $0 \le j < W$. A deterministic SHA-256 fake verifier (\fpath{test_tie_guard_trim.py}) immediately exposed pre-fix commit \code{c57d0b8} across all $n_{\mathrm{draft}} \in \{1, 2, 3, 4\}$ (``\code{diverges at token 1; tie\_\allowbreak guarded=20}'') and passes post-fix asserting exact cache equality \code{t.kv == PROMPT + toks[:-1]}.
 
 \paragraph{Two Additional Boundary Failures Caught in Practice.}
-Two lower-level protocol differentials observed during development further motivate strict wire and memory contracts:
-\begin{enumerate}
-  \item \textbf{ARM64 Lock-Free Torn Reads (\code{LSP1}).} On Apple Silicon (\code{aarch64}), the \code{LSP1} shared-memory mailbox spins in userspace before parking on a syscall (\code{LSP1\_\allowbreak SPIN\_\allowbreak NS} $= 150\,\mu$s across all platforms in native \code{lsp1.h}/\code{mailbox.zig}; 20\,$\mu$s POSIX / 150\,$\mu$s Windows in Python \code{mailbox.py}). Before enforcing C11 \code{\_\allowbreak \_\allowbreak ATOMIC\_\allowbreak RELEASE} stores and \code{\_\allowbreak \_\allowbreak ATOMIC\_\allowbreak ACQUIRE} loads on \code{write\_\allowbreak seq} and \code{read\_\allowbreak seq}, consumers spinning on \code{write\_\allowbreak seq} observed half-written payloads (reproduced at 300k messages on an Apple M2 Max, documented in \fpath{layer-splice/ABI.md}). Adding explicit acquire/release semantics on \code{mailbox.zig} and \code{lsp1.c}, plus \code{.seq\_\allowbreak cst} Dekker waiter gates for cross-process Win32 Named Auto-Reset Events (\code{os\_\allowbreak compat.zig}), eliminated the torn reads.
-  \item \textbf{Quantized Rounding Differential (\code{XKV1}).} On MLX 0.32.3, \code{mlx\_\allowbreak affine} dequantization evaluated \code{round(round(scale * q) + bias)}, whereas Apple M1 Max Vulkan MLX 0.32.4 fused multiply-add in its \code{f32} kernel. Rather than silently shipping incompatible packed blocks, \code{from\_\allowbreak mlx} probes rounding behavior per format at runtime and falls back to explicit dequantized floats when the kernel diverges, honoring the Honest Quantization Rule.
-\end{enumerate}
+(1) \textbf{ARM64 Lock-Free Torn Reads (\code{LSP1}):} Before adding C11 \code{\_\allowbreak \_\allowbreak ATOMIC\_\allowbreak RELEASE}/\code{\_\allowbreak \_\allowbreak ATOMIC\_\allowbreak ACQUIRE} ordering on \code{write\_\allowbreak seq}/\code{read\_\allowbreak seq} in \code{mailbox.zig} and \code{lsp1.c} (plus \code{.seq\_\allowbreak cst} Dekker gates in \code{os\_\allowbreak compat.zig}), userspace spinning (\code{150\,$\mu$s} native) observed half-written payloads at 300k messages on Apple M2 Max (\fpath{layer-splice/ABI.md}).
+(2) \textbf{Quantized Rounding Differential (\code{XKV1}):} MLX 0.32.3 evaluated \code{round(round(scale * q) + bias)} while Apple M1 Max Vulkan MLX 0.32.4 fused multiply-add; \code{from\_\allowbreak mlx} now probes rounding at runtime and falls back to explicit floats rather than mislabeling packed blocks.
 
-\subsection{Roadmap: A Single Verified XKV1 Recognizer Across Python and Zig}
+\subsection{Shipped Verified XKV1 Oracle and Zig Integration Path}
 \label{sec:roadmap}
 
-Today, \fpath{xkv-bridge/xkv/wire.py} (Python) implements the full \code{XKV1} recognizer pinned by \code{verify\_\allowbreak pin.py}, while \code{NeuralSplice.Chunks.exact\_\allowbreak plane} verifies its chunk tiling core. Meanwhile, Zig \fpath{layer-splice/native/splice-core/} handles \code{LSP1} framing (\code{mailbox.zig}), managed-round checks (\code{driver.zig}), and HTTP serving (\code{engine\_\allowbreak door.zig}), invoking \code{xkv/desc.py describe} to avoid duplicating descriptor validation.
+Following the Lean-extracted differential-oracle pattern of \code{CBCL}~\cite{oconnor2026cbcl}, we ship \fpath{formal/lean/XkvWireOracle.lean} compiled to a native binary (\code{xkv-wire-oracle}) directly executing \code{NeuralSplice.XkvWire.recognize}. In \fpath{xkv-bridge/tests/unit/test_wire_lean_diff.py}, a deterministic corpus of \textbf{34 raw binary streams} (10 valid covering ordered/shuffled chunks, omitted/empty \code{TOKENS}, all five encodings, hybrid \code{STATE}, mixed \code{layer\_\allowbreak formats}, and two-segment prefix hits; plus 24 adversarial smuggling streams covering \code{ftype=99}, bad magic, non-zero \code{flags}/\code{reserved}, duplicate/missing \code{DESC}, duplicate/late \code{TOKENS}, bad \code{TOKENS} length, non-monotonic \code{seq}, CRC bit flips, \code{payload\_\allowbreak len} over cap, non-empty \code{END}, trailing bytes/frames, truncation, invalid \code{CHUNK\_\allowbreak HEAD}, cancelling cavity+overlap, and duplicate/missing \code{STATE}) runs against both Python \fpath{xkv/wire.py} and \code{xkv-wire-oracle}, achieving \textbf{34/34 (100\%) decision and error-class agreement} in 0.13\,s.
 
-As \code{splice-core} adds native Zig \code{XKV1} socket ingestion alongside the shipped C99/Python \code{cxl\_\allowbreak shm} bindings for sub-millisecond tail handoff, hand-writing a second parser in Zig would recreate the classic two-parser differential~\cite{brubaker2014frankencerts,momot2016seven} on integer overflow, JSON key rejection, FP8 scales, or trailing bytes. Four steps eliminate this risk:
-\begin{enumerate}
-  \item \textbf{Executable Full-Stream Lean 4 Recognizer.} Lift Figure~\ref{fig:xkv-dfa} into a frozen Lean 4 spec \code{XKV1.recognize : ByteArray -> Except OecpErr ValidStream} covering 24-byte headers, monotonic \code{seq}, descriptor bounds, overflow-free \code{payload\_\allowbreak bytes}, FP8 scale invariance, \code{tiles}, \code{STATE} completeness, and zero trailers, proving \emph{non-malleability} and \emph{zero-mutation rejection}.
-  \item \textbf{Extracted Differential Test Corpus.} Generate boundary-valid and adversarial byte streams (truncated headers, post-\code{END} trailers, cancelling gaps/overlaps, boolean JSON fields, overflowed \code{payload\_\allowbreak len}) from Lean and run them identically against Python \code{wire.py} and Zig \code{xkv\_\allowbreak wire.zig} in CI, asserting matching decisions and \code{OECP\_\allowbreak ERR\_\allowbreak *} codes.
-  \item \textbf{Grammar-Driven Zig Recognizer Generation.} Following EverParse~\cite{ramananandro2019everparse} and Nail~\cite{bangert2014nail}, restrict the Zig \code{XKV1} parser to a zero-backtracking, bounded-allocation recognizer over explicit byte slices, pinned alongside \code{wire.py} in \code{verify\_\allowbreak pin.py}.
-  \item \textbf{Binary-Plane \code{oecp-verify} Conformance.} Extend \fpath{oecp/oecp/verify.py} beyond HTTP L0 (\code{T0.1}--\code{T0.4}) to live UDS binary, \code{LSP1} SHM, and \code{XKV1} negative-frame probes (\code{T1.1}--\code{T1.5} and L2 rejection suites).
-\end{enumerate}
+Two focused steps remain as future work: (1) wiring native Zig \code{XKV1} socket ingestion (\code{xkv\_\allowbreak wire.zig} inside \code{splice-core}, following EverParse~\cite{ramananandro2019everparse} and DaeDaLus~\cite{diatchki2024daedalus} zero-backtracking slices) to run the exact same \code{xkv-wire-oracle} 34-vector differential suite and pinning it in \code{verify\_\allowbreak pin.py}; and (2) extending \fpath{oecp/oecp/verify.py} from HTTP L0 (\code{T0.1}--\code{T0.4}) to live binary UDS/SHM/\code{XKV1} negative-frame conformance probes (\code{T1.1}--\code{T1.5}).
 
 \section{Evaluation: Verification and Overhead Evidence}
 \label{sec:eval}
 
-In accordance with LangSec workshop scope, we evaluate \code{XKV1}, \code{OECP-1}, and our Lean/TLA+ verification stack strictly as \emph{evidence of refusal soundness, parity enforcement, and protocol overhead}, not as a product throughput pitch. Every numerical figure below comes verbatim from the hash-pinned artifact registry (\fpath{paper/verified_receipts.json} and \fpath{paper/receipts.tex}) or directly executed repository test suites.
+We evaluate \code{XKV1}, \code{OECP-1}, and our Lean/TLA+ stack strictly as \emph{evidence of refusal soundness, parity enforcement, and protocol overhead}, not as a throughput pitch. Every numerical figure below comes verbatim from \fpath{paper/verified_receipts.json}, \fpath{paper/receipts.tex}, or live repository test suites.
 
 \subsection{Negative-Control and Formal Gate Coverage}
 \label{sec:eval-tests}
 
-Across offline CI gates (\fpath{.github/workflows/gates.yaml}), fail-closed rejection is tested at four layers:
+Across offline CI gates (\fpath{.github/workflows/gates.yaml}), fail-closed rejection is verified at four layers:
 \begin{itemize}
-  \item \textbf{\code{XKV1} wire and descriptor suites:} 37 test functions (59 cases) in \fpath{xkv-bridge/tests/unit/test_wire.py} and 6 in \code{test\_\allowbreak desc.py} (within \textbf{427 passed} unit tests across \fpath{xkv-bridge/tests/unit/}) cover exact shuffled-chunk roundtrips across all five encodings alongside negative controls: unknown frame types, duplicate/late \code{TOKENS}, non-zero \code{FRAME}/\code{CHUNK} flags and reserved fields, reordered \code{seq}, bit flips, truncation, gaps/overlaps, out-of-range layers/tokens, pre-read length caps, non-empty/non-final \code{END}, post-\code{END} bytes, boolean \code{version} and invalid \code{TensorFormat} bounds, FP8 scale drift, missing/foreign \code{STATE}, and pre-splice streaming prefix drift.
-  \item \textbf{\code{OECP-1} conformance and binding suites:} 40 test functions (\textbf{68 passed}) in \fpath{oecp/tests/} plus \code{make -C oecp/c test} and \code{test-asan} (\code{ALL PASSED}, strict C99 + ASan/UBSan) verify L0 schema (\code{T0.1}), \code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1} digest and \fpath{/tokenize} (\code{T0.2}), cold greedy determinism (\code{T0.3}), \code{OECP\_\allowbreak ERR\_\allowbreak UNSUPPORTED} refusal (\code{T0.4}), malformed \code{parallelism}, all 12 \code{OECP\_\allowbreak ERR\_\allowbreak *} codes (\code{0..11}) across C and Python, \code{uds\_\allowbreak bin} (\code{0600} \code{AF\_\allowbreak UNIX}, \code{SCM\_\allowbreak RIGHTS} FD passing, live \fpath{discover.py} probing, mid-frame timeout rejection), and \code{cxl\_\allowbreak shm} (overflow-safe bounds, bidirectional C99/Python parity).
-  \item \textbf{Formal proof and meta-audit suite:} \code{verify\_\allowbreak pin.py} checks all 10 production SHA-256 digests; \code{verify.py} + \code{TwinAudit.lean} + \code{leanchecker} verify all 44 Lean 4.35.0 theorems; \code{verify\_\allowbreak regressions.py} passes all 6 adversarial proof-cheating regressions; and \code{test\_\allowbreak spec\_\allowbreak fabric\_\allowbreak rollback.py} passes TLC verification and falsifies 3/3 planted TLA+ bugs.
-  \item \textbf{Rollback regression suite:} \code{test\_\allowbreak tie\_\allowbreak guard\_\allowbreak trim.py} verifies exact serial token identity and final KV state across $n_{\mathrm{draft}} \in \{1, 2, 3, 4\}$ under forced near-tie firing.
+  \item \textbf{\code{XKV1} wire, descriptor, and differential oracle suites:} \textbf{483 passed} unit tests in \fpath{xkv-bridge/tests/unit/} include 37 functions (59 cases) in \code{test\_\allowbreak wire.py}, 27 strict-JSON negative controls in \code{test\_\allowbreak desc.py} (duplicate keys, \code{NaN}/\code{Infinity}, \code{1e500} overflow, non-positive \code{rope\_\allowbreak theta}, 1\,MiB cap in \code{from\_\allowbreak json} and CLI, non-boolean \code{prefix\_\allowbreak hit}, \code{extra} key/depth caps), and 35 tests in \code{test\_\allowbreak wire\_\allowbreak lean\_\allowbreak diff.py} (34 golden vectors + live \code{xkv-wire-oracle} differential parity check).
+  \item \textbf{\code{OECP-1} conformance and bindings:} \textbf{68 passed} in \fpath{oecp/tests/} plus \code{make -C oecp/c test} and \code{test-asan} (\code{ALL PASSED}, strict C99 + ASan/UBSan) verify L0 \code{T0.1}--\code{T0.4}, \code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1}, all 12 \code{OECP\_\allowbreak ERR\_\allowbreak *} codes across C and Python, \code{0600} \code{uds\_\allowbreak bin} (\code{SCM\_\allowbreak RIGHTS}, timeout rejection), and \code{cxl\_\allowbreak shm} C99/Python parity.
+  \item \textbf{Formal proof and meta-audit suite:} \code{verify\_\allowbreak pin.py} checks 10/10 SHA-256 digests; \code{verify.py --base} + \code{TwinAudit.lean} + \code{leanchecker} verify all \textbf{54 Lean 4.35.0 theorems}; \code{verify\_\allowbreak regressions.py} passes 6/6 proof-cheating regressions; and \code{test\_\allowbreak spec\_\allowbreak fabric\_\allowbreak rollback.py} passes TLC and falsifies 3/3 planted TLA+ bugs.
+  \item \textbf{Rollback regression suite:} \code{test\_\allowbreak tie\_\allowbreak guard\_\allowbreak trim.py} verifies serial token identity and final KV equality across $n_{\mathrm{draft}} \in \{1..4\}$.
 \end{itemize}
 
 \subsection{Why Calibrated Fail-Closed Refusal Is Necessary}
 \label{sec:eval-exact}
 
-A common objection to strict exactness gates in LLM serving is that floating-point differences between batched and serial kernels are harmless. Table~\ref{tab:exactness} refutes that assumption with measured logit and token-ID audits across five GPU architectures (\code{sm\_\allowbreak 80}, \code{sm\_\allowbreak 89}, \code{sm\_\allowbreak 90}, \code{sm\_\allowbreak 120}, \code{sm\_\allowbreak 121}) and Apple Silicon.
+Table~\ref{tab:exactness} refutes the assumption that batched-vs-serial floating-point differences are harmless across five GPU architectures (\code{sm\_\allowbreak 80}, \code{sm\_\allowbreak 89}, \code{sm\_\allowbreak 90}, \code{sm\_\allowbreak 120}, \code{sm\_\allowbreak 121}) and Apple Silicon. Stock unpatched batching matches serial decode on only \textbf{1/36} rows on RTX 5060 Ti, \textbf{0/36--4/36} on A100/L40S/H200 (A100 4/36; L40S 0/36; H200 0/36), and \textbf{0/27} on pre-fix GB10 dense calibration. Downstream, native \code{draft-simple} matches only \textbf{8/20} replies on RTX 5090 (\code{Qwen3-14B}) and \textbf{4/6} on RTX 5060 Ti, while native MLX MTP on Apple M1 Max (\code{Qwen4-35B-A3B}) diverges on \textbf{12/12} prompts (0/12 exact).
 
-With stock unpatched batching, batched logit rows match serial single-row decode on only \textbf{1/36} rows on RTX 5060 Ti (\code{sm\_\allowbreak 120}) and \textbf{0/36--4/36} across the three dense multi-arch stock controls (A100 \code{sm\_\allowbreak 80}: \textbf{4/36}; L40S \code{sm\_\allowbreak 89}: \textbf{0/36}; H200 \code{sm\_\allowbreak 90}: \textbf{0/36}), while GB10 (\code{sm\_\allowbreak 121}) matched \textbf{0/27} rows in pre-fix dense calibration. Downstream, uncalibrated native speculative modes silently diverge from their own plain greedy reference: native \code{draft-simple} matches only \textbf{8/20} replies on RTX 5090 (\code{Qwen3-14B}) and \textbf{4/6} replies on RTX 5060 Ti, while native MLX multi-token prediction (MTP) on Apple M1 Max (\code{Qwen4-35B-A3B}) diverges on \textbf{12/12} prompts (\fpath{0/12} exact).
-
-By contrast, when guarded by startup exactness calibration and parity-gated split \code{VERIFY}, every logit of every row (248,320 logits/row on \code{Qwen4-35B-A3B}) matches serial decode bit for bit: \textbf{176/176} rows through width 9 on RTX 5090, RTX 5060 Ti, and GB10, \textbf{36/36} rows through width 4 on dense \code{Qwen3-4B} (A100, L40S, H200) and \code{Qwen3-14B}/\code{32B} (GB10), and \textbf{12/12} (RTX 5060 Ti) plus \textbf{16/16} (GB10) bit-exact recurrent rollbacks.
-
-Equally important is \emph{conservative fail-closed refusal}:
-\begin{itemize}
-  \item On Ampere and Hopper running the unguarded \code{Qwen4} hybrid target, startup calibration observes \textbf{0/36} matching rows and refuses batched verify, falling back cleanly to serial execution ($W = 1$).
-  \item On GB10 dense \code{Qwen3} targets, prior to fixing a one-column matrix-vector launch order difference and a KV pad-block boundary bug at position 1023, startup calibration refused all \textbf{27} rows rather than silently admitting corrupted batches; after both fixes, calibration passed on \textbf{24} logged starts and admitted width 4.
-  \item On a CPU-only host, parity calibration caps \code{VERIFY} at width 3 (wider batches switch matrix kernels and numerics); because 3-row verify costs 3.04--3.18 plain steps, all \textbf{119/119} rounds are unprofitable and the policy abstains rather than dropping parity.
-  \item On \code{XKV1} 48K-token bridging (\code{Qwen3-0.6B}), exact ID comparison surfaced \textbf{23/24} matching tokens plus one discrepancy at decode index 4; inspecting the reference logits proved a true zero-margin top-two tie over the identical candidate set (separated by 0.039 logits on the bridged path), while all \textbf{4/4} counterbalanced 64K pairs matched identically (minimum top-two margin 0.32 logits). Formal exactness rules separate genuine model ties from wire corruption without masking bugs.
-\end{itemize}
+Under startup calibration and parity-gated split \code{VERIFY}, every logit of every row (248,320 logits/row on \code{Qwen4-35B-A3B}) matches serial decode bit for bit: \textbf{176/176} rows through width 9 on RTX 5090, RTX 5060 Ti, and GB10, \textbf{36/36} rows through width 4 on dense \code{Qwen3-4B}/\code{14B}/\code{32B}, and \textbf{12/12} (RTX 5060 Ti) plus \textbf{16/16} (GB10) bit-exact recurrent rollbacks. Conservative refusal works identically when parity fails: Ampere/Hopper unguarded \code{Qwen4} observes 0/36 and falls back to $W=1$; pre-fix GB10 refused all 27 rows until two kernel bugs were fixed (then passed 24 starts at $W=4$); CPU-only calibration caps $W=3$ and abstains on all 119/119 unprofitable rounds; and \code{XKV1} 48K bridging (\code{Qwen3-0.6B}) isolated one zero-margin top-two tie (23/24 exact; 4/4 counterbalanced 64K pairs exact with margin $\ge 0.32$ logits).
 
 \begin{table}[t]
 \centering\scriptsize\roomy
@@ -489,7 +434,7 @@ Apple M1 Max MLX MTP prompts & 0/12 & rejected & Fail-closed \\
 \subsection{Protocol and Verification Overhead}
 \label{sec:eval-overhead}
 
-A practical concern for LangSec-compliant inference protocols is whether strict framing, rollback bookkeeping, and non-blocking verification checks impose prohibitive runtime overhead. Table~\ref{tab:overhead} isolates the measured protocol tax across each layer.
+Table~\ref{tab:overhead} isolates steady-state protocol cost: the recurrent rollback ring adds 1.9\%--2.0\% on RTX 5060 Ti (72/72 exact legs), the Zig door + \code{LSP1} wrapper at $K=0$ adds 0.7\% on RTX 5090 (48/48 exact), managed Strata decode stays within 2.0\% of standalone CLI (0.8\% session-normalized) with \code{ManagedStats.check} active, seqlock polls take 2.0\,ns (385.7\,$\mu$s p50 off-bus ANE, 120/120 exact vs.\ CPU fp32), and \code{XKV1} adds 40\,B/chunk (1.4\,s wire time at 48K; 4/4 exact 64K pairs over 7.5\,GB). Parity and profitability remain orthogonal: MLX drafting into Metal \code{llama.cpp} on Apple M1 Ultra achieves 8/8 exact arms (128/128 tokens/prompt) yet runs at 0.27$\times$ monolith, so admission declines the cut without weakening exactness.
 
 \begin{table}[t]
 \centering\scriptsize\roomy
@@ -499,7 +444,7 @@ A practical concern for LangSec-compliant inference protocols is whether strict 
 \toprule
 Mechanism & Measured Cost & Verification Scope \\
 \midrule
-Recurrent rollback ring (0 drafts, RTX 5060 Ti) & 1.9\%--2.0\% throughput tax (0.980--0.981$\times$ plain) & 72/72 legs exact on tuning and held-out panels \\
+Recurrent rollback ring (0 drafts, RTX 5060 Ti) & 1.9\%--2.0\% tax (0.980--0.981$\times$ plain) & 72/72 legs exact on tuning and held-out panels \\
 Verified door wrapper ($K{=}0$, RTX 5090) & $-$0.7\% (191.0 vs.\ 192.3 tok/s) & 48/48 replies exact; full \code{LSP1} + door path \\
 Managed worker wrapper (RTX 3090 Strata) & 2.0\% vs.\ CLI (303.79 vs.\ 309.89 tok/s; sep.\ session) & 48/48 legs exact; \code{ManagedStats.check} active \\
 Seqlock advisory poll (Apple M1 Max) & 2.0\,ns/poll; 385.7\,$\mu$s p50 off-bus ANE & 120/120 exact vs.\ CPU fp32; 0 GPU contention \\
@@ -508,30 +453,37 @@ Seqlock advisory poll (Apple M1 Max) & 2.0\,ns/poll; 385.7\,$\mu$s p50 off-bus A
 \end{tabularx}
 \end{table}
 
-Maintaining the linear recurrent rollback ring without drafting costs 1.9\%--2.0\% on RTX 5060 Ti while preserving 72/72 exact legs per panel. The Zig door and \code{LSP1} path at $K=0$ add 0.7\% on RTX 5090, and managed Strata decode stays within 2.0\% of a separate-session standalone CLI run (0.8\% normalized to each session's plain baseline) with \code{ManagedStats.check} enabled. Polling the 4\,KiB seqlock takes 2.0\,ns with zero blocking while off-bus ANE scoring executes in 385.7\,$\mu$s p50 (120/120 exact vs.\ CPU fp32). \code{XKV1} adds 40\,B per chunk header plus parallelized CRC-32 checks, accounting for 1.4\,s of wire time at 48K and 4/4 exact pairs across a 7.5\,GB payload at 64K.
-
-Parity enforcement and cost admission remain orthogonal: cross-engine MLX drafting into a \code{llama.cpp} Metal verifier on Apple M1 Ultra achieves \textbf{8/8} exact arms (128/128 tokens per prompt, 0 ID diffs) yet runs at \textbf{0.27$\times$} the monolith because Metal's 5-row verify costs 3.4--3.9 plain steps. The protocol certifies correctness unconditionally, while a separate admission layer declines unprofitable cuts.
-
 \section{Related Work}
 \label{sec:related}
 
-\paragraph{LangSec Foundations and Parser Differentials.}
-Sassaman et al.~\cite{sassaman2011halting,sassaman2013formal} and Bratus et al.~\cite{bratus2011exploit} showed that ad hoc validation turns boundaries into unintended interpreters (weird machines); Momot et al.~\cite{momot2016seven} taxonomized anti-patterns including shotgun parsing and format ambiguity, while Frankencerts~\cite{brubaker2014frankencerts} exposed TLS X.509 parser differentials. We bring these principles to multi-engine LLM state transfer and speculative verification.
+\paragraph{LangSec Hierarchy, Cavities, and ML Parser Differentials.}
+Sassaman et al.~\cite{sassaman2011halting,sassaman2013formal}, Bratus et al.~\cite{bratus2011exploit}, and Momot et al.~\cite{momot2016seven} established recognition-before-processing and cataloged weird-machine anti-patterns, while Frankencerts~\cite{brubaker2014frankencerts} exposed TLS parser differentials. Grosch, K{\"o}nig, and Lucks~\cite{grosch2017calcregular} defined Calc-Regular languages for length-prefixed binary formats, Lucas, Anantharaman, and Smith~\cite{lucas2026seventy} mapped real protocols across the post-Chomsky parsing hierarchy, Tullsen et al.~\cite{tullsen2024optiml} formalized cavities and region overlaps in \code{Optim(l)}, and \code{PICKLEFUZZER}~\cite{applegate2026picklefuzzer} uncovered 14 parser discrepancies in ML \code{pickle} implementations. \code{XKV1} applies Calc-Regular framing and cavity/overlap-free tiling directly to LLM KV and recurrent state streams.
 
-\paragraph{Verified Parsers and Format Combinators.}
-Nail~\cite{bangert2014nail}, EverParse~\cite{ramananandro2019everparse}, and Narcissus~\cite{delaware2019narcissus} generate verified binary parsers from formal format specs (C, F*, Coq). \code{XKV1} uses bounded-length, zero-backtracking recognition prior to mutation, and Section~\ref{sec:roadmap} adapts EverParse-style extraction across Python and Zig for descriptor-parameterized tensor strides, 2D span tiling, cache splicing, and recurrent rollback.
+\paragraph{Verified Parsers and Extracted Differential Oracles.}
+Hammer~\cite{patterson2017hammer}, Nail~\cite{bangert2014nail}, EverParse~\cite{ramananandro2019everparse}, Narcissus~\cite{delaware2019narcissus}, and DaeDaLus~\cite{diatchki2024daedalus} construct safe binary parsers from declarative specs. Most closely related is O'Connor's \code{CBCL}~\cite{oconnor2026cbcl}, which formalizes a DCFL agent protocol in Lean 4 and differentially tests an extracted Lean binary (\code{cbcl-parse}) against Rust. We adopt this Lean-oracle differential methodology for Calc-Regular tensor/state framing (\code{xkv-wire-oracle} vs.\ \fpath{xkv/wire.py}) while also proving speculative rollback and lock-free advisory invariants.
 
-\paragraph{Formal Verification of ML Systems and \texorpdfstring{AI$\times$FM}{AIxFM}.}
-Blaze~\cite{singh2026blaze} (22 hash-anchored Lean~4 theorems and Z3/IR checks), SamePath~\cite{wang2026samepath} (cross-GPU deterministic reductions), and BitExact LLM~\cite{mao2026bitexact} (bit-identical BF16 inference with cryptographic receipts) target single-runtime lowering and numerics. \code{OECP-1} and \code{XKV1} verify the \emph{cross-engine protocol boundary} while calibrating hardware numerics empirically, and \code{TwinAudit.lean}/\code{verify.py} defends the \texorpdfstring{AI$\times$FM}{AIxFM} contract boundary.
+\paragraph{\texorpdfstring{AI$\times$FM}{AIxFM}, Spec Quality, and Deterministic ML.}
+PARVAL~\cite{zheng2025parval} uses multi-agent LLMs to check RFC-vs-code parser conformance, Vanegue~\cite{vanegue2026llmspec} analyzed LLM specification synthesis and circularity risks, and Meng Xu~\cite{xu2024move} distinguished abstracting specs from denotational code mirrors in Diem. \code{TwinAudit.lean} and git-anchored \fpath{Specs/} mechanically guard the \texorpdfstring{AI$\times$FM}{AIxFM} contract boundary. Blaze~\cite{singh2026blaze}, SamePath~\cite{wang2026samepath}, and BitExact LLM~\cite{mao2026bitexact} target single-runtime compilation and numeric determinism; \code{OECP-1}/\code{XKV1} verify the cross-engine protocol seam.
 
-\paragraph{LLM Serving and KV Disaggregation Systems.}
-Serving engines (vLLM~\cite{kwon2023vllm}, SGLang~\cite{zheng2024sglang}), disaggregated systems (DistServe~\cite{zhong2024distserve}, Mooncake~\cite{qin2025mooncake}), and KV layers (CacheGen~\cite{liu2024cachegen}, LMCache~\cite{liu2025lmcache}) optimize throughput and offloading without a fail-closed cross-engine recognizer or verified rollback contract. Speculative decoding~\cite{leviathan2023speculative,chen2023speculative} assumes lossless verification mathematically, yet stock batched GPU kernels frequently diverge in practice; \code{OECP-1} and \code{XKV1} add quantization honesty, canonical tokenizer identity, and machine-checked rollback safety.
+\paragraph{LLM Serving and KV Disaggregation.}
+vLLM~\cite{kwon2023vllm}, SGLang~\cite{zheng2024sglang}, DistServe~\cite{zhong2024distserve}, Mooncake~\cite{qin2025mooncake}, CacheGen~\cite{liu2024cachegen}, and LMCache~\cite{liu2025lmcache} optimize serving throughput and KV transfer without a verified fail-closed recognizer or rollback contract. Speculative decoding~\cite{leviathan2023speculative,chen2023speculative} assumes lossless verification mathematically; we enforce it across heterogeneous engines via calibration, honest quantization, and machine-checked rollback proofs.
 
 \section{Conclusion}
 \label{sec:conclusion}
 
-Cross-engine KV handoffs, speculative verification loops, and accelerator sidecars are untrusted boundaries that reproduce classic LangSec failures when built on ad hoc metadata and uncalibrated batching. Applying LangSec discipline and formal verification is practical and low-overhead: \code{XKV1} bounds wire recognition before state mutation or prefix publication; \code{OECP-1} ships canonical tokenizer identity (\code{OECP\_\allowbreak VOCAB\_\allowbreak PROBE\_\allowbreak V1}), honest quantization, calibrated verify widths, C99/\code{uds\_\allowbreak bin}/\code{cxl\_\allowbreak shm} bindings, and 12 wired fail-closed error codes; and 44 Lean 4.35.0 theorems, a bounded TLA+ model, tamper-resistant \texorpdfstring{AI$\times$FM}{AIxFM} auditing (\code{TwinAudit.lean}/\code{verify.py}), and 10 SHA-256 source pins caught a shipped rollback-trim defect at 0.7\%--2.0\% steady-state overhead. Unifying the \code{XKV1} recognizer across Python and Zig and extending \code{oecp-verify} to binary UDS/SHM transports are our next steps toward end-to-end verified cross-engine inference.
+Cross-engine KV handoffs, speculative verification loops, and accelerator sidecars are untrusted boundaries that reproduce classic LangSec failures when built on ad hoc metadata and uncalibrated batching. Applying LangSec discipline and formal verification is practical and low-overhead: \code{XKV1} combines a Regular outer automaton, Calc-Regular pre-read length framing, hardened strict-JSON descriptors, and $O(N + C\log C)$ CRC-32 and cavity/overlap-free tiling; \code{OECP-1} ships canonical tokenizer identity, honest quantization, calibrated verify widths, C99/\code{uds\_\allowbreak bin}/\code{cxl\_\allowbreak shm} bindings, and 12 fail-closed error codes; and 54 Lean 4.35.0 theorems (including a verified \code{XKV1} recognizer differentially tested via \code{xkv-wire-oracle} with 34/34 agreement against \fpath{wire.py}), TLA+, \code{TwinAudit.lean}, and 10 SHA-256 source pins caught a real rollback-trim bug at 0.7\%--2.0\% steady-state overhead.
 
+\section*{Availability}
+Specifications, Lean 4.35.0 proofs, \code{TwinAudit.lean}, \code{xkv-wire-oracle}, TLA+ models, C99/Python/Zig code, and pinned receipts are public at \url{https://github.com/joshuaswarren/neuralsplice}. All gates reproduce from repo root:
+(1) \code{python3 formal/lean/verify\_\allowbreak pin.py};
+(2) \code{python3 formal/lean/verify.py} and \code{python3 -m unittest formal/lean/tests/verify\_\allowbreak regressions.py};
+(3) \code{pytest formal/test\_\allowbreak spec\_\allowbreak fabric\_\allowbreak rollback.py};
+(4) \code{XKV\_\allowbreak REQUIRE\_\allowbreak LEAN\_\allowbreak ORACLE=1 pytest xkv-bridge/tests/unit}, \code{pytest oecp/tests}, \code{make -C oecp/c test test-asan}.
+
+\section*{Acknowledgments}
+\textbf{AI Disclosure:} Per IEEE PSPB policy and the LangSec 2026 precedent~\cite{oconnor2026cbcl}, generative AI assistants (Anthropic Claude, OpenAI Codex, and Google Gemini models) assisted with manuscript editing, Lean 4 proof engineering, differential tests, and implementation hardening. Every theorem, oracle check, and claim was mechanically verified by Lean 4.35.0, \code{TwinAudit.lean}, \code{leanchecker}, TLC, and repo tests, and reviewed by the human author, who takes full responsibility for the work.
+
+\renewcommand{\IEEEbibitemsep}{0pt plus 0.2pt}
 \bibliographystyle{IEEEtran}
 \bibliography{references}
 
