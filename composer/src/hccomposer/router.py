@@ -93,6 +93,36 @@ def _root_digest(root_ids: Sequence[int], group_id: str | None = None) -> str:
     if group_id:
         raw = group_id.encode("utf-8") + b"\x00" + raw
     return hashlib.sha256(raw).hexdigest()[:16]
+
+
+# Qwen4's chat template renders the reasoning-effort instruction in the leading
+# system turn, so the effort level lands at token index 9 of the prompt. A
+# mid-session change rewrites that token and invalidates the entire retained
+# radix KV prefix - the lease is evidence for a prefix that no longer exists.
+QWEN4_EFFORT_TOKEN_INDEX = 9
+DEFAULT_REASONING_EFFORT = "high"  # Qwen4 THINKING_MAPPING default (None, None)
+_EFFORT_ALIASES = {"none": "off", "minimal": "low", "medium": "high", "max": "xhigh"}
+
+
+def _reasoning_effort(body: Mapping[str, Any]) -> str | None:
+    """The Qwen4 reasoning effort a request renders, in the encoder's vocabulary
+    (off/low/high/xhigh). Reads `reasoning_effort` or
+    `chat_template_kwargs.reasoning_effort`, folds the chat door's aliases, and
+    treats enable_thinking=False as off. None when the request says nothing."""
+    kwargs = body.get("chat_template_kwargs")
+    kwargs = kwargs if isinstance(kwargs, Mapping) else {}
+    raw = kwargs.get("reasoning_effort", body.get("reasoning_effort"))
+    enable = kwargs.get("enable_thinking", body.get("enable_thinking"))
+    if raw is not None:
+        if not isinstance(raw, str) or not raw.strip():
+            raise RouteError(400, "reasoning_effort must be a non-empty string")
+        effort = raw.strip().lower()
+        return _EFFORT_ALIASES.get(effort, effort)
+    if enable is False:
+        return "off"
+    return None
+
+
 T = TypeVar("T")
 
 
@@ -348,6 +378,10 @@ class Router:
         # 1:1 (it is the visit index), so only outcomes need their own counters.
         self._kv_hits = 0
         self._kv_refusals = 0
+        # Qwen4 token-9 session pin: the reasoning_effort a warm session
+        # rendered, so a mid-session change can warn and drop the prefix
+        # leases that the rewritten token 9 invalidated.
+        self._session_effort: dict[str, str] = {}
         # Host-RAM conversation parking (--conversation-cache-mib): evicted,
         # expired, dropped or migrated roots leave composer-side evidence here
         # so a returning session re-admits its lease instead of going cold.
@@ -539,6 +573,7 @@ class Router:
             for key in keys:
                 self._park_root(key, self._roots[key])
                 del self._roots[key]
+            self._session_effort.pop(session, None)
             return len(keys)
 
     def _kv_tokens_used(self) -> int:
@@ -677,6 +712,36 @@ class Router:
             lease.dead = False
             self._kv_hits += 1
             return lease, 0, False
+
+    def _pin_reasoning_effort(self, session: str, effort: str | None) -> dict[str, str] | None:
+        """Pin a Qwen4 session's reasoning_effort; warn and drop warm leases on change.
+
+        Token index 9 of the rendered prompt encodes the effort level, so a
+        mid-session change rewrites that token and invalidates the entire radix
+        KV prefix: the session's warm leases are evidence for a prefix the
+        engine can no longer resume. A change on a warm session warns, drops
+        those leases so the next admission is a cold re-fill (never a false
+        hit), and re-pins the new effort. Returns {"from", "to"} on a change.
+        """
+        if effort is None:
+            return None
+        now = time.monotonic()
+        with self._retry_lock:
+            pinned = self._session_effort.get(session)
+            warm = [key for key, lease in self._roots.items()
+                    if lease.session == session and lease.expires_at > now]
+            self._session_effort[session] = effort
+            if not warm or pinned is None or pinned == effort:
+                return None
+            for key in warm:
+                del self._roots[key]
+        print(
+            f"composer: session {session!r} changed reasoning_effort {pinned} -> {effort} on a warm "
+            f"Qwen4 session; token {QWEN4_EFFORT_TOKEN_INDEX} invalidates the retained radix KV prefix "
+            f"({len(warm)} lease(s) dropped)",
+            file=sys.stderr, flush=True,
+        )
+        return {"from": pinned, "to": effort}
 
     def _release_root(self, lease: _RootLease) -> None:
         """End an in-flight hold so the lease becomes evictable again."""
@@ -866,6 +931,12 @@ class Router:
                 raise RouteError(400, "group_id must be a non-empty string")
             if session is None or root_prefix is None:
                 raise RouteError(400, "group_id scopes a root lease and requires session and root_prefix")
+        # Qwen4 token-9 pin: reasoning_effort is rendered into the leading
+        # system turn, so a mid-session change invalidates the whole retained
+        # radix KV prefix. Warn and drop the stale leases before any routing
+        # bias reads them; the new effort is pinned for the next turn.
+        effort_repin = self._pin_reasoning_effort(session, _reasoning_effort(body)) \
+            if session is not None and root_prefix is not None else None
         healthy = self._healthy_engines()
         if not healthy:
             raise RouteError(503, "no engine is healthy")
@@ -973,6 +1044,8 @@ class Router:
             composer["fallback"] = fallback
         if group_id is not None:
             composer["group_id"] = group_id
+        if effort_repin is not None:
+            composer["reasoning_effort_repin"] = effort_repin
         if self._convcache is not None:
             composer["conversation_cache"] = self._convcache.stats()
         # Native /completion replies carry content/tokens but no choices -

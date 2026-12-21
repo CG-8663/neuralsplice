@@ -141,7 +141,11 @@ message with the matching `tool_call_id`. Function arguments are a JSON string;
 the client, not the server, decides whether to execute the call. Read the answer
 from `content` and thinking output from `reasoning_content` (the same fields on
 SSE `delta`). To disable thinking, send `chat_template_kwargs: {"enable_thinking":
-false}` or `reasoning_effort: "none"`.
+false}` or `reasoning_effort: "none"`. The Qwen4 template renders the reasoning
+effort into the leading system turn, so the effort lands at token 9 of the
+prompt: changing `reasoning_effort` mid-session on a warm root invalidates the
+whole retained radix KV prefix. The prefix router warns, drops the session's
+warm leases so the next admission is a cold re-fill, and pins the new effort.
 
 For images, configure a separate, already-running **local GPU vision server**:
 
