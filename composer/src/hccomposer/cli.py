@@ -32,6 +32,7 @@ from hccomposer import (
     strata_sdk,
 )
 from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff
+from hccomposer.mtp_bench import BONSAI_PTQ1, DEFAULT_WIDTHS, run_mtp_bench
 from hccomposer.hardware import probe_host
 from hccomposer.parity import ParityLedger, run_parity_gate
 from hccomposer.planfile import identity_fingerprint, load_modes
@@ -178,6 +179,39 @@ def _bench(args: argparse.Namespace) -> int:
                 out["vs_baseline"] = _vs_baseline(points, base_points)
     _emit(out)
     _bench_table(args.name, points, baseline)
+    return 0
+
+
+def _width_list(text: str) -> tuple[int, ...]:
+    try:
+        widths = tuple(int(part) for part in text.split(",") if part)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("widths must be comma-separated integers") from error
+    if widths != tuple(sorted(set(widths))) or not widths or widths[0] < 1:
+        raise argparse.ArgumentTypeError("widths must be unique, ascending and >= 1")
+    return widths
+
+
+def _mtp_bench(args: argparse.Namespace) -> int:
+    engine = OpenAICompletions(args.url, args.model)
+    try:
+        report = run_mtp_bench(
+            engine,
+            args.widths,
+            clock=time.perf_counter,
+            row_length=args.row_length,
+            seed=args.seed,
+        )
+    except (OSError, ValueError) as error:
+        print(f"splice mtp-bench: {type(error).__name__}: {error}", file=sys.stderr)
+        return 1
+    _emit(asdict(report))
+    print(
+        f"mtp-bench {report.model}: acceptance {report.acceptance:.3f} "
+        f"({report.accepted}/{report.drafted}) at {report.widths[-1]} rows, "
+        f"{report.committed_per_ms:.4f} committed/ms",
+        file=sys.stderr,
+    )
     return 0
 
 
@@ -1389,6 +1423,17 @@ def _parser() -> argparse.ArgumentParser:
         "'auto' probes the watched ports and picks the first other healthy engine",
     )
     command.set_defaults(run=_bench)
+
+    command = commands.add_parser(
+        "mtp-bench",
+        help="measure multi-row batched verify and the built-in MTP head of a PTQ1_0 pack",
+    )
+    command.add_argument("url")
+    command.add_argument("--model", default=BONSAI_PTQ1)
+    command.add_argument("--widths", type=_width_list, default=DEFAULT_WIDTHS)
+    command.add_argument("--row-length", type=int, default=8)
+    command.add_argument("--seed", type=int, default=242, help="row seed; 242 is Workbook #242")
+    command.set_defaults(run=_mtp_bench)
 
     command = commands.add_parser("plan", help="crossover segments and the chosen mode from a plan file")
     command.add_argument("config", type=Path)
