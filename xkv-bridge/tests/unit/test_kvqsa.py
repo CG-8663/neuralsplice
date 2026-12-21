@@ -183,3 +183,135 @@ def test_cli_mask_and_plan(tmp_path):
         [sys.executable, str(KVQSA_PY), "mask", '{"sliding_window": 1}'],
         capture_output=True, text=True)
     assert bad.returncode == 2 and "layer count" in bad.stderr
+
+
+# --- cross-source verification: parked id lists vs wire bitsets -------
+
+def test_summary_from_ids_canonicalizes_order_and_dupes():
+    s = kvqsa.summary_from_ids([9, 2, 9, 5], page_tokens=16, n_pages=100,
+                               top_k=8)
+    assert s.selected == (2, 5, 9)
+
+
+def test_summary_from_ids_refuses_out_of_range_and_overbudget():
+    with pytest.raises(ValueError, match="out of range"):
+        kvqsa.summary_from_ids([100], page_tokens=16, n_pages=100, top_k=8)
+    with pytest.raises(ValueError, match="exceed top_k"):
+        kvqsa.summary_from_ids([1, 2, 3], page_tokens=16, n_pages=100,
+                               top_k=2)
+
+
+def _blob(ids, n_pages=128, page_tokens=16, top_k=8):
+    return kvqsa.encode_summary(
+        kvqsa.QsaSummary(page_tokens=page_tokens, n_pages=n_pages,
+                         top_k=top_k, selected=tuple(sorted(ids))))
+
+
+def test_verify_summary_ok_on_id_list_round_trip():
+    ids = [3, 40, 100]
+    out = kvqsa.verify_summary(ids, _blob(ids))
+    assert out["ok"] is True and out["canonical"] is True
+    assert out["decoded_ids"] == ids
+    assert out["missing_in_blob"] == [] and out["extra_in_blob"] == []
+
+
+def test_verify_summary_catches_missing_and_extra_pages():
+    out = kvqsa.verify_summary([3, 40, 100], _blob([3, 100, 111]))
+    assert out["ok"] is False
+    assert out["missing_in_blob"] == [40]
+    assert out["extra_in_blob"] == [111]
+
+
+def test_verify_summary_reports_malformed_blob_without_raising():
+    out = kvqsa.verify_summary([3], b"\x00" * 4)
+    assert out["ok"] is False and out["canonical"] is False
+    assert "reason" in out
+
+
+def test_verify_summary_reports_noncanonical_tail_bits():
+    blob = bytearray(_blob([3], n_pages=100))
+    blob[-1] |= 0x01  # n_pages=100 leaves 4 tail bits that must stay zero
+    out = kvqsa.verify_summary([3], bytes(blob))
+    assert out["ok"] is False and out["canonical"] is False
+
+
+def test_masks_agree_across_config_vocabs():
+    # Same model described once by GGUF-declared facts and once by an
+    # HF-style config with explicit layer_types — the resolved masks
+    # must agree bit-for-bit.
+    gguf = {"block_count": 8, "sliding_window": 512,
+            "sliding_window_pattern": 4}
+    hf = {"num_hidden_layers": 8, "sliding_window": 512,
+          "layer_types": ["sliding_attention"] * 3 + ["full_attention"]
+          + ["sliding_attention"] * 3 + ["full_attention"]}
+    out = kvqsa.masks_agree(gguf, hf)
+    assert out["ok"] is True
+    assert out["mask_a"]["global_layers"] == out["mask_b"]["global_layers"]
+
+
+def test_masks_agree_reports_disagreement_not_merge():
+    a = {"block_count": 8, "sliding_window": 512,
+         "sliding_window_pattern": 4}
+    b = {"block_count": 8, "sliding_window": 512,
+         "sliding_window_pattern": 2}
+    out = kvqsa.masks_agree(a, b)
+    assert out["ok"] is False
+    assert "different masks" in out["reason"]
+
+
+def test_masks_agree_reports_refused_side():
+    out = kvqsa.masks_agree({"sliding_window": 1}, HYBRID)
+    assert out["ok"] is False and "config A refused" in out["reason"]
+    out = kvqsa.masks_agree(HYBRID, {"n_layer": 0})
+    assert out["ok"] is False and "config B refused" in out["reason"]
+
+
+def test_cli_encode_then_verify_round_trip():
+    summ = {"page_tokens": 16, "n_pages": 128, "top_k": 4,
+            "selected": [3, 40, 100]}
+    enc = subprocess.run(
+        [sys.executable, str(KVQSA_PY), "encode", json.dumps(summ)],
+        capture_output=True, text=True)
+    assert enc.returncode == 0
+    blob_hex = enc.stdout.strip()
+    assert bytes.fromhex(blob_hex)[:4] == b"KQS1"
+
+    ok = subprocess.run(
+        [sys.executable, str(KVQSA_PY), "verify",
+         json.dumps([3, 40, 100]), blob_hex],
+        capture_output=True, text=True)
+    assert ok.returncode == 0
+    assert json.loads(ok.stdout)["ok"] is True
+
+    mismatch = subprocess.run(
+        [sys.executable, str(KVQSA_PY), "verify",
+         json.dumps([3, 40]), blob_hex],
+        capture_output=True, text=True)
+    assert mismatch.returncode == 1
+    assert json.loads(mismatch.stdout)["extra_in_blob"] == [100]
+
+    bad = subprocess.run(
+        [sys.executable, str(KVQSA_PY), "verify", "[3]", "deadbeef"],
+        capture_output=True, text=True)
+    assert bad.returncode == 2
+
+
+def test_cli_verify_mask_exit_codes():
+    same = subprocess.run(
+        [sys.executable, str(KVQSA_PY), "verify-mask",
+         json.dumps(HYBRID), json.dumps(dict(HYBRID))],
+        capture_output=True, text=True)
+    assert same.returncode == 0 and json.loads(same.stdout)["ok"] is True
+
+    diff = dict(HYBRID, sliding_window_pattern=2)
+    other = subprocess.run(
+        [sys.executable, str(KVQSA_PY), "verify-mask",
+         json.dumps(HYBRID), json.dumps(diff)],
+        capture_output=True, text=True)
+    assert other.returncode == 1
+
+    refused = subprocess.run(
+        [sys.executable, str(KVQSA_PY), "verify-mask",
+         json.dumps(HYBRID), '{"sliding_window": 1}'],
+        capture_output=True, text=True)
+    assert refused.returncode == 2
