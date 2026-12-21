@@ -878,6 +878,8 @@ def test_real_16gb_card_16311_mib_restores_vllm_lead():
                            dedicated_memory_bytes=16311 * 2**20),))
     recs = recommend.recommendations(inv, [], "*")
     assert recs[0].engine == "vllm"
+    # the sglang rows share the same floor: a real 16 GB card keeps them
+    assert "sglang" in {r.engine for r in recs}
 
 
 def test_zero_vram_probe_never_gates():
@@ -885,6 +887,15 @@ def test_zero_vram_probe_never_gates():
     inv = host(os="linux", machine="x86_64", cpu="x86",
                accels=(gpu("nvidia", "NVIDIA GeForce RTX 4070",
                            dedicated_memory_bytes=0),))
+    recs = recommend.recommendations(inv, [], "*")
+    assert recs[0].engine == "vllm"
+
+
+def test_negative_vram_sentinel_never_gates():
+    # a negative sentinel is an unknown probe, not a 0 GiB card
+    inv = host(os="linux", machine="x86_64", cpu="x86",
+               accels=(gpu("nvidia", "NVIDIA GeForce RTX 4070",
+                           dedicated_memory_bytes=-1),))
     recs = recommend.recommendations(inv, [], "*")
     assert recs[0].engine == "vllm"
 
