@@ -121,14 +121,52 @@ def parity_ok(reference: memoryview, got: memoryview, dtype: int) -> bool:
     return abs(na - nb) <= COS_TOL[dtype] * max(na, nb)
 
 
+def loop_colocate_groups(
+    stages: list[Stage],
+    loop_start: int,
+    loop_end: int,
+    loop_count: int,
+) -> list[tuple[int, ...]]:
+    """Stage-index groups that must share one engine for a looped trunk.
+
+    The expanded block [loop_start, loop_end + (count-1)*B) re-runs each
+    physical layer `count` times: pass p of physical layer j lands at
+    expanded index j + p*B (B = loop_end - loop_start). Every stage any
+    pass of a physical layer produces — every component — joins that
+    layer's group, so the planner cannot strand the layer's expert bank
+    across nodes (the cross-node thrash co-location exists to prevent).
+    """
+    B = loop_end - loop_start
+    if loop_count < 2 or B <= 0:
+        return []
+    hi = loop_end + (loop_count - 1) * B
+    groups: dict[int, list[int]] = {}
+    for i, s in enumerate(stages):
+        if loop_start <= s.layer < hi:
+            groups.setdefault(loop_start + (s.layer - loop_start) % B,
+                              []).append(i)
+    return sorted(tuple(v) for v in groups.values() if len(v) > 1)
+
+
 def solve(
     stages: list[Stage],
     engines: list[str],
     lat_us: dict[tuple[int, str], float],
     switch_us: dict[tuple[str, str], float],
     parity: dict[tuple[int, str], bool],
+    colocate: list[tuple[int, ...]] | None = None,
 ) -> PlanResult:
-    """Viterbi DP over stages x engines. lat_us/parity keyed (stage_idx, engine)."""
+    """Viterbi DP over stages x engines. lat_us/parity keyed (stage_idx, engine).
+
+    `colocate`: stage-index groups forced onto one engine — every looped
+    pass of a physical MoE layer, typically built by
+    `loop_colocate_groups`. Groups must tile one contiguous periodic
+    region (each group = same offset in every pass); anything else has no
+    cheap exact answer and is refused rather than approximated.
+    """
+    colocate = [tuple(sorted(g)) for g in (colocate or ()) if len(tuple(g)) > 1]
+    if colocate:
+        return _solve_colocated(stages, engines, lat_us, switch_us, parity, colocate)
     if not stages or not engines:
         raise ValueError("need at least one stage and one engine")
     inf = math.inf
@@ -174,6 +212,212 @@ def solve(
     return PlanResult(
         assignment=assign,
         total_us=last[end_engine],
+        best_single_us=best_single,
+        best_single_engine=best_engine,
+        stages=stages,
+        switched=len(set(assign)) > 1,
+    )
+
+
+def _solve_colocated(
+    stages: list[Stage],
+    engines: list[str],
+    lat_us: dict[tuple[int, str], float],
+    switch_us: dict[tuple[str, str], float],
+    parity: dict[tuple[int, str], bool],
+    groups: list[tuple[int, ...]],
+) -> PlanResult:
+    """Colocated Viterbi: every stage in a group shares one engine.
+
+    Exact when the groups tile a contiguous periodic region — the block
+    [first, last] is P identical passes of a T-position template where
+    every stage belongs to a group and group(id) depends only on the
+    template offset. All passes of a physical layer then take the same
+    engine by construction: the template engine choice e_j binds
+    positions j, j+T, ..., j+(P-1)*T at once.
+
+    Cost model per template position t and engine choice e_t:
+      - latencies fold: L'[t][e] = sum_p lat[first + t + p*T][e]
+        (e is feasible only if parity holds on EVERY pass)
+      - intra-pass transitions: P * T(e_t -> e_{t+1})
+      - pass boundaries (wrap): (P-1) * T(e_{T-1} -> e_0)
+      - free prefix/suffix runs enter/exit once at the block boundary
+    The template chain is cyclic, so endpoints (e_0, e_{T-1}) are
+    enumerated (K^2) and the interior solved by chain DP per pair.
+    """
+    inf = math.inf
+    if not stages or not engines:
+        raise ValueError("need at least one stage and one engine")
+    group_of: dict[int, int] = {}
+    for gi, g in enumerate(groups):
+        for i in g:
+            if not 0 <= i < len(stages):
+                raise ValueError(f"colocate group stage index {i} out of range")
+            if i in group_of:
+                raise ValueError(f"stage {i} appears in two colocate groups")
+            group_of[i] = gi
+    members = sorted(group_of)
+    first, last = members[0], members[-1]
+    span = last - first + 1
+    sizes = {len(g) for g in groups}
+    P = next(iter(sizes)) if len(sizes) == 1 else 0
+    T = span // P if P and span % P == 0 else 0
+    periodic = (
+        T > 0
+        and members == list(range(first, last + 1))
+        and all(group_of[first + t + p * T] == group_of[first + t]
+                for t in range(T) for p in range(1, P))
+    )
+    if not periodic:
+        raise ValueError(
+            "colocate groups must tile one contiguous periodic region: "
+            "every stage inside it belongs to a group, all groups are the "
+            "same size, and a group's stages sit at the same offset in "
+            "every pass")
+    if first + P * T != last + 1:
+        raise AssertionError("periodic tiling arithmetic")  # unreachable
+
+    def chain(idxs: list[int], init: dict[str, float]):
+        """Forward DP over stage indices; init[e] = arrival cost onto
+        idxs[0] under engine e (transition-in already priced)."""
+        rows: list[dict[str, float]] = []
+        backs: list[dict[str, str]] = []
+        for pos, i in enumerate(idxs):
+            row: dict[str, float] = {}
+            brow: dict[str, str] = {}
+            for e in engines:
+                if not parity.get((i, e), False):
+                    row[e] = inf
+                    continue
+                own = lat_us.get((i, e), inf)
+                if pos == 0:
+                    row[e] = own + init.get(e, inf)
+                    continue
+                best, best_prev = inf, ""
+                for e2, prev in rows[-1].items():
+                    if prev == inf:
+                        continue
+                    cand = prev + (0.0 if e2 == e else switch_us.get((e2, e), inf))
+                    if cand < best:
+                        best, best_prev = cand, e2
+                if best_prev:
+                    row[e] = best + own
+                    brow[e] = best_prev
+                else:
+                    row[e] = inf
+            rows.append(row)
+            backs.append(brow)
+        return rows, backs
+
+    # per-template-position effective latency (feasible iff parity on all P)
+    lat_t = {
+        (t, e): (sum(lat_us.get((first + t + p * T, e), inf) for p in range(P))
+                 if all(parity.get((first + t + p * T, e), False) for p in range(P))
+                 else inf)
+        for t in range(T) for e in engines
+    }
+
+    prefix_idx = list(range(first))
+    pre_rows, pre_backs = chain(prefix_idx, {e: 0.0 for e in engines})
+    suffix_idx = list(range(last + 1, len(stages)))
+
+    def entry_cost(e0: str) -> tuple[float, str]:
+        """Min cost of the free prefix plus the transition onto e0."""
+        if not prefix_idx:
+            return 0.0, ""
+        best, src = inf, ""
+        for ep, prev in pre_rows[-1].items():
+            if prev == inf:
+                continue
+            cand = prev + (0.0 if ep == e0 else switch_us.get((ep, e0), inf))
+            if cand < best:
+                best, src = cand, ep
+        return best, src
+
+    best_total, pick = inf, None
+    for e0 in engines:
+        if lat_t[(0, e0)] == inf:
+            continue
+        ent, pre_engine = entry_cost(e0)
+        if ent == inf:
+            continue
+        for eL in engines:
+            if lat_t[(T - 1, eL)] == inf or (T == 1 and eL != e0):
+                continue
+            # interior template chain: t=0 pinned e0, t=T-1 pinned eL,
+            # intra-pass transitions weighted by P
+            trows: list[dict[str, float]] = [{e0: lat_t[(0, e0)]}]
+            tbacks: list[dict[str, str]] = [{}]
+            for t in range(1, T):
+                allowed = (eL,) if t == T - 1 else engines
+                row, brow = {}, {}
+                for e in allowed:
+                    if lat_t[(t, e)] == inf:
+                        continue
+                    best, bp = inf, ""
+                    for e2, prev in trows[-1].items():
+                        if prev == inf:
+                            continue
+                        cand = prev + (0.0 if e2 == e
+                                       else P * switch_us.get((e2, e), inf))
+                        if cand < best:
+                            best, bp = cand, e2
+                    if bp:
+                        row[e] = best + lat_t[(t, e)]
+                        brow[e] = bp
+                trows.append(row)
+                tbacks.append(brow)
+            inner = trows[-1].get(eL, inf)
+            if inner == inf:
+                continue
+            wrap = (P - 1) * (0.0 if eL == e0
+                              else switch_us.get((eL, e0), inf))
+            if suffix_idx:
+                suf_rows, suf_backs = chain(
+                    suffix_idx,
+                    {e: (0.0 if e == eL else switch_us.get((eL, e), inf))
+                     for e in engines})
+                tail = min(suf_rows[-1].values(), default=inf)
+            else:
+                suf_rows, suf_backs = [], []
+                tail = 0.0
+            total = ent + inner + wrap + tail
+            if total < best_total:
+                template = [eL]
+                for t in range(T - 1, 0, -1):
+                    template.append(tbacks[t][template[-1]])
+                template.reverse()
+                suf_end = (min(suf_rows[-1], key=suf_rows[-1].get)
+                           if suffix_idx else "")
+                best_total, pick = total, (e0, eL, template, pre_engine,
+                                          suf_rows, suf_backs, suf_end)
+    if pick is None or best_total == inf:
+        raise RuntimeError("no feasible colocated assignment: parity gate "
+                           "excluded every engine path")
+    e0, _eL, template, pre_engine, suf_rows, suf_backs, suf_end = pick
+    assign = [""] * len(stages)
+    for i in range(first, last + 1):
+        assign[i] = template[(i - first) % T]
+    # prefix backtrack
+    e = pre_engine
+    for i in range(first - 1, -1, -1):
+        assign[i] = e
+        e = pre_backs[i].get(e)  # stage 0 has no predecessor
+    # suffix backtrack
+    e = suf_end
+    for i in range(len(stages) - 1, last, -1):
+        assign[i] = e
+        e = suf_backs[i - last - 1].get(e)
+    singles = {
+        e: sum(lat_us.get((i, e), inf) for i in range(len(stages)))
+        for e in engines
+        if all(parity.get((i, e), False) for i in range(len(stages)))
+    }
+    best_engine = min(singles, key=singles.get) if singles else e0
+    best_single = singles.get(best_engine, inf)
+    return PlanResult(
+        assignment=assign,
+        total_us=best_total,
         best_single_us=best_single,
         best_single_engine=best_engine,
         stages=stages,

@@ -218,3 +218,115 @@ def test_emit_plan_stage0_names_host(tmp_path):
     first = doc["stages"][0]
     assert "None" not in str(first["channel_in"])
     assert first["channel_in"].startswith("host-to-")
+
+
+# -------------------------------------------------- looped co-location ----
+
+def _expanded_loop_stages(n_expanded=12):
+    """One moe stage per expanded layer; block [2,10) = phys 2..5 x2 passes."""
+    return [Stage(ly, "moe") for ly in range(n_expanded)]
+
+
+def test_loop_colocate_groups_maps_each_pass_to_its_physical_layer():
+    stages = _expanded_loop_stages()
+    groups = planner.loop_colocate_groups(stages, 2, 6, 2)
+    assert groups == [(2, 6), (3, 7), (4, 8), (5, 9)]
+    # count<2 or an empty block yields no constraints
+    assert planner.loop_colocate_groups(stages, 2, 6, 1) == []
+    assert planner.loop_colocate_groups(stages, 2, 2, 3) == []
+
+
+def test_loop_colocate_groups_covers_every_component_of_a_pass():
+    stages = [Stage(ly, c) for ly in range(12) for c in ("attn", "moe")]
+    groups = planner.loop_colocate_groups(stages, 2, 6, 2)
+    # phys 4 -> expanded layers 4 and 8, components attn+moe each
+    assert groups[2] == (8, 9, 16, 17)
+
+
+def _loop_inputs(engines, stages, lat_map, sw=5.0):
+    return _inputs(engines, stages, lat_map, sw)
+
+
+def test_colocated_solve_forces_all_passes_onto_one_engine():
+    # phys 4 (expanded 4 & 8) is faster split A/cpu,B/gpu; free DP splits the
+    # group, the colocated DP must keep both passes on one engine.
+    stages = _expanded_loop_stages()
+    engines = ["gpu", "cpu"]
+    lat_map = {("*", "gpu"): 5.0, ("*", "cpu"): 10.0,
+               (4, "cpu"): 1.0, (8, "gpu"): 100.0}
+    lat, sw, par = _loop_inputs(engines, stages, lat_map)
+    free = planner.solve(stages, engines, lat, sw, par)
+    # free DP keeps pass 0 on gpu (saving 4 < 10 switch) but moves pass 1 to
+    # cpu (saving 90 > 10 switch) -> the physical layer's passes split
+    assert free.assignment[4] == "gpu" and free.assignment[8] == "cpu"
+    groups = planner.loop_colocate_groups(stages, 2, 6, 2)
+    r = planner.solve(stages, engines, lat, sw, par, colocate=groups)
+    for g in groups:
+        assert len({r.assignment[i] for i in g}) == 1
+    # both passes of phys 4 ride cpu together (1+1 beats gpu 5+100)
+    assert r.assignment[4] == r.assignment[8] == "cpu"
+    assert r.assignment[0] == "gpu"
+
+
+def test_colocated_solve_wrap_transition_changes_the_template():
+    # whole model is the loop block: T=2, P=2, groups {0,2} & {1,3}.
+    stages = [Stage(ly, "moe") for ly in range(4)]
+    engines = ["A", "B"]
+    lat_map = {(i, e): (3.0 if (i % 2 == 0) == (e == "A") else 5.0)
+               for i in range(4) for e in engines}
+    # template (A,B) latencies 3+3 per pass; sw symmetric 2
+    lat, sw, par = _loop_inputs(engines, stages, lat_map, sw=2.0)
+    groups = planner.loop_colocate_groups(stages, 0, 2, 2)
+    r = planner.solve(stages, engines, lat, sw, par, colocate=groups)
+    # (A,B): lat 12 + intra 2*2 + wrap 1*2 = 18 > uniform 16 -> stays uniform
+    assert len(set(r.assignment)) == 1 and r.total_us == 16.0
+    lat, sw, par = _loop_inputs(engines, stages, lat_map, sw=1.0)
+    r = planner.solve(stages, engines, lat, sw, par, colocate=groups)
+    # (A,B): 12 + 2*1 + 1*1 = 15 < 16 -> the alternating template wins
+    assert r.assignment == ["A", "B", "A", "B"] and r.total_us == 15.0
+
+
+def test_colocated_solve_parity_must_hold_on_every_pass():
+    # engine A fails parity on pass 1 of phys 0 (stage 2) -> the whole group
+    # is B-only even though A is cheaper on pass 0.
+    stages = [Stage(ly, "moe") for ly in range(4)]
+    engines = ["A", "B"]
+    lat, sw, par = _loop_inputs(engines, stages,
+                                {("*", "A"): 1.0, ("*", "B"): 20.0})
+    par[(2, "A")] = False
+    groups = planner.loop_colocate_groups(stages, 0, 2, 2)
+    r = planner.solve(stages, engines, lat, sw, par, colocate=groups)
+    assert r.assignment[0] == r.assignment[2] == "B"
+    # group {1,3} has no parity hole -> A
+    assert r.assignment[1] == r.assignment[3] == "A"
+
+
+def test_colocated_solve_rejects_bad_group_geometry():
+    stages = _expanded_loop_stages()
+    engines = ["gpu", "cpu"]
+    lat, sw, par = _loop_inputs(engines, stages, {})
+    with pytest.raises(ValueError, match="two colocate groups"):
+        planner.solve(stages, engines, lat, sw, par, colocate=[(2, 6), (6, 8)])
+    with pytest.raises(ValueError, match="out of range"):
+        planner.solve(stages, engines, lat, sw, par, colocate=[(2, 99)])
+    # aperiodic: groups don't tile the region at one stride
+    with pytest.raises(ValueError, match="periodic"):
+        planner.solve(stages, engines, lat, sw, par, colocate=[(2, 6), (3, 9)])
+    # ungrouped stages inside the region break contiguity
+    with pytest.raises(ValueError, match="periodic"):
+        planner.solve(stages, engines, lat, sw, par, colocate=[(2, 6), (4, 8)])
+
+
+def test_colocated_solve_free_prefix_and_suffix_still_choose():
+    # block [2,10); prefix stages 0-1 faster on cpu, suffix 10-11 on gpu.
+    stages = _expanded_loop_stages()
+    engines = ["gpu", "cpu"]
+    lat_map = {("*", "gpu"): 5.0, ("*", "cpu"): 10.0,
+               (0, "cpu"): 1.0, (1, "cpu"): 1.0,
+               (10, "gpu"): 1.0, (11, "gpu"): 1.0}
+    lat, sw, par = _loop_inputs(engines, stages, lat_map, sw=5.0)
+    groups = planner.loop_colocate_groups(stages, 2, 6, 2)
+    r = planner.solve(stages, engines, lat, sw, par, colocate=groups)
+    assert r.assignment[0] == r.assignment[1] == "cpu"
+    assert r.assignment[10] == r.assignment[11] == "gpu"
+    assert len(r.assignment) == len(stages)

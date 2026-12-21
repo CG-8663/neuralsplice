@@ -617,3 +617,83 @@ def test_mlx_worker_probe_uses_the_spec_interpreter(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv("LS_MLX_LM_PY", str(bad))
     assert ar.probe_engines()["mlx-lm"]["spawnable"]
+
+
+# ------------------------------------------------- looped-MoE (WB #233) ----
+
+def _mk_looped(path, arch="inkling2_loop", n_layers=24, start=6, end=18, count=3,
+               experts=128, topk=8, **kw):
+    _mk_gguf(path, arch, n_layers, 2304, 201024, experts, topk,
+             [24] * n_layers, [8] * n_layers,
+             extra=[(f"{arch}.loop.start", 4, start),
+                    (f"{arch}.loop.end", 4, end),
+                    (f"{arch}.loop.count", 4, count),
+                    (f"{arch}.vocab_size_unpadded", 4, 200058)], **kw)
+    return path
+
+
+def test_looped_profile_exposes_geometry_and_working_set(tmp_path):
+    p = ar.profile_model(str(_mk_looped(tmp_path / "i.gguf")))
+    assert p.is_looped and (p.loop_start, p.loop_end, p.loop_count) == (6, 18, 3)
+    assert p.n_layers == 48 and p.physical_layers == 24
+    assert p.loop_span == (6, 42)
+    # ~1.75x8 unique experts/layer/token across the three passes
+    assert ar.expert_working_set(p) == 14
+    # plain MoE budgets top_k exactly; dense budgets nothing
+    m, d = tmp_path / "m.gguf", tmp_path / "d.gguf"
+    _mk_gguf(m, arch="qwen3moe", experts=128, topk=8)
+    _mk_gguf(d, arch="qwen3")
+    q = ar.profile_model(str(m))
+    assert not q.is_looped and ar.expert_working_set(q) == 8
+    assert ar.expert_working_set(ar.profile_model(str(d))) == 0
+    # working set never exceeds the bank
+    s = ar.profile_model(str(_mk_looped(tmp_path / "s.gguf", experts=4, topk=4)))
+    assert ar.expert_working_set(s) == 4
+
+
+def test_loop_keys_on_any_arch_make_it_looped(tmp_path):
+    # GLM-5.4-style: a non-inkling arch shipping the same loop.* keys
+    p = ar.profile_model(str(_mk_looped(tmp_path / "g.gguf", arch="qwen3moe",
+                                        n_layers=12, start=4, end=10, count=2)))
+    assert p.is_looped and p.loop_span == (4, 16) and p.n_layers == 18
+
+
+def test_legal_split_cut_stays_outside_the_loop_span(tmp_path):
+    p = ar.profile_model(str(_mk_looped(tmp_path / "i.gguf")))
+    # want=24 sits mid-block: every interior cut strands some physical
+    # layer's passes; the only legal cuts are <=6 or >=42
+    assert ar.legal_split_cut(p, 24) == 6
+    assert ar.legal_split_cut(p, 40) == 42
+    m = tmp_path / "m.gguf"
+    _mk_gguf(m, arch="qwen3moe")
+    q = ar.profile_model(str(m))
+    assert ar.legal_split_cut(q, 14) == 14  # non-looped: unchanged
+
+
+def test_decide_split_snapps_cut_to_the_block_boundary(tmp_path):
+    model = _mk_looped(tmp_path / "i.gguf")
+    with open(model, "ab") as f:  # pad so size_bytes clears the tiny budget
+        f.write(b"\0" * (2 * 1024 * 1024))
+    p = ar.profile_model(str(model))
+    r = ar.decide(p, _engines(), budget_gb=0.001)  # weights >> budget -> split
+    assert r.mode == "split" and r.cut == 6
+    assert any("one node" in why for why in r.reasons)
+    plan = ar.emit_plan(p, r, "loop")
+    ranges = [st["argv"][st["argv"].index("--layers") + 1]
+              for st in plan["stages"]]
+    assert ranges == ["0:6", "6:48"]
+
+
+def test_hot_experts_clamps_to_the_looped_working_set(tmp_path, monkeypatch, capsys):
+    from layersplice import splice_cli
+    model = tmp_path / "loop.gguf"
+    _mk_looped(model)
+    for key in ("SPLICE_CORE_BIN", "LS_LLAMACPP_CPU_BIN"):
+        monkeypatch.setenv(key, sys.executable)
+    args = ["serve", "--model", str(model), "--hot-experts", "8", "--dry-run"]
+    assert splice_cli.main(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    # 8 < ceil(1.75*8)=14 unique experts/layer/token over 3 passes -> clamped
+    assert out["door"][out["door"].index("--expert-heat") + 1] == "48:128:14"
+    args[args.index("8")] = "14"
+    assert splice_cli.main(args) == 0  # at the working set: no clamp

@@ -28,6 +28,7 @@ import argparse
 import glob
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
@@ -82,6 +83,31 @@ class ModelProfile:
     moe_layers: int = 0
     dsa_top_k: int = 0
     profile_only: str = ""
+    # looped trunk (inkling2_loop, GLM-5.4): physical layers
+    # [loop_start, loop_end) run loop_count passes; n_layers is the
+    # EXPANDED logical count (llama.cpp expands cache slots, not weights)
+    loop_start: int = 0
+    loop_end: int = 0
+    loop_count: int = 0
+
+    @property
+    def is_looped(self) -> bool:
+        return self.loop_count > 1 and self.loop_end > self.loop_start
+
+    @property
+    def physical_layers(self) -> int:
+        if not self.is_looped:
+            return self.n_layers
+        return self.n_layers - (self.loop_count - 1) * (self.loop_end - self.loop_start)
+
+    @property
+    def loop_span(self) -> tuple[int, int] | None:
+        """Expanded layer range [lo, hi) the loop block occupies; every
+        physical layer's passes live inside it."""
+        if not self.is_looped:
+            return None
+        return (self.loop_start,
+                self.loop_end + (self.loop_count - 1) * (self.loop_end - self.loop_start))
 
     def to_json(self):
         d = asdict(self)
@@ -333,12 +359,16 @@ def profile_gguf(path: str) -> ModelProfile:
         p.profile_only = "DwarfStar mistral5 layout needs a DwarfStar worker"
     for k, v in estimate_params(cfg).items():
         setattr(p, k, v)
-    if arch == "inkling2_loop":
-        start, end, passes = g("loop.start"), g("loop.end"), g("loop.count")
+    # Looped trunks (inkling2_loop, GLM-5.4) carry loop.start/end/count:
+    # physical layers [start, end) re-run `count` passes. Any arch may ship
+    # the keys; llama.cpp expands cache slots, not physical weights.
+    start, end, passes = g("loop.start"), g("loop.end"), g("loop.count")
+    if start or end or passes:
         if not (0 < start < end <= p.n_layers and passes >= 1):
-            raise ValueError("invalid Inkling loop geometry")
-        # llama.cpp expands cache slots, not physical weights.
-        p.n_layers += (passes - 1) * (end - start)
+            raise ValueError(f"invalid {arch} loop geometry")
+        p.loop_start, p.loop_end, p.loop_count = start, end, passes
+        if passes > 1:
+            p.n_layers += (passes - 1) * (end - start)
     p.head_dim_v = g("attention.value_length", p.head_dim)
     p.rope_theta = float(meta.get(pfx + "rope.freq_base", 0))
     if p.params_total <= 0 and p.size_bytes and cfg["num_hidden_layers"]:
@@ -572,6 +602,41 @@ def manifests(root: str, engines: list) -> dict:
 
 # ------------------------------------------------------------ decision -----
 
+# A looped MoE layer routes top_k afresh on every pass over the same physical
+# expert bank, so the unique experts one token touches on a physical layer is
+# more than top_k but far less than count*top_k — the measured footprint is
+# ~1.75x k per layer per token (Inkling-2-Mini / GLM-5.4 receipts). The hot
+# expert working set must cover it or later passes thrash cold experts.
+LOOPED_UNIQUE_FACTOR = 1.75
+
+
+def expert_working_set(p: ModelProfile) -> int:
+    """Unique experts a token touches per physical layer -> hot slots needed
+    for full residency across all of that layer's looped passes."""
+    if not (p.is_moe and p.top_k > 0 and p.num_experts > 0):
+        return 0
+    need = p.top_k * LOOPED_UNIQUE_FACTOR if p.is_looped else p.top_k
+    return min(p.num_experts, math.ceil(need))
+
+
+def legal_split_cut(p: ModelProfile, want: int) -> int:
+    """Nearest layer cut to `want` that keeps every physical layer's looped
+    passes on one node.
+
+    Expanded layer j's pass p lives at j + p*(loop_end-loop_start), so a cut
+    strictly inside [loop_start, expanded_end) always strands at least one
+    physical layer's passes across nodes — its expert bank would need to be
+    resident (and hot) on both, which is the cross-node thrash the
+    co-location rule exists to prevent.
+    """
+    want = max(1, min(want, p.n_layers - 1))
+    if not p.is_looped:
+        return want
+    lo, hi = p.loop_span
+    cands = [c for c in (lo, hi) if 0 < c < p.n_layers]
+    return min(cands, key=lambda c: (abs(c - want), c))
+
+
 DENSE_SPEC_MIN_B = 14.0     # measured boundary: spec pays at dense 14B+
 # params_total is an estimate — marketed 14B models compute to ~13.9;
 # compare with slack so the boundary includes the models it was
@@ -664,7 +729,12 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
         if whole_only:
             raise ValueError(f"{p.model_type}: over budget and no qualified layer-range split")
         r.mode = "split"
-        r.cut = max(1, p.n_layers // 2)
+        want = max(1, p.n_layers // 2)
+        r.cut = legal_split_cut(p, want)
+        if r.cut != want:
+            r.reasons.append(
+                f"cut {want}->{r.cut}: looped passes of a physical layer "
+                f"stay resident on one node (no cross-node expert thrash)")
         r.reasons.append(
             f"weights ~{w_gb:.1f}GB exceed budget {budget_gb}GB "
             f"-> layer-range split at {r.cut}/{p.n_layers}")
