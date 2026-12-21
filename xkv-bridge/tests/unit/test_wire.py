@@ -624,3 +624,125 @@ def test_prefix_hit_stream_must_start_at_the_offset():
     w2.end()
     with pytest.raises(ValueError, match="must start chunks at token"):
         wire.read(b"".join(frames2), prefix_cache=cache)
+
+
+@pytest.mark.parametrize("ftype", [0, 6, 99, 255])
+def test_reader_refuses_unknown_frame_types(ftype):
+    frames, _, _ = _stream("f16")
+    smuggled = b"".join(wire.frame(ftype, 1, (b"smuggle",)))
+    r = wire.Reader()
+    r.push(frames[0][: wire.FRAME.size], frames[0][wire.FRAME.size :])
+    with pytest.raises(ValueError, match="corrupt"):
+        r.payload_len(smuggled[: wire.FRAME.size])
+    with pytest.raises(ValueError, match="corrupt"):
+        wire.read(frames[0] + smuggled + b"".join(frames[1:]))
+
+
+def test_reader_refuses_duplicate_or_late_tokens_frames():
+    fmt, make = CASES["f16"]
+    ks, vs = make(), make()
+    # Duplicate TOKENS back-to-back
+    out: list[bytes] = []
+    w = wire.Writer(wire.collect(out), _desc(fmt))
+    w.tokens(np.arange(S))
+    w.tokens(np.arange(S))
+    with pytest.raises(ValueError, match="TOKENS"):
+        _push_all(out)
+    # Late TOKENS after CHUNK
+    out = []
+    w = wire.Writer(wire.collect(out), _desc(fmt))
+    w.chunk(0, wire.K, 0, ks[0])
+    w.tokens(np.arange(S))
+    with pytest.raises(ValueError, match="TOKENS"):
+        _push_all(out)
+    # Late TOKENS after STATE
+    desc = wire.Descriptor(
+        "test", L, H, D, D, "split_half", 1e4, S, 0, fmt, fmt,
+        kv_layers=[0, 2, 3], state_layers=[1], state_shapes={"conv": [2, 4]},
+    )
+    out = []
+    w = wire.Writer(wire.collect(out), desc)
+    w.state(1, "conv", np.zeros((2, 4), np.float32))
+    w.tokens(np.arange(S))
+    with pytest.raises(ValueError, match="TOKENS"):
+        _push_all(out)
+
+
+def test_reader_refuses_nonzero_frame_and_chunk_reserved_fields():
+    frames, _, _ = _stream("f16", chunk=S)
+    desc_payload = frames[0][wire.FRAME.size :]
+    for flags, reserved in ((1, 0), (0xFF, 0), (0, 1), (0, 0xFFFF)):
+        hdr = wire.FRAME.pack(wire.MAGIC, wire.DESCRIPTOR, flags, reserved, 0, zlib.crc32(desc_payload), len(desc_payload))
+        with pytest.raises(ValueError, match="corrupt"):
+            wire.Reader().payload_len(hdr)
+        with pytest.raises(ValueError, match="corrupt"):
+            wire.read(hdr + desc_payload + b"".join(frames[1:]))
+    # Non-zero reserved fields in CHUNK header
+    chunk_payload = frames[2][wire.FRAME.size :]
+    layer, which, _, _, a, t = wire.CHUNK.unpack(chunk_payload[: wire.CHUNK.size])
+    body = chunk_payload[wire.CHUNK.size :]
+    for res0, res1 in ((1, 0), (0, 1), (0xFF, 0xFFFF)):
+        bad_payload = wire.CHUNK.pack(layer, which, res0, res1, a, t) + body
+        bad_hdr = wire.FRAME.pack(wire.MAGIC, wire.CHUNK_FRAME, 0, 0, 2, zlib.crc32(bad_payload), len(bad_payload))
+        with pytest.raises(ValueError, match="corrupt"):
+            wire.read(frames[0] + frames[1] + bad_hdr + bad_payload + b"".join(frames[3:]))
+
+
+def test_descriptor_refuses_boolean_version_and_invalid_tensor_formats():
+    fields = json.loads(_desc(CASES["f16"][0]).to_json())
+    for bad_ver in (True, False, 1.0, "1", None):
+        with pytest.raises(ValueError, match="version"):
+            wire.Descriptor.from_json(json.dumps(dict(fields, version=bad_ver)).encode())
+    for bad_fmt in (
+        {"encoding": "unknown"},
+        {"encoding": "mlx_affine", "group_size": 0, "bits": 8, "scale_dtype": "f16"},
+        {"encoding": "mlx_affine", "group_size": -32, "bits": 8, "scale_dtype": "f16"},
+        {"encoding": "mlx_affine", "group_size": True, "bits": 8, "scale_dtype": "f16"},
+        {"encoding": "mlx_affine", "group_size": 12, "bits": 8, "scale_dtype": "f16"},
+        {"encoding": "mlx_affine", "group_size": 32, "bits": 0, "scale_dtype": "f16"},
+        {"encoding": "mlx_affine", "group_size": 32, "bits": 3, "scale_dtype": "f16"},
+        {"encoding": "mlx_affine", "group_size": 32, "bits": 8, "scale_dtype": ""},
+        {"encoding": "f16", "hadamard": 3},
+        {"encoding": "f16", "hadamard": 128},
+        {"encoding": "f16", "dim_order": ""},
+    ):
+        with pytest.raises(ValueError):
+            wire.Descriptor.from_json(json.dumps(dict(fields, k=bad_fmt)).encode())
+    # q8_0 requires head_dim divisible by 32
+    with pytest.raises(ValueError, match="q8_0"):
+        wire.Descriptor.from_json(json.dumps(dict(fields, head_dim=16, k={"encoding": "q8_0"})).encode())
+
+
+@pytest.mark.parametrize("omit_tokens", [False, True])
+def test_streaming_prefix_token_mismatch_rejected_before_any_layer_splices(omit_tokens):
+    d, frames, cache, _, _, P, T = _prefix_setup()
+    wire.read(b"".join(frames), prefix_cache=cache)
+    total = P + T
+    rng = np.random.default_rng(25)
+    d2 = wire.Descriptor(
+        "shared-model", L, H, D, D, "split_half", 1e4, total, 0, wire.TensorFormat(F16),
+        wire.TensorFormat(F16), next_token=-1, prefix_hash="abc123", tail_offset_tokens=P,
+        layer_formats=[wire.LayerFormats(k=wire.TensorFormat(Q8_0), v=wire.TensorFormat(Q8_0))
+                       if layer == 0 else wire.LayerFormats() for layer in range(L)],
+    )
+    out: list[bytes] = []
+    w = wire.Writer(wire.collect(out), d2)
+    if not omit_tokens:
+        bad_ids = np.arange(total)
+        bad_ids[0] += 1
+        w.tokens(bad_ids)
+    for layer in range(L):
+        enc = Q8_0 if layer == 0 else F16
+        w.chunk(layer, wire.K, P, encode(rng.standard_normal((H, T, D)), enc))
+        w.chunk(layer, wire.V, P, encode(rng.standard_normal((H, T, D)), enc))
+    w.end()
+
+    r = wire.Reader(prefix_cache=cache)
+    delivered: list[int] = []
+    with pytest.raises(ValueError, match="prefix token IDs"):
+        for f in out:
+            hdr = f[: wire.FRAME.size]
+            layer = r.push(hdr, f[wire.FRAME.size : wire.FRAME.size + r.payload_len(hdr)])
+            if layer is not None:
+                delivered.append(layer)
+    assert delivered == [] and r.layers == {}

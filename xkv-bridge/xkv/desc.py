@@ -20,6 +20,8 @@ VERSION = 1
 FRAME = struct.Struct("<4sBBHIIQ")  # magic, type, flags, reserved, seq, crc32, payload_len
 STATE_HEAD = struct.Struct("<II")  # model layer, kind (index in STATE_KINDS)
 STATE_KINDS = ("conv", "delta")
+ENCODINGS = ("f32", "f16", "bf16", "f8e4m3", "q8_0", "mlx_affine")
+SCALE_DTYPES = ("f16", "bf16", "f32")
 MAX_DESCRIPTOR_BYTES = 1 << 20
 
 
@@ -97,15 +99,24 @@ class Descriptor:
     @staticmethod
     def from_json(b: bytes) -> Descriptor:
         d = json.loads(b)
-        if d["version"] != VERSION:
-            raise ValueError(f"unsupported XKV version {d['version']}")
-        d["k"], d["v"] = TensorFormat(**d["k"]), TensorFormat(**d["v"])
+        if not isinstance(d, dict):
+            raise ValueError("XKV descriptor must be a JSON object")
+        ver = d.get("version")
+        if type(ver) is not int or ver != VERSION:
+            raise ValueError(f"unsupported XKV version {ver!r}")
         for name in ("n_layer", "n_head_kv", "head_dim", "head_dim_v"):
-            if type(d[name]) is not int or d[name] < 1:
+            if type(d.get(name)) is not int or d[name] < 1:
                 raise ValueError(f"{name} must be a positive integer")
         for name in ("n_tokens", "pos0"):
-            if type(d[name]) is not int or d[name] < 0:
+            if type(d.get(name)) is not int or d[name] < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
+        if not isinstance(d.get("model_id"), str) or not isinstance(d.get("rope_style"), str):
+            raise ValueError("model_id and rope_style must be strings")
+        rt = d.get("rope_theta")
+        if isinstance(rt, bool) or not isinstance(rt, (int, float)):
+            raise ValueError("rope_theta must be numeric")
+        d["k"] = _validate_tensor_format(d.get("k"), d["head_dim"])
+        d["v"] = _validate_tensor_format(d.get("v"), d["head_dim_v"])
         nt = d.get("next_token", -1)
         if type(nt) is not int or not -1 <= nt < 2**32:
             raise ValueError("next_token must be -1 or a u32 token id")
@@ -136,19 +147,53 @@ class Descriptor:
         lf = d.get("layer_formats", [])
         if not isinstance(lf, list) or len(lf) not in (0, d["n_layer"]):
             raise ValueError("layer_formats must be empty or cover n_layer")
-        d["layer_formats"] = [_layer_formats(entry) for entry in lf]
-        return Descriptor(**d)
+        d["layer_formats"] = [_layer_formats(entry, d["head_dim"], d["head_dim_v"]) for entry in lf]
+        try:
+            return Descriptor(**d)
+        except TypeError as e:
+            raise ValueError("invalid XKV descriptor fields") from e
 
 
-def _layer_formats(entry: dict | None) -> LayerFormats:
+def _validate_tensor_format(raw, head_dim: int) -> TensorFormat:
+    if not isinstance(raw, dict):
+        raise ValueError("tensor format must be an object")
+    try:
+        fmt = TensorFormat(**raw)
+    except TypeError as e:
+        raise ValueError("invalid tensor format") from e
+    if fmt.encoding not in ENCODINGS:
+        raise ValueError(f"unsupported tensor encoding {fmt.encoding!r}")
+    if not isinstance(fmt.dim_order, str) or not fmt.dim_order:
+        raise ValueError("dim_order must be a non-empty string")
+    if type(fmt.hadamard) is not int or fmt.hadamard < 0:
+        raise ValueError("hadamard must be a non-negative integer")
+    if fmt.hadamard and ((fmt.hadamard & (fmt.hadamard - 1)) != 0 or head_dim % fmt.hadamard != 0):
+        raise ValueError("hadamard must be a power of two dividing head_dim")
+    if type(fmt.group_size) is not int or fmt.group_size < 0:
+        raise ValueError("group_size must be a non-negative integer")
+    if type(fmt.bits) is not int or fmt.bits < 0:
+        raise ValueError("bits must be a non-negative integer")
+    if not isinstance(fmt.scale_dtype, str):
+        raise ValueError("scale_dtype must be a string")
+    if fmt.encoding == "mlx_affine":
+        if fmt.group_size < 1 or head_dim % fmt.group_size != 0:
+            raise ValueError("mlx_affine group_size must be a positive integer dividing head_dim")
+        if fmt.bits not in (2, 4, 8) or (head_dim * fmt.bits) % 32 != 0:
+            raise ValueError("mlx_affine bits must be 2, 4, or 8 with head_dim*bits divisible by 32")
+        if fmt.scale_dtype not in SCALE_DTYPES:
+            raise ValueError(f"unsupported mlx_affine scale_dtype {fmt.scale_dtype!r}")
+    elif fmt.encoding == "q8_0" and head_dim % 32 != 0:
+        raise ValueError("q8_0 requires head_dim divisible by 32")
+    return fmt
+
+
+def _layer_formats(entry: dict | None, head_dim: int, head_dim_v: int) -> LayerFormats:
     if entry is None:
         return LayerFormats()
     if not isinstance(entry, dict) or entry.keys() - {"k", "v"}:
         raise ValueError("layer_formats entries must name K/V overrides or be null")
-    try:
-        return LayerFormats(**{key: TensorFormat(**fmt) for key, fmt in entry.items() if fmt is not None})
-    except TypeError as e:
-        raise ValueError("invalid layer_formats tensor") from e
+    dims = {"k": head_dim, "v": head_dim_v}
+    return LayerFormats(**{key: _validate_tensor_format(fmt, dims[key]) for key, fmt in entry.items() if fmt is not None})
 
 
 def _main(argv: Sequence[str]) -> int:

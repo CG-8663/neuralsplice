@@ -39,3 +39,14 @@ def test_describe_refuses_garbage():
 def test_describe_needs_the_verb():
     out = subprocess.run([sys.executable, str(DESC_PY)], capture_output=True, text=True)
     assert out.returncode == 2
+
+
+def test_describe_refuses_boolean_version():
+    out = describe(json.dumps({**VALID, "version": True}))
+    assert out.returncode == 1 and "version" in out.stderr
+
+
+def test_describe_refuses_invalid_mlx_affine_group_size():
+    bad_k = {"encoding": "mlx_affine", "group_size": 0, "bits": 8, "scale_dtype": "f16"}
+    out = describe(json.dumps({**VALID, "k": bad_k}))
+    assert out.returncode == 1 and "group_size" in out.stderr

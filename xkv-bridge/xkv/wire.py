@@ -17,6 +17,7 @@ from .tensor import BF16, F8E4M3, F16, F32, MLX_AFFINE, Q8_0, EncodedTensor
 MAGIC = b"XKV1"
 CHUNK = struct.Struct("<IBBHII")  # layer, tensor, reserved, reserved, token_start, token_count
 DESCRIPTOR, TOKENS, CHUNK_FRAME, END, STATE = 1, 2, 3, 4, 5
+_VALID_FTYPES = (DESCRIPTOR, TOKENS, CHUNK_FRAME, END, STATE)
 K, V = 0, 1
 
 _ELEM_BYTES = {F32: 4, F16: 2, BF16: 2, F8E4M3: 1}
@@ -254,6 +255,8 @@ class Reader:
     def __init__(self, prefix_cache: dict | None = None):
         self.seq, self.done = 0, False
         self.desc: Descriptor | None = None
+        self._saw_tokens = False
+        self._saw_body = False
         self._max_payload = MAX_DESCRIPTOR_BYTES
         self._prefix_cache = prefix_cache
         self._prefix: _Prefix | None = None
@@ -263,11 +266,26 @@ class Reader:
         self.layers: dict[int, tuple[EncodedTensor, EncodedTensor]] = {}
         self.states: dict[int, dict[str, np.ndarray]] = {}
 
+    def _check_prefix_tokens(self, desc: Descriptor) -> None:
+        if self._prefix is not None and self._prefix.tokens != self.tokens[: desc.tail_offset_tokens].tobytes():
+            raise ValueError("XKV prefix token IDs changed")
+
     def payload_len(self, header: bytes | memoryview) -> int:
         """Payload length named by the next frame's header, checked before the payload is read."""
-        magic, ftype, _, _, fseq, _, n = FRAME.unpack(header)
+        if self.done:
+            raise ValueError("XKV frame after END")
+        magic, ftype, flags, reserved, fseq, _, n = FRAME.unpack(header)
         too_short = (ftype == CHUNK_FRAME and n < CHUNK.size) or (ftype == STATE and n < STATE_HEAD.size)
-        if magic != MAGIC or fseq != self.seq or n > self._max_payload or too_short or (ftype == END and n):
+        if (
+            magic != MAGIC
+            or ftype not in _VALID_FTYPES
+            or flags != 0
+            or reserved != 0
+            or fseq != self.seq
+            or n > self._max_payload
+            or too_short
+            or (ftype == END and n)
+        ):
             raise ValueError(f"corrupt XKV frame {self.seq}")
         return n
 
@@ -294,11 +312,24 @@ class Reader:
         elif self.desc is None:
             raise ValueError("XKV stream must start with a DESCRIPTOR")
         elif ftype == TOKENS:
-            self.tokens = np.frombuffer(payload, "<u4").copy()
+            if self._saw_tokens or self._saw_body:
+                raise ValueError("unexpected XKV TOKENS frame")
+            if len(payload) % 4 != 0:
+                raise ValueError(f"corrupt XKV frame {self.seq - 1}")
+            tokens = np.frombuffer(payload, "<u4").copy()
+            if len(tokens) not in (0, self.desc.n_tokens):
+                raise ValueError(f"TOKENS frame holds {len(tokens)} ids for {self.desc.n_tokens} tokens")
+            self.tokens = tokens
+            self._saw_tokens = True
+            self._check_prefix_tokens(self.desc)
         elif ftype == STATE:
+            self._saw_body = True
+            self._check_prefix_tokens(self.desc)
             self._state(self.desc, payload)
         elif ftype == END:
             self.done = True
+        else:
+            raise ValueError(f"corrupt XKV frame {self.seq - 1}")
         return None
 
     def _begin(self, desc: Descriptor) -> None:
@@ -355,7 +386,11 @@ class Reader:
         if self.done:
             raise ValueError("XKV frame after END")
         desc = self.require_desc()
-        layer, which, _, _, a, t = CHUNK.unpack(chunk_head)
+        _, ftype, flags, reserved, _, _, n = FRAME.unpack(header)
+        layer, which, res0, res1, a, t = CHUNK.unpack(chunk_head)
+        if ftype != CHUNK_FRAME or flags != 0 or reserved != 0 or res0 != 0 or res1 != 0:
+            raise ValueError(f"corrupt XKV frame {self.seq}")
+        self._check_prefix_tokens(desc)
         if layer >= desc.n_layer or which not in (K, V) or t == 0 or a + t > desc.n_tokens:
             raise ValueError(f"XKV chunk names layer {layer} tensor {which} tokens {a}+{t} outside the descriptor")
         if layer in self.layers:
@@ -363,8 +398,9 @@ class Reader:
         fmt = desc.layer_format(which, layer)
         d = desc.head_dim if which == K else desc.head_dim_v
         h = desc.n_head_kv
-        if FRAME.unpack(header)[-1] != CHUNK.size + payload_bytes(fmt, h, t, d):
+        if n != CHUNK.size + payload_bytes(fmt, h, t, d):
             raise ValueError(f"corrupt XKV frame {self.seq}")
+        self._saw_body = True
         slot = self._slot_for(desc, layer, which)
         scale = [_byte_view(np.empty(h, "<f4"))] if fmt.encoding == F8E4M3 else []
         return scale + [_byte_view(arr[i, a : a + t]) for arr in slot.arrays for i in range(h)]
@@ -378,6 +414,7 @@ class Reader:
     def record_chunk(self, chunk_head: bytes | memoryview, targets) -> int | None:
         """Record a chunk whose bytes are in targets; the caller owns its CRC check (chunk_crc_ok)."""
         self._advance()
+        self._saw_body = True
         desc = self.require_desc()
         layer, which, _, _, a, t = CHUNK.unpack(chunk_head)
         slot = self._slots[layer, which]
@@ -396,6 +433,7 @@ class Reader:
 
     def _complete(self, layer: int) -> int:
         desc = self.require_desc()
+        self._check_prefix_tokens(desc)
         slots = {K: self._slots.pop((layer, K)), V: self._slots.pop((layer, V))}
         cached = self._prefix.layers[layer] if self._prefix is not None else None
         for which, s in slots.items():
@@ -416,6 +454,7 @@ class Reader:
             raise ValueError("truncated XKV stream")
         if len(self.tokens) not in (0, desc.n_tokens):
             raise ValueError(f"TOKENS frame holds {len(self.tokens)} ids for {desc.n_tokens} tokens")
+        self._check_prefix_tokens(desc)
         for layer in range(desc.n_layer):
             if layer not in self.layers:
                 for w in (K, V):
