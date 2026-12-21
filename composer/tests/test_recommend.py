@@ -290,6 +290,7 @@ def test_run_install_executes_spec():
     ran = []
     _plan, rc = recommend.run_install(
         "vllm", auto=True, dry_run=False,
+        which=lambda tool: f"/usr/bin/{tool}",
         run=lambda argv, t: ran.append(tuple(argv)))
     assert rc == 0 and ran == [("pipx", "install", "vllm")]
 
@@ -594,7 +595,8 @@ def test_run_install_timeout():
     import subprocess
     def run(argv, t):
         raise subprocess.TimeoutExpired(list(argv), t)
-    plan, rc = recommend.run_install("vllm", auto=True, dry_run=False, run=run)
+    plan, rc = recommend.run_install("vllm", auto=True, dry_run=False, run=run,
+                                     which=lambda tool: f"/usr/bin/{tool}")
     assert rc == 4 and plan["engine"] == "vllm"
 
 

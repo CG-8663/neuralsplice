@@ -107,10 +107,16 @@ def test_windows_cpu_only_still_gets_the_portable_baseline(tmp_path, monkeypatch
     assert plan["kind"] == "brew" and plan["verify_port"] == 8080
 
 
-@pytest.mark.parametrize("gib", (256, 512))
-def test_macos_unified_memory_tiers_rank_identically(tmp_path, gib):
-    """256 GB and 512 GB Macs are the same hardware class: unified memory size
-    is collected for the host profile but does not gate the engine matrix."""
+@pytest.mark.parametrize("gib,expected", [
+    (16, ["llamacpp"]),
+    (256, ["llamacpp"]),
+    (384, ["omlx", "llamacpp"]),
+    (512, ["mlx-serve", "omlx", "llamacpp"]),
+])
+def test_macos_unified_memory_tiers_gate_huge_pack_rows(tmp_path, gib, expected):
+    """Memory tier gates only the rows whose workload cannot fit: the ~477 GB
+    DeepSeek-V4.1 pack is off the table under 500 GB, its Engram-offload row
+    needs ~320 GB resident, and the portable baseline always answers."""
     inv = probe(tmp_path, darwin_outputs(gib << 30), system="darwin")
     assert inv.ram_bytes == gib << 30
 
@@ -118,8 +124,9 @@ def test_macos_unified_memory_tiers_rank_identically(tmp_path, gib):
     assert hw.cls == "apple-silicon"
 
     recs = recommend.recommendations(inv, [], "deepseek_v41")
-    assert [r.engine for r in recs] == ["mlx-serve", "omlx", "llamacpp"]
-    assert recommend.plan_install("mlx-serve")["kind"] == "brew"
+    assert [r.engine for r in recs] == expected
+    if gib >= 500:
+        assert recommend.plan_install("mlx-serve")["kind"] == "brew"
 
 
 def test_high_memory_macos_matches_low_memory_macos(tmp_path):
@@ -187,7 +194,8 @@ def test_timed_out_install_says_retry_or_check_the_network():
     def slow(argv, timeout_s):
         raise subprocess.TimeoutExpired(list(argv), timeout_s)
 
-    _plan, rc = recommend.run_install("vllm", auto=True, dry_run=False, run=slow, err=err)
+    _plan, rc = recommend.run_install("vllm", auto=True, dry_run=False, run=slow, err=err,
+                                      which=lambda tool: f"/usr/bin/{tool}")
     assert rc == 4
     assert "timed out" in err.getvalue() and "retry" in err.getvalue()
 
@@ -237,6 +245,8 @@ def test_init_install_reports_a_failed_command_without_a_traceback(
     monkeypatch.setattr(recommend, "_default_runner", boom)
     assert cli.main(["init", "--install", "--yes"]) == 1
     captured = capsys.readouterr()
-    assert "splice init: install of" in captured.err and "failed" in captured.err
+    # run_install reports the failed command itself and returns an exit
+    # code; init keeps the rest of the plan instead of crashing.
+    assert "splice engines install:" in captured.err and "failed" in captured.err
     assert "Traceback" not in captured.err
     assert "NeuralSplice first run" in captured.out
