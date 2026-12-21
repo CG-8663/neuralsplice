@@ -183,11 +183,24 @@ extern "c" fn __ulock_wake(op: u32, addr: ?*anyopaque, wake_value: u64) c_int;
 const UL_WAIT_SHARED: u32 = 3; // UL_COMPARE_AND_WAIT_SHARED
 const UL_WAKE_ALL: u32 = 0x00000100; // ULF_WAKE_ALL
 
-fn utf8ToUtf16Buf(out: []u16, s: []const u8) ![:0]u16 {
-    if (out.len == 0) return error.NameTooLong;
-    const len = std.unicode.utf8ToUtf16Le(out[0 .. out.len - 1], s) catch return error.InvalidUtf8;
+pub fn utf8ToUtf16Buf(out: []u16, s: []const u8) error{ InvalidUtf8, NameTooLong }![:0]u16 {
+    const need = std.unicode.calcUtf16LeLen(s) catch return error.InvalidUtf8;
+    if (out.len == 0 or need >= out.len) return error.NameTooLong;
+    const len = std.unicode.utf8ToUtf16Le(out[0..need], s) catch return error.InvalidUtf8;
     out[len] = 0;
     return out[0..len :0];
+}
+
+pub fn utf16ToUtf8Buf(out: []u8, src: []const u16) error{ InvalidUtf16, NameTooLong }![]u8 {
+    var it = std.unicode.Utf16LeIterator.init(src);
+    var need: usize = 0;
+    while (it.nextCodepoint() catch return error.InvalidUtf16) |cp| {
+        const seq_len = std.unicode.utf8CodepointSequenceLength(cp) catch return error.InvalidUtf16;
+        if (need + seq_len > out.len) return error.NameTooLong;
+        need += seq_len;
+    }
+    const len = std.unicode.utf16LeToUtf8(out[0..need], src) catch return error.InvalidUtf16;
+    return out[0..len];
 }
 
 // ---------------------------------------------------------------------------
@@ -289,8 +302,7 @@ pub fn getEnvBuf(name: [:0]const u8, buf: []u8) ?[]const u8 {
         var wval: [1024]u16 = undefined;
         const n = w32.GetEnvironmentVariableW(wn.ptr, &wval, @intCast(wval.len));
         if (n == 0 or n >= wval.len) return null;
-        const len = std.unicode.utf16LeToUtf8(buf, wval[0..n]) catch return null;
-        return buf[0..len];
+        return utf16ToUtf8Buf(buf, wval[0..n]) catch null;
     }
     const raw = std.c.getenv(name.ptr) orelse return null;
     const span = std.mem.span(raw);
@@ -332,13 +344,17 @@ pub fn unsetEnv(name: [:0]const u8) void {
 
 pub fn tempDir(buf: []u8) []const u8 {
     if (is_windows) {
-        if (getEnvBuf("TEMP", buf)) |v| return trimTrailingSep(v);
-        if (getEnvBuf("TMP", buf)) |v| return trimTrailingSep(v);
+        if (getEnvBuf("TEMP", buf)) |v| {
+            if (v.len > 0) return trimTrailingSep(v);
+        }
+        if (getEnvBuf("TMP", buf)) |v| {
+            if (v.len > 0) return trimTrailingSep(v);
+        }
         var wbuf: [512]u16 = undefined;
         const n = w32.GetTempPathW(@intCast(wbuf.len), &wbuf);
         if (n > 0 and n < wbuf.len) {
-            if (std.unicode.utf16LeToUtf8(buf, wbuf[0..n])) |len| {
-                return trimTrailingSep(buf[0..len]);
+            if (utf16ToUtf8Buf(buf, wbuf[0..n])) |utf8| {
+                if (utf8.len > 0) return trimTrailingSep(utf8);
             } else |_| {}
         }
         return "C:\\Windows\\Temp";
@@ -718,8 +734,8 @@ pub fn canonicalPathHash64(path: []const u8) u64 {
             const n = w32.GetFullPathNameW(wp.ptr, @intCast(win_full.len), &win_full, null);
             if (n > 0 and n < win_full.len) {
                 var utf8_buf: [2048]u8 = undefined;
-                if (std.unicode.utf16LeToUtf8(&utf8_buf, win_full[0..n])) |len| {
-                    return hashNormalizedPath64(utf8_buf[0..len]);
+                if (utf16ToUtf8Buf(&utf8_buf, win_full[0..n])) |utf8| {
+                    return hashNormalizedPath64(utf8);
                 } else |_| {}
             }
         } else |_| {}
@@ -892,6 +908,55 @@ pub const ArgsList = struct {
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
+test "utf8ToUtf16Buf and utf16ToUtf8Buf preflight exact-fit, overlong, and multibyte inputs" {
+    // 1. Exact-fit and overlong ASCII (reproduces the 1024-byte into [1024]u16 review case).
+    var u16_big: [1024]u16 = undefined;
+    const ascii_exact: [1023]u8 = @splat('a');
+    const ascii_over: [1024]u8 = @splat('a');
+    const w_exact = try utf8ToUtf16Buf(&u16_big, &ascii_exact);
+    try std.testing.expectEqual(@as(usize, 1023), w_exact.len);
+    try std.testing.expectEqual(@as(u16, 0), u16_big[1023]);
+    try std.testing.expectError(error.NameTooLong, utf8ToUtf16Buf(&u16_big, &ascii_over));
+
+    // Empty output buffer must never panic.
+    var u16_empty: [0]u16 = undefined;
+    try std.testing.expectError(error.NameTooLong, utf8ToUtf16Buf(&u16_empty, ""));
+
+    // Reverse direction: 1023 UTF-16 units into a 256-byte buffer must return NameTooLong.
+    var u8_small: [256]u8 = undefined;
+    try std.testing.expectError(error.NameTooLong, utf16ToUtf8Buf(&u8_small, w_exact));
+    const u8_256 = try utf16ToUtf8Buf(&u8_small, w_exact[0..256]);
+    try std.testing.expectEqual(@as(usize, 256), u8_256.len);
+    try std.testing.expectError(error.NameTooLong, utf16ToUtf8Buf(&u8_small, w_exact[0..257]));
+
+    // 2. Multibyte UTF-8 + UTF-16 surrogate pair:
+    // "é" (U+00E9): 2 UTF-8 bytes, 1 UTF-16 unit
+    // "中" (U+4E2D): 3 UTF-8 bytes, 1 UTF-16 unit
+    // "😀" (U+1F600): 4 UTF-8 bytes, 2 UTF-16 units (surrogate pair)
+    // Total: 9 UTF-8 bytes, 4 UTF-16 code units (+1 NUL => needs 5 u16s).
+    const multi = "é中😀";
+    try std.testing.expectEqual(@as(usize, 9), multi.len);
+
+    var u16_fit: [5]u16 = undefined;
+    var u16_short: [4]u16 = undefined;
+    const w_multi = try utf8ToUtf16Buf(&u16_fit, multi);
+    try std.testing.expectEqual(@as(usize, 4), w_multi.len);
+    try std.testing.expectEqual(@as(u16, 0), u16_fit[4]);
+    try std.testing.expectError(error.NameTooLong, utf8ToUtf16Buf(&u16_short, multi));
+
+    // Reverse round-trip: exact 9-byte buffer succeeds, 8-byte buffer fails cleanly.
+    var u8_fit: [9]u8 = undefined;
+    var u8_short: [8]u8 = undefined;
+    const roundtrip = try utf16ToUtf8Buf(&u8_fit, w_multi);
+    try std.testing.expectEqualStrings(multi, roundtrip);
+    try std.testing.expectError(error.NameTooLong, utf16ToUtf8Buf(&u8_short, w_multi));
+
+    // Invalid UTF-8 and unpaired UTF-16 surrogate are rejected cleanly.
+    try std.testing.expectError(error.InvalidUtf8, utf8ToUtf16Buf(&u16_fit, &[_]u8{ 0xFF, 0xFE }));
+    const bad_surrogate = [_]u16{0xD800};
+    try std.testing.expectError(error.InvalidUtf16, utf16ToUtf8Buf(&u8_fit, &bad_surrogate));
+}
+
 test "hashNormalizedPath64 normalizes slashes, drive case, and trailing separators" {
     const h1 = hashNormalizedPath64("C:\\Temp\\layersplice-s1\\drv2a.shm");
     const h2 = hashNormalizedPath64("c:/temp/layersplice-s1/drv2a.shm");
