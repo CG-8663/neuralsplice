@@ -1405,6 +1405,13 @@ def serve(args) -> int:
         print(f"[splice] {exc}", file=sys.stderr)
         return 2
     if args.hot_experts:
+        ws = auto_router.expert_working_set(p)
+        if p.is_looped and args.hot_experts < ws:
+            print(f"[splice] --hot-experts {args.hot_experts} < looped working set "
+                  f"{ws} (~{auto_router.LOOPED_UNIQUE_FACTOR}x{p.top_k} unique "
+                  f"experts/layer/token over {p.loop_count} passes); clamping to {ws}",
+                  file=sys.stderr)
+            args.hot_experts = ws
         if (p.fmt != "gguf" or not 0 < args.hot_experts <= p.num_experts <= 4096
                 or not 0 < p.n_layers <= 512 or p.n_layers * args.hot_experts > args.n_ctx
                 or args.metacontroller not in ("on", "online") or args.alt_target):
