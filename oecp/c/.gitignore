@@ -1,0 +1,5 @@
+*.o
+*.a
+*.so
+test_oecp
+test_oecp_asan
