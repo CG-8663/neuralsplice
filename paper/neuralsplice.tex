@@ -111,7 +111,7 @@ The paper makes four contributions.
     (\texttt{splice tune}) (Sections~\ref{sec:arch} and~\ref{sec:tier2}).
   \item \textbf{Machine-checked protocol invariants}: Lean~4 proofs of
     lossless commit, single-use recurrent rollback, guarded scalar
-    replay, and tear-free advisory reads, with eight modeled production
+    replay, and tear-free advisory reads, with ten modeled production
     sources pinned by SHA-256 hash (Section~\ref{sec:proofs}).
   \item \textbf{A predictive cost model and multi-hardware evaluation}: one
     inequality on verify-row cost and accepted drafts accounts for every win
@@ -591,7 +591,7 @@ rollback bugs each violate a safety invariant.
 \paragraph{Trust base.}
 The theorems build on Lean \const{4.35.0} and depend only on the
 standard axioms \texttt{propext}, \texttt{Classical.choice} and
-\texttt{Quot.sound}. CI checks SHA-256 pins of eight production
+\texttt{Quot.sound}. CI checks SHA-256 pins of ten production
 sources, including the driver and llama.cpp worker. A change triggers
 model review, not a proof of source equivalence. Lean covers rollback,
 the linear recurrent ring ($W\leq4$) and seqlock publication, not CUDA
