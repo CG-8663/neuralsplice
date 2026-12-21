@@ -88,23 +88,21 @@ class ConversationCache:
         Re-parking an existing key refreshes it in place (newest boundary
         wins — the parked copy is advisory, never a resurrection)."""
         ids = tuple(int(i) for i in root_ids)
+        self._counter += 1
+        entry = ParkedRoot(engine, ids, self._counter)
+        self.parks += 1
+        if entry.size > self._cap:
+            # Count the rejection without displacing even a same-key root.
+            self.evictions += 1
+            return
         key = (session, digest)
         old = self._entries.get(key)
         if old is not None:
             self._bytes -= old.size
-        self._counter += 1
-        entry = ParkedRoot(engine, ids, self._counter)
         self._entries[key] = entry
         self._bytes += entry.size
-        self.parks += 1
-        while self._bytes > self._cap and len(self._entries) > 1:
+        while self._bytes > self._cap:
             self._evict_oldest()
-        if self._bytes > self._cap:
-            # A single entry bigger than the whole cap does not park at all —
-            # clean eviction means absent, not a partial or oversized slot.
-            self._entries.pop(key, None)
-            self._bytes -= entry.size
-            self.evictions += 1
 
     def lookup(self, session: str, digest: str,
                root_ids: Sequence[int] = ()) -> ParkedRoot | None:

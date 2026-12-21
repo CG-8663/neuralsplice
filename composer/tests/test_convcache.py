@@ -92,3 +92,18 @@ def test_byte_accounting_is_honest():
 def test_a_nonpositive_cap_is_refused():
     with pytest.raises(ValueError):
         ConversationCache(0)
+
+
+def test_oversized_admission_preserves_parked_roots_even_on_replacement():
+    cap = 2 * (ENTRY_OVERHEAD_BYTES + BYTES_PER_TOKEN)
+    cache = ConversationCache(cap)
+    cache.park("a", "d1", "apple", [1])
+    cache.park("b", "d2", "b60", [2])
+    oversized = range(cap // BYTES_PER_TOKEN + 1)
+    cache.park("c", "d3", "apple", oversized)
+    cache.park("a", "d1", "b60", oversized)
+    assert cache.peek("c", "d3") is None
+    assert len(cache) == 2 and cache.bytes == cap
+    assert cache.peek("a", "d1").root_ids == (1,)
+    assert cache.peek("b", "d2").root_ids == (2,)
+    assert cache.evictions == 2  # Only the rejected entries count.
