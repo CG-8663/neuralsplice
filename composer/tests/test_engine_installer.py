@@ -252,3 +252,94 @@ def test_init_install_reports_a_failed_command_without_a_traceback(
     assert "splice engines install:" in captured.err and "failed" in captured.err
     assert "Traceback" not in captured.err
     assert "NeuralSplice first run" in captured.out
+
+
+def _bare_host():
+    return HostInventory(
+        hostname="t", os="linux", os_release="x", machine="x86_64", cpu_model="x",
+        cpu_count=8, ram_bytes=None, accelerators=(), notes=(), probed_at=NOW)
+
+
+def _rec(engine, installable=True):
+    return SimpleNamespace(engine=engine, installable=installable)
+
+
+def test_engines_install_auto_walks_installable_candidates(monkeypatch, capsys):
+    """`install --auto` picks from the auto-installable
+    recommendations — no name, no prompt — and moves to the next
+    candidate when one cannot install."""
+    monkeypatch.setattr(cli, "probe_host", _bare_host)
+    monkeypatch.setattr(
+        recommend, "recommendations",
+        lambda *a, **k: [_rec("vllm"), _rec("tqllm", installable=False), _rec("llamacpp")])
+    tried = []
+
+    def fake_install(engine, *, auto, dry_run, **_kw):
+        tried.append((engine, auto))
+        return ({"engine": engine, "commands": []}, 0 if engine == "llamacpp" else 5)
+
+    monkeypatch.setattr(recommend, "run_install", fake_install)
+    assert cli.main(["engines", "install", "--auto"]) == 0
+    # tqllm has no automated path on this platform so it is skipped, and
+    # vllm's failure falls through to llamacpp
+    assert tried == [("vllm", True), ("llamacpp", True)]
+    err = capsys.readouterr().err
+    assert "trying the next recommendation" in err
+
+
+def test_engines_install_auto_reports_the_last_failure(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "probe_host", _bare_host)
+    monkeypatch.setattr(recommend, "recommendations",
+                        lambda *a, **k: [_rec("vllm"), _rec("llamacpp")])
+    tried = []
+
+    def fake_install(engine, *, auto, dry_run, **_kw):
+        tried.append(engine)
+        return ({"engine": engine, "commands": []}, 5)
+
+    monkeypatch.setattr(recommend, "run_install", fake_install)
+    assert cli.main(["engines", "install", "--auto"]) == 5
+    assert tried == ["vllm", "llamacpp"]
+
+
+def test_engines_install_auto_uses_top_pick_when_nothing_installable(
+        monkeypatch, capsys):
+    monkeypatch.setattr(cli, "probe_host", _bare_host)
+    monkeypatch.setattr(recommend, "recommendations",
+                        lambda *a, **k: [_rec("tqllm", installable=False)])
+    tried = []
+
+    def fake_install(engine, *, auto, dry_run, **_kw):
+        tried.append(engine)
+        return ({"engine": engine, "manual": True}, 2)
+
+    monkeypatch.setattr(recommend, "run_install", fake_install)
+    assert cli.main(["engines", "install", "--auto"]) == 2
+    assert tried == ["tqllm"]
+
+
+def test_engines_install_auto_named_engine_still_skips_the_prompt(monkeypatch):
+    monkeypatch.setattr(cli, "probe_host", _bare_host)
+
+    def must_not_ask(*a, **k):
+        raise AssertionError("--auto asked for recommendations anyway")
+
+    monkeypatch.setattr(recommend, "recommendations", must_not_ask)
+    seen = []
+
+    def fake_install(engine, *, auto, dry_run, **_kw):
+        seen.append((engine, auto))
+        return ({"engine": engine, "commands": []}, 0)
+
+    monkeypatch.setattr(recommend, "run_install", fake_install)
+    assert cli.main(["engines", "install", "vllm", "--auto"]) == 0
+    assert seen == [("vllm", True)]
+
+
+def test_engines_install_auto_no_recommendation_is_clean(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "probe_host", _bare_host)
+    monkeypatch.setattr(recommend, "recommendations", lambda *a, **k: [])
+    assert cli.main(["engines", "install", "--auto"]) == 1
+    captured = capsys.readouterr()
+    assert "no engine is recommended" in captured.err
+    assert "Traceback" not in captured.err
