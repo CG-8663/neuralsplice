@@ -6,18 +6,23 @@
 .DESCRIPTION
     Copies the five PE32+ executables produced by `zig build windows`
     (layer-splice/native/splice-core/build.zig win_bins) into a staging
-    directory and writes a sha256sum-compatible SHA256SUMS manifest.
+    directory, copies splice-core.exe to splice.exe (the name the Windows
+    service lookup uses), requires ls-worker-llamacpp.exe beside it, writes
+    a sha256sum-compatible SHA256SUMS manifest, and zips the directory.
 
     Default layout:
 
         dist/neuralsplice-windows-x86_64/
+            splice.exe
             splice-core.exe
             splice-engine-door.exe
             splice-heat-replay.exe
             splm-dump.exe
             tier2-shm-tool.exe
+            ls-worker-llamacpp.exe
             splice-windows-smoke.ps1
             SHA256SUMS
+        dist/neuralsplice-windows-x86_64.zip
 
     SHA256SUMS uses the `<hash> *<name>` binary-marker format so the same
     file verifies with GNU sha256sum -c on Linux and with
@@ -30,6 +35,11 @@
 
 .PARAMETER OutDir
     Staging/output directory for the release payload.
+
+.PARAMETER WorkerBin
+    Path to a built ls-worker-llamacpp.exe. When omitted, the script reads
+    layer-splice/native/ls-worker-llamacpp.exe. Missing worker is a hard
+    failure: the zip must not ship without it.
 
 .PARAMETER Verify
     Do not rebuild: verify an existing OutDir against its SHA256SUMS and
@@ -45,6 +55,7 @@
 param(
     [string]$ZigOut = "",
     [string]$OutDir = "",
+    [string]$WorkerBin = "",
     [switch]$Verify
 )
 
@@ -70,7 +81,13 @@ $RequiredExes = @(
 $RequiredScripts = @(
     "splice-windows-smoke.ps1"
 )
-$AllowedPayload = @($RequiredExes + $RequiredScripts)
+# splice.exe is the service-lookup name (a copy of splice-core.exe).
+# The worker is not a zig win_bin; the zip still refuses to ship without it.
+$BundledExes = @(
+    "splice.exe",
+    "ls-worker-llamacpp.exe"
+)
+$AllowedPayload = @($RequiredExes + $BundledExes + $RequiredScripts)
 
 function Assert-Payload {
     param([string]$Dir)
@@ -107,7 +124,7 @@ function Assert-Payload {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw "required payload file missing: $path"
         }
-        if ($RequiredExes -contains $name) {
+        if (($RequiredExes + $BundledExes) -contains $name) {
             # PE32+ check: every shipped binary is a Windows executable.
             $fs = [System.IO.File]::OpenRead($path)
             try {
@@ -149,6 +166,19 @@ foreach ($exe in $RequiredExes) {
     $payload += $exe
 }
 
+# service.py looks up splice.exe, not the zig artifact name.
+Copy-Item -LiteralPath (Join-Path $OutDir "splice-core.exe") -Destination (Join-Path $OutDir "splice.exe") -Force
+$payload += "splice.exe"
+
+if ([string]::IsNullOrWhiteSpace($WorkerBin)) {
+    $WorkerBin = Join-Path $PSScriptRoot "..\..\layer-splice\native\ls-worker-llamacpp.exe"
+}
+if (-not (Test-Path -LiteralPath $WorkerBin -PathType Leaf)) {
+    throw "missing ls-worker-llamacpp.exe: $WorkerBin (the zip bundles it beside splice.exe; build the Win32 worker first)"
+}
+Copy-Item -LiteralPath $WorkerBin -Destination (Join-Path $OutDir "ls-worker-llamacpp.exe") -Force
+$payload += "ls-worker-llamacpp.exe"
+
 # Ship the smoke script inside the package so the payload is self-checking.
 foreach ($scriptName in $RequiredScripts) {
     $src = Join-Path $PSScriptRoot $scriptName
@@ -166,4 +196,10 @@ $sums = foreach ($name in $payload) {
 Set-Content -LiteralPath (Join-Path $OutDir "SHA256SUMS") -Value ($sums -join "`n") -Encoding ascii
 
 Assert-Payload -Dir $OutDir
+$zip = Join-Path (Split-Path -Parent $OutDir) ((Split-Path -Leaf $OutDir) + ".zip")
+if (Test-Path -LiteralPath $zip) {
+    Remove-Item -LiteralPath $zip -Force
+}
+Compress-Archive -Path (Join-Path $OutDir "*") -DestinationPath $zip
 Write-Host "release payload staged at $OutDir"
+Write-Host "release zip: $zip"
