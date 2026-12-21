@@ -886,11 +886,142 @@ def test_install_reports_every_failure_instead_of_stopping(tmp_path):
 def test_deploy_dir_finds_the_checkout_and_accepts_explicit(tmp_path):
     found = service.deploy_dir()
     assert found is not None and (found / "splice-frontdoor.service").is_file()
+    assert (found / service.WINDOWS_HEALTHCHECK_SCRIPT).is_file()
     deploy = tmp_path / "deploy"
     deploy.mkdir()
     assert service.deploy_dir(deploy) is None  # no units inside
     (deploy / "splice-frontdoor.service").write_text("#\n")
     assert service.deploy_dir(deploy) == deploy
+
+
+def test_install_windows_places_scripts_and_registers_limited_onlogon_tasks(tmp_path):
+    deploy = service.deploy_dir()
+    assert deploy is not None
+    home = tmp_path / "home"
+    ran: list[list[str]] = []
+    report = service.install(
+        deploy, system="Windows", home=home, run=lambda argv: ran.append(argv) or "")
+    assert not report["errors"]
+    share = home / ".local" / "share" / "splice" / "deploy"
+    healthcheck = share / service.WINDOWS_HEALTHCHECK_SCRIPT
+    launcher = share / service.WINDOWS_LAUNCHER_SCRIPT
+    assert healthcheck.is_file()
+    assert launcher.is_file()
+
+    hc_text = healthcheck.read_text(encoding="utf-8")
+    assert "/v1/splice/ready" in hc_text
+    assert "Invoke-WebRequest -UseBasicParsing" in hc_text
+    assert "schtasks.exe /End /TN $RestartTask" in hc_text
+    assert "schtasks.exe /Run /TN $RestartTask" in hc_text
+
+    cmd_text = launcher.read_text(encoding="utf-8")
+    assert "route.json" in cmd_text
+    assert "--bind 127.0.0.1 --port 18092" in cmd_text
+    assert "frontdoor.log" in cmd_text
+
+    # Unprivileged ONLOGON task + watchdog task + immediate run (never /RL HIGHEST).
+    assert len(ran) == 3
+    frontdoor_cmd, watchdog_cmd, run_cmd = ran
+    assert frontdoor_cmd[:9] == [
+        "schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED",
+        "/TN", service.WINDOWS_FRONTDOOR_TASK,
+    ]
+    assert frontdoor_cmd[9] == "/TR"
+    assert str(launcher) in frontdoor_cmd[10]
+    assert "HIGHEST" not in frontdoor_cmd
+
+    assert watchdog_cmd[:11] == [
+        "schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "1", "/RL", "LIMITED",
+        "/TN", service.WINDOWS_WATCHDOG_TASK,
+    ]
+    assert watchdog_cmd[11] == "/TR"
+    assert str(healthcheck) in watchdog_cmd[12]
+    assert f'-RestartTask "{service.WINDOWS_FRONTDOOR_TASK}"' in watchdog_cmd[12]
+    assert "HIGHEST" not in watchdog_cmd
+
+    assert run_cmd == ["schtasks", "/Run", "/TN", service.WINDOWS_FRONTDOOR_TASK]
+
+
+def test_install_windows_dry_run_writes_nothing_and_lists_schtasks(tmp_path):
+    deploy = service.deploy_dir()
+    assert deploy is not None
+    home = tmp_path / "home"
+    ran: list[list[str]] = []
+    report = service.install(
+        deploy, system="Windows", home=home, dry_run=True, run=lambda argv: ran.append(argv) or "")
+    assert not report["errors"]
+    assert ran == []
+    assert not (home / ".local").exists()
+    assert any(p.endswith(service.WINDOWS_HEALTHCHECK_SCRIPT) for p in report["installed"])
+    assert any(p.endswith(service.WINDOWS_LAUNCHER_SCRIPT) for p in report["installed"])
+    assert any("/SC ONLOGON /RL LIMITED" in cmd for cmd in report["enabled"])
+
+
+def test_status_windows_parses_schtasks_query_and_missing_task(tmp_path):
+    queried: list[list[str]] = []
+
+    def fake_run(argv):
+        queried.append(argv)
+        if service.WINDOWS_FRONTDOOR_TASK in argv:
+            return (
+                "HostName:      TESTBOX\r\n"
+                "TaskName:      \\NeuralSpliceFrontdoor\r\n"
+                "Next Run Time: N/A\r\n"
+                "Status:        Running\r\n"
+            )
+        raise subprocess.CalledProcessError(1, argv)
+
+    st = service.status(system="Windows", home=tmp_path / "home", run=fake_run)
+    assert st["installed"] is True
+    assert not st["errors"]
+    assert st["units"][service.WINDOWS_FRONTDOOR_TASK]["exists"] is True
+    assert st["units"][service.WINDOWS_FRONTDOOR_TASK]["status"] == "Running"
+    assert st["units"][service.WINDOWS_WATCHDOG_TASK]["exists"] is False
+    assert st["units"][service.WINDOWS_WATCHDOG_TASK]["status"] == "NotFound"
+    assert queried == [
+        ["schtasks", "/Query", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/FO", "LIST"],
+        ["schtasks", "/Query", "/TN", service.WINDOWS_WATCHDOG_TASK, "/FO", "LIST"],
+    ]
+
+
+def test_uninstall_windows_stops_deletes_tasks_and_removes_scripts(tmp_path):
+    deploy = service.deploy_dir()
+    assert deploy is not None
+    home = tmp_path / "home"
+    service.install(deploy, system="Windows", home=home, run=lambda argv: "")
+    share = home / ".local" / "share" / "splice" / "deploy"
+    assert (share / service.WINDOWS_LAUNCHER_SCRIPT).is_file()
+    assert (share / service.WINDOWS_HEALTHCHECK_SCRIPT).is_file()
+
+    # dry_run leaves files and does not invoke schtasks
+    dry_ran: list[list[str]] = []
+    dry = service.uninstall(system="Windows", home=home, dry_run=True, run=lambda argv: dry_ran.append(argv) or "")
+    assert dry_ran == [] and not dry["errors"]
+    assert (share / service.WINDOWS_LAUNCHER_SCRIPT).is_file()
+
+    ran: list[list[str]] = []
+    report = service.uninstall(system="Windows", home=home, run=lambda argv: ran.append(argv) or "")
+    assert not report["errors"]
+    assert ran == [
+        ["schtasks", "/End", "/TN", service.WINDOWS_FRONTDOOR_TASK],
+        ["schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F"],
+        ["schtasks", "/Delete", "/TN", service.WINDOWS_WATCHDOG_TASK, "/F"],
+    ]
+    assert not (share / service.WINDOWS_LAUNCHER_SCRIPT).exists()
+    assert not (share / service.WINDOWS_HEALTHCHECK_SCRIPT).exists()
+    assert len(report["removed"]) == 2
+
+
+def test_install_windows_collects_errors_without_stopping(tmp_path):
+    deploy = tmp_path / "empty-deploy"
+    deploy.mkdir()
+
+    def boom(argv):
+        raise subprocess.CalledProcessError(1, argv)
+
+    report = service.install(deploy, system="Windows", home=tmp_path / "home", run=boom)
+    # 1 missing healthcheck.ps1 + 3 failed schtasks commands
+    assert len(report["errors"]) == 4
 
 
 # --- a first user's cold commands: one line each, and the model form works where the README names it ---
