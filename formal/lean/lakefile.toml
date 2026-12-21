@@ -7,3 +7,7 @@ name = "NeuralSplice"
 
 [[lean_lib]]
 name = "TwinAudit"
+
+[[lean_exe]]
+name = "xkv-wire-oracle"
+root = "XkvWireOracle"

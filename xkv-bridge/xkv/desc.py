@@ -10,11 +10,11 @@ plumbing that needs numpy; the descriptor schema stays canonical in exactly one 
 from __future__ import annotations
 
 import json
+import math
 import struct
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
-from math import prod
 
 VERSION = 1
 FRAME = struct.Struct("<4sBBHIIQ")  # magic, type, flags, reserved, seq, crc32, payload_len
@@ -23,6 +23,45 @@ STATE_KINDS = ("conv", "delta")
 ENCODINGS = ("f32", "f16", "bf16", "f8e4m3", "q8_0", "mlx_affine")
 SCALE_DTYPES = ("f16", "bf16", "f32")
 MAX_DESCRIPTOR_BYTES = 1 << 20
+MAX_EXTRA_KEYS = 64
+MAX_EXTRA_DEPTH = 4
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key {key!r} in XKV descriptor")
+        out[key] = value
+    return out
+
+
+def _reject_nonfinite_constant(token: str):
+    raise ValueError(f"non-finite JSON constant {token!r} in XKV descriptor")
+
+
+def _validate_extra(value: object, *, depth: int = 0) -> None:
+    if depth > MAX_EXTRA_DEPTH:
+        raise ValueError(f"extra exceeds maximum nesting depth {MAX_EXTRA_DEPTH}")
+    if isinstance(value, dict):
+        if depth == 0 and len(value) > MAX_EXTRA_KEYS:
+            raise ValueError(f"extra exceeds maximum of {MAX_EXTRA_KEYS} keys")
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise ValueError("extra keys must be strings")
+            _validate_extra(v, depth=depth + 1)
+        return
+    if isinstance(value, list):
+        for item in value:
+            _validate_extra(item, depth=depth + 1)
+        return
+    if value is None or isinstance(value, (bool, int, str)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("extra floats must be finite")
+        return
+    raise ValueError(f"unsupported extra value type {type(value).__name__}")
 
 
 @dataclass(frozen=True)
@@ -71,6 +110,7 @@ class Descriptor:
 
     @property
     def wire_start(self) -> int:
+        # `extra["prefix_hit"]` is validated as a strict bool by Descriptor.from_json.
         return self.tail_offset_tokens if self.prefix_hash and self.extra.get("prefix_hit") is True else 0
 
     def layer_format(self, which: int, layer: int) -> TensorFormat:
@@ -85,7 +125,7 @@ class Descriptor:
 
     def state_frame_bytes(self) -> int:
         """Bytes of all STATE frames, headers included."""
-        per_layer = sum(FRAME.size + STATE_HEAD.size + 4 * int(prod(s)) for s in self.state_shapes.values())
+        per_layer = sum(FRAME.size + STATE_HEAD.size + 4 * int(math.prod(s)) for s in self.state_shapes.values())
         return len(self.state_layers) * per_layer
 
     def to_json(self) -> bytes:
@@ -94,11 +134,26 @@ class Descriptor:
         for key in ("layer_formats", "prefix_hash", "tail_offset_tokens"):
             if not fields[key]:
                 del fields[key]
-        return json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+        return json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
     @staticmethod
     def from_json(b: bytes) -> Descriptor:
-        d = json.loads(b)
+        if not isinstance(b, (bytes, bytearray, memoryview)):
+            raise ValueError("XKV descriptor must be bytes")
+        if len(b) > MAX_DESCRIPTOR_BYTES:
+            raise ValueError(f"XKV descriptor exceeds {MAX_DESCRIPTOR_BYTES} bytes")
+        try:
+            text = bytes(b).decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError("XKV descriptor must be valid UTF-8") from e
+        try:
+            d = json.loads(
+                text,
+                object_pairs_hook=_no_duplicate_keys,
+                parse_constant=_reject_nonfinite_constant,
+            )
+        except json.JSONDecodeError as e:
+            raise ValueError(f"invalid XKV descriptor JSON: {e.msg}") from e
         if not isinstance(d, dict):
             raise ValueError("XKV descriptor must be a JSON object")
         ver = d.get("version")
@@ -114,7 +169,13 @@ class Descriptor:
             raise ValueError("model_id and rope_style must be strings")
         rt = d.get("rope_theta")
         if isinstance(rt, bool) or not isinstance(rt, (int, float)):
-            raise ValueError("rope_theta must be numeric")
+            raise ValueError("rope_theta must be a finite positive number")
+        try:
+            rt_f = float(rt)
+        except OverflowError as e:
+            raise ValueError("rope_theta must be a finite positive number") from e
+        if not math.isfinite(rt_f) or rt_f <= 0:
+            raise ValueError("rope_theta must be a finite positive number")
         d["k"] = _validate_tensor_format(d.get("k"), d["head_dim"])
         d["v"] = _validate_tensor_format(d.get("v"), d["head_dim_v"])
         nt = d.get("next_token", -1)
@@ -123,8 +184,12 @@ class Descriptor:
         tail = d.get("tail_offset_tokens", 0)
         if type(tail) is not int or not 0 <= tail <= d["n_tokens"]:
             raise ValueError("tail_offset_tokens must be an integer within n_tokens")
-        if not isinstance(d.get("extra", {}), dict):
+        extra = d.get("extra", {})
+        if not isinstance(extra, dict):
             raise ValueError("extra must be an object")
+        _validate_extra(extra)
+        if "prefix_hit" in extra and type(extra["prefix_hit"]) is not bool:
+            raise ValueError("extra.prefix_hit must be a boolean")
         if not isinstance(d.get("prefix_hash", ""), str):
             raise ValueError("prefix_hash must be a string")
         kv = d.get("kv_layers", [])
@@ -207,7 +272,10 @@ def _main(argv: Sequence[str]) -> int:
         print("usage: desc.py describe", file=sys.stderr)
         return 2
     try:
-        desc = Descriptor.from_json(sys.stdin.buffer.read(MAX_DESCRIPTOR_BYTES + 1))
+        raw = sys.stdin.buffer.read(MAX_DESCRIPTOR_BYTES + 1)
+        if len(raw) > MAX_DESCRIPTOR_BYTES:
+            raise ValueError(f"XKV descriptor exceeds {MAX_DESCRIPTOR_BYTES} bytes")
+        desc = Descriptor.from_json(raw)
     except Exception as e:
         print(f"desc describe: {e}", file=sys.stderr)
         return 1
