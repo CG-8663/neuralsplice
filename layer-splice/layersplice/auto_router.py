@@ -349,20 +349,21 @@ def profile_gguf(path: str) -> ModelProfile:
     raw_ftype = meta.get("general.file_type")
     ftype = int(raw_ftype) if raw_ftype is not None else -1
     p.file_type = ftype if ftype >= 0 else 0
-    _ftype_info = {
-        0: ("F32", 32.0), 1: ("F16", 16.0), 2: ("Q4_0", 4.5), 3: ("Q4_1", 5.0),
-        7: ("Q8_0", 8.5), 8: ("Q5_0", 5.5), 9: ("Q5_1", 6.0), 10: ("Q2_K", 3.0),
-        11: ("Q3_K_S", 3.5), 12: ("Q3_K_M", 3.9), 13: ("Q3_K_L", 4.3),
-        14: ("Q4_K_S", 4.4), 15: ("Q4_K_M", 4.8), 16: ("Q5_K_S", 5.5),
-        17: ("Q5_K_M", 5.7), 18: ("Q6_K", 6.6), 19: ("IQ2_XXS", 2.1),
-        20: ("IQ2_XS", 2.3), 21: ("Q2_K_S", 2.8), 22: ("IQ3_XS", 3.3),
-        23: ("IQ3_XXS", 3.1), 24: ("IQ1_S", 1.6), 25: ("IQ4_NL", 4.5),
-        26: ("IQ3_S", 3.5), 27: ("IQ3_M", 3.7), 28: ("IQ2_S", 2.5),
-        29: ("IQ2_M", 2.7), 30: ("IQ4_XS", 4.25), 31: ("IQ1_M", 1.75),
-        32: ("BF16", 16.0), 38: ("MXFP4", 4.25),
+    _ftype_names = {
+        0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1",
+        10: "Q2_K", 11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S",
+        15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K", 19: "IQ2_XXS",
+        20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS", 23: "IQ3_XXS", 24: "IQ1_S",
+        25: "IQ4_NL", 26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S", 29: "IQ2_M",
+        30: "IQ4_XS", 31: "IQ1_M", 32: "BF16", 38: "MXFP4",
     }
-    if raw_ftype is not None and ftype in _ftype_info:
-        p.quant_name, p.quant_bits = _ftype_info[ftype]
+    _ftype_bits = {
+        0: 32, 1: 16, 7: 8, 10: 4.5, 12: 5, 14: 6, 15: 4, 18: 8,
+        19: 6, 20: 4, 24: 4.5, 25: 4.5, 30: 4.25, 32: 16, 38: 4,
+    }
+    if raw_ftype is not None:
+        p.quant_name = _ftype_names.get(ftype, "")
+        p.quant_bits = _ftype_bits.get(ftype, 0)
     else:
         low_name = os.path.basename(path).lower()
         if "iq4_xs" in low_name or "iq4-xs" in low_name:
