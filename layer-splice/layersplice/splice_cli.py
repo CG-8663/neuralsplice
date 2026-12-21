@@ -719,6 +719,84 @@ def alternate_env(p: auto_router.ModelProfile, r: auto_router.Route, available: 
     return {"SPLICE_SPECHASH_PRIMARY": digest, "SPLICE_SPECHASH_ALT": digest}
 
 
+_LLAMA_KV_ALIASES = {
+    "f16": "f16", "fp16": "f16", "bf16": "bf16", "f32": "f32", "fp32": "f32",
+    "q8_0": "q8_0", "int8": "q8_0", "q8": "q8_0",
+    "q4_0": "q4_0", "q4_1": "q4_1", "q5_0": "q5_0", "q5_1": "q5_1",
+}
+_LLAMA_KV_QUANTIZED = frozenset({"q8_0", "q4_0", "q4_1", "q5_0", "q5_1"})
+
+
+def _norm_llama_kv(raw: str, flag: str) -> str:
+    val = _LLAMA_KV_ALIASES.get(raw.strip().lower())
+    if not val:
+        raise ValueError(f"unsupported {flag} value {raw!r} (want f16, q8_0/int8, bf16, f32, q4_0, q4_1, q5_0, q5_1)")
+    return val
+
+
+def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
+                     engines: dict | None = None) -> tuple[list[str], list[str], dict]:
+    """Resolve KV cache precision flags for worker and native reference arms.
+
+    Zero-flag IQ4_XS GGUF models on llama.cpp workers automatically enable
+    q8_0 INT8 KV on both ls-worker-llamacpp and the native llama-server arm
+    (with flash attention on) so exactness calibration compares matched KV
+    precision. Explicit --kv fp16 or --cache-type-k/--cache-type-v always win.
+    """
+    kv_int8 = bool(getattr(args, "kv_int8", False))
+    kv_mode = (getattr(args, "kv", "") or "").strip().lower()
+    raw_k = (getattr(args, "cache_type_k", "") or "").strip()
+    raw_v = (getattr(args, "cache_type_v", "") or "").strip()
+    if kv_mode and kv_mode not in ("fp16", "int8"):
+        raise ValueError(f"--kv must be fp16 or int8, got {kv_mode!r}")
+    if kv_int8 and kv_mode == "fp16":
+        raise ValueError("--kv-int8 conflicts with --kv fp16")
+    if kv_mode == "int8":
+        kv_int8 = True
+    explicit = kv_int8 or bool(kv_mode) or bool(raw_k) or bool(raw_v)
+    if r.engine == "strata-q4":
+        want_int8 = kv_int8
+        if raw_k or raw_v:
+            k_norm = _norm_llama_kv(raw_k or "f16", "--cache-type-k")
+            v_norm = _norm_llama_kv(raw_v or "f16", "--cache-type-v")
+            if k_norm != v_norm or k_norm not in ("f16", "q8_0"):
+                raise ValueError("strata-q4 supports symmetric fp16 or int8/q8_0 KV cache only")
+            want_int8 = (k_norm == "q8_0")
+        if want_int8:
+            precs = (engines or {}).get("strata-q4", {}).get("kv_precisions")
+            if precs is not None and "int8" not in precs:
+                raise ValueError(
+                    "installed ls-worker-strata-q4 does not advertise int8 KV support; "
+                    "rebuild ls-worker-strata-q4 or serve an IQ4_XS GGUF on ls-worker-llamacpp with --kv-int8"
+                )
+            return ["--kv-int8"], [], {"k": "int8", "v": "int8", "auto": False}
+        return [], [], {"k": "fp16", "v": "fp16", "auto": False}
+    if r.engine not in LLAMA_TARGETS:
+        if explicit:
+            raise ValueError(f"KV cache precision flags are only supported on llama.cpp and strata-q4 workers, not {r.engine}")
+        return [], [], {"k": "f16", "v": "f16", "auto": False}
+    auto = False
+    if raw_k or raw_v:
+        tk = _norm_llama_kv(raw_k or ("q8_0" if kv_int8 else "f16"), "--cache-type-k")
+        tv = _norm_llama_kv(raw_v or ("q8_0" if kv_int8 else "f16"), "--cache-type-v")
+    elif kv_int8:
+        tk, tv = "q8_0", "q8_0"
+    elif kv_mode == "fp16":
+        tk, tv = "f16", "f16"
+    elif auto_router.is_iq4_xs(p) is True:
+        tk, tv = "q8_0", "q8_0"
+        auto = True
+    else:
+        tk, tv = "f16", "f16"
+    if tk == "f16" and tv == "f16":
+        return [], [], {"k": "f16", "v": "f16", "auto": False}
+    worker_flags = ["--cache-type-k", tk, "--cache-type-v", tv]
+    native_flags = ["--cache-type-k", tk, "--cache-type-v", tv]
+    if tv in _LLAMA_KV_QUANTIZED:
+        native_flags += ["--flash-attn", "on"]
+    return worker_flags, native_flags, {"k": tk, "v": tv, "auto": auto}
+
+
 def managed_flags(args) -> list:
     """Worker flags for an in-process drafter (native/ls_managed.h). Empty
     unless --draft-spec or --draft-model asked for managed decode."""
@@ -943,7 +1021,7 @@ def find_dflash2_draft(model, roots):
     return ""
 
 
-def native_commands(args, draft="", *, embedded_mtp=False, candidates=()):
+def native_commands(args, draft="", *, embedded_mtp=False, candidates=(), kv_flags=()):
     """Only interchangeable local OpenAI servers. Explicit door contracts stay on LSP1."""
     if (getattr(args, "splice_only", False) or args.no_tokenizer or args.tokenizer_url
             or args.meta_trace or getattr(args, "tier2_shm", "") or getattr(args, "hot_experts", 0)
@@ -968,7 +1046,7 @@ def native_commands(args, draft="", *, embedded_mtp=False, candidates=()):
                 seen.add(resolved)
         commands = []
         for server in filter(None, servers):
-            plain = [server, "--ctx-size", str(args.n_ctx), "--parallel", "1", "--temp", "0", *base]
+            plain = [server, "--ctx-size", str(args.n_ctx), "--parallel", "1", "--temp", "0", *kv_flags, *base]
             commands.extend([plain, [*plain, "--spec-type", "ngram-simple"]])
             if embedded_mtp:
                 commands.append([*plain, "--spec-type", "draft-mtp"])
@@ -1461,10 +1539,17 @@ def serve(args) -> int:
     except ValueError as exc:
         print(f"[splice] {exc}", file=sys.stderr)
         return 2
+    try:
+        kv_worker_flags, kv_native_flags, kv_meta = (
+            resolve_kv_cache(p, r, args, engines) if r.engine else ([], [], {"k": "f16", "v": "f16", "auto": False})
+        )
+    except ValueError as exc:
+        print(f"[splice] {exc}", file=sys.stderr)
+        return 2
     embedded_mtp = ((p.arch == "qwen4exp" and p.nextn_layers == 1)
                     or (p.arch == "nemochonk" and p.nextn_layers in (1, 2)))
     commands = native_commands(args, draft, embedded_mtp=embedded_mtp,
-                               candidates=candidates)
+                               candidates=candidates, kv_flags=kv_native_flags)
     if r.engine and not r.verify:
         # The door must never send drafts to a worker that cannot verify them.
         args.metacontroller = "off"
@@ -1497,6 +1582,11 @@ def serve(args) -> int:
         print("--hot-experts requires a full CPU worker", file=sys.stderr)
         return 2
     plan = auto_router.emit_plan(p, r, session, args.n_ctx, args.alt_target)
+    if kv_worker_flags:
+        model_path = getattr(p, "path", None)
+        for st in plan["stages"]:
+            if st.get("engine") in (*LLAMA_TARGETS, "strata-q4") and st.get("model") == model_path:
+                st["argv"] += kv_worker_flags
     if managed:
         plan["stages"][0]["argv"] += managed
     print(f"[splice] {p.arch or args.model}: "
@@ -1575,6 +1665,7 @@ def serve(args) -> int:
         return 2
     if args.dry_run:
         out = {"session": session, "plan": plan,
+               "kv_cache": kv_meta,
                "native_candidates": commands,
                "draft_candidates": [{"method": s, "path": g} for s, g in candidates],
                "door": door_cmd, "door_env": door_env,
@@ -1715,6 +1806,14 @@ def main(argv=None) -> int:
                     help="Neural Reflex host policy (default adaptive with a draft model, else on; off with "
                          "--draft-spec); adaptive learns the draft depth from measured acceptance and round "
                          "costs, and keeps them per box")
+    sv.add_argument("--kv-int8", action="store_true",
+                    help="enable INT8 (q8_0) KV cache on llama.cpp and strata-q4 workers")
+    sv.add_argument("--kv", default="", choices=["", "fp16", "int8"],
+                    help="KV cache precision (fp16 or int8; overrides IQ4_XS zero-flag default)")
+    sv.add_argument("--cache-type-k", default="",
+                    help="K cache quantization type for llama.cpp/strata-q4 (e.g. f16, q8_0)")
+    sv.add_argument("--cache-type-v", default="",
+                    help="V cache quantization type for llama.cpp/strata-q4 (e.g. f16, q8_0)")
     sv.add_argument("--draft-spec", default="",
                     help="managed decode: llama.cpp speculator types the target worker hosts in-process "
                          "(draft-mtp, draft-dflash2, draft-simple, ngram-simple, ...)")

@@ -25,6 +25,8 @@
 #include "ls_managed.h"
 #include "chonk.h"
 #include "econ_gate.h"
+#include "ls_llama_kv.h"
+#include <fstream>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -295,6 +297,8 @@ int main(int argc, char ** argv) {
 #endif
     bool draft_chain = false;
     int n_ctx = 16384, n_threads = 0, n_gpu_layers = -1, main_gpu = 0;
+    LsLlamaKvType kv_type_k = LsLlamaKvType::F16;
+    LsLlamaKvType kv_type_v = LsLlamaKvType::F16;
     bool expert_heat = false;
     ExpertHeat heat;
     // per-seq recurrent-state snapshots for seq_rm rollback on hybrid
@@ -345,10 +349,22 @@ int main(int argc, char ** argv) {
             chonk_cache = chonk_cache_bytes(need("--chonk-cache-mib"));
             if (!chonk_cache) die("invalid --chonk-cache-mib");
         }
+        else if (a == "--cache-type-k") {
+            if (!ls_llama_parse_kv_type(need("--cache-type-k"), kv_type_k)) die("invalid --cache-type-k");
+        }
+        else if (a == "--cache-type-v") {
+            if (!ls_llama_parse_kv_type(need("--cache-type-v"), kv_type_v)) die("invalid --cache-type-v");
+        }
+        else if (a == "--kv-int8") {
+            kv_type_k = LsLlamaKvType::Q8_0;
+            kv_type_v = LsLlamaKvType::Q8_0;
+        }
         else die("unknown arg");
     }
     if (model_path.empty() || session.empty() || lo < 0)
         die("required: --model --session --layers lo:hi");
+    if (!ls_llama_kv_wire_compatible(kv_type_k, kv_type_v, !chan_kv.empty(), !chan_kv_in.empty()))
+        die("quantized KV cache (--cache-type-k/--cache-type-v/--kv-int8) is incompatible with --chan-kv/--chan-kv-in");
 #ifndef HAVE_LLAMA_COMMON
     if (!draft_spec.empty() || !draft_model.empty())
         die("--draft-spec/--draft-model need a build against llama-common");
@@ -423,6 +439,10 @@ int main(int argc, char ** argv) {
     cparams.n_ctx = (uint32_t) n_ctx;
     cparams.n_batch = (uint32_t) n_ctx;
     cparams.n_ubatch = 512;
+    cparams.type_k = ls_llama_kv_to_ggml(kv_type_k);
+    cparams.type_v = ls_llama_kv_to_ggml(kv_type_v);
+    if (ls_llama_kv_needs_flash_attn(kv_type_k, kv_type_v))
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
 #ifdef HAVE_LLAMA_CHONK
     if (chonk_cache) {
         char family[64] = {}, experts[32] = {};
@@ -564,8 +584,9 @@ int main(int argc, char ** argv) {
             break;
         }
     }
-    fprintf(stderr, "ls-worker-llamacpp: model=%s layers=%d:%d n_layers=%d n_embd=%d n_vocab=%d\n",
-            model_path.c_str(), lo, hi, n_layers, n_embd, n_vocab);
+    fprintf(stderr, "ls-worker-llamacpp: model=%s layers=%d:%d n_layers=%d n_embd=%d n_vocab=%d kv_k=%s kv_v=%s\n",
+            model_path.c_str(), lo, hi, n_layers, n_embd, n_vocab,
+            ls_llama_kv_type_name(kv_type_k), ls_llama_kv_type_name(kv_type_v));
 
     // Everything the verify-limit calibration and the drafter admission need,
     // derived before any channel exists: the peer channel files are created by
@@ -835,6 +856,15 @@ int main(int argc, char ** argv) {
     size_t              root_prompt_rows = 0;
     std::vector<uint32_t> root_history;
     uint32_t            root_gen = 0;
+    LsLlamaRootStats    root_stats{};
+    const size_t        root_max_bytes = [] {
+        if (const char * e = getenv("LS_ROOT_MAX_BYTES"); e && e[0]) {
+            const long long v = atoll(e);
+            return v > 0 ? static_cast<size_t>(v) : size_t(0);
+        }
+        std::ifstream meminfo("/proc/meminfo");
+        return ls_llama_host_root_limit(meminfo, LS_LLAMA_DEFAULT_ROOT_CAP);
+    }();
 
     /* LCP checkpoint ring: OWNED HOST images of the whole seq taken at
        prefill chunk boundaries and each prompt ingest's end — the same
@@ -866,10 +896,12 @@ int main(int argc, char ** argv) {
             }), lcp_ring.end());
         std::vector<uint8_t> buf(need);
         // some memories report a smaller size than they serialize: grow
-        // until the copy fits, exactly like the root SNAP path.
+        // until the copy fits, bounded by lcp_max_bytes.
+        const size_t grow_cap = ls_llama_snap_growth_cap(need, lcp_max_bytes);
+        if (!grow_cap) return;
         size_t wr = llama_state_seq_get_data(ctx, buf.data(), buf.size(), 0);
-        while (wr == 0 && buf.size() < (size_t) 1 << 30) {
-            buf.resize(buf.size() * 2 + 4096);
+        while (wr == 0 && buf.size() < grow_cap) {
+            buf.resize(std::min(grow_cap, buf.size() * 2 + 4096));
             wr = llama_state_seq_get_data(ctx, buf.data(), buf.size(), 0);
         }
         if (!wr) return; // soft-fail: LCP reuse is an optimization, never fatal
@@ -1147,27 +1179,35 @@ int main(int argc, char ** argv) {
             if (flags & LSP1_ROOT_DROP) {
                 root_buf.clear(); root_len = 0; root_pos = -1; root_history.clear();
                 root_live = false;
+                root_stats.on_drop();
             } else if (flags & LSP1_ROOT_SNAP) {
                 /* Host image: flags=NONE keeps the bytes in owned host RAM, so a
                    later ON_DEVICE COMMIT snapshot can never invalidate it. */
                 size_t need = llama_state_seq_get_size(ctx, 0);
-                if (root_buf.size() < need) root_buf.resize(need);
-                size_t wr = need ? llama_state_seq_get_data(ctx, root_buf.data(), root_buf.size(), 0) : 0;
-                while (wr == 0 && root_buf.size() < (size_t) 1 << 30) {
-                    root_buf.resize(root_buf.size() * 2 + 4096);
-                    wr = llama_state_seq_get_data(ctx, root_buf.data(), root_buf.size(), 0);
-                }
-                if (wr == 0) status = 2;
-                else {
-                    root_len = wr;
-                    root_pos = pos;
-                    root_prompt_rows = prompt_rows;
-                    root_history = history;
-                    root_gen += 1;
-                    root_live = true;
-                    /* The live seq must sit exactly on the frozen image for the
-                       next sibling restore to be a no-op. */
-                    snap_pos = -1;
+                const size_t grow_cap = ls_llama_snap_growth_cap(need, root_max_bytes);
+                if (!ls_llama_root_can_admit(need, root_max_bytes) || grow_cap == 0) {
+                    status = 2;
+                    root_stats.on_reject_oom();
+                } else {
+                    if (root_buf.size() < need) root_buf.resize(need);
+                    size_t wr = llama_state_seq_get_data(ctx, root_buf.data(), root_buf.size(), 0);
+                    while (wr == 0 && root_buf.size() < grow_cap) {
+                        root_buf.resize(std::min(grow_cap, root_buf.size() * 2 + 4096));
+                        wr = llama_state_seq_get_data(ctx, root_buf.data(), root_buf.size(), 0);
+                    }
+                    if (wr == 0) status = 2;
+                    else {
+                        root_len = wr;
+                        root_pos = pos;
+                        root_prompt_rows = prompt_rows;
+                        root_history = history;
+                        root_gen += 1;
+                        root_live = true;
+                        root_stats.on_snap(wr);
+                        /* The live seq must sit exactly on the frozen image for the
+                           next sibling restore to be a no-op. */
+                        snap_pos = -1;
+                    }
                 }
             } else { /* ROOT_RESTORE */
                 /* The image is immutable truth: restoring always rewrites the
@@ -1177,6 +1217,7 @@ int main(int argc, char ** argv) {
                     status = 1; /* no live root */
                 } else if (pos == root_pos && root_live) {
                     /* Proven still parked on the image: free no-op. */
+                    root_stats.on_restore(true);
                 } else {
                     if (llama_state_seq_set_data(ctx, root_buf.data(), root_len, 0) == 0)
                         status = 4;
@@ -1185,6 +1226,7 @@ int main(int argc, char ** argv) {
                         prompt_rows = root_prompt_rows;
                         history = root_history;
                         root_live = true;
+                        root_stats.on_restore(false);
                         if (drafter) drafter->rewind(pos);
                         snap_pos = -1; /* a restore re-bases the COMMIT window */
                         /* Ring entries captured the pre-restore seq; the
@@ -1850,10 +1892,17 @@ int main(int argc, char ** argv) {
                 "\"draft\":false,"
                 "\"verify\":false,"
                 "\"commit\":true,"
-                "\"sample\":true}}\n",
+                "\"sample\":true},"
+                "\"kv_cache\":{\"type_k\":\"%s\",\"type_v\":\"%s\"},"
+                "\"root_stats\":{\"snaps\":%llu,\"restores\":%llu,\"noop_restores\":%llu,"
+                "\"drops\":%llu,\"rejected_oom\":%llu,\"bytes_peak\":%llu}}\n",
                 lo, hi, (int) pos, n_layers, n_embd, n_vocab,
                 model_moe ? "true" : "false",
-                range, range, sub, sub, range, range, range, range
+                range, range, sub, sub, range, range, range, range,
+                ls_llama_kv_type_name(kv_type_k), ls_llama_kv_type_name(kv_type_v),
+                (unsigned long long) root_stats.snaps, (unsigned long long) root_stats.restores,
+                (unsigned long long) root_stats.noop_restores, (unsigned long long) root_stats.drops,
+                (unsigned long long) root_stats.rejected_oom, (unsigned long long) root_stats.bytes_peak
             );
             fclose(f);
         }

@@ -191,6 +191,8 @@ def detect_weight_format(path: str | Path | None) -> WeightFormat:
         return WeightFormat("strata", "Strata checkpoint file on disk", str(p))
 
     if any(n.endswith(".gguf") for n in names):
+        if any("iq4_xs" in n or "iq4-xs" in n for n in names):
+            return WeightFormat("gguf", "GGUF container on disk (IQ4_XS; q8_0 INT8 KV auto-enabled)", str(p))
         return WeightFormat("gguf", "GGUF container on disk", str(p))
 
     if any(n.endswith(".safetensors") for n in names):

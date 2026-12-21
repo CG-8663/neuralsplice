@@ -19,6 +19,7 @@
 // --capabilities); linking against libq4lite_gpu.a + libq4lite_core.a enables
 // LS_STRATA_Q4_ENGINE=1.
 
+#include "ls_q4_kv.h"
 #include "ls_strata_q4_loop.h"
 
 #include <csignal>
@@ -85,6 +86,7 @@ static void print_capabilities() {
     printf("cap=verify %s\n",             eng ? "supported (DFlash2 tree verify widths 2..8)" : "stub");
     printf("cap=commit_trim %s\n",        eng ? "commit boundary + RESET only (mid-sequence trims refused)" : "stub");
     printf("cap=root %s\n",               eng ? "supported (worker-local prefix LRU)" : "stub");
+    printf("cap=kv_precision %s\n",       eng ? "supported (fp16, int8)" : "stub");
     printf("cap=pieces %s\n",             "supported (inline LSP1_HAS_PIECES with --tokenizer)");
     printf("wire=tokens [1,S] u32; argmax [1,1] u32 (+[1,1,V] fp16 on SEND_LOGITS); managed [1,emit,1] u32 + stats [1,6,1] u32\n");
 }
@@ -449,6 +451,7 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     int max_tokens = 0;
     int tree_n = 8;
     float draft_conf = -1.0f;
+    int kv_format = LS_Q4_KV_FP16;
     uint64_t vram_reserve_mb = 4000;
     bool vram_reserve_set = false;
     bool no_draft = false;
@@ -485,6 +488,17 @@ static bool parse_opts_and_run(int argc, char ** argv) {
         }
         else if (a == "--ple-io") ple_io = need("--ple-io");
         else if (a == "--eog") eog_csv = need("--eog");
+        else if (a == "--kv-int8") kv_format = LS_Q4_KV_INT8;
+        else if (a == "--kv" || a == "--kv-cache") {
+            if (!ls_q4_parse_kv_format(need(a.c_str()), kv_format))
+                die("--kv must be fp16 or int8");
+        }
+        else if (a == "--cache-type-k" || a == "--cache-type-v") {
+            int parsed = LS_Q4_KV_FP16;
+            if (!ls_q4_parse_kv_format(need(a.c_str()), parsed))
+                die("--cache-type-k/--cache-type-v on strata-q4 must be fp16/f16 or int8/q8_0");
+            kv_format = parsed;
+        }
         else if (a == "--draft-spec") {
             std::string ds = need("--draft-spec");
             if (ds == "off" || ds == "none") no_draft = true;
@@ -565,7 +579,7 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     EngineOptions eo;
     eo.max_tokens = max_tokens;
     eo.max_ctx = max_ctx;
-    eo.kv_format = 0;
+    eo.kv_format = kv_format;
     eo.device = device;
     eo.warm_df2_windows = want_df2;
     eo.logits_rows = 16;
@@ -582,8 +596,12 @@ static bool parse_opts_and_run(int argc, char ** argv) {
         eopt.floor_bytes = vram_reserve_mb * (1ull << 20);
         eopt.path = model_path;
         eopt.swaps_per_round = 0;
-        eopt.kv_reserve_bytes = kv_el.full_bytes_total() > kv_el.mapped_bytes()
-                                    ? kv_el.full_bytes_total() - kv_el.mapped_bytes() : 0;
+        eopt.kv_reserve_bytes = ls_q4_kv_elastic_reserve_bytes(
+                                    kv_el.full_bytes_total(), kv_el.mapped_bytes());
+        fprintf(stderr, "ls-worker-strata-q4: kv_format=%s elastic_kv_full=%.2f GiB reserve=%.2f GiB\n",
+                ls_q4_kv_format_name(kv_format),
+                kv_el.full_bytes_total() / 1073741824.0,
+                eopt.kv_reserve_bytes / 1073741824.0);
         const uint64_t phys = strata::platform::total_physical_memory();
         eopt.ram_budget_bytes = phys > (10ull << 30) ? phys - (10ull << 30) : 0;
         if (!el_experts.init(f, model, eopt, err)) die(("elastic experts: " + err).c_str());
@@ -708,7 +726,8 @@ static bool parse_opts_and_run(int argc, char ** argv) {
     if (!report_path.empty()) {
         FILE * rf = fopen(report_path.c_str(), "w");
         if (rf) {
-            fprintf(rf, "{\"engine\":\"strata-q4\",\"requests\":%llu,\"rounds\":%llu,\"offered\":%llu,\"accepted\":%llu}\n",
+            fprintf(rf, "{\"engine\":\"strata-q4\",\"kv_format\":\"%s\",\"requests\":%llu,\"rounds\":%llu,\"offered\":%llu,\"accepted\":%llu}\n",
+                    ls_q4_kv_format_name(kv_format),
                     (unsigned long long) st.total_reqs, (unsigned long long) st.total_rounds,
                     (unsigned long long) st.total_offered, (unsigned long long) st.total_accepted);
             fclose(rf);

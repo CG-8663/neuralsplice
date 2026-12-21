@@ -71,6 +71,8 @@ class ModelProfile:
     params_total: float = 0.0      # billions
     params_active: float = 0.0     # billions per token
     quant_bits: float = 0.0
+    file_type: int = 0
+    quant_name: str = ""
     size_bytes: int = 0
     tokenizer_fp: str = ""         # hash for same-vocab draft matching
     head_dim_v: int = 0
@@ -344,10 +346,39 @@ def profile_gguf(path: str) -> ModelProfile:
     if p.params_total <= 0 and p.size_bytes and cfg["num_hidden_layers"]:
         # last resort: infer weights size at ~2 bits slack-free lower bound
         pass
-    ftype = meta.get("general.file_type")
-    p.quant_bits = {0: 32, 1: 16, 7: 8, 10: 4.5, 12: 5, 14: 6,
-                    15: 4, 18: 8, 19: 6, 20: 4, 24: 4.5, 38: 4}.get(ftype, 0)
+    raw_ftype = meta.get("general.file_type")
+    ftype = int(raw_ftype) if raw_ftype is not None else -1
+    p.file_type = ftype if ftype >= 0 else 0
+    _ftype_info = {
+        0: ("F32", 32.0), 1: ("F16", 16.0), 2: ("Q4_0", 4.5), 3: ("Q4_1", 5.0),
+        7: ("Q8_0", 8.5), 8: ("Q5_0", 5.5), 9: ("Q5_1", 6.0), 10: ("Q2_K", 3.0),
+        11: ("Q3_K_S", 3.5), 12: ("Q3_K_M", 3.9), 13: ("Q3_K_L", 4.3),
+        14: ("Q4_K_S", 4.4), 15: ("Q4_K_M", 4.8), 16: ("Q5_K_S", 5.5),
+        17: ("Q5_K_M", 5.7), 18: ("Q6_K", 6.6), 19: ("IQ2_XXS", 2.1),
+        20: ("IQ2_XS", 2.3), 21: ("Q2_K_S", 2.8), 22: ("IQ3_XS", 3.3),
+        23: ("IQ3_XXS", 3.1), 24: ("IQ1_S", 1.6), 25: ("IQ4_NL", 4.5),
+        26: ("IQ3_S", 3.5), 27: ("IQ3_M", 3.7), 28: ("IQ2_S", 2.5),
+        29: ("IQ2_M", 2.7), 30: ("IQ4_XS", 4.25), 31: ("IQ1_M", 1.75),
+        32: ("BF16", 16.0), 38: ("MXFP4", 4.25),
+    }
+    if raw_ftype is not None and ftype in _ftype_info:
+        p.quant_name, p.quant_bits = _ftype_info[ftype]
+    else:
+        low_name = os.path.basename(path).lower()
+        if "iq4_xs" in low_name or "iq4-xs" in low_name:
+            p.quant_name = "IQ4_XS"
+            p.quant_bits = 4.25
     return p
+
+
+def is_iq4_xs(p: ModelProfile) -> bool:
+    """True when a GGUF profile carries IQ4_XS weights (general.file_type 30 or filename)."""
+    if p.fmt != "gguf":
+        return False
+    if p.file_type == 30 or p.quant_name.upper() == "IQ4_XS":
+        return True
+    low = os.path.basename(p.path).lower()
+    return p.file_type == 0 and ("iq4_xs" in low or "iq4-xs" in low)
 
 
 def profile_strata(path: str) -> ModelProfile:
@@ -459,27 +490,28 @@ def _py_imports(py: str, module: str, path: str = "", timeout: float = 30) -> bo
         return False
 
 
-def _probe_bin_capabilities(binp: str, timeout: float = 5.0) -> tuple[bool, bool]:
+def _probe_bin_capability_details(binp: str, timeout: float = 5.0) -> tuple[bool, bool, tuple[str, ...]]:
     """Query a native worker binary's --capabilities manifest.
 
-    Returns (linked_engine, verify_supported). A protocol-only build built
+    Returns (linked_engine, verify_supported, kv_precisions). A protocol-only build built
     without its engine SDK reports `engine_bind=none ...` and `cap=verify stub`
     and exits 1 on start, so it must never be treated as spawnable or
     verify-capable.
     """
     exe = binp if os.path.isfile(binp) else shutil.which(binp)
     if not exe or not os.access(exe, os.X_OK):
-        return False, False
+        return False, False, ()
     try:
         proc = subprocess.run(
             [exe, "--capabilities"], stdin=subprocess.DEVNULL,
             capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
-        return False, False
+        return False, False, ()
     if proc.returncode != 0:
-        return False, False
+        return False, False, ()
     engine_bind = ""
     verify_cap = ""
+    kv_cap = ""
     for line in proc.stdout.splitlines():
         s = line.strip()
         if s.startswith("engine_bind="):
@@ -487,8 +519,24 @@ def _probe_bin_capabilities(binp: str, timeout: float = 5.0) -> tuple[bool, bool
         elif s.startswith("cap=verify"):
             parts = s.split(None, 1)
             verify_cap = parts[1].strip() if len(parts) > 1 else ""
+        elif s.startswith("cap=kv_precision"):
+            parts = s.split(None, 1)
+            kv_cap = parts[1].strip() if len(parts) > 1 else ""
     linked = engine_bind.startswith("linked")
     verify_ok = linked and verify_cap.startswith("supported")
+    kv_precisions: list[str] = []
+    if linked and kv_cap.startswith("supported"):
+        low = kv_cap.lower()
+        for prec in ("fp16", "int8"):
+            if prec in low:
+                kv_precisions.append(prec)
+    elif linked:
+        kv_precisions.append("fp16")
+    return linked, verify_ok, tuple(kv_precisions)
+
+
+def _probe_bin_capabilities(binp: str, timeout: float = 5.0) -> tuple[bool, bool]:
+    linked, verify_ok, _kv = _probe_bin_capability_details(binp, timeout=timeout)
     return linked, verify_ok
 
 
@@ -518,11 +566,12 @@ def probe_engines() -> dict:
             bool(py and worker and os.path.isfile(py)
                  and os.path.isfile(worker))
         verify = bool(spec.get("verify"))
+        kv_precisions: tuple[str, ...] = ("fp16", "int8") if eng in ("llamacpp", "llamacpp-cpu") else ("fp16",)
         if spec.get("probe_capabilities"):
             if bin_ok and binp:
-                ok, verify = _probe_bin_capabilities(binp)
+                ok, verify, kv_precisions = _probe_bin_capability_details(binp)
             else:
-                ok, verify = False, False
+                ok, verify, kv_precisions = False, False, ()
         # An mlx-family worker spawns on the spec's interpreter; off macOS
         # mlx cannot exist there unless a venv carrying it is given, so a
         # spawn would die on ImportError. Probe the interpreter itself.
@@ -536,7 +585,8 @@ def probe_engines() -> dict:
                              os.environ.get(spec.get("path_env", ""), ""), timeout=180)
         out[eng] = {"spawnable": ok and not spec.get("manifest_only", False),
                     "kind": "bin" if binp else "py",
-                    "verify": verify}
+                    "verify": verify,
+                    "kv_precisions": kv_precisions}
     return out
 
 

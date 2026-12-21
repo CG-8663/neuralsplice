@@ -50,7 +50,7 @@
      virtual bool rollback(int pos0, int n_keep, std::string&) { (void)pos0; (void)n_keep; return false; }
 --- a/engine/src/q4lite/q4_mixers_fn.cu
 +++ b/engine/src/q4lite/q4_mixers_fn.cu
-@@ -1049,4 +1049,33 @@
+@@ -1049,4 +1049,42 @@
      }
  
 +    bool visit_prefix(int n, bool restore, const PrefixVisit& visit) override {
@@ -62,18 +62,27 @@
 +                    !visit(g.S, gdn_state_bytes(gs_)) || !visit(g.hist, gdn_hist_bytes(gs_))) return false;
 +            } else {
 +                auto& a = attn_[il].st;
-+                // Only contiguous fp16 pools and the exact indexer layout are replayable.
-+                if (a.kv_fmt != kKvFp16 || !a.k_pool || !a.v_pool || a.paged ||
++                // Contiguous fp16 or int8 pools and the exact indexer layout are replayable.
++                const bool is_fp16 = a.kv_fmt == kKvFp16 && a.k_pool && a.v_pool;
++                const bool is_int8 = a.kv_fmt == kKvInt8 && a.k_q && a.v_q && a.k_scale && a.v_scale && (as_.hd % 64 == 0);
++                if ((!is_fp16 && !is_int8) || a.paged ||
 +                    a.ix_i8 || a.ix_env || a.ward.centroids ||
 +                    !a.ix_tail || !a.ix_dead || !a.ix_pooled || !a.ix_block_pos ||
 +                    as_.ixb <= 0 || a.max_ctx < n) return false;
 +                const size_t pages = (static_cast<size_t>(n) + 3) / 4;
-+                const size_t kv_bytes = pages * static_cast<size_t>(as_.nkv) * 4 * as_.hd * sizeof(uint16_t);
 +                const size_t row = static_cast<size_t>(as_.ixd) * sizeof(float);
 +                const size_t rows = (static_cast<size_t>(n) + as_.ixb - 1) / as_.ixb;
-+                if (rows > static_cast<size_t>(a.max_ctx / 4 + 1) ||
-+                    !visit(a.k_pool, kv_bytes) || !visit(a.v_pool, kv_bytes) ||
-+                    !visit(a.ix_tail, 3 * row) || !visit(a.ix_dead, row) ||
++                if (rows > static_cast<size_t>(a.max_ctx / 4 + 1)) return false;
++                if (is_fp16) {
++                    const size_t kv_bytes = pages * static_cast<size_t>(as_.nkv) * 4 * as_.hd * sizeof(uint16_t);
++                    if (!visit(a.k_pool, kv_bytes) || !visit(a.v_pool, kv_bytes)) return false;
++                } else {
++                    const size_t q_bytes = pages * static_cast<size_t>(as_.nkv) * 4 * as_.hd * sizeof(int8_t);
++                    const size_t s_bytes = pages * static_cast<size_t>(as_.nkv) * 4 * (as_.hd / 64) * sizeof(uint16_t);
++                    if (!visit(a.k_q, q_bytes) || !visit(a.v_q, q_bytes) ||
++                        !visit(a.k_scale, s_bytes) || !visit(a.v_scale, s_bytes)) return false;
++                }
++                if (!visit(a.ix_tail, 3 * row) || !visit(a.ix_dead, row) ||
 +                    !visit(a.ix_block_pos, sizeof(int32_t)) ||
 +                    !visit(a.ix_pooled, rows * row)) return false;
 +            }

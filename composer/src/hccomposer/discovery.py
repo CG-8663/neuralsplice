@@ -168,6 +168,17 @@ def _owned_by_has(models_reply: Mapping[str, Any], needle: str) -> bool:
     )
 
 
+def probe_llamacpp_kv_types(props: Mapping[str, Any]) -> tuple[str, str]:
+    """Read optional cache_type_k / cache_type_v hints from llama.cpp /props."""
+    if not isinstance(props, Mapping):
+        return "", ""
+    cfg = props.get("default_generation_settings")
+    params = cfg.get("params") if isinstance(cfg, Mapping) else None
+    tk = str(props.get("cache_type_k") or (params.get("cache_type_k") if isinstance(params, Mapping) else "") or "")
+    tv = str(props.get("cache_type_v") or (params.get("cache_type_v") if isinstance(params, Mapping) else "") or "")
+    return tk.strip().lower(), tv.strip().lower()
+
+
 def detect_family(url: str, models_reply: Mapping[str, Any], *, get: GetJson = _get_json,
                   get_headers: GetHeaders | None = None,
                   timeout_s: float = HEALTH_TIMEOUT_S) -> str:
