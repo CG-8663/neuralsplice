@@ -268,7 +268,10 @@ def _engines_tune(args: argparse.Namespace) -> int:
 
 
 def _route(args: argparse.Namespace) -> int:
-    with make_server(load_router(args.config), args.bind, args.port) as server:
+    with make_server(
+        load_router(args.config, conversation_cache_mib=getattr(args, "conversation_cache_mib", None)),
+        args.bind, args.port,
+    ) as server:
         print(f"routing on http://{args.bind}:{server.server_address[1]}", flush=True)
         server.serve_forever()
     return 0
@@ -664,7 +667,10 @@ def _splice_serve(args: argparse.Namespace) -> int:
             # Stateful/XKV configs run on the Router executor, the same
             # /v1/completions surface `splice route` serves; engine-only
             # routes below keep the native door untouched.
-            with make_server(load_router(args.config), args.bind, args.port) as server:
+            with make_server(
+                load_router(args.config, conversation_cache_mib=getattr(args, "conversation_cache_mib", None)),
+                args.bind, args.port,
+            ) as server:
                 port = server.server_address[1]
                 print(
                     f"OpenAI base URL: http://{args.bind}:{port}/v1\nModel: {models[0]}",
@@ -1270,6 +1276,11 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("config", type=Path, help="route file: the plan, the parity ledger and each engine's server")
     command.add_argument("--bind", default="127.0.0.1")
     command.add_argument("--port", type=_port_or_any, default=18090)
+    command.add_argument(
+        "--conversation-cache-mib", type=float, default=None, metavar="MIB",
+        help="host-RAM MiB for parking evicted conversation roots (0/off by "
+        "default; the route file's conversation_cache_mib sets it too)",
+    )
     command.set_defaults(run=_route)
 
     commands.add_parser("verify-pr", help="run the contributor checks from a NeuralSplice checkout")
@@ -1280,6 +1291,11 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--spec-url",
         help=argparse.SUPPRESS,
+    )
+    serve.add_argument(
+        "--conversation-cache-mib", type=float, default=None, metavar="MIB",
+        help="host-RAM MiB for parking evicted conversation roots (0/off by "
+        "default; the route file's conversation_cache_mib sets it too)",
     )
     serve.set_defaults(run=_splice_serve)
     # Older installed service units still invoke `splice splice serve`.
