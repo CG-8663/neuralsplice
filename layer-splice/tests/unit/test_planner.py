@@ -317,6 +317,30 @@ def test_colocated_solve_rejects_bad_group_geometry():
         planner.solve(stages, engines, lat, sw, par, colocate=[(2, 6), (4, 8)])
 
 
+def test_colocated_solve_multi_component_groups_stay_on_one_engine():
+    # Review catch: attn+moe stages per layer put C=2 stages of each group
+    # in every pass — P is the pass count, not the group size. The solver
+    # must read the periodicity off the groups, not len(group).
+    stages = [Stage(ly, c) for ly in range(12) for c in ("attn", "moe")]
+    engines = ["A", "B"]
+    groups = planner.loop_colocate_groups(stages, 2, 6, 2)
+    assert groups == [(4, 5, 12, 13), (6, 7, 14, 15), (8, 9, 16, 17), (10, 11, 18, 19)]
+    # phys 4's pass-1 components are awful on A: the slot must fold all four
+    # members, so B (80) beats A (220) for the whole physical layer.
+    lat_map = {("*", "A"): 10.0, ("*", "B"): 20.0,
+               (16, "A"): 100.0, (17, "A"): 100.0}
+    lat, sw, par = _loop_inputs(engines, stages, lat_map)
+    r = planner.solve(stages, engines, lat, sw, par, colocate=groups)
+    for g in groups:
+        assert len({r.assignment[i] for i in g}) == 1
+    assert r.assignment[8] == r.assignment[9] == "B"
+    assert r.assignment[4] == "A"  # phys 2 has no parity hole -> stays on A
+    assert len(r.assignment) == len(stages)
+    # block lat 200 (g0+g1+g3 on A, g2 on B) + 2 passes x (A->B + B->A) x
+    # sw=5 + wrap A->A + 40 prefix + 40 suffix = 300
+    assert r.total_us == 300.0
+
+
 def test_colocated_solve_free_prefix_and_suffix_still_choose():
     # block [2,10); prefix stages 0-1 faster on cpu, suffix 10-11 on gpu.
     stages = _expanded_loop_stages()

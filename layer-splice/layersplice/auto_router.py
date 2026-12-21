@@ -624,16 +624,23 @@ def legal_split_cut(p: ModelProfile, want: int) -> int:
     passes on one node.
 
     Expanded layer j's pass p lives at j + p*(loop_end-loop_start), so a cut
-    strictly inside [loop_start, expanded_end) always strands at least one
+    strictly inside (loop_start, expanded_end) always strands at least one
     physical layer's passes across nodes — its expert bank would need to be
     resident (and hot) on both, which is the cross-node thrash the
-    co-location rule exists to prevent.
+    co-location rule exists to prevent. A `want` already outside that span
+    is legal as-is and passes through unchanged.
     """
     want = max(1, min(want, p.n_layers - 1))
     if not p.is_looped:
         return want
     lo, hi = p.loop_span
+    if want <= lo or want >= hi:
+        return want
     cands = [c for c in (lo, hi) if 0 < c < p.n_layers]
+    if not cands:
+        raise ValueError(
+            f"{p.model_type}: the looped trunk spans the whole model — no "
+            "interior cut keeps every physical layer's passes on one node")
     return min(cands, key=lambda c: (abs(c - want), c))
 
 

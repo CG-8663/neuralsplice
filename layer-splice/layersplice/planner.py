@@ -161,8 +161,9 @@ def solve(
     `colocate`: stage-index groups forced onto one engine — every looped
     pass of a physical MoE layer, typically built by
     `loop_colocate_groups`. Groups must tile one contiguous periodic
-    region (each group = same offset in every pass); anything else has no
-    cheap exact answer and is refused rather than approximated.
+    region (each group = one contiguous run of stages per pass, at the
+    same offsets in every pass); anything else has no cheap exact answer
+    and is refused rather than approximated.
     """
     colocate = [tuple(sorted(g)) for g in (colocate or ()) if len(tuple(g)) > 1]
     if colocate:
@@ -230,20 +231,29 @@ def _solve_colocated(
     """Colocated Viterbi: every stage in a group shares one engine.
 
     Exact when the groups tile a contiguous periodic region — the block
-    [first, last] is P identical passes of a T-position template where
-    every stage belongs to a group and group(id) depends only on the
-    template offset. All passes of a physical layer then take the same
-    engine by construction: the template engine choice e_j binds
-    positions j, j+T, ..., j+(P-1)*T at once.
+    [first, last] is P identical passes of T_stage consecutive stages
+    where every stage belongs to a group, and each group holds one
+    contiguous run of C stages per pass at the same offsets. All passes
+    of a physical layer then take the same engine by construction: the
+    template is the G groups in pass order and the engine choice e_t
+    binds every member of group t on every pass.
 
-    Cost model per template position t and engine choice e_t:
-      - latencies fold: L'[t][e] = sum_p lat[first + t + p*T][e]
-        (e is feasible only if parity holds on EVERY pass)
-      - intra-pass transitions: P * T(e_t -> e_{t+1})
-      - pass boundaries (wrap): (P-1) * T(e_{T-1} -> e_0)
+    Cost model per template slot t and engine choice e_t:
+      - latencies fold: L'[t][e] = sum over group t's members lat[i][e]
+        (e is feasible only if parity holds on EVERY member)
+      - intra-run transitions are free (one engine per group); the
+        G-1 run boundaries price P * T(e_t -> e_{t+1}) each
+      - pass boundaries (wrap): (P-1) * T(e_{G-1} -> e_0)
       - free prefix/suffix runs enter/exit once at the block boundary
-    The template chain is cyclic, so endpoints (e_0, e_{T-1}) are
+    The template chain is cyclic, so endpoints (e_0, e_{G-1}) are
     enumerated (K^2) and the interior solved by chain DP per pair.
+
+    P and T_stage are read off the groups: every group has S = P*C
+    members, so each divisor P>=2 of S is a candidate pass count; the
+    smallest P whose per-pass member runs are contiguous and periodic is
+    the honest fold (larger T_stage, i.e. every observed run boundary is
+    priced — a smaller T would underprice boundaries the coarser period
+    cannot see).
     """
     inf = math.inf
     if not stages or not engines:
@@ -260,22 +270,36 @@ def _solve_colocated(
     first, last = members[0], members[-1]
     span = last - first + 1
     sizes = {len(g) for g in groups}
-    P = next(iter(sizes)) if len(sizes) == 1 else 0
-    T = span // P if P and span % P == 0 else 0
-    periodic = (
-        T > 0
-        and members == list(range(first, last + 1))
-        and all(group_of[first + t + p * T] == group_of[first + t]
-                for t in range(T) for p in range(1, P))
-    )
-    if not periodic:
+    slots = sorted(groups, key=min)  # pass order: run position == min member
+    if (len(sizes) != 1 or members != list(range(first, last + 1))
+            or span != len(groups) * sizes.pop()):
         raise ValueError(
             "colocate groups must tile one contiguous periodic region: "
-            "every stage inside it belongs to a group, all groups are the "
-            "same size, and a group's stages sit at the same offset in "
-            "every pass")
-    if first + P * T != last + 1:
-        raise AssertionError("periodic tiling arithmetic")  # unreachable
+            "every stage inside it belongs to a group and all groups are "
+            "the same size")
+    size = len(slots[0])
+    T_stage = P = 0
+    for cand_p in sorted(p for p in range(2, size + 1) if size % p == 0
+                         and span % p == 0):
+        cand_t = span // cand_p
+        per_pass = size // cand_p
+
+        def run(g, _t=cand_t):
+            off = [i - first for i in g if i < first + _t]
+            base = off[0] if off else -1
+            return off == list(range(base, base + per_pass))
+
+        if all(run(g) for g in groups) and all(
+                group_of[first + t + p * cand_t] == group_of[first + t]
+                for t in range(cand_t) for p in range(1, cand_p)):
+            T_stage, P = cand_t, cand_p
+            break
+    if not T_stage:
+        raise ValueError(
+            "colocate groups must tile one contiguous periodic region: "
+            "the block must fold into P>=2 identical passes where every "
+            "group holds one contiguous run of stages per pass at the "
+            "same offsets")
 
     def chain(idxs: list[int], init: dict[str, float]):
         """Forward DP over stage indices; init[e] = arrival cost onto
@@ -309,12 +333,14 @@ def _solve_colocated(
             backs.append(brow)
         return rows, backs
 
-    # per-template-position effective latency (feasible iff parity on all P)
+    # per-slot effective latency: all of a group's members take its engine,
+    # so the slot folds every member on every pass (feasible iff parity on all)
+    G = len(slots)
     lat_t = {
-        (t, e): (sum(lat_us.get((first + t + p * T, e), inf) for p in range(P))
-                 if all(parity.get((first + t + p * T, e), False) for p in range(P))
+        (t, e): (sum(lat_us.get((i, e), inf) for i in slots[t])
+                 if all(parity.get((i, e), False) for i in slots[t])
                  else inf)
-        for t in range(T) for e in engines
+        for t in range(G) for e in engines
     }
 
     prefix_idx = list(range(first))
@@ -342,14 +368,14 @@ def _solve_colocated(
         if ent == inf:
             continue
         for eL in engines:
-            if lat_t[(T - 1, eL)] == inf or (T == 1 and eL != e0):
+            if lat_t[(G - 1, eL)] == inf or (G == 1 and eL != e0):
                 continue
-            # interior template chain: t=0 pinned e0, t=T-1 pinned eL,
-            # intra-pass transitions weighted by P
+            # interior template chain: t=0 pinned e0, t=G-1 pinned eL,
+            # intra-pass run boundaries weighted by P
             trows: list[dict[str, float]] = [{e0: lat_t[(0, e0)]}]
             tbacks: list[dict[str, str]] = [{}]
-            for t in range(1, T):
-                allowed = (eL,) if t == T - 1 else engines
+            for t in range(1, G):
+                allowed = (eL,) if t == G - 1 else engines
                 row, brow = {}, {}
                 for e in allowed:
                     if lat_t[(t, e)] == inf:
@@ -384,7 +410,7 @@ def _solve_colocated(
             total = ent + inner + wrap + tail
             if total < best_total:
                 template = [eL]
-                for t in range(T - 1, 0, -1):
+                for t in range(G - 1, 0, -1):
                     template.append(tbacks[t][template[-1]])
                 template.reverse()
                 suf_end = (min(suf_rows[-1], key=suf_rows[-1].get)
@@ -397,7 +423,7 @@ def _solve_colocated(
     e0, _eL, template, pre_engine, suf_rows, suf_backs, suf_end = pick
     assign = [""] * len(stages)
     for i in range(first, last + 1):
-        assign[i] = template[(i - first) % T]
+        assign[i] = template[group_of[i]]
     # prefix backtrack
     e = pre_engine
     for i in range(first - 1, -1, -1):

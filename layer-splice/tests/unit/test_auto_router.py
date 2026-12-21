@@ -670,6 +670,28 @@ def test_legal_split_cut_stays_outside_the_loop_span(tmp_path):
     assert ar.legal_split_cut(q, 14) == 14  # non-looped: unchanged
 
 
+def test_legal_split_cut_passes_through_a_cut_that_is_already_legal(tmp_path):
+    p = ar.profile_model(str(_mk_looped(tmp_path / "i.gguf")))
+    lo, hi = p.loop_span  # (6, 42) of 48 expanded layers
+    assert ar.legal_split_cut(p, lo) == lo
+    assert ar.legal_split_cut(p, hi) == hi
+    assert ar.legal_split_cut(p, 3) == 3
+    assert ar.legal_split_cut(p, p.n_layers - 1) == p.n_layers - 1
+
+
+def test_legal_split_cut_refuses_a_fully_looped_model():
+    # synthetic profile whose loop_span is the whole expanded model: no
+    # interior cut exists, so a snap has no candidate to land on
+    p = ar.ModelProfile(path="x", fmt="gguf", model_type="inkling2_loop",
+                        n_layers=24, loop_start=0, loop_end=8, loop_count=3)
+    assert p.is_looped and p.loop_span == (0, p.n_layers)
+    try:
+        ar.legal_split_cut(p, 12)
+        raise AssertionError("expected a refusal, got a cut")
+    except ValueError as error:
+        assert "no interior cut" in str(error)
+
+
 def test_decide_split_snapps_cut_to_the_block_boundary(tmp_path):
     model = _mk_looped(tmp_path / "i.gguf")
     with open(model, "ab") as f:  # pad so size_bytes clears the tiny budget
