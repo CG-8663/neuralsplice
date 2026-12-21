@@ -98,15 +98,14 @@ pub fn main(init: std.process.Init) !void {
     // hands the whole WTF-16 command line. std's iterator splits both
     // (quote-aware on Windows) into UTF-8 args — same pattern as
     // engine_door.zig.
-    var argv_buf: [64][:0]const u8 = undefined;
-    var args: []const [:0]const u8 = argv_buf[0..0];
+    // splice-core takes 30+ flag/value pairs, so collect into a list on
+    // the arena — a fixed buffer would silently drop trailing arguments.
+    var argv_list = std.ArrayList([:0]const u8).empty;
+    defer argv_list.deinit(gpa);
     var arg_it = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa);
     defer arg_it.deinit();
-    while (arg_it.next()) |a| {
-        if (args.len == argv_buf.len) break;
-        argv_buf[args.len] = a;
-        args = argv_buf[0 .. args.len + 1];
-    }
+    while (arg_it.next()) |a| try argv_list.append(gpa, a);
+    const args: []const [:0]const u8 = argv_list.items;
     if (args.len < 2) die("usage: splice-core drive|serve|rtt|plan ...", .{});
     const cmd: []const u8 = args[1];
 
