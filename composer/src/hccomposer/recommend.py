@@ -751,7 +751,7 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
                 # The ~2x number is batched serving: model + concurrent KV
                 # must share the card, which needs more than a consumer
                 # tier's VRAM.
-                min_vram_gb=16,
+                min_vram_gb=15,
             ),
             RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1", min_vram_gb=16),
             RankedEngine(
@@ -764,7 +764,7 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
             RankedEngine(
                 "vllm", "paged continuous batching; ~2x serving throughput vs llama.cpp on CUDA (upstream benches)",
                 "upstream", gain=2.0, gain_scope="batched CUDA serving throughput vs llama.cpp",
-                min_vram_gb=16,
+                min_vram_gb=15,
             ),
             RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1", min_vram_gb=16),
             RankedEngine(
@@ -789,7 +789,7 @@ _MATRIX: dict[str, dict[str, tuple[RankedEngine, ...]]] = {
             RankedEngine(
                 "vllm", "paged continuous batching; ~2x serving throughput vs llama.cpp on CUDA (upstream benches)",
                 "upstream", gain=2.0, gain_scope="batched CUDA serving throughput vs llama.cpp",
-                min_vram_gb=16,
+                min_vram_gb=15,
             ),
             RankedEngine("sglang", "Tier-1 CUDA adapter", "tier1", min_vram_gb=16),
             RankedEngine(
@@ -950,7 +950,7 @@ def _discrete_vram_gb(host: HostInventory) -> float | None:
     for accel in host.accelerators:
         if accel.kind != "gpu" or accel.unified_memory:
             continue
-        if accel.dedicated_memory_bytes is None:
+        if not accel.dedicated_memory_bytes:
             continue
         gb = accel.dedicated_memory_bytes / (1 << 30)
         if best is None or gb > best:

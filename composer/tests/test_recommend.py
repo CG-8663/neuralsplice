@@ -870,6 +870,25 @@ def test_16gb_card_restores_vllm_lead():
     assert recs[0].engine == "vllm"
 
 
+def test_real_16gb_card_16311_mib_restores_vllm_lead():
+    # nvidia-smi reports real 16 GB cards as 16311-16380 MiB, not 16384:
+    # 16311 MiB = 15.996 GiB must clear the 15 GiB floor, not be filtered.
+    inv = host(os="linux", machine="x86_64", cpu="x86",
+               accels=(gpu("nvidia", "NVIDIA GeForce RTX 5060 Ti",
+                           dedicated_memory_bytes=16311 * 2**20),))
+    recs = recommend.recommendations(inv, [], "*")
+    assert recs[0].engine == "vllm"
+
+
+def test_zero_vram_probe_never_gates():
+    # a 0-byte probe is an unknown, not a 0.0 GiB card
+    inv = host(os="linux", machine="x86_64", cpu="x86",
+               accels=(gpu("nvidia", "NVIDIA GeForce RTX 4070",
+                           dedicated_memory_bytes=0),))
+    recs = recommend.recommendations(inv, [], "*")
+    assert recs[0].engine == "vllm"
+
+
 def test_unknown_vram_never_gates():
     # no dedicated_memory_bytes reported -> the probe is the honest
     # signal, so the serving rows keep their normal order
