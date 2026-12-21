@@ -18,7 +18,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from hccomposer import discovery, drafters, hardware, host_profile, linkprobe, onboard, policy_tune, recommend, service, strata_sdk
+from hccomposer import (
+    discovery,
+    drafters,
+    hardware,
+    host_profile,
+    linkprobe,
+    onboard,
+    policy_tune,
+    recommend,
+    service,
+    strata_sdk,
+)
 from hccomposer.engine import OpenAICompletions, bench, cost_from_bench, kv_handoff
 from hccomposer.hardware import probe_host
 from hccomposer.parity import ParityLedger, run_parity_gate
@@ -886,7 +897,7 @@ def _install(args: argparse.Namespace) -> int:
     written, rc = _prepare(args)
     if rc != 0:
         return rc
-    result = service.install(deploy, dry_run=args.dry_run)
+    result = service.install(deploy, dry_run=args.dry_run, route=written["route"])
     result["modes"] = written["modes"]
     result["spec_candidates"] = written["spec_candidates"]
     _emit(result)

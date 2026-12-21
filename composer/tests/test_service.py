@@ -1024,6 +1024,98 @@ def test_install_windows_collects_errors_without_stopping(tmp_path):
     assert len(report["errors"]) == 4
 
 
+def test_windows_launcher_fallback_runs_without_splice_on_path_and_propagates_nonzero_exit(tmp_path):
+    """Verify the generated :run_py fallback pins the installing interpreter +
+    `-m hccomposer.cli` (never broken `-m hccomposer`), works with PATH cleared,
+    propagates nonzero child exit codes, and never puts `exit /b %ERRORLEVEL%`
+    inside a parenthesized cmd IF block."""
+    import shlex
+    import sys
+
+    home = tmp_path / "home"
+    route_dir = tmp_path / "state with spaces"
+    route = route_dir / "route.json"
+    cmd_text = service.render_windows_launcher(
+        home, route=route, python_exe=sys.executable,
+    )
+
+    # Top-level exit propagation only: never inside parenthesized IF blocks.
+    paren_depth = 0
+    exit_lines = 0
+    for raw_line in cmd_text.splitlines():
+        line = raw_line.strip()
+        if "exit /b %ERRORLEVEL%" in line:
+            assert paren_depth == 0, f"stale %ERRORLEVEL% inside parenthesized block: {line}"
+            exit_lines += 1
+        paren_depth += line.count("(") - line.count(")")
+    assert exit_lines == 2
+
+    # Must invoke `-m hccomposer.cli`, never bare `-m hccomposer `.
+    assert "-m hccomposer.cli serve" in cmd_text
+    assert "-m hccomposer serve" not in cmd_text
+
+    # Extract the exact :run_py invocation line and execute it with PATH="" (no splice binary).
+    lines = [ln.strip() for ln in cmd_text.splitlines()]
+    py_line = lines[lines.index(":run_py") + 1]
+    cmd_part = py_line.split(">>")[0].strip()
+    argv = shlex.split(cmd_part)
+    assert argv[0] == os.path.abspath(sys.executable)
+    assert argv[1:4] == ["-m", "hccomposer.cli", "serve"]
+    assert argv[4] == str(route.resolve())
+
+    # 1. `--help` succeeds cleanly even with PATH empty (no activated venv, no splice on PATH).
+    clean_env = {k: v for k, v in os.environ.items() if k != "PATH"}
+    clean_env["PATH"] = ""
+    ok = subprocess.run([*argv[:4], "--help"], env=clean_env, capture_output=True, text=True)
+    assert ok.returncode == 0, ok.stderr
+    assert "route file" in ok.stdout
+
+    # 2. Serving a missing route fails with a nonzero exit code (never masked to 0).
+    fail = subprocess.run(argv, env=clean_env, capture_output=True, text=True)
+    assert fail.returncode != 0
+
+
+def test_cli_install_passes_custom_out_route_with_spaces_to_windows_launcher(tmp_path, monkeypatch, capsys):
+    """`splice install --out <dir with spaces>` must wire the exact rendered
+    route.json path into splice-frontdoor.cmd, not the default ~/.local/state/splice."""
+    from hccomposer.cli import main
+
+    home = tmp_path / "home"
+    custom_out = tmp_path / "custom state dir"
+    topo_path = tmp_path / "topology.json"
+    fake_discover, _ = _discover_stub([_engine("http://127.0.0.1:8080", cost=_cost("a"))])
+    monkeypatch.setattr("hccomposer.cli.discovery.discover", fake_discover)
+
+    captured_calls: list[list[str]] = []
+    real_install = service.install
+
+    def win_install(deploy, **kwargs):
+        return real_install(
+            deploy,
+            system="Windows",
+            home=home,
+            run=lambda argv: captured_calls.append(argv) or "",
+            **kwargs,
+        )
+
+    monkeypatch.setattr("hccomposer.cli.service.install", win_install)
+    rc = main(["install", "--state", str(topo_path), "--out", str(custom_out)])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert not payload["errors"]
+
+    expected_route = (custom_out / service.ROUTE_NAME).resolve()
+    expected_log = (custom_out / "frontdoor.log").resolve()
+    assert expected_route.is_file()
+
+    launcher = home / ".local" / "share" / "splice" / "deploy" / service.WINDOWS_LAUNCHER_SCRIPT
+    cmd_text = launcher.read_text(encoding="utf-8")
+    assert f'"{expected_route}"' in cmd_text
+    assert f'"{expected_log}"' in cmd_text
+    assert str((home / ".local" / "state" / "splice" / service.ROUTE_NAME).resolve()) not in cmd_text
+    assert len(captured_calls) == 3
+
+
 # --- a first user's cold commands: one line each, and the model form works where the README names it ---
 
 def test_serve_with_a_model_starts_managed_decode_instead_of_parsing_it_as_a_route(native_door, tmp_path, capsys):

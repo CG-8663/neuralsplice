@@ -28,6 +28,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -490,37 +491,78 @@ def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]
         return False, {"error": f"{type(error).__name__}: {error}"}
 
 
+def _resolve_windows_binaries(
+    splice_bin: str | None = None,
+    python_exe: str | None = None,
+) -> tuple[str | None, str]:
+    """Pin the installing interpreter and (if present) the installed splice
+    executable so the Windows Scheduled Task runs reliably without an
+    activated virtualenv or custom PATH.
+
+    Uses `os.path.abspath` (never `Path.resolve()`) so virtualenv interpreter
+    symlinks keep their `pyvenv.cfg` directory and site-packages."""
+    py_path = os.path.abspath(python_exe or sys.executable)
+    if splice_bin:
+        return os.path.abspath(splice_bin), py_path
+    scripts_dir = Path(py_path).parent
+    for cand_name in ("splice.exe", "splice"):
+        cand = scripts_dir / cand_name
+        if cand.is_file():
+            return str(cand), py_path
+    for cand_name in ("splice.exe", "splice"):
+        found = shutil.which(cand_name)
+        if found:
+            return os.path.abspath(found), py_path
+    return None, py_path
+
+
 def render_windows_launcher(
     home: Path,
     *,
+    route: Path | None = None,
     bind: str = "127.0.0.1",
     port: int = 18092,
     splice_bin: str | None = None,
+    python_exe: str | None = None,
 ) -> str:
     """Render the unprivileged Windows batch wrapper invoked by the ONLOGON
-    Scheduled Task. Keeps the schtasks /TR command short and avoids quoting
-    limits while resolving splice.exe (or python -m hccomposer fallback)."""
-    state_dir = home / ".local" / "state" / "splice"
-    route_path = state_dir / ROUTE_NAME
+    Scheduled Task.
+
+    - Serves the exact absolute `route` path (defaulting to
+      `~/.local/state/splice/route.json`), supporting non-default `--out`
+      directories and spaces in paths.
+    - Pins the installed `splice` binary (when present) and the installing
+      Python interpreter + `-m hccomposer.cli` fallback so the Scheduled Task
+      works without an activated virtualenv or `splice` on PATH.
+    - Keeps `exit /b %ERRORLEVEL%` at top level (never inside a parenthesized
+      `if (...)` block where cmd.exe pre-expands `%ERRORLEVEL%`)."""
+    route_path = (route if route is not None else (home / ".local" / "state" / "splice" / ROUTE_NAME)).resolve()
+    state_dir = route_path.parent
     log_path = state_dir / "frontdoor.log"
-    explicit = f'set "SPLICE_BIN={splice_bin}"\r\n' if splice_bin else ""
+    resolved_splice, resolved_python = _resolve_windows_binaries(splice_bin=splice_bin, python_exe=python_exe)
+    pinned_line = f'set "SPLICE_BIN={resolved_splice}"\r\n' if resolved_splice else 'set "SPLICE_BIN="\r\n'
     return (
         "@echo off\r\n"
         "setlocal\r\n"
         f'if not exist "{state_dir}" mkdir "{state_dir}"\r\n'
-        f"{explicit}"
-        'if not defined SPLICE_BIN (\r\n'
-        '    for %%P in (splice.exe splice) do (\r\n'
-        '        for /f "delims=" %%I in (\'where %%P 2^>nul\') do (\r\n'
-        '            if not defined SPLICE_BIN set "SPLICE_BIN=%%I"\r\n'
-        "        )\r\n"
+        f"{pinned_line}"
+        'if defined SPLICE_BIN if exist "%SPLICE_BIN%" goto :run_bin\r\n'
+        'set "SPLICE_BIN="\r\n'
+        'for %%P in (splice.exe splice) do (\r\n'
+        '    for /f "delims=" %%I in (\'where %%P 2^>nul\') do (\r\n'
+        '        if not defined SPLICE_BIN set "SPLICE_BIN=%%I"\r\n'
         "    )\r\n"
         ")\r\n"
-        'if defined SPLICE_BIN (\r\n'
-        f'    "%SPLICE_BIN%" serve "{route_path}" --bind {bind} --port {port} >> "{log_path}" 2>&1\r\n'
-        "    exit /b %ERRORLEVEL%\r\n"
-        ")\r\n"
-        f'python -m hccomposer serve "{route_path}" --bind {bind} --port {port} >> "{log_path}" 2>&1\r\n'
+        'if defined SPLICE_BIN if exist "%SPLICE_BIN%" goto :run_bin\r\n'
+        "goto :run_py\r\n"
+        "\r\n"
+        ":run_bin\r\n"
+        f'"%SPLICE_BIN%" serve "{route_path}" --bind {bind} --port {port} >> "{log_path}" 2>&1\r\n'
+        "exit /b %ERRORLEVEL%\r\n"
+        "\r\n"
+        ":run_py\r\n"
+        f'"{resolved_python}" -m hccomposer.cli serve "{route_path}" '
+        f'--bind {bind} --port {port} >> "{log_path}" 2>&1\r\n'
         "exit /b %ERRORLEVEL%\r\n"
     )
 
@@ -559,6 +601,9 @@ def install(
     *,
     system: str | None = None,
     home: Path | None = None,
+    route: Path | None = None,
+    splice_bin: str | None = None,
+    python_exe: str | None = None,
     dry_run: bool = False,
     run: CommandRunner = run_command,
 ) -> dict[str, Any]:
@@ -608,7 +653,10 @@ def install(
         steps = [
             ("copy", deploy / WINDOWS_HEALTHCHECK_SCRIPT, share / WINDOWS_HEALTHCHECK_SCRIPT),
         ]
-        generated.append((share / WINDOWS_LAUNCHER_SCRIPT, render_windows_launcher(home)))
+        generated.append((
+            share / WINDOWS_LAUNCHER_SCRIPT,
+            render_windows_launcher(home, route=route, splice_bin=splice_bin, python_exe=python_exe),
+        ))
         enables = windows_schtasks_commands(home)
         daemon_reload = None
     else:
