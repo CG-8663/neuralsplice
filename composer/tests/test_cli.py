@@ -383,6 +383,20 @@ def test_doctor_door_up_not_ready_points_at_the_model_not_init(monkeypatch, caps
     assert json.loads(cap.out)["engines_detected"] == {}
 
 
+def test_doctor_json_lists_detected_engines_sorted(monkeypatch, capsys, tmp_path):
+    """The doctor body is deterministic: detection order (PATH, port order)
+    never leaks into the JSON key order."""
+    import hccomposer.service as svc
+    from hccomposer import cli
+    monkeypatch.setattr(svc, "readiness",
+                        lambda url, timeout_s=3.0: (False, {"error": "OSError: connection refused"}))
+    monkeypatch.setattr(cli.onboard, "detect_engines",
+                        lambda *a, **k: {"vllm": "installed", "llamacpp": "running"})
+    assert main(["doctor", "--state", str(tmp_path / "none.json")]) == 1
+    body = json.loads(capsys.readouterr().out)
+    assert list(body["engines_detected"]) == ["llamacpp", "vllm"]
+
+
 def test_up_names_installed_engines_when_no_port_answers(tmp_path, monkeypatch, capsys):
     import hccomposer.discovery as discovery
     from hccomposer import cli

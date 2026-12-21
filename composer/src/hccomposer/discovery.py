@@ -530,7 +530,7 @@ class TopologyStore:
 
     def load(self) -> TopologySnapshot:
         try:
-            data = json.loads(self.path.read_text())
+            data = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             # Readers that start cold (status, render) show this line as is.
             raise FileNotFoundError(
@@ -579,7 +579,7 @@ class TopologyStore:
 
     def save(self, snapshot: TopologySnapshot) -> Path:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(snapshot.as_dict(), indent=2) + "\n")
+        self.path.write_text(json.dumps(snapshot.as_dict(), indent=2) + "\n", encoding="utf-8")
         return self.path
 
 

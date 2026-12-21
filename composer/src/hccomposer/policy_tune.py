@@ -258,12 +258,12 @@ def save(result: Tuned, path: Path) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(json.dumps(result.profile, indent=1) + "\n")
+    tmp.write_text(json.dumps(result.profile, indent=1) + "\n", encoding="utf-8")
     os.replace(tmp, target)
 
 
 def load(path: Path) -> Tuned:
-    data = json.loads(Path(path).read_text())
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
     if data.get("version") != VERSION:
         raise UnsupportedProfile(f"policy profile version {data.get('version')!r} is not {VERSION}")
     candidates = [Candidate(**{**c, "reasons": tuple(c.get("reasons", ()))}) for c in data["candidates"]]

@@ -437,9 +437,9 @@ def write_service_files(
     for stale in ident_dir.glob("specfabric-*.json"):
         stale.unlink()
     for name, payload in identities.items():
-        (ident_dir / name).write_text(json.dumps(dict(payload), indent=2) + "\n")
-    (state_dir / PLAN_NAME).write_text(json.dumps(plan, indent=2) + "\n")
-    (state_dir / ROUTE_NAME).write_text(json.dumps(route, indent=2) + "\n")
+        (ident_dir / name).write_text(json.dumps(dict(payload), indent=2) + "\n", encoding="utf-8")
+    (state_dir / PLAN_NAME).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    (state_dir / ROUTE_NAME).write_text(json.dumps(route, indent=2) + "\n", encoding="utf-8")
     return {
         "route": state_dir / ROUTE_NAME,
         "plan": state_dir / PLAN_NAME,
@@ -476,6 +476,9 @@ def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]
         request = urllib.request.Request(f"{base}/v1/splice/ready", method="GET")
         with urllib.request.urlopen(request, timeout=timeout_s) as resp:
             body = json.loads(resp.read())
+        if not isinstance(body, Mapping):
+            # a proxy or placeholder page can answer valid JSON that is not an object
+            return False, {"error": f"/v1/splice/ready replied {type(body).__name__}, not an object"}
         if body.get("ready"):
             answering = _engines_answering(base, timeout_s)
             if answering is not None:
@@ -485,6 +488,8 @@ def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]
         try:
             body = json.loads(error.read())
         except (OSError, ValueError):
+            body = None
+        if not isinstance(body, Mapping):
             body = {"error": f"HTTP {error.code}"}
         return False, body
     except (OSError, ValueError) as error:
