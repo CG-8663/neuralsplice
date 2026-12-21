@@ -319,7 +319,8 @@ class Lab:
     relay: str | None = None
 
     def router(
-        self, slot_dirs: Mapping[str, Path | None] | None = None, specs: Mapping[str, Mapping[str, Any]] | None = None
+        self, slot_dirs: Mapping[str, Path | None] | None = None, specs: Mapping[str, Mapping[str, Any]] | None = None,
+        cache_mib: float | None = None,
     ) -> tuple[Router, str]:
         """Every engine shares root/slots unless `slot_dirs` says otherwise; `specs` overrides route entries."""
         dirs = {name: self.root / "slots" for name in self.engines} | dict(slot_dirs or {})
@@ -330,7 +331,7 @@ class Lab:
         }
         route = self.root / "route.json"
         route.write_text(json.dumps({"plan": "plan.json", "ledger": "ledger", "engines": engines}))
-        router = load_router(route)
+        router = load_router(route, conversation_cache_mib=cache_mib)
         return router, self.stack.enter_context(serving(make_server(router, "127.0.0.1", 0)))
 
     def activate(self, label: str = XKV) -> None:
@@ -1461,10 +1462,10 @@ def test_an_unmanaged_endpoint_never_sees_lease_keys(lab):
     assert "session" not in sent[-1][2] and "root_prefix" not in sent[-1][2]
 
 
-def _acquire(router, session, ids, engine="apple"):
-    lease, fills = router._root_lease(session, ids, engine)
+def _acquire(router, session, ids, engine="apple", group_id=None):
+    lease, fills, parked = router._root_lease(session, ids, engine, group_id)
     router._release_root(lease)
-    return lease, fills
+    return lease, fills, parked
 
 
 def test_dead_suffix_evicted_before_live_roots(lab):
@@ -1606,8 +1607,8 @@ def test_kv_quota_refusal_runs_leaseless_when_every_lease_is_held(lab):
     the quota runs leaseless rather than kill a live hold."""
     router, _ = lab.router()
     router._kv_quota_tokens = 4
-    held_lease, _ = router._root_lease("sA", [1, 1, 1, 1], "apple")  # refcount 1
-    lease, fills = router._root_lease("sB", [2, 2], "apple")
+    held_lease, _, _parked = router._root_lease("sA", [1, 1, 1, 1], "apple")  # refcount 1
+    lease, fills, _parked = router._root_lease("sB", [2, 2], "apple")
     assert lease is None and fills == 1
     router._release_root(held_lease)
 
@@ -1615,7 +1616,7 @@ def test_kv_quota_refusal_runs_leaseless_when_every_lease_is_held(lab):
 def test_kv_quota_admits_a_root_larger_than_the_budget_leaseless(lab):
     router, _ = lab.router()
     router._kv_quota_tokens = 4
-    lease, fills = router._root_lease("sA", [9] * 9, "apple")
+    lease, fills, _parked = router._root_lease("sA", [9] * 9, "apple")
     assert lease is None and fills == 1
     assert not router._roots
 
@@ -1627,7 +1628,7 @@ def test_kv_quota_oversized_refusal_preserves_idle_leases(lab):
     router, _ = lab.router()
     router._kv_quota_tokens = 4
     _acquire(router, "sA", [1, 1, 1, 1])
-    lease, fills = router._root_lease("sB", [9] * 9, "apple")
+    lease, fills, _parked = router._root_lease("sB", [9] * 9, "apple")
     assert lease is None and fills == 1
     assert {(l.session, l.root_ids) for l in router._roots.values()} == {("sA", (1, 1, 1, 1))}
 
@@ -1638,9 +1639,9 @@ def test_kv_quota_held_blocked_refusal_preserves_idle_leases(lab):
     refusal - nothing could have freed enough anyway."""
     router, _ = lab.router()
     router._kv_quota_tokens = 4
-    held, _ = router._root_lease("sH", [1, 1], "apple")  # held in-flight, 2 tokens
+    held, _, _parked = router._root_lease("sH", [1, 1], "apple")  # held in-flight, 2 tokens
     _acquire(router, "sI", [2, 2])                       # idle, 2 tokens
-    lease, fills = router._root_lease("sB", [3, 3, 3], "apple")  # held 2 + 3 > 4
+    lease, fills, _parked = router._root_lease("sB", [3, 3, 3], "apple")  # held 2 + 3 > 4
     assert lease is None and fills == 1
     assert {(l.session, l.root_ids) for l in router._roots.values()} == {
         ("sH", (1, 1)), ("sI", (2, 2)),
@@ -1719,3 +1720,142 @@ def test_splice_serve_stateful_route_uses_the_router(tmp_path):
             except (ProcessLookupError, PermissionError):
                 proc.kill()
             proc.wait()
+
+
+def test_group_id_salts_the_lease_scope(lab):
+    """ArtRL group routing: one session, same root tokens, two groups = two
+    independent leases; each group keeps its own epoch and hit pattern."""
+    router, url = lab.router()
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3}
+    _, g1a = call(url, {**body, "group_id": "adapter-step-1"})
+    _, g1b = call(url, {**body, "group_id": "adapter-step-1"})
+    _, g2a = call(url, {**body, "group_id": "adapter-step-2"})
+    assert g1a["timings"]["fills"] == 1 and g1b["timings"]["fills"] == 0
+    # The rotated group admits its own lease: fresh epoch (lease_new=1).
+    assert g2a["timings"]["lease_new"] == 1
+    assert g2a["timings"]["root_epoch"] != g1a["timings"]["root_epoch"]
+    assert g2a["composer"]["group_id"] == "adapter-step-2"
+    # Two salted digests coexist for the session (same boundary is an
+    # extension, not a fork, so the older group was not marked dead).
+    assert sum(1 for lease in router._roots.values() if lease.session == "jobA") == 2
+    # A hot reload that returns to g1 still hits the retained g1 lease.
+    _, g1c = call(url, {**body, "group_id": "adapter-step-1"})
+    assert g1c["timings"]["fills"] == 0
+    assert g1c["timings"]["root_epoch"] == g1a["timings"]["root_epoch"]
+
+
+def test_group_rotation_leaves_other_sessions_hot(lab):
+    """The 92-97% case: one workload's adapter reload cannot flush a
+    sibling's cache - ungrouped and same-group leases keep hitting."""
+    _, url = lab.router()
+    _, first_b = call(url, {"prompt": IDS, "max_tokens": 4, "session": "jobB",
+                            "root_prefix": 3, "group_id": "stable"})
+    call(url, {"prompt": IDS, "max_tokens": 4, "session": "jobA",
+               "root_prefix": 3, "group_id": "v1"})
+    # jobA's adapter hot-reloads: the session moves to a new group.
+    _, second_a = call(url, {"prompt": IDS, "max_tokens": 4, "session": "jobA",
+                             "root_prefix": 3, "group_id": "v2"})
+    assert second_a["timings"]["lease_new"] == 1
+    # jobB's prefix cache is untouched by jobA's rotation.
+    _, second_b = call(url, {"prompt": IDS, "max_tokens": 4, "session": "jobB",
+                             "root_prefix": 3, "group_id": "stable"})
+    assert second_b["timings"]["fills"] == 0
+    assert second_b["timings"]["root_epoch"] == first_b["timings"]["root_epoch"]
+
+
+def test_group_id_requires_a_root_lease(lab):
+    """group_id without the session/root contract, or a non-string, is a 400 -
+    and it never reaches the engine even on a managed door."""
+    _, url = lab.router(specs={"apple": {"managed": True}})
+    body = {"prompt": IDS, "max_tokens": 4, "model": "single:apple"}
+    status, reply = call(url, {**body, "group_id": "g1"})
+    assert status == 400 and "group_id" in reply["error"]["message"]
+    status, reply = call(url, {**body, "session": "s", "root_prefix": 3, "group_id": ""})
+    assert status == 400
+    status, reply = call(url, {**body, "session": "s", "root_prefix": 3, "group_id": 7})
+    assert status == 400
+    status, _ = call(url, {**body, "session": "s", "root_prefix": 3, "group_id": "g1"})
+    assert status == 200
+    sent = [e for e in lab.log if e[0] == "apple" and e[1] == "complete"]
+    assert "group_id" not in sent[-1][2]
+
+
+def test_unsalted_sessions_share_a_digest_across_absent_and_empty_group(lab):
+    """Back-compat: no group_id keeps the legacy digest - grouped and
+    ungrouped callers never share a lease, but two ungrouped ones do."""
+    router, _ = lab.router()
+    _acquire(router, "sA", [1, 2, 3])
+    _acquire(router, "sB", [1, 2, 3])
+    assert len(router._roots) == 2  # same digest, two sessions - dupe rule
+    _acquire(router, "sA", [1, 2, 3], group_id="g1")
+    assert len(router._roots) == 3  # salted digest: a distinct lease
+
+
+def test_conversation_cache_parks_dropped_roots(lab):
+    """--conversation-cache-mib: a dropped root leaves host-RAM evidence; the
+    resumed session re-admits with root_parked and the metrics count it."""
+    router, url = lab.router(cache_mib=4)
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3}
+    _, first = call(url, body)
+    assert "root_parked" not in first["timings"]
+    router.drop_root("jobA")
+    _, second = call(url, body)
+    assert second["timings"]["root_parked"] == 1
+    assert second["timings"]["lease_new"] == 1
+    stats = second["composer"]["conversation_cache"]
+    assert stats["schema"] == "conversation-cache/1"
+    assert (stats["parks"], stats["hits"], stats["misses"]) == (1, 1, 1)
+    assert stats["hit_rate"] == 0.5
+
+
+def test_conversation_cache_recovers_evicted_roots(lab):
+    """Budget-pressure eviction parks too: a re-admitted root reports the
+    recovery instead of a silent cold start."""
+    router, url = lab.router(cache_mib=4)
+    router._max_roots = 1
+    _, _ = call(url, {"prompt": IDS, "max_tokens": 4, "session": "sA", "root_prefix": 3})
+    _, _ = call(url, {"prompt": [9, 9, 9, 9], "max_tokens": 4, "session": "sB", "root_prefix": 3})
+    assert len(router._roots) == 1  # sA evicted under pressure
+    _, reply = call(url, {"prompt": IDS, "max_tokens": 4, "session": "sA", "root_prefix": 3})
+    assert reply["timings"]["root_parked"] == 1
+    assert reply["composer"]["conversation_cache"]["hits"] == 1
+
+
+def test_group_rotation_recovers_a_parked_boundary(lab):
+    """The reload-resume case: a root parked under group g1 is recovered by
+    the same session's g2 admission on the identical boundary."""
+    router, url = lab.router(cache_mib=4)
+    body = {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3}
+    _, _ = call(url, {**body, "group_id": "v1"})
+    router.drop_root("jobA")  # the reload drop parks the v1-salted root
+    _, reply = call(url, {**body, "group_id": "v2"})
+    # A different salt means a different lease key, but the boundary fallback
+    # finds the parked v1 root: the rotation does not go cold.
+    assert reply["timings"]["root_parked"] == 1
+    assert reply["timings"]["lease_new"] == 1
+    assert reply["composer"]["conversation_cache"]["hits"] == 1
+
+
+def test_conversation_cache_stats_absent_when_disabled(lab):
+    """Default keeps the parking surface out of replies entirely."""
+    _, url = lab.router()
+    _, reply = call(url, {"prompt": IDS, "max_tokens": 4, "session": "jobA", "root_prefix": 3})
+    assert "conversation_cache" not in reply["composer"]
+    assert "root_parked" not in reply["timings"]
+
+
+def test_route_file_conversation_cache_mib_loads(lab):
+    """The route file field sets the cache too; the flag value wins."""
+    route = lab.root / "route.json"
+    route.write_text(json.dumps({
+        "plan": "plan.json", "ledger": "ledger", "conversation_cache_mib": 4,
+        "engines": {name: {"url": lab.urls[name], "model": f"qwen-{name}"} for name in lab.engines},
+    }))
+    router = load_router(route)
+    assert router._convcache is not None and router._convcache.stats()["mib_cap"] == 4
+    router = load_router(route, conversation_cache_mib=8)
+    assert router._convcache.stats()["mib_cap"] == 8
+    router = load_router(route, conversation_cache_mib=0)
+    assert router._convcache is None  # explicit 0 disables even a configured cache
+    with pytest.raises(ValueError):
+        load_router(route, conversation_cache_mib=-1)

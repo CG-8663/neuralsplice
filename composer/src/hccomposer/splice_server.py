@@ -580,7 +580,7 @@ class Splice:
         for key in _SAMPLING_KEYS:
             if key in body:
                 forward[key] = body[key]
-        for key in ("session", "root_prefix", "return_tokens"):
+        for key in ("session", "root_prefix", "group_id", "return_tokens"):
             if key in body:
                 forward[key] = body[key]
         reply = self._with_ids(forward) if body.get("parity") else self._router.complete(forward)

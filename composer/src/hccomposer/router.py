@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, TypeVar, assert_never
 
 from hccomposer import native_draft, tensorfold, yasakani
+from hccomposer.convcache import ConversationCache
 from hccomposer.engine import KV_SLOT, complete_json, complete_native_json, json_object, positive_count, post_json
 from hccomposer.handoff import HANDOFF_MODEL, HandoffError, HandoffRouter, Node, http_node, stream_frames
 from hccomposer.parity import ParityLedger
@@ -79,7 +80,19 @@ class _RootLease:
     last_revisit: int
     dead: bool = False
 ROLES = frozenset({"prefill", "decode"})
-_ROUTER_KEYS = frozenset({"session", "root_prefix", "root_epoch", "decide_only", "parity"})
+_ROUTER_KEYS = frozenset({"session", "root_prefix", "root_epoch", "group_id", "decide_only", "parity"})
+
+
+def _root_digest(root_ids: Sequence[int], group_id: str | None = None) -> str:
+    """Lease key for a retained causal prefix. A `group_id` salts the digest:
+    ArtRL-style hot adapter/LoRA reloads rotate the group, so a reload orphans
+    only that group's leases while every other group's prefix cache stays hot
+    (Workbook #217). An absent/empty group hashes identically to an unsalted
+    one, so a caller that never groups keeps its digests."""
+    raw = b"".join(i.to_bytes(4, "little") for i in root_ids)
+    if group_id:
+        raw = group_id.encode("utf-8") + b"\x00" + raw
+    return hashlib.sha256(raw).hexdigest()[:16]
 T = TypeVar("T")
 
 
@@ -289,6 +302,7 @@ class Router:
         specfabric_executor: bool = False,
         handoff: HandoffRouter | None = None,
         kv_quota_tokens: int = 0,
+        conversation_cache_mib: float = 0,
     ):
         self.handoff = handoff
         self.modes = {mode.label: (mode, fingerprint) for mode, fingerprint in modes}
@@ -330,6 +344,13 @@ class Router:
         if kv_quota_tokens < 0:
             raise ValueError("kv_quota_tokens must be >= 0")
         self._kv_quota_tokens = kv_quota_tokens
+        # Host-RAM conversation parking (--conversation-cache-mib): evicted,
+        # expired, dropped or migrated roots leave composer-side evidence here
+        # so a returning session re-admits its lease instead of going cold.
+        mib = float(conversation_cache_mib or 0)
+        if mib < 0:
+            raise ValueError("conversation_cache_mib must be non-negative")
+        self._convcache = ConversationCache(int(mib * 2 ** 20)) if mib > 0 else None
 
     def handoff_node(self, *, engine: str, **options: Any) -> Node:
         """Bind a chat tier to a declared single, not an arbitrary model or a KV split.
@@ -506,10 +527,13 @@ class Router:
 
     def drop_root(self, session: str) -> int:
         """Drop every root lease a session holds; the next sibling re-fills
-        under a new generation. Dropped generations never validate again."""
+        under a new generation. Dropped generations never validate again.
+        With a conversation cache the dropped roots park in host RAM - a
+        resumed session re-admits its boundary instead of going cold."""
         with self._retry_lock:
             keys = [key for key, lease in self._roots.items() if lease.session == session]
             for key in keys:
+                self._park_root(key, self._roots[key])
                 del self._roots[key]
             return len(keys)
 
@@ -545,18 +569,28 @@ class Router:
                 "kv_quota_tokens": self._kv_quota_tokens,
             }
 
-    def _root_lease(self, session: str, root_ids: Sequence[int], engine: str) -> tuple[_RootLease | None, int]:
-        """Acquire the session's root lease on `engine`; returns (lease, lease_new).
+    def _park_root(self, key: tuple[str, str], lease: _RootLease) -> None:
+        """Callers hold _retry_lock: park the dead root's boundary in host RAM."""
+        if self._convcache is not None:
+            self._convcache.park(lease.session, key[1], lease.engine, lease.root_ids)
+
+    def _root_lease(
+        self, session: str, root_ids: Sequence[int], engine: str, group_id: str | None = None
+    ) -> tuple[_RootLease | None, int, bool]:
+        """Acquire the session's root lease on `engine`; returns (lease, lease_new, parked).
 
         lease_new is 1 when this call creates or re-creates the lease, 0 when
         it lands on a retained one (lease admission, NOT a measured physical
-        refill). lease is None when admission is refused: every live lease
+        refill). parked is True when the admission recovered a root the
+        conversation cache had parked - the lease was cold but the routing
+        evidence survived, which is the case a group_id rotation relies on.
+        lease is None when admission is refused: every live lease
         held in-flight, or the retained copy migrating while still held - the
         request then runs leaseless rather than evict an in-flight hold.
         A changed prefix digest is a different lease; an expired or dropped
         lease re-fills with a new generation.
         """
-        digest = hashlib.sha256(b"".join(i.to_bytes(4, "little") for i in root_ids)).hexdigest()[:16]
+        digest = _root_digest(root_ids, group_id)
         key = (session, digest)
         now = time.monotonic()
         with self._retry_lock:
@@ -579,6 +613,7 @@ class Router:
             stale = [k for k, lease in self._roots.items()
                      if lease.expires_at <= now and lease.refcount == 0]
             for k in stale:
+                self._park_root(k, self._roots[k])
                 del self._roots[k]
             lease = self._roots.get(key)
             if lease is not None and lease.engine != engine:
@@ -587,17 +622,23 @@ class Router:
                 # held lease migrates only after its request releases it;
                 # this call runs leaseless instead of evicting in-flight.
                 if lease.refcount > 0:
-                    return None, 1
+                    return None, 1, False
+                self._park_root(key, lease)
                 del self._roots[key]
                 lease = None
             if lease is None:
+                # A parked root is recovered evidence, not a resurrection: the
+                # lease still re-admits fresh (new generation, cache_prompt on)
+                # but the composer knows the boundary and owner survived.
+                parked = self._convcache.lookup(session, digest, ids) is not None \
+                    if self._convcache is not None else False
                 while len(self._roots) >= self._max_roots and self._evict_one_root():
                     pass
                 if len(self._roots) >= self._max_roots:
                     # Admission refusal (#260 review): every live lease is
                     # held in-flight - the request runs leaseless. Never
                     # evict a lease a request is extending.
-                    return None, 1
+                    return None, 1, parked
                 if self._kv_quota_tokens > 0:
                     # In-flight holds pin their tokens regardless of eviction;
                     # when they plus this root already exceed the budget the
@@ -607,7 +648,7 @@ class Router:
                     held_tokens = sum(len(lease.root_ids) for lease in self._roots.values()
                                       if lease.refcount > 0)
                     if held_tokens + len(ids) > self._kv_quota_tokens:
-                        return None, 1
+                        return None, 1, parked
                     while (self._kv_tokens_used() + len(ids) > self._kv_quota_tokens
                            and self._evict_one_root()):
                         pass
@@ -615,18 +656,18 @@ class Router:
                         # OECP_ERR_CAPACITY: the token budget cannot free
                         # enough because every live lease is held in-flight -
                         # same leaseless fallback as the count refusal.
-                        return None, 1
+                        return None, 1, parked
                 self._root_generation += 1
                 lease = _RootLease(session, engine, self._root_generation, 1,
                                    now + self._root_ttl_s, ids, self._root_counter)
                 self._roots[key] = lease
-                return lease, 1
+                return lease, 1, parked
             # A live hit: refresh the lease and clear a conservative dead mark.
             lease.refcount += 1
             lease.expires_at = now + self._root_ttl_s
             lease.last_revisit = self._root_counter
             lease.dead = False
-            return lease, 0
+            return lease, 0, False
 
     def _release_root(self, lease: _RootLease) -> None:
         """End an in-flight hold so the lease becomes evictable again."""
@@ -664,6 +705,7 @@ class Router:
                               / max(self._session_mu.get(kv[1].session, 1.0), 1.0))[0]
         if key is None:
             return False
+        self._park_root(key, self._roots[key])
         del self._roots[key]
         return True
 
@@ -678,11 +720,20 @@ class Router:
             case _:
                 return None
 
-    def _root_owner(self, session: str, root_ids: Sequence[int]) -> str | None:
-        digest = hashlib.sha256(b"".join(i.to_bytes(4, "little") for i in root_ids)).hexdigest()[:16]
+    def _root_owner(self, session: str, root_ids: Sequence[int], group_id: str | None = None) -> str | None:
+        digest = _root_digest(root_ids, group_id)
         with self._retry_lock:
             lease = self._roots.get((session, digest))
-        return lease.engine if lease and lease.expires_at > time.monotonic() else None
+            if lease is not None and lease.expires_at > time.monotonic():
+                return lease.engine
+            # No live lease: a parked root still knows which engine last held
+            # the boundary. Advisory only - the peek counts no hit; admission
+            # in _root_lease counts the recovery once.
+            if self._convcache is not None:
+                parked = self._convcache.peek(session, digest)
+                if parked is not None:
+                    return parked.engine
+            return None
 
     def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
         received = time.perf_counter()
@@ -715,6 +766,15 @@ class Router:
                 raise RouteError(400, "session must be a non-empty string")
             if not isinstance(root_prefix, int) or isinstance(root_prefix, bool) or not 0 < root_prefix <= len(prompt_ids):
                 raise RouteError(400, "root_prefix must be a positive integer within the prompt")
+        group_id = body.get("group_id")
+        if group_id is not None:
+            # ArtRL group routing (Workbook #217): the group salts the lease
+            # digest so a hot adapter/LoRA reload rotates only its own cache
+            # scope instead of flushing every retained root.
+            if not isinstance(group_id, str) or not group_id:
+                raise RouteError(400, "group_id must be a non-empty string")
+            if session is None or root_prefix is None:
+                raise RouteError(400, "group_id scopes a root lease and requires session and root_prefix")
         healthy = self._healthy_engines()
         if not healthy:
             raise RouteError(503, "no engine is healthy")
@@ -727,7 +787,7 @@ class Router:
         decision = self.decide(prompt_tokens, max_tokens, model, healthy)
         if session and prompt_ids is not None:
             # Send suffix work to the engine that owns the retained root.
-            owner = self._root_owner(session, prompt_ids[:root_prefix])
+            owner = self._root_owner(session, prompt_ids[:root_prefix], group_id)
             if owner and not decision.forced and f"single:{owner}" in self.modes and owner in healthy \
                     and owner not in self._quarantined:
                 # A live lease is a routing bias toward the engine that holds the
@@ -767,10 +827,11 @@ class Router:
         # re-acquires on the new engine (migration re-fills).
         lease: _RootLease | None = None
         fills = 1
+        parked = False
         if session and prompt_ids is not None:
             eng = self._root_engine(self.modes[used][0])
             if eng is not None:
-                lease, fills = self._root_lease(session, prompt_ids[:root_prefix], eng)
+                lease, fills, parked = self._root_lease(session, prompt_ids[:root_prefix], eng, group_id)
         # A held lease means the engine should cache the root: set
         # cache_prompt unless the caller pinned it (a cold arm with an
         # explicit false stays cold - the lease fields stay honest either
@@ -794,7 +855,7 @@ class Router:
                 if session and prompt_ids is not None:
                     eng = self._root_engine(self.modes[used][0])
                     if eng is not None:
-                        lease, fills = self._root_lease(session, prompt_ids[:root_prefix], eng)
+                        lease, fills, parked = self._root_lease(session, prompt_ids[:root_prefix], eng, group_id)
                 run_overrides = {"cache_prompt": True} if lease is not None and "cache_prompt" not in body else {}
                 if lease is not None:
                     run_overrides["root_epoch"] = lease.generation
@@ -819,6 +880,10 @@ class Router:
         }
         if fallback:
             composer["fallback"] = fallback
+        if group_id is not None:
+            composer["group_id"] = group_id
+        if self._convcache is not None:
+            composer["conversation_cache"] = self._convcache.stats()
         # Native /completion replies carry content/tokens but no choices -
         # normalize into the OpenAI envelope the public door answers with.
         if "choices" not in reply and isinstance(reply.get("content"), str):
@@ -870,6 +935,10 @@ class Router:
             # a fabricated 0 is worse than no field.
         elif session and prompt_ids is not None:
             timings["root_n"] = root_prefix  # requested boundary, no retention
+        if parked:
+            # The admission was cold but the conversation cache had parked
+            # this boundary - routing evidence survived the drop.
+            timings["root_parked"] = 1
         return {**reply, "model": used, "timings": timings, "composer": composer}
 
     def _healthy_engines(self) -> set[str]:
@@ -1201,12 +1270,15 @@ def _endpoint(spec: Mapping[str, Any], base: Path | None = None) -> Endpoint:
     )
 
 
-def load_router(path: Path) -> Router:
+def load_router(path: Path, conversation_cache_mib: float | None = None) -> Router:
     """A route file names the plan, the parity ledger (both relative to it) and each engine's endpoint.
     Optional `"specfabric_executor": true` declares that a spec-fabric front door runs SpecFabric modes.
-    Optional `"kv_quota_tokens": N` bounds retained root-prefix tokens across sessions (0/absent: count only)."""
+    Optional `"kv_quota_tokens": N` bounds retained root-prefix tokens across sessions (0/absent: count only).
+    `"conversation_cache_mib"` sizes the host-RAM conversation parking; the flag wins when given."""
     config = json.loads(path.read_text())
     endpoints = {name: _endpoint(spec, path.parent) for name, spec in config["engines"].items()}
+    mib = conversation_cache_mib if conversation_cache_mib is not None \
+        else config.get("conversation_cache_mib", 0)
     router = Router(
         load_modes(path.parent / config["plan"]),
         endpoints,
@@ -1215,6 +1287,7 @@ def load_router(path: Path) -> Router:
         # Optional "kv_quota_tokens": retained root-prefix tokens across
         # sessions (OECP-1 admission budget); absent or 0 = count budget only.
         kv_quota_tokens=int(config.get("kv_quota_tokens", 0)),
+        conversation_cache_mib=mib,
     )
     if "handoff" in config:
         if any(ep.model == HANDOFF_MODEL for ep in endpoints.values()):
