@@ -1,0 +1,104 @@
+"""Structural checks for the Windows release packaging scripts.
+
+packaging/windows/package-release.ps1 stages the five PE32+ executables
+that `zig build windows` emits (win_bins in
+native/splice-core/build.zig) plus a sha256sum-compatible SHA256SUMS;
+packaging/windows/splice-windows-smoke.ps1 verifies the payload on the
+target machine and exercises unprivileged schtasks registration. These
+tests pin the contract both scripts share with build.zig so the list
+cannot drift, and keep the smoke script elevation-free.
+"""
+
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+PACKAGING = REPO / "packaging" / "windows"
+PACKAGE_PS1 = PACKAGING / "package-release.ps1"
+SMOKE_PS1 = PACKAGING / "splice-windows-smoke.ps1"
+BUILD_ZIG = REPO / "layer-splice" / "native" / "splice-core" / "build.zig"
+
+
+def _win_bins():
+    text = BUILD_ZIG.read_text(encoding="utf-8")
+    block = re.search(r"win_bins\s*=\s*\[_\]struct.*?\{(.*?)\n    \};", text, re.S)
+    assert block, "win_bins table not found in build.zig"
+    return re.findall(r'\.name\s*=\s*"([^"]+)"', block.group(1))
+
+
+def _required_exes(ps1: Path):
+    text = ps1.read_text(encoding="utf-8")
+    block = re.search(r"\$RequiredExes\s*=\s*@\((.*?)\)", text, re.S)
+    assert block, f"$RequiredExes not found in {ps1.name}"
+    return re.findall(r'"([^"]+\.exe)"', block.group(1))
+
+
+def test_scripts_exist():
+    assert PACKAGE_PS1.is_file()
+    assert SMOKE_PS1.is_file()
+
+
+def test_required_exes_match_build_zig_win_bins():
+    expected = sorted(name + ".exe" for name in _win_bins())
+    assert sorted(_required_exes(PACKAGE_PS1)) == expected
+    assert sorted(_required_exes(SMOKE_PS1)) == expected
+
+
+def test_package_script_writes_sha256sums_and_verifies():
+    text = PACKAGE_PS1.read_text(encoding="utf-8")
+    assert "SHA256SUMS" in text
+    assert "Get-FileHash" in text and "-Algorithm SHA256" in text
+    # sha256sum -c compatible: '<hash> *<name>' binary marker.
+    assert '"$hash *$name"' in text
+    # The staged payload must pass its own Assert-Payload before exit.
+    assert "Assert-Payload -Dir $OutDir" in text
+    # PE32+ gate: MZ header check on every required exe.
+    assert "0x4D" in text and "0x5A" in text
+
+
+def test_smoke_script_verifies_manifest_and_executables():
+    text = SMOKE_PS1.read_text(encoding="utf-8")
+    assert "SHA256SUMS" in text
+    assert "Get-FileHash" in text and "-Algorithm SHA256" in text
+    assert "0x4D" in text and "0x5A" in text
+    # Fails the run on any mismatch rather than warn-and-pass.
+    assert "exit 1" in text and "exit 0" in text
+
+
+def test_smoke_script_registers_only_limited_tasks_and_cleans_up():
+    text = SMOKE_PS1.read_text(encoding="utf-8")
+    # Same unprivileged shape as hccomposer.service.windows_schtasks_commands.
+    assert "/SC ONLOGON" in text and "/SC MINUTE" in text and "/MO 1" in text
+    assert "/RL LIMITED" in text
+    assert "HIGHEST" not in text
+    assert "schtasks.exe /Create" in text
+    assert "schtasks.exe /Query" in text
+    # finally-block cleanup unless -KeepTasks; per-run suffix avoids
+    # colliding with a real installation's task names.
+    assert "schtasks.exe /Delete" in text and "schtasks.exe /End" in text
+    assert "KeepTasks" in text
+    assert "NewGuid" in text
+
+
+def test_scripts_have_balanced_powershell_blocks():
+    for ps1 in (PACKAGE_PS1, SMOKE_PS1):
+        text = ps1.read_text(encoding="utf-8")
+        # Strip comments and here-strings are absent by construction;
+        # a crude brace/paren balance catches truncated edits.
+        code = re.sub(r"<#.*?#>", "", text, flags=re.S)
+        code = re.sub(r"#.*", "", code)
+        code = re.sub(r"'[^']*'", "''", code)
+        code = re.sub(r'"(?:[^"`]|`.)*"', '""', code)
+        for open_ch, close_ch in (("{", "}"), ("(", ")"), ("[", "]")):
+            assert code.count(open_ch) == code.count(close_ch), (
+                f"{ps1.name}: unbalanced {open_ch}{close_ch}"
+            )
+
+
+def test_no_machine_specific_paths_or_elevation():
+    for ps1 in (PACKAGE_PS1, SMOKE_PS1):
+        text = ps1.read_text(encoding="utf-8")
+        assert "omp-studio" not in text
+        assert "joshuawarren" not in text
+        assert "sudo" not in text
+        assert "RunAs" not in text
