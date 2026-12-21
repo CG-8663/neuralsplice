@@ -43,12 +43,21 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$ZigOut = (Join-Path $PSScriptRoot "..\..\layer-splice\native\splice-core\zig-out\windows"),
-    [string]$OutDir = (Join-Path $PSScriptRoot "..\..\dist\neuralsplice-windows-x86_64"),
+    [string]$ZigOut = "",
+    [string]$OutDir = "",
     [switch]$Verify
 )
 
 $ErrorActionPreference = "Stop"
+
+# PowerShell 5.1 leaves $PSScriptRoot empty during param() binding under
+# [CmdletBinding()] + -File, so resolve default paths in the script body.
+if ([string]::IsNullOrWhiteSpace($ZigOut)) {
+    $ZigOut = Join-Path $PSScriptRoot "..\..\layer-splice\native\splice-core\zig-out\windows"
+}
+if ([string]::IsNullOrWhiteSpace($OutDir)) {
+    $OutDir = Join-Path $PSScriptRoot "..\..\dist\neuralsplice-windows-x86_64"
+}
 
 # Keep in sync with win_bins in layer-splice/native/splice-core/build.zig.
 $RequiredExes = @(

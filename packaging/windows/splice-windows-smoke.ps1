@@ -35,12 +35,16 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$PackageDir = $PSScriptRoot,
+    [string]$PackageDir = "",
     [string]$TaskPrefix = "NeuralSpliceSmoke",
     [switch]$KeepTasks
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($PackageDir)) {
+    $PackageDir = $PSScriptRoot
+}
 $script:Failures = New-Object System.Collections.Generic.List[string]
 
 # Keep in sync with win_bins in layer-splice/native/splice-core/build.zig.

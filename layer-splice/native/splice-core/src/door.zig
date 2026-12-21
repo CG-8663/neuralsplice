@@ -1310,7 +1310,10 @@ const WorkerCmd = struct {
     chan_in: ?[]const u8,
 };
 
-/// Parse shlex.join output without running a shell or expanding variables.
+/// Parse shlex.join or Windows command-line quoting without running a shell or
+/// expanding variables. Preserves literal backslashes in Windows and UNC paths
+/// unless they escape a quote (CreateProcess 2n/2n+1 rule before `"`) or
+/// unquoted whitespace/`'`.
 pub fn workerArgs(alloc: std.mem.Allocator, cmd: []const u8) ![]const []const u8 {
     var argv = std.ArrayList([]const u8).empty;
     const text = try alloc.alloc(u8, cmd.len);
@@ -1332,10 +1335,37 @@ pub fn workerArgs(alloc: std.mem.Allocator, cmd: []const u8) ![]const []const u8
                 continue;
             }
             if (c == '\\' and quote != '\'') {
-                if (i + 1 == cmd.len) return error.BadWorkerCmd;
-                if (quote == 0 or cmd[i + 1] == '"' or cmd[i + 1] == '\\') i += 1;
+                var bs: usize = 0;
+                while (i + bs < cmd.len and cmd[i + bs] == '\\') : (bs += 1) {}
+                const next = if (i + bs < cmd.len) cmd[i + bs] else null;
+                if (next != null and next.? == '"') {
+                    for (0..bs / 2) |_| {
+                        text[n] = '\\';
+                        n += 1;
+                    }
+                    if (bs % 2 == 1) {
+                        text[n] = '"';
+                        n += 1;
+                        i += bs;
+                    } else {
+                        i += bs - 1;
+                    }
+                    continue;
+                }
+                if (quote == 0 and bs == 1 and next != null and (std.ascii.isWhitespace(next.?) or next.? == '\'')) {
+                    i += 1;
+                    text[n] = cmd[i];
+                    n += 1;
+                    continue;
+                }
+                for (0..bs) |_| {
+                    text[n] = '\\';
+                    n += 1;
+                }
+                i += bs - 1;
+                continue;
             }
-            text[n] = cmd[i];
+            text[n] = c;
             n += 1;
         }
         if (quote != 0) return error.BadWorkerCmd;
@@ -2263,6 +2293,56 @@ test "worker argv round trips shell quoting without shell expansion" {
     try std.testing.expectEqualStrings("", wc.argv[6]);
     try std.testing.expectError(error.BadWorkerCmd, splitWorkerCmd(a, "worker 'bad"));
     try std.testing.expectError(error.BadWorkerCmd, splitWorkerCmd(a, "worker --chan-in"));
+}
+
+test "workerArgs preserves Windows backslash paths and POSIX escapes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Unquoted Windows executable path + flag + model path + trailing backslash dir.
+    const unquoted = try workerArgs(a, "C:\\Users\\joshu\\python.exe --flag C:\\Models\\qwen.gguf --dir C:\\Temp\\");
+    try std.testing.expectEqual(@as(usize, 5), unquoted.len);
+    try std.testing.expectEqualStrings("C:\\Users\\joshu\\python.exe", unquoted[0]);
+    try std.testing.expectEqualStrings("--flag", unquoted[1]);
+    try std.testing.expectEqualStrings("C:\\Models\\qwen.gguf", unquoted[2]);
+    try std.testing.expectEqualStrings("--dir", unquoted[3]);
+    try std.testing.expectEqualStrings("C:\\Temp\\", unquoted[4]);
+
+    // Double-quoted Windows path with spaces, list2cmdline trailing backslash, and embedded quotes.
+    const quoted = try workerArgs(a, "\"C:\\Program Files\\Python\\python.exe\" --dir \"C:\\My Dir\\\\\" --msg \"say \\\"hi\\\"\"");
+    try std.testing.expectEqual(@as(usize, 5), quoted.len);
+    try std.testing.expectEqualStrings("C:\\Program Files\\Python\\python.exe", quoted[0]);
+    try std.testing.expectEqualStrings("--dir", quoted[1]);
+    try std.testing.expectEqualStrings("C:\\My Dir\\", quoted[2]);
+    try std.testing.expectEqualStrings("--msg", quoted[3]);
+    try std.testing.expectEqualStrings("say \"hi\"", quoted[4]);
+
+    // UNC paths (unquoted and double-quoted) keep their leading double backslash.
+    const unc = try workerArgs(a, "\\\\fileserver\\share\\python.exe \"\\\\fileserver\\share\\My Worker\\run.py\"");
+    try std.testing.expectEqual(@as(usize, 2), unc.len);
+    try std.testing.expectEqualStrings("\\\\fileserver\\share\\python.exe", unc[0]);
+    try std.testing.expectEqualStrings("\\\\fileserver\\share\\My Worker\\run.py", unc[1]);
+
+    // splitWorkerCmd extracts --ready-file and --chan-in from Windows command lines.
+    const wc = try splitWorkerCmd(a, "C:\\Users\\joshu\\python.exe C:\\Users\\joshu\\worker.py --ready-file \"C:\\Program Files\\NeuralSplice\\ready.json\" --chan-in drv2a");
+    try std.testing.expectEqualStrings("C:\\Users\\joshu\\python.exe", wc.argv[0]);
+    try std.testing.expectEqualStrings("C:\\Users\\joshu\\worker.py", wc.argv[1]);
+    try std.testing.expectEqualStrings("C:\\Program Files\\NeuralSplice\\ready.json", wc.ready_file.?);
+    try std.testing.expectEqualStrings("drv2a", wc.chan_in.?);
+
+    // POSIX backslash-escaped spaces and quotes still round-trip outside quotes.
+    const posix = try workerArgs(a, "/tmp/my\\ dir/ls-worker --model /tmp/my\\ model.gguf foo\\'bar foo\\\"baz");
+    try std.testing.expectEqual(@as(usize, 5), posix.len);
+    try std.testing.expectEqualStrings("/tmp/my dir/ls-worker", posix[0]);
+    try std.testing.expectEqualStrings("--model", posix[1]);
+    try std.testing.expectEqualStrings("/tmp/my model.gguf", posix[2]);
+    try std.testing.expectEqualStrings("foo'bar", posix[3]);
+    try std.testing.expectEqualStrings("foo\"baz", posix[4]);
+
+    // Unterminated quotes (including escaped trailing quote) still fail.
+    try std.testing.expectError(error.BadWorkerCmd, workerArgs(a, "worker \"unterminated\\\""));
+    try std.testing.expectError(error.BadWorkerCmd, workerArgs(a, "\"\""));
 }
 
 test "failed respawn leaves resident mailbox mappings usable" {

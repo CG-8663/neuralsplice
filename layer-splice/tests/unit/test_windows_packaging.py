@@ -102,3 +102,36 @@ def test_no_machine_specific_paths_or_elevation():
         assert "joshuawarren" not in text
         assert "sudo" not in text
         assert "RunAs" not in text
+
+
+def _top_param_block(ps1: Path) -> str:
+    text = ps1.read_text(encoding="utf-8")
+    m = re.search(r"\[CmdletBinding\(\)\]\s*param\(", text)
+    assert m, f"top-level [CmdletBinding()] param(...) not found in {ps1.name}"
+    start = m.end() - 1
+    depth = 0
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[m.start() : idx + 1]
+    raise AssertionError(f"unterminated param(...) block in {ps1.name}")
+
+
+def test_param_block_does_not_invoke_join_path_psscriptroot():
+    for ps1 in (PACKAGE_PS1, SMOKE_PS1):
+        param_block = _top_param_block(ps1)
+        assert "Join-Path" not in param_block, (
+            f"{ps1.name}: param() must not call Join-Path (breaks PowerShell 5.1 -File)"
+        )
+        assert "$PSScriptRoot" not in param_block, (
+            f"{ps1.name}: param() must not evaluate $PSScriptRoot (empty in PS 5.1 -File)"
+        )
+    pkg_body = PACKAGE_PS1.read_text(encoding="utf-8").split(_top_param_block(PACKAGE_PS1), 1)[1]
+    assert "$ZigOut = Join-Path $PSScriptRoot" in pkg_body
+    assert "$OutDir = Join-Path $PSScriptRoot" in pkg_body
+    smoke_body = SMOKE_PS1.read_text(encoding="utf-8").split(_top_param_block(SMOKE_PS1), 1)[1]
+    assert "$PackageDir = $PSScriptRoot" in smoke_body
