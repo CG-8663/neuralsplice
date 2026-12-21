@@ -209,6 +209,160 @@ def test_bench_records_the_kv_handoff_or_why_it_failed(capsys, monkeypatch, benc
     assert engine["kv_export_Bps"] is engine["kv_import_Bps"] is None
 
 
+@pytest.fixture
+def baseline():
+    yield from _engine({})
+
+
+def test_bench_compares_against_a_named_baseline(capsys, monkeypatch, reference, baseline):
+    ticks = itertools.count()
+    monkeypatch.setattr("hccomposer.cli.time.perf_counter", lambda: next(ticks) ** 2 * 1e-6)
+    code = main(["bench", reference, "m", "--name", "e", "--lengths", "16,32", "--baseline", baseline])
+    cap = capsys.readouterr()
+    receipt = json.loads(cap.out)
+    assert code == 0
+    rows = receipt["vs_baseline"]
+    assert len(rows) == 2 and receipt["baseline"]["url"] == baseline
+    row = rows[0]
+    assert row["prefill_s"] > 0 and row["baseline_prefill_s"] > 0
+    assert row["prefill_speedup"] == pytest.approx(row["baseline_prefill_s"] / row["prefill_s"])
+    assert row["decode_speedup"] == pytest.approx(
+        row["baseline_decode_s_per_token"] / row["decode_s_per_token"])
+    assert "decode_tok/s" in cap.err and "prefill_x" in cap.err
+
+
+def test_bench_baseline_auto_picks_another_healthy_engine(capsys, monkeypatch, reference, baseline):
+    from datetime import UTC, datetime
+
+    import hccomposer.discovery as discovery
+    from hccomposer import cli
+    ticks = itertools.count()
+    monkeypatch.setattr("hccomposer.cli.time.perf_counter", lambda: next(ticks) ** 2 * 1e-6)
+    live = discovery.DiscoveredEngine(
+        url=baseline, family="omlx", models=("m",), healthy=True, latency_s=0.01,
+        probed_at=datetime.now(UTC).isoformat())
+    monkeypatch.setattr(discovery, "probe_all", lambda urls, probe: (live,))
+    monkeypatch.setattr(cli.discovery, "probe_all", lambda urls, probe: (live,))
+    code, receipt = run(capsys, "bench", reference, "m", "--name", "e",
+                        "--lengths", "16", "--baseline", "auto")
+    assert code == 0 and receipt["baseline"]["url"] == baseline
+
+
+def test_bench_baseline_auto_says_when_nothing_else_answers(capsys, monkeypatch, reference):
+    from hccomposer import cli
+    ticks = itertools.count()
+    monkeypatch.setattr("hccomposer.cli.time.perf_counter", lambda: next(ticks) ** 2 * 1e-6)
+    monkeypatch.setattr(cli.discovery, "probe_all", lambda urls, probe: ())
+    code = main(["bench", reference, "m", "--name", "e", "--lengths", "16", "--baseline", "auto"])
+    cap = capsys.readouterr()
+    assert code == 0 and "baseline" not in json.loads(cap.out)
+    assert "no other healthy engine" in cap.err
+
+
+def test_baseline_url_auto_returns_the_discovered_model(monkeypatch):
+    from datetime import UTC, datetime
+
+    import hccomposer.discovery as discovery
+    from hccomposer import cli
+
+    live = discovery.DiscoveredEngine(
+        url="http://127.0.0.1:12345", family="omlx", models=("mlx-community/x-4bit",),
+        healthy=True, latency_s=0.01, probed_at=datetime.now(UTC).isoformat())
+    monkeypatch.setattr(cli.discovery, "probe_all", lambda urls, probe: (live,))
+    assert cli._baseline_url("auto", "http://127.0.0.1:9999") == (
+        "http://127.0.0.1:12345", "mlx-community/x-4bit")
+
+
+def test_baseline_url_auto_with_no_models_keeps_empty_model(monkeypatch):
+    from datetime import UTC, datetime
+
+    import hccomposer.discovery as discovery
+    from hccomposer import cli
+
+    live = discovery.DiscoveredEngine(
+        url="http://127.0.0.1:12345", family="unknown", models=(),
+        healthy=True, latency_s=0.01, probed_at=datetime.now(UTC).isoformat())
+    monkeypatch.setattr(cli.discovery, "probe_all", lambda urls, probe: (live,))
+    assert cli._baseline_url("auto", "http://127.0.0.1:9999") == (
+        "http://127.0.0.1:12345", "")
+
+
+def test_bench_table_tolerates_zero_and_negative_timings(capsys):
+    from hccomposer import cli
+    from hccomposer.engine import BenchPoint
+
+    points = [
+        BenchPoint(prompt_tokens=16, prefill_s=0.0, decode_context=16.0,
+                   decode_s_per_token=0.0, decode_clock="client"),
+        BenchPoint(prompt_tokens=32, prefill_s=-1.0, decode_context=32.0,
+                   decode_s_per_token=-0.5, decode_clock="client"),
+    ]
+    baseline = {"points": [
+        {"prefill_s": 1.0, "decode_s_per_token": 0.1},
+        {"prefill_s": 2.0, "decode_s_per_token": 0.0},
+    ]}
+    cli._bench_table("e", points, baseline)
+    err = capsys.readouterr().err
+    assert "n/a" in err and "Traceback" not in err
+
+
+def test_doctor_dead_door_names_running_engines_and_the_next_command(monkeypatch, capsys, tmp_path):
+    import hccomposer.service as svc
+    from hccomposer import cli
+    monkeypatch.setattr(svc, "readiness",
+                        lambda url, timeout_s=3.0: (False, {"error": "OSError: connection refused"}))
+    monkeypatch.setattr(cli.onboard, "detect_engines", lambda *a, **k: {"llamacpp": "running"})
+    assert main(["doctor", "--state", str(tmp_path / "none.json")]) == 1
+    cap = capsys.readouterr()
+    body = json.loads(cap.out)
+    assert body["engines_detected"] == {"llamacpp": "running"}
+    assert body["next"].endswith("`splice up`")
+    assert "llamacpp answering" in cap.err
+
+
+def test_doctor_dead_door_names_an_installed_engine_its_launch_command(monkeypatch, capsys, tmp_path):
+    import hccomposer.service as svc
+    from hccomposer import cli
+    monkeypatch.setattr(svc, "readiness",
+                        lambda url, timeout_s=3.0: (False, {"error": "OSError: connection refused"}))
+    monkeypatch.setattr(cli.onboard, "detect_engines", lambda *a, **k: {"llamacpp": "installed"})
+    assert main(["doctor", "--state", str(tmp_path / "none.json")]) == 1
+    cap = capsys.readouterr()
+    assert "llama-server -m MODEL.gguf" in cap.err and "splice up" in cap.err
+    assert "`llama-server -m MODEL.gguf --port 8080`" in json.loads(cap.out)["next"]
+
+
+def test_doctor_door_up_not_ready_points_at_the_model_not_init(monkeypatch, capsys, tmp_path):
+    import hccomposer.service as svc
+    from hccomposer import cli
+    monkeypatch.setattr(svc, "readiness",
+                        lambda url, timeout_s=3.0: (False, {"ready": False, "status": "worker loading"}))
+    monkeypatch.setattr(cli.onboard, "detect_engines", lambda *a, **k: {})
+    assert main(["doctor", "--state", str(tmp_path / "none.json")]) == 1
+    cap = capsys.readouterr()
+    assert "worker loading" in cap.err and "splice up MODEL" in cap.err
+    assert json.loads(cap.out)["engines_detected"] == {}
+
+
+def test_up_names_installed_engines_when_no_port_answers(tmp_path, monkeypatch, capsys):
+    import hccomposer.discovery as discovery
+    from hccomposer import cli
+    host = discovery.probe_host()
+
+    def empty_discover(urls=None, **kw):
+        return discovery.TopologySnapshot(
+            probed_at="", host=host, engines=(), links=())
+
+    monkeypatch.setattr(discovery, "discover", empty_discover)
+    monkeypatch.setattr(cli.discovery, "discover", empty_discover)
+    monkeypatch.setattr(cli.onboard, "detect_installed", lambda *a, **k: ("llamacpp",))
+    rc = cli.main(["up", "--state", str(tmp_path / "t.json"), "--out", str(tmp_path / "svc")])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "llamacpp installed" in err and "llama-server -m MODEL.gguf" in err
+    assert "splice up" in err
+
+
 def test_misspelled_specfabric_scoring_is_rejected(tmp_path):
     engine = {"prefill_s": [0.0, 1e-4, 0.0], "decode_s": [0.01, 0.0]}
     mode = {"type": "specfabric", "draft": "a", "target": "b", "link": "l", "acceptance": 0.8, "scoring": "batcehd"}
