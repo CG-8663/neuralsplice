@@ -84,7 +84,10 @@ follow-ups.
 ## Held-out RTX 5090
 
 [320 calls, full token streams and nine gate results](../layer-splice/receipts/2026-12-13-neural-reflex-5090-heldout.json).
-Qwen3-14B Q4_K_M on one GPU. After the [invalid control](../layer-splice/receipts/2026-12-13-neural-reflex-5090-rejected-control.json)
+Qwen3-14B Q4_K_M on one GPU, built against the pinned `llama.cpp` baseline
+commit `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f` (newer upstream `llama.cpp`
+builds with later SM120/Blackwell kernels have higher plain-decode baselines,
+so compare matched arms against the same `llama.cpp` revision). After the [invalid control](../layer-splice/receipts/2026-12-13-neural-reflex-5090-rejected-control.json)
 we froze ten different prompts and kept the same domain and load mix.
 Sixteen arms ran forward and backward, reversing prompts within each
 block of six and four. Each process warmed up for eight tokens. Four

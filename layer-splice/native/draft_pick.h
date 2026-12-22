@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
-#ifdef __SSE2__
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define LS_DRAFT_PICK_SSE2 1
 #include <emmintrin.h>
 #endif
 
@@ -11,7 +12,7 @@ static inline DraftPick draft_pick(const float * x, int n) {
     int best = 0;
     float top = x[0], second = -INFINITY;
     for (int i = 1; i < n; ++i) {
-#ifdef __SSE2__
+#ifdef LS_DRAFT_PICK_SSE2
         if (n - i >= 16) {
             const __m128 limit = _mm_set1_ps(second);
             const __m128 a = _mm_or_ps(_mm_cmpgt_ps(_mm_loadu_ps(x + i), limit),

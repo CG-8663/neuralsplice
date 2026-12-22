@@ -203,13 +203,84 @@ class NativeFloor(unittest.TestCase):
 
     def test_native_plan_is_local_and_does_not_override_explicit_door_contracts(self):
         with mock.patch.object(splice_cli, "find_llama_server", return_value="/path with space/llama-server"):
-            cmd = splice_cli.native_commands(_args())[0]
+            cmds = splice_cli.native_commands(_args())
+            cmd = cmds[0]
             self.assertIn("/path with space/llama-server", cmd)
             self.assertIn("127.0.0.1", cmd)
             self.assertIn("/models/qwen.gguf", cmd)
+            for arm in cmds:
+                self.assertIn("--n-gpu-layers", arm)
+                self.assertEqual(arm[arm.index("--n-gpu-layers") + 1], "99")
+            cpu_cmd = splice_cli.native_commands(_args(), n_gpu_layers=0)[0]
+            self.assertEqual(cpu_cmd[cpu_cmd.index("--n-gpu-layers") + 1], "0")
+            deep_cmd = splice_cli.native_commands(_args(), n_gpu_layers=129)[0]
+            self.assertEqual(deep_cmd[deep_cmd.index("--n-gpu-layers") + 1], "129")
             for flags in (dict(no_tokenizer=True), dict(tokenizer_url="http://localhost:1"),
                           dict(splice_only=True), dict(metacontroller="shadow")):
                 self.assertFalse(splice_cli.native_commands(_args(**flags)))
+
+    def test_serve_passes_full_gpu_offload_to_native_candidates(self):
+        p = auto_router.ModelProfile(
+            "/models/qwen3-14b.gguf", "gguf", arch="qwen3",
+            n_layers=40, hidden=5120, vocab=151936, params_total=14.8, params_active=14.8,
+        )
+        with mock.patch.object(splice_cli, "find_splice_core", return_value="core"), \
+             mock.patch.object(splice_cli.auto_router, "profile_model", return_value=p), \
+             mock.patch.object(splice_cli.auto_router, "probe_engines", return_value={}), \
+             mock.patch.object(splice_cli.auto_router, "discover_draft", return_value=""), \
+             mock.patch.object(splice_cli.auto_router, "decide", return_value=_route(engine="llamacpp")), \
+             mock.patch.object(splice_cli.auto_router, "emit_plan",
+                               return_value={"session": "s1", "stages": []}), \
+             mock.patch.object(splice_cli, "find_llama_server", return_value="/bin/llama-server"), \
+             mock.patch.object(splice_cli.shutil, "which", return_value=None), \
+             mock.patch.object(splice_cli, "find_tokenizer", return_value=(None, None)), \
+             mock.patch.object(splice_cli, "build_door_cmd", return_value=["core", "serve"]), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            rc = splice_cli.serve(_args(model="/models/qwen3-14b.gguf", dry_run=True))
+        self.assertEqual(rc, 0)
+        doc = json.loads(stdout.getvalue())
+        self.assertTrue(doc["native_candidates"])
+        for arm in doc["native_candidates"]:
+            self.assertIn("--n-gpu-layers", arm)
+            self.assertEqual(arm[arm.index("--n-gpu-layers") + 1], "99")
+
+    def test_serve_respects_cpu_route_and_deep_models_for_native_ngl(self):
+        deep = auto_router.ModelProfile(
+            "/models/deep.gguf", "gguf", arch="llama",
+            n_layers=128, hidden=8192, vocab=128256, params_total=120.0, params_active=120.0,
+        )
+        for engine, expected_ngl in (("llamacpp", "129"), ("llamacpp-cpu", "0")):
+            with mock.patch.object(splice_cli, "find_splice_core", return_value="core"), \
+                 mock.patch.object(splice_cli.auto_router, "profile_model", return_value=deep), \
+                 mock.patch.object(splice_cli.auto_router, "probe_engines", return_value={}), \
+                 mock.patch.object(splice_cli.auto_router, "discover_draft", return_value=""), \
+                 mock.patch.object(splice_cli.auto_router, "decide", return_value=_route(engine=engine)), \
+                 mock.patch.object(splice_cli.auto_router, "emit_plan",
+                                   return_value={"session": "s2", "stages": []}), \
+                 mock.patch.object(splice_cli, "find_llama_server", return_value="/bin/llama-server"), \
+                 mock.patch.object(splice_cli.shutil, "which", return_value=None), \
+                 mock.patch.object(splice_cli, "find_tokenizer", return_value=(None, None)), \
+                 mock.patch.object(splice_cli, "build_door_cmd", return_value=["core", "serve"]), \
+                 mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                rc = splice_cli.serve(_args(model="/models/deep.gguf", dry_run=True))
+            self.assertEqual(rc, 0)
+            doc = json.loads(stdout.getvalue())
+            self.assertEqual(
+                doc["native_candidates"][0][doc["native_candidates"][0].index("--n-gpu-layers") + 1],
+                expected_ngl,
+            )
+
+    def test_emit_plan_bumps_ngl_for_100_plus_layer_models_only_on_gpu(self):
+        deep = auto_router.ModelProfile(
+            "/models/deep.gguf", "gguf", arch="llama",
+            n_layers=128, hidden=8192, vocab=128256, params_total=120.0, params_active=120.0,
+        )
+        gpu_plan = auto_router.emit_plan(deep, _route(engine="llamacpp"), "s3", 2048)
+        gpu_argv = gpu_plan["stages"][0]["argv"]
+        self.assertEqual(gpu_argv[gpu_argv.index("--n-gpu-layers") + 1], "129")
+        cpu_plan = auto_router.emit_plan(deep, _route(engine="llamacpp-cpu"), "s4", 2048)
+        cpu_argv = cpu_plan["stages"][0]["argv"]
+        self.assertEqual(cpu_argv[cpu_argv.index("--n-gpu-layers") + 1], "0")
 
     def test_dflash2_draft_discovery(self):
         from test_auto_router import _mk_gguf

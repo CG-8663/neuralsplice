@@ -59,6 +59,12 @@ Use `draft-mtp` with a PTQ1_0 model that includes a NextN head.
 For a model without that head, supply a matching `--draft-model HEAD.gguf` or use `--draft-spec ngram-simple`.
 The worker checks every logit against serial decode, including the token after each test batch.
 `verify_limit=1` means serial verification. A larger limit allows batching but does not guarantee a speedup.
+On recurrent/hybrid GGUFs (such as Qwen3.5/Qwen3.8 GDN with embedded `draft-mtp`),
+`ls-worker-llamacpp` forces `n_rs_seq=0`, routes COMMITs through `snap_state`, and keeps
+`verify_limit=1` by default because multi-row `M>1` GEMM accumulation on recurrent layers
+diverges from single-row `M=1` GEMV logits under strict bitwise parity. That guard stays on
+by default so greedy outputs never drift silently; native `n_rs_seq` rollback or an explicit
+opt-in relaxed-parity mode is tracked separately.
 To check parity without downloading weights, export both paths and run
 `python test_bonsai_live.py` from `layer-splice/native` with the fork's `gguf-py` dependencies installed.
 
