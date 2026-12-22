@@ -263,3 +263,19 @@ def test_smoke_script_tracks_created_tasks_and_fails_on_delete_error():
     assert "if ($delRc -ne 0)" in text
     assert 'Add-Failure "schtasks /Delete $task exited' in text
     assert 'Add-Failure "HKCU Run cleanup for $frontdoorRegValue threw:' in text
+
+
+def test_ps1_scripts_use_valid_split_path_and_ps51_safe_probe():
+    """Split-Path -LiteralPath cannot be combined with -Parent in PowerShell,
+    and PowerShell 5.1 terminates on native stderr under ErrorActionPreference=Stop."""
+    for ps1 in PACKAGING.glob("*.ps1"):
+        text = ps1.read_text(encoding="utf-8")
+        assert not re.search(r"Split-Path\b[^\n]*-LiteralPath\b[^\n]*-Parent\b", text), (
+            f"{ps1.name}: invalid parameter set Split-Path -LiteralPath ... -Parent"
+        )
+        assert not re.search(r"Split-Path\b[^\n]*-Parent\b[^\n]*-LiteralPath\b", text), (
+            f"{ps1.name}: invalid parameter set Split-Path -Parent ... -LiteralPath"
+        )
+    build_text = (PACKAGING / "build-worker-llamacpp.ps1").read_text(encoding="utf-8")
+    assert '$ErrorActionPreference = "Continue"' in build_text
+    assert '$ErrorActionPreference = $prevErrorAction' in build_text

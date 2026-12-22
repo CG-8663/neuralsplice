@@ -193,7 +193,7 @@ Copy-Item -LiteralPath $workerSrc -Destination (Join-Path $OutDir "ls-worker-lla
 $payload += "ls-worker-llamacpp.exe"
 # Windows has no rpath: ship every runtime DLL staged beside the worker
 # (build-worker-llamacpp.ps1 copies llama.dll/ggml*.dll next to the exe).
-foreach ($dll in (Get-ChildItem -LiteralPath (Split-Path -LiteralPath $workerSrc -Parent) -Filter *.dll -File)) {
+foreach ($dll in (Get-ChildItem -LiteralPath (Split-Path -Path $workerSrc -Parent) -Filter *.dll -File)) {
     Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $OutDir $dll.Name) -Force
     $payload += $dll.Name
 }

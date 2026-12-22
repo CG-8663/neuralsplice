@@ -87,7 +87,7 @@ Write-Host "built ls-worker-llamacpp.exe -> $dest"
 # MSVC, so the exe only finds llama.dll / ggml*.dll when they sit beside it
 # or on PATH. Stage every runtime DLL the build produced next to the exe.
 $dllDirs = @(
-    (Split-Path -LiteralPath $built -Parent),
+    (Split-Path -Path $built -Parent),
     (Join-Path $LlamaBuild "bin\$Config"),
     (Join-Path $LlamaBuild "bin"),
     (Join-Path $LlamaBuild "src\$Config"),
@@ -113,7 +113,13 @@ if ($staged.Count -eq 0) {
 # Launch check: the staged exe with no arguments must reach main() and print
 # its usage line. A missing DLL aborts the Windows loader before main() runs,
 # so the marker line is the proof the exe and its DLLs resolve.
-$probe = & $dest 2>&1 | Out-String
+$prevErrorAction = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    $probe = & $dest 2>&1 | Out-String
+} finally {
+    $ErrorActionPreference = $prevErrorAction
+}
 if ($probe -notmatch "ls-worker-llamacpp") {
     throw "staged ls-worker-llamacpp.exe did not reach main() (a required DLL is missing?): $probe"
 }
