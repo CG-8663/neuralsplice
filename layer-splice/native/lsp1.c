@@ -108,6 +108,28 @@ extern int __ulock_wake(uint32_t operation, void *addr,
 #define OFF_SHAPE     192
 #define OFF_FLAGS     204
 
+/* ABI-layout assertions (Workbook #244). The offsets above are the frozen
+ * ABI v1 contract in layer-splice/ABI.md: producers and consumers are separate
+ * processes, often separate toolchains, so a struct-packing or field-order
+ * change here must fail the build instead of corrupting shared memory at run
+ * time. LSP1_STATIC_ASSERT is single-argument static_assert under C23 and the
+ * message-carrying _Static_assert under the portable C11 floor. */
+LSP1_STATIC_ASSERT(LSP1_HEADER_SIZE == 4096u);
+LSP1_STATIC_ASSERT(OFF_MAGIC == 0);
+LSP1_STATIC_ASSERT(OFF_ABI == 4);
+LSP1_STATIC_ASSERT(OFF_DTYPE == 8);
+LSP1_STATIC_ASSERT(OFF_NDIM == 12);
+LSP1_STATIC_ASSERT(OFF_CAP == 16);
+LSP1_STATIC_ASSERT(OFF_NAME == 24);
+LSP1_STATIC_ASSERT(OFF_W_WAITERS == 48);
+LSP1_STATIC_ASSERT(OFF_R_WAITERS == 52);
+LSP1_STATIC_ASSERT(OFF_WSEQ == 64);
+LSP1_STATIC_ASSERT(OFF_RSEQ == 128);
+LSP1_STATIC_ASSERT(OFF_SHAPE == 192);
+LSP1_STATIC_ASSERT(OFF_FLAGS == 204);
+LSP1_STATIC_ASSERT(OFF_FLAGS + 4u <= LSP1_HEADER_SIZE);
+LSP1_STATIC_ASSERT(sizeof(lsp1_channel *) == sizeof(void *));
+
 struct lsp1_channel {
     uint8_t *mm;
     size_t   size;

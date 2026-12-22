@@ -314,9 +314,28 @@ def _recv_exact(sock, buf) -> None:
         o += n
 
 
+def _has_sendmsg(sock) -> bool:
+    """CPython exposes socket.sendmsg on Unix only; Windows sockets do not have it.
+
+    Probed on the object rather than on sys.platform so a test double that models
+    a Windows socket behaves like one, and so a future stdlib adding sendmsg to
+    Windows is picked up without an edit here.
+    """
+    return callable(getattr(sock, "sendmsg", None))
+
+
 def _sendmsg_all(sock, buf) -> int:
     """sendall for one staged buffer; returns the send calls used (1 is a clean send)."""
     view, total, calls = memoryview(buf).cast("B"), len(buf), 0
+    if not _has_sendmsg(sock):
+        # Windows fallback: one sendall for the whole staged batch. sendall has no
+        # scatter/gather, so it never reports a partial write and always counts as
+        # one clean call — the staged buffer is already contiguous, which is the
+        # case this path exists to exploit. Byte-identical on the wire to the
+        # sendmsg path (test_transport pins that); only the split-detection that
+        # drives _adapt's congestion backoff is unavailable there.
+        sock.sendall(view)
+        return 1
     o = 0
     while o < total:
         n = sock.sendmsg([view[o:]])

@@ -349,3 +349,54 @@ def test_adaptive_capacity_halves_on_split_sends_and_grows_back_on_clean_ones():
     assert transport._adapt(transport.STAGE_BYTES, 1) == transport.STAGE_BYTES
     assert transport._adapt(transport.STAGE_FLOOR_BYTES, 9) == transport.STAGE_FLOOR_BYTES
     assert transport._adapt(transport.STAGE_FLOOR_BYTES, 1) == transport.STAGE_FLOOR_BYTES * 2
+
+
+class _WindowsSocket:
+    """A socket shaped like CPython's Windows socket: sendall present, sendmsg absent."""
+
+    def __init__(self):
+        self.calls, self.requests, self.wire = 0, [], bytearray()
+
+    def sendall(self, data):
+        self.calls += 1
+        data = bytes(data)
+        self.requests.append(len(data))
+        self.wire += data
+
+
+def test_send_falls_back_to_sendall_where_sendmsg_is_missing():
+    """Windows sockets have no sendmsg; the staged batch still goes out byte-identical.
+
+    CPython exposes socket.sendmsg on Unix only (Cranot, #289). The staged send path
+    must degrade to sendall instead of raising AttributeError, or every XKV transfer
+    fails on Windows before the first layer.
+    """
+    fmt, make = CASES["bf16"]
+    frames = _frame_parts(fmt, layers := make(), tokens_per_chunk=8)
+    reference = b"".join(b"".join(f) for f in frames)
+
+    unix, windows = _CountingSocket(), _WindowsSocket()
+    transport.send(unix, _desc(fmt), np.arange(S), iter(layers), tokens_per_chunk=8)
+    transport.send(windows, _desc(fmt), np.arange(S), iter(layers), tokens_per_chunk=8)
+
+    # The contract is the byte stream, not the call count. Batching legitimately
+    # differs between the two paths: _adapt reacts to the calls a send reports, and
+    # sendall cannot report a split, so the fallback always looks clean and keeps its
+    # capacity where a splitting sendmsg run would halve it. Comparing call counts
+    # would pin that internal divergence instead of the guarantee that matters.
+    assert bytes(windows.wire) == reference  # identical bytes on the wire
+    assert all(n > 0 for n in windows.requests)  # every sendall carried a staged batch
+    assert windows.calls == len(windows.requests)
+
+
+def test_the_sendmsg_probe_follows_the_object_not_the_platform():
+    assert transport._has_sendmsg(_CountingSocket()) is True
+    assert transport._has_sendmsg(_WindowsSocket()) is False
+
+
+def test_the_fallback_counts_as_one_clean_send_for_backpressure():
+    """sendall cannot report a split, so it must not push _adapt toward the floor."""
+    cap = 32 << 10
+    calls = transport._sendmsg_all(_WindowsSocket(), bytearray(8))
+    assert calls == 1
+    assert transport._adapt(cap, calls) == min(transport.STAGE_BYTES, cap * 2)
