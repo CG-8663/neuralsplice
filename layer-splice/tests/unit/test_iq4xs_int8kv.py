@@ -26,9 +26,16 @@ def _gguf_kv_u32(key: str, value: int) -> bytes:
     return struct.pack("<Q", len(kb)) + kb + struct.pack("<II", 4, value)
 
 
+def _gguf_kv_bool_array(key: str, values: list[bool]) -> bytes:
+    kb = key.encode("utf-8")
+    return (struct.pack("<Q", len(kb)) + kb
+            + struct.pack("<IQ", 7, len(values))
+            + bytes(1 if v else 0 for v in values))
+
+
 def _write_gguf(path: Path, *, arch: str = "qwen4exp", file_type: int | None = 30,
                 layers: int = 40, head_count: int = 16, kv_heads: int = 2,
-                key_length: int = 256) -> Path:
+                key_length: int = 256, extra_kvs: list[bytes] | None = None) -> Path:
     kvs = [
         _gguf_kv_str("general.architecture", arch),
         _gguf_kv_u32(f"{arch}.block_count", layers),
@@ -41,6 +48,8 @@ def _write_gguf(path: Path, *, arch: str = "qwen4exp", file_type: int | None = 3
     ]
     if file_type is not None:
         kvs.append(_gguf_kv_u32("general.file_type", file_type))
+    if extra_kvs:
+        kvs += extra_kvs
     header = struct.pack("<IIQQ", 0x46554747, 3, 0, len(kvs))
     path.write_bytes(header + b"".join(kvs))
     return path
@@ -261,8 +270,9 @@ def test_stale_llama_worker_serves_f16_on_zero_flag_and_refuses_explicit(tmp_pat
         splice_cli.resolve_kv_cache(prof, route, argparse.Namespace(kv_int8=True), stale)
 
 
-def test_llama_kv_estimate_and_host_budget():
+def test_llama_kv_estimate_and_host_budget(monkeypatch):
     from layersplice import llama_kv
+    monkeypatch.delenv("LS_ROOT_MAX_BYTES", raising=False)
 
     # 28 attn layers, GQA-4, head_dim 128: f16 row 256B, q8_0 row 136B.
     prof = argparse.Namespace(attention_layers=0, n_layers=28, n_kv=4,
@@ -293,14 +303,10 @@ def test_llama_kv_estimate_and_host_budget():
     # No MemAvailable -> fallback capped at 8 GiB.
     assert llama_kv.host_root_limit("MemTotal: 16777216 kB\n") == llama_kv.ROOT_SNAPSHOT_CAP
     # LS_ROOT_MAX_BYTES mirrors the worker override.
-    import os
-    os.environ["LS_ROOT_MAX_BYTES"] = "1073741824"
-    try:
-        assert llama_kv.host_root_limit(meminfo) == 1 << 30
-        os.environ["LS_ROOT_MAX_BYTES"] = "bogus"
-        assert llama_kv.host_root_limit(meminfo) == 0
-    finally:
-        del os.environ["LS_ROOT_MAX_BYTES"]
+    monkeypatch.setenv("LS_ROOT_MAX_BYTES", "1073741824")
+    assert llama_kv.host_root_limit(meminfo) == 1 << 30
+    monkeypatch.setenv("LS_ROOT_MAX_BYTES", "bogus")
+    assert llama_kv.host_root_limit(meminfo) == 0
 
 
 def test_resolve_kv_cache_auto_int8_for_arbitrary_gguf_quants(tmp_path: Path, monkeypatch):
@@ -312,7 +318,7 @@ def test_resolve_kv_cache_auto_int8_for_arbitrary_gguf_quants(tmp_path: Path, mo
 
     # 28 layers / GQA-4 / head_dim 128 @ 240K: f16 ~13.1 GiB > 8 GiB cap,
     # q8_0 ~7.0 GiB fits.
-    gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", file_type=15,
+    gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", arch="qwen3", file_type=15,
                        layers=28, kv_heads=4, key_length=128)
     prof = auto_router.profile_gguf(str(gguf))
     assert prof.quant_name == "Q4_K_M"
@@ -336,7 +342,7 @@ def test_resolve_kv_cache_auto_int8_for_arbitrary_gguf_quants(tmp_path: Path, mo
     assert meta_fp16 == {"k": "f16", "v": "f16", "auto": False}
 
     # Even q8_0 cannot fit the budget -> stay f16 (parked roots impossible anyway).
-    big = _write_gguf(tmp_path / "model-Q8_0.gguf", file_type=7)
+    big = _write_gguf(tmp_path / "model-Q8_0.gguf", arch="qwen3", file_type=7)
     prof_big = auto_router.profile_gguf(str(big))
     _, _, meta_big = splice_cli.resolve_kv_cache(prof_big, route, args)
     assert meta_big == {"k": "f16", "v": "f16", "auto": False}
@@ -352,7 +358,7 @@ def test_resolve_kv_cache_auto_int8_for_arbitrary_gguf_quants(tmp_path: Path, mo
 def test_resolve_kv_cache_auto_int8_stale_worker_fallback(tmp_path: Path, monkeypatch, capsys):
     from layersplice import llama_kv
     monkeypatch.setattr(llama_kv, "host_root_limit", lambda *a, **k: llama_kv.ROOT_SNAPSHOT_CAP)
-    gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", file_type=15,
+    gguf = _write_gguf(tmp_path / "model-Q4_K_M.gguf", arch="qwen3", file_type=15,
                        layers=28, kv_heads=4, key_length=128)
     prof = auto_router.profile_gguf(str(gguf))
     route = auto_router.Route(mode="monolith", engine="llamacpp", verify=True)
@@ -376,7 +382,7 @@ def test_serve_dry_run_arbitrary_gguf_quant_wires_int8_kv_for_parked_roots(
     from layersplice import llama_kv
     monkeypatch.setattr(llama_kv, "host_root_limit", lambda *a, **k: llama_kv.ROOT_SNAPSHOT_CAP)
 
-    gguf = _write_gguf(tmp_path / "Qwen3-32B-Q4_K_M.gguf", file_type=15,
+    gguf = _write_gguf(tmp_path / "Qwen3-32B-Q4_K_M.gguf", arch="qwen3", file_type=15,
                        layers=28, kv_heads=4, key_length=128)
     fake_core = tmp_path / "splice-core"
     fake_core.write_text("#!/bin/sh\nexit 0\n")
@@ -421,3 +427,60 @@ def test_serve_dry_run_arbitrary_gguf_quant_wires_int8_kv_for_parked_roots(
     native0 = doc["native_candidates"][0]
     assert native0[native0.index("--cache-type-k") + 1] == "q8_0"
     assert native0[native0.index("--flash-attn") + 1] == "on"
+
+
+def _hybrid_qwen4_gguf(path: Path, *, with_mask: bool = True) -> Path:
+    """Qwen4-35B Q4_K_M layout: 41 blocks, 1 NextN, interval-4 full attention
+    (10 KV layers of 40 trunk layers), GQA-2, K/V width 256."""
+    extra = [
+        _gguf_kv_u32("qwen4exp.nextn_predict_layers", 1),
+        _gguf_kv_u32("qwen4exp.full_attention_interval", 4),
+    ]
+    if with_mask:
+        extra.append(_gguf_kv_bool_array(
+            "qwen4exp.attention.recurrent_layers",
+            [True, True, True, False] * 10 + [True]))
+    return _write_gguf(path, arch="qwen4exp", file_type=15, layers=41,
+                       kv_heads=2, key_length=256, extra_kvs=extra)
+
+
+def test_profile_gguf_attention_layers_from_recurrent_mask_and_interval(tmp_path: Path):
+    masked = _hybrid_qwen4_gguf(tmp_path / "masked.gguf")
+    p = auto_router.profile_gguf(str(masked))
+    assert p.n_layers == 40  # 41 blocks - 1 NextN
+    assert p.attention_layers == 10
+
+    # Without the mask the architecture interval gives the same count.
+    unmasked = _hybrid_qwen4_gguf(tmp_path / "unmasked.gguf", with_mask=False)
+    p2 = auto_router.profile_gguf(str(unmasked))
+    assert p2.n_layers == 40
+    assert p2.attention_layers == 10
+
+    # Dense GGUF keeps attention_layers=0 -> estimator uses n_layers.
+    dense = _write_gguf(tmp_path / "dense.gguf", arch="qwen3", file_type=15,
+                        layers=28, kv_heads=4, key_length=128)
+    p3 = auto_router.profile_gguf(str(dense))
+    assert p3.attention_layers == 0
+
+
+def test_resolve_kv_cache_hybrid_mask_sizes_snapshot_correctly(tmp_path: Path, monkeypatch):
+    """wBM's reproducer: 10 KV layers, not 40. f16 @122880 fits an 8 GiB
+    budget; q8_0 @245760 fits a 4 GiB budget where f16 does not."""
+    from layersplice import llama_kv
+    gguf = _hybrid_qwen4_gguf(tmp_path / "Qwen4-35B-Q4_K_M.gguf")
+    prof = auto_router.profile_gguf(str(gguf))
+    route = auto_router.Route(mode="monolith", engine="llamacpp", verify=True)
+
+    monkeypatch.setattr(llama_kv, "host_root_limit", lambda *a, **k: 8 << 30)
+    _, _, meta_122k = splice_cli.resolve_kv_cache(
+        prof, route, argparse.Namespace(kv_int8=False, kv="", cache_type_k="",
+                                        cache_type_v="", n_ctx=122880))
+    assert meta_122k == {"k": "f16", "v": "f16", "auto": False}
+
+    monkeypatch.setattr(llama_kv, "host_root_limit", lambda *a, **k: 4 << 30)
+    w_flags, n_flags, meta_245k = splice_cli.resolve_kv_cache(
+        prof, route, argparse.Namespace(kv_int8=False, kv="", cache_type_k="",
+                                        cache_type_v="", n_ctx=245760))
+    assert w_flags == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    assert n_flags == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--flash-attn", "on"]
+    assert meta_245k == {"k": "q8_0", "v": "q8_0", "auto": True}

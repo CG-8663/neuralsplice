@@ -297,7 +297,8 @@ def read_gguf_meta(path: str, want_arrays: bool = False) -> dict:
                     data = f.read(cnt * sz)
                     layout = key.endswith((".attention.head_count", ".attention.head_count_kv",
                                            ".attention.sliding_window_pattern", ".feed_forward_length",
-                                           ".expert_feed_forward_length", ".target_layers"))
+                                           ".expert_feed_forward_length", ".target_layers",
+                                           ".attention.recurrent_layers"))
                     if want_arrays or layout:
                         out[key] = list(struct.unpack(f"<{cnt}{_GGUF_SCALARS[ety]}", data))
                 else:
@@ -372,6 +373,18 @@ def profile_gguf(path: str) -> ModelProfile:
         p.loop_start, p.loop_end, p.loop_count = start, end, passes
         if passes > 1:
             p.n_layers += (passes - 1) * (end - start)
+    if not p.is_looped:
+        # KV cache only exists on full-attention layers. The GGUF recurrent
+        # mask is authoritative (bool per block, NextN excluded by n_layers);
+        # full_attention_interval is the fallback when no mask shipped.
+        rec = fields.get("attention.recurrent_layers")
+        if isinstance(rec, list) and len(rec) >= p.n_layers:
+            p.attention_layers = sum(1 for v in rec[:p.n_layers] if not v)
+        elif not p.attention_layers:
+            interval = int(g("full_attention_interval") or 0)
+            if interval > 1:
+                p.attention_layers = sum(
+                    1 for i in range(p.n_layers) if (i + 1) % interval == 0)
     p.head_dim_v = g("attention.value_length", p.head_dim)
     p.rope_theta = float(meta.get(pfx + "rope.freq_base", 0))
     if p.params_total <= 0 and p.size_bytes and cfg["num_hidden_layers"]:
