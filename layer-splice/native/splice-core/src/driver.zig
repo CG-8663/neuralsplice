@@ -93,6 +93,16 @@ pub const ManagedReflex = struct {
         return ceiling;
     }
 
+    /// A new request keeps the learned price, debt and cooldown length but restarts
+    /// the round count, so its first plain step is again the unpriced warm-up. The
+    /// cooldown left over from the last request is cut to cool_first: a new prompt may
+    /// be one the draft pays on, so it probes within cool_first rounds instead of
+    /// sitting out up to cool_cap. A draft that still loses parks again after that probe.
+    pub fn beginRequest(self: *ManagedReflex) void {
+        self.seen = 0;
+        self.cool = @min(self.cool, cool_first);
+    }
+
     /// The worker's counters for the round `pick` just sized.
     pub fn observe(self: *ManagedReflex, st: ManagedStats) void {
         self.seen += 1;
@@ -1430,7 +1440,10 @@ fn recordManaged(stats: *Stats, round: ManagedStats) void {
 /// One MANAGED record per round: the worker drafts in process, verifies and
 /// commits. Emitted tokens are target argmaxes, as in runSpecPipeline; the
 /// draft RTT, the VERIFY RTT and the COMMIT collapse into one round trip.
-pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *Channel, chunks: []const []const u32, n_decode: usize, n_draft: usize, end_last: bool, hooks: Hooks) !PipeResult {
+/// `reflex` carries the draft/park decision across requests on this door:
+/// a short low-acceptance prompt parks the draft once instead of every
+/// request re-paying the losing rounds (Wiktor RTX 3090 short panel).
+pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out: *Channel, chunks: []const []const u32, n_decode: usize, n_draft: usize, end_last: bool, hooks: Hooks, reflex: *ManagedReflex) !PipeResult {
     if (hooks.chunk_pipe != null or hooks.suffix != null) return error.ProtocolViolation;
     var tokens = std.ArrayList(u32).empty;
     errdefer tokens.deinit(alloc);
@@ -1440,7 +1453,7 @@ pub fn runManagedPipeline(alloc: std.mem.Allocator, drv_in: *Channel, stage_out:
     defer scratch.deinit(alloc);
     try prefill(alloc, &scratch, drv_in, stage_out, chunks, null, null, &hooks, &stats, &tokens, n_decode);
     const t1 = nowUs();
-    var reflex = ManagedReflex{};
+    reflex.beginRequest();
     // LS_MANAGED_REFLEX=0 opts out: every round asks for the ceiling.
     const fixed_k = os.getEnvEq("LS_MANAGED_REFLEX", "0");
     while (!stats.stopped and tokens.items.len < n_decode) {
@@ -2592,7 +2605,7 @@ const ManagedStage = struct {
 
 const ManagedRun = struct { tokens: []u32, stats: Stats, stage: ManagedStage };
 
-fn runManagedStage(alloc: std.mem.Allocator, tag: u8, k: ?usize, fault: enum { none, lie, hopeless }) !ManagedRun {
+fn runManagedStage(alloc: std.mem.Allocator, tag: u8, k: ?usize, fault: enum { none, lie, hopeless }, reflex: *ManagedReflex) !ManagedRun {
     var sbuf: [48]u8 = undefined;
     const session = try std.fmt.bufPrint(&sbuf, "mg{d}{c}", .{ os.getpid(), tag });
     var inn = try openLiveChan(alloc, session, "in");
@@ -2612,7 +2625,7 @@ fn runManagedStage(alloc: std.mem.Allocator, tag: u8, k: ?usize, fault: enum { n
     const chunks = [_][]const u32{&.{ 3, 5, 7, 9, 11, 13, 15, 17 }};
     const hooks = Hooks{ .deadline_us = nowUs() + 8 * std.time.us_per_s };
     const res = (if (k) |n_draft|
-        runManagedPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, n_draft, true, hooks)
+        runManagedPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, n_draft, true, hooks, reflex)
     else
         runPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, false, true, hooks)) catch |e| {
         _ = inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, mailbox.FLAG_COMMIT, true) catch {};
@@ -2629,11 +2642,13 @@ fn runManagedStage(alloc: std.mem.Allocator, tag: u8, k: ?usize, fault: enum { n
 
 test "managed rounds emit the plain decode's tokens and report the worker's own counts" {
     const alloc = std.testing.allocator;
-    const plain = try runManagedStage(alloc, 'p', null, .none);
+    var plain_reflex = ManagedReflex{};
+    const plain = try runManagedStage(alloc, 'p', null, .none, &plain_reflex);
     defer alloc.free(plain.tokens);
     try std.testing.expectEqual(@as(usize, 40), plain.tokens.len);
     for ([_]usize{ 0, 1, 3, 8 }) |k| {
-        const got = try runManagedStage(alloc, 'm', k, .none);
+        var reflex = ManagedReflex{};
+        const got = try runManagedStage(alloc, 'm', k, .none, &reflex);
         defer alloc.free(got.tokens);
         try std.testing.expectEqualSlices(u32, plain.tokens, got.tokens);
         try std.testing.expectEqual(got.stage.offered, got.stats.offered);
@@ -2648,13 +2663,57 @@ test "managed rounds emit the plain decode's tokens and report the worker's own 
     }
     // A drafter that never matches is priced out: four rounds short of a proposal each, one plain step to
     // price, four more losing rounds, then one try after 4 and after 8 plain rounds.
-    const lost = try runManagedStage(alloc, 'h', 3, .hopeless);
+    var lost_reflex = ManagedReflex{};
+    const lost = try runManagedStage(alloc, 'h', 3, .hopeless, &lost_reflex);
     defer alloc.free(lost.tokens);
     try std.testing.expectEqualSlices(u32, plain.tokens, lost.tokens);
     try std.testing.expectEqual(@as(usize, 0), lost.stats.accepted);
     try std.testing.expectEqual(@as(usize, 39), lost.stage.rounds);
     try std.testing.expectEqual(@as(usize, 29), lost.stage.plain_rounds);
     try std.testing.expectEqual(@as(u64, 10), lost.stats.managed.drafted);
+}
+
+test "managed reflex memory parks the draft for the next request, not just this one" {
+    const alloc = std.testing.allocator;
+    // Two identical short requests against a drafter that never lands. The
+    // first pays the learning rounds; the second starts already parked.
+    var reflex = ManagedReflex{};
+    const first = try runManagedStage(alloc, 'r', 3, .hopeless, &reflex);
+    defer alloc.free(first.tokens);
+    const second = try runManagedStage(alloc, 's', 3, .hopeless, &reflex);
+    defer alloc.free(second.tokens);
+    try std.testing.expectEqual(@as(usize, 0), second.stats.accepted);
+    try std.testing.expect(second.stats.managed.drafted < first.stats.managed.drafted);
+    // The parked request still probes: a cooldown that never expires would
+    // hide a draft that starts paying.
+    try std.testing.expect(second.stats.managed.drafted > 0);
+    try std.testing.expect(second.stage.plain_rounds > first.stage.plain_rounds);
+}
+
+test "a paying request after parked ones probes within cool_first rounds and recovers" {
+    const alloc = std.testing.allocator;
+    var fresh_reflex = ManagedReflex{};
+    const fresh = try runManagedStage(alloc, 'f', 3, .none, &fresh_reflex);
+    defer alloc.free(fresh.tokens);
+    try std.testing.expectEqual(@as(usize, 0), fresh.stage.plain_rounds);
+
+    // Two losing requests grow the cooldown to its cap and leave rounds of it unspent.
+    var reflex = ManagedReflex{};
+    for ("uv") |tag| {
+        const lost = try runManagedStage(alloc, tag, 3, .hopeless, &reflex);
+        alloc.free(lost.tokens);
+    }
+    try std.testing.expectEqual(ManagedReflex.cool_cap, reflex.cool_len);
+
+    const paid = try runManagedStage(alloc, 'w', 3, .none, &reflex);
+    defer alloc.free(paid.tokens);
+    try std.testing.expectEqualSlices(u32, fresh.tokens, paid.tokens);
+    // The carried park costs the new request at most cool_first plain rounds, then the
+    // draft pays again: the reflex is back to its first cooldown and nearly every
+    // accepted proposal of the fresh run is still accepted.
+    try std.testing.expect(paid.stage.plain_rounds <= ManagedReflex.cool_first);
+    try std.testing.expectEqual(ManagedReflex.cool_first, reflex.cool_len);
+    try std.testing.expect(paid.stats.accepted + 2 * ManagedReflex.cool_first >= fresh.stats.accepted);
 }
 
 test "a client that hung up ends the decode between rounds, with nothing left in flight" {
@@ -2688,8 +2747,9 @@ test "a client that hung up ends the decode between rounds, with nothing left in
         var hangup = Hangup{};
         const chunks = [_][]const u32{&.{ 3, 5, 7, 9 }};
         const hooks = Hooks{ .deadline_us = nowUs() + 8 * std.time.us_per_s, .cancel = .{ .ctx = &hangup, .gone = Hangup.gone } };
+        var hangup_reflex = ManagedReflex{};
         const res = if (k) |n_draft|
-            runManagedPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, n_draft, false, hooks)
+            runManagedPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, n_draft, false, hooks, &hangup_reflex)
         else
             runPipeline(alloc, &inn.ch, &out.ch, &chunks, 40, false, false, hooks);
         _ = try inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, mailbox.FLAG_COMMIT, true);
@@ -2878,7 +2938,8 @@ test "a sampled request stops between draws when the client hangs up" {
 
 test "a managed reply without the ack or with counts that contradict its tokens is refused" {
     const alloc = std.testing.allocator;
-    try std.testing.expectError(error.ProtocolViolation, runManagedStage(alloc, 'l', 3, .lie));
+    var lie_reflex = ManagedReflex{};
+    try std.testing.expectError(error.ProtocolViolation, runManagedStage(alloc, 'l', 3, .lie, &lie_reflex));
 
     // A worker that predates the op decodes {anchor, K} as two tokens and answers a bare argmax.
     var inn = try openLiveChan(alloc, "mglegacy", "in");
@@ -2897,7 +2958,8 @@ test "a managed reply without the ack or with counts that contradict its tokens 
     const thread = try std.Thread.spawn(.{}, liveStageLoop, .{&legacy});
     const chunks = [_][]const u32{&.{ 3, 5, 7 }};
     const hooks = Hooks{ .deadline_us = nowUs() + 8 * std.time.us_per_s };
-    try std.testing.expectError(error.ProtocolViolation, runManagedPipeline(alloc, &inn.ch, &out.ch, &chunks, 8, 3, true, hooks));
+    var legacy_reflex = ManagedReflex{};
+    try std.testing.expectError(error.ProtocolViolation, runManagedPipeline(alloc, &inn.ch, &out.ch, &chunks, 8, 3, true, hooks, &legacy_reflex));
     _ = try inn.ch.produce(&.{ 0, 0, 0, 0 }, .{ 1, 1, 0 }, mailbox.FLAG_COMMIT, true);
     thread.join();
 
