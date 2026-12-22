@@ -79,7 +79,8 @@ class RankProjector:
     q: np.ndarray          # [rank, dst_dim]
 
     def __post_init__(self) -> None:
-        p, q = np.asarray(self.p), np.asarray(self.q)
+        # Own copies: the caller's arrays stay mutable, and frozen only stops rebinding.
+        p, q = np.array(self.p, copy=True), np.array(self.q, copy=True)
         if p.ndim != 2 or q.ndim != 2:
             raise ValueError(f"projector factors must be 2-D, got {p.shape!r} and {q.shape!r}")
         if p.shape[1] != q.shape[0]:
@@ -89,6 +90,11 @@ class RankProjector:
                              f"dst_dim {q.shape[1]}) is refused")
         if not np.isfinite(p).all() or not np.isfinite(q).all():
             raise ValueError("projector factors must be finite")
+        if not p.any() or not q.any():
+            raise ValueError("a projector factor is all zero: every read would be zeros")
+        for name, factor in (("p", p), ("q", q)):
+            factor.setflags(write=False)
+            object.__setattr__(self, name, factor)
 
     @property
     def rank(self) -> int:

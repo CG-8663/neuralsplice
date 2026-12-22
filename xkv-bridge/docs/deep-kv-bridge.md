@@ -27,8 +27,9 @@ No result aliases trunk buffers for mutation.
 A factor pair `P [src_dim, rank]`, `Q [rank, dst_dim]` maps the last axis.
 The reference default specification rank is 64; the generic projector accepts
 other positive ranks no larger than `min(src_dim, dst_dim)`. It rejects
-nonfinite factors, mismatched ranks and source dimensions. These are adapter
-parameters, not trained weights shipped by this change. The trunk stays frozen.
+nonfinite or all-zero factors, mismatched ranks and source dimensions, and keeps
+read-only copies of the factors. These are adapter parameters, not trained
+weights shipped by this change. The trunk stays frozen.
 
 A side without a projector uses an independent copy. A production engine must
 supply its own slot-aware cache reader, adapter loading, RoPE-compatible model

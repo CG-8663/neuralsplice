@@ -68,6 +68,33 @@ def test_projector_refuses_a_rank_above_min_dim_and_bad_factors():
         RankProjector(np.full((8, 4), np.nan), np.zeros((4, 8)))
 
 
+def test_projector_converts_list_factors_at_construction():
+    p = RankProjector([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], [[1.0, 0.5], [0.0, 1.0]])
+    assert (p.rank, p.src_dim, p.dst_dim) == (2, 3, 2)
+    np.testing.assert_allclose(p.apply([[1.0, 2.0, 3.0]]), [[4.0, 7.0]])
+
+
+def test_projector_factors_cannot_change_after_validation():
+    src_p, src_q = np.eye(2, dtype=np.float32), np.eye(2, dtype=np.float32)
+    p = RankProjector(src_p, src_q)
+    src_p[:] = np.nan                             # the caller's arrays are not ours
+    src_q[:] = np.nan
+    for factor in (p.p, p.q):
+        with pytest.raises(ValueError, match="read-only"):
+            factor[:] = np.nan
+    np.testing.assert_array_equal(p.apply(np.ones((1, 2), np.float32)), [[1.0, 1.0]])
+
+
+@pytest.mark.parametrize(("p", "q"), [
+    (np.zeros((3, 2)), np.zeros((2, 2))),
+    (np.zeros((3, 2)), np.eye(2)),
+    (np.ones((3, 2)), np.zeros((2, 2))),
+])
+def test_projector_refuses_an_all_zero_factor(p, q):
+    with pytest.raises(ValueError, match="all zero"):
+        RankProjector(p, q)
+
+
 def test_bridge_refuses_a_projector_that_disagrees_with_the_trunk():
     with pytest.raises(ValueError, match="head_dim"):
         FrozenTrunkKVBridge(LOOPED, k_proj=proj(SPEC_RANK, 64, 64), trunk_head_dim=128)
