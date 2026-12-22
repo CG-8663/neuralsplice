@@ -59,7 +59,11 @@ $RequiredExes = @(
 $RequiredScripts = @(
     "splice-windows-smoke.ps1"
 )
-$AllowedPayload = @($RequiredExes + $RequiredScripts)
+$BundledExes = @(
+    "splice.exe",
+    "ls-worker-llamacpp.exe"
+)
+$AllowedPayload = @($RequiredExes + $BundledExes + $RequiredScripts)
 
 function Add-Failure([string]$msg) {
     $script:Failures.Add($msg) | Out-Null
@@ -127,7 +131,7 @@ if (Test-Path -LiteralPath $sumsPath -PathType Leaf) {
 }
 
 foreach ($name in $AllowedPayload) {
-    Test-PayloadFile -Dir $PackageDir -Name $name -Sums $sums -RequireMz ($RequiredExes -contains $name)
+    Test-PayloadFile -Dir $PackageDir -Name $name -Sums $sums -RequireMz (($RequiredExes + $BundledExes) -contains $name)
 }
 
 if ($script:Failures.Count -eq 0) {
