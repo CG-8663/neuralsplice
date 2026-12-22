@@ -54,6 +54,12 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package-release.ps1
 
+      - name: verify SHA256SUMS, zip contents, and splice --version
+        shell: pwsh
+        run: |
+          python packaging/windows/verify_bundle.py dist/neuralsplice-windows-x86_64.zip
+          python -c "import sys; sys.path.insert(0, 'composer/src'); from hccomposer.cli import main; raise SystemExit(main(['--version']))"
+
       - uses: actions/upload-artifact@v4
         with:
           name: neuralsplice-windows-x86_64

@@ -132,7 +132,7 @@ class ShareTable:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         with open(self.path, "a+b") as f:
             if sys.platform == "win32":
-                f.seek(0)
+                _win_lock_span(f)
                 msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
                 try:
                     raw = f.read()
@@ -210,6 +210,14 @@ class ShareTable:
         return self._join(man, holder)
 
 
+def _win_lock_span(handle):
+    """msvcrt.locking refuses a range past EOF. A new registry has no bytes."""
+    if handle.seek(0, os.SEEK_END) == 0:
+        handle.write(b"{}")
+        handle.flush()
+    handle.seek(0)
+
+
 def _btrfs_device(path):
     # maps reports the superblock device, stat the subvolume device. Match by mount ID.
     with open(path, "rb") as weight:
@@ -233,13 +241,16 @@ def mapped_inodes(pid, path) -> list[tuple[int, int]]:
     """
     want = os.path.realpath(path)
     out = []
-    with open(f"/proc/{pid}/maps") as f:
-        for line in f:
-            parts = line.split(None, 5)
-            if len(parts) == 6 and parts[5].rstrip("\n") == want:
-                dev_s, ino_s = parts[3], parts[4]
-                maj, _, minor = dev_s.partition(":")
-                out.append((os.makedev(int(maj, 16), int(minor, 16)), int(ino_s)))
+    try:
+        with open(f"/proc/{pid}/maps") as f:
+            for line in f:
+                parts = line.split(None, 5)
+                if len(parts) == 6 and parts[5].rstrip("\n") == want:
+                    dev_s, ino_s = parts[3], parts[4]
+                    maj, _, minor = dev_s.partition(":")
+                    out.append((os.makedev(int(maj, 16), int(minor, 16)), int(ino_s)))
+    except FileNotFoundError:
+        return []
     if out and os.stat(want).st_dev != out[0][0]:
         mapping = _btrfs_device(want)
         if mapping:

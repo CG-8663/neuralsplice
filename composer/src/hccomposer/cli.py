@@ -1809,8 +1809,21 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _splice_version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("neuralsplice")
+    except Exception:
+        text = Path(__file__).resolve().parents[2].joinpath("pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^version = "([^"]+)"', text, re.M)
+        return match.group(1) if match else "unknown"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--version"]:
+        print(f"splice {_splice_version()}")
+        return 0
     if argv and argv[0] == "up":
         # Whatever bare `up` cannot place is a model: `up MODEL --flag` and `up --flag MODEL` both serve it.
         rest = _parser().parse_known_args(argv)[1]
