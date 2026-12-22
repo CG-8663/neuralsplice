@@ -333,13 +333,16 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
           proof: dict | None = None, decode_weight_hash: str | None = None,
           stats: dict | None = None, prefix_spill=None,
           cache_slots: int = PREFIX_CACHE_SLOTS,
-          prefix_block: int = PREFIX_BLOCK_TOKENS) -> tuple[wire.Sequence, float]:
+          prefix_block: int = PREFIX_BLOCK_TOKENS, cold_store=None) -> tuple[wire.Sequence, float]:
     """Request a prefill; returns the sequence and the perf_counter time its descriptor arrived.
 
     With a prefix_spill (ssd_kv.PrefixSpill), the kept prefix lives on disk between requests.
     `prefix_cache[addr]` is a multi-slot LRU keyed on (model_id, prefix digest); a request
     advertises the longest block-aligned prefix it can prove, so a partially shared prompt
     still salvages whole blocks instead of falling back to a full handoff.
+
+    With a cold_store (cold_store.ColdStore), a snapshot that has answered a hit is kept across
+    restarts: a restarted node advertises it again instead of asking for the whole prefix.
 
     A proof is an exact pair record. Without one this still moves bytes for a
     caller that has not asked to admit the offload. With one, an unbound pair
@@ -350,12 +353,18 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
     ids = np.ascontiguousarray(tokens, "<u4")
     if ids.ndim != 1 or not 0 < len(ids) <= MAX_TOKENS or not 0 <= prefix_tokens <= len(ids):
         raise ValueError("invalid token or prefix count")
+    if cold_store is not None:
+        cold_store.settle()  # nothing reads the prefix cache under its own writer
     request = REQUEST.pack(len(ids), tokens_per_chunk)
     pending: dict = {}
     shared, have, advertised = prefix_tokens, b"", None
+    seeded: set = set()
     if prefix_tokens:
         if prefix_cache is None:
             raise ValueError("prefix reuse requires a receiver cache")
+        if cold_store is not None and not prefix_cache.get(addr):
+            # a restarted node offers what it kept, instead of asking for the whole prefix
+            seeded = cold_store.seed(addr, prefix_cache, cache_slots)
         match = _advertise(prefix_cache.get(addr), ids, prefix_tokens, prefix_block)
         if match is not None:
             advertised, snap = match
@@ -372,6 +381,12 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
     except ssd_kv.KVReadError:
         if advertised is not None:  # a snapshot the disk cannot return must not answer the next hit
             _drop(prefix_cache, addr, advertised)
+        if seeded:
+            # every snapshot at this peer came from the cold store, and one of them failed on disk:
+            # ask again without offering any of them
+            return fetch(addr, tokens, tokens_per_chunk, prefix_tokens=prefix_tokens, prefix_cache=prefix_cache,
+                         proof=proof, decode_weight_hash=decode_weight_hash, stats=stats, prefix_spill=prefix_spill,
+                         cache_slots=cache_slots, prefix_block=prefix_block)
         raise
     t_done = time.perf_counter()
     if not marks:
@@ -410,6 +425,10 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
         # Single serving thread, one owned snapshot. Never publish a partial or rejected fetch.
         key = (d.model_id, d.prefix_hash)
         kept = pending[key]
+        if cold_store is not None and d.extra.get("prefix_hit"):
+            # proven reusable: the only kind worth a durable copy
+            cold_store.remember(key, kept, addr)
+            cold_store.touch(key)
         if prefix_spill is not None and not isinstance(kept.layers, ssd_kv.SpilledLayers):
             try:
                 kept = prefix_spill.spill(kept)
@@ -447,7 +466,7 @@ def _weight_hash(engine) -> str | None:
 
 def run_remote(engine, addr, tokens, n_gen: int, *, prefix_tokens: int = 0, prefix_cache=None,
                proof: dict | None = None, queue_s: float = 0.0, overlap_s: float = 0.0, prefix_spill=None,
-               cache_slots: int = PREFIX_CACHE_SLOTS) -> dict:
+               cache_slots: int = PREFIX_CACHE_SLOTS, cold_store=None) -> dict:
     """Prefill on the node at addr, decode here; times on this host's wall clock from the request.
 
     ttft_s: the descriptor (with the first token) arrives; kv_s: the last KV byte arrives;
@@ -461,7 +480,7 @@ def run_remote(engine, addr, tokens, n_gen: int, *, prefix_tokens: int = 0, pref
         seq, t_desc = fetch(
             addr, tokens, prefix_tokens=prefix_tokens, prefix_cache=prefix_cache,
             proof=proof, decode_weight_hash=_weight_hash(engine), prefix_spill=prefix_spill,
-            cache_slots=cache_slots,
+            cache_slots=cache_slots, cold_store=cold_store,
         )
     except admit.AdmissionError:
         raise

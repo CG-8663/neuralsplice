@@ -350,5 +350,6 @@ class PrefixSpill:
 def release(prefix: _Prefix | None) -> None:
     """Free a spilled prefix's pages; a prefix held in memory needs nothing."""
     layers = getattr(prefix, "layers", None)
-    if isinstance(layers, SpilledLayers):
-        layers.release()
+    close = getattr(layers, "release", None)  # SpilledLayers frees its pages; cold_store.ColdLayers its mapping
+    if callable(close):
+        close()

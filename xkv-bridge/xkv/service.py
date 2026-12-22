@@ -13,6 +13,7 @@ GET /v1/health -> {"engine", "model"}
 usage:
   List each permitted remote destination with --allow-prefill HOST:PORT.
   For remote clients use --bind LOCAL_IP --allow CLIENT_IP on a trusted network.
+  --cold-store DIR keeps a shared prefix that has answered a hit across restarts of this service.
   python -m xkv.service PORT mlx MODEL_DIR [DTYPE [PREFILL_STEP]]
   python -m xkv.service PORT llama TOOL MODEL.gguf [KV_TYPE]
 """
@@ -25,7 +26,7 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from . import admit, node, precision, ssd_kv
+from . import admit, cold_store, node, precision, ssd_kv
 
 MAX_BODY = 64 << 20
 
@@ -67,7 +68,7 @@ def endpoint(prefill: str) -> tuple[str, int]:
 class Service(HTTPServer):
     def __init__(self, addr, engine, kind: str, *, allow=(), allow_prefill=(), proofs=(),
                  require_admission: bool = True, prefix_spill: ssd_kv.PrefixSpill | None = None,
-                 prefix_cache_slots: int = node.PREFIX_CACHE_SLOTS):
+                 prefix_cache_slots: int = node.PREFIX_CACHE_SLOTS, cold_store: cold_store.ColdStore | None = None):
         self.peers = node.allowed_peers(addr[0], allow)
         self.allow_prefill = frozenset(allow_prefill)
         super().__init__(addr, _Handler)
@@ -75,6 +76,7 @@ class Service(HTTPServer):
         self.prefix_cache = {}
         self.prefix_cache_slots = prefix_cache_slots
         self.prefix_spill = prefix_spill
+        self.cold_store = cold_store
         self.proofs = tuple(proofs)
         self.require_admission = require_admission
 
@@ -127,7 +129,7 @@ class Service(HTTPServer):
             out = node.run_remote(
                 self.engine, prefill, prompt, n_gen, prefix_tokens=prefix, prefix_cache=self.prefix_cache,
                 proof=proof, queue_s=queue_s, overlap_s=overlap_s, prefix_spill=self.prefix_spill,
-                cache_slots=self.prefix_cache_slots,
+                cache_slots=self.prefix_cache_slots, cold_store=self.cold_store,
             )
         except admit.AdmissionError as e:
             return 409, {"error": str(e), "admission": {"admitted": False, "reason": str(e)}}
@@ -204,6 +206,10 @@ def main() -> None:
                    help="exact pair record; remote offload is refused without one that admits")
     p.add_argument("--prefix-spill", metavar="DIR",
                    help="keep the shared prefix in an unnamed O_DIRECT file in DIR instead of in memory")
+    p.add_argument("--cold-store", metavar="DIR",
+                   help="keep a shared prefix that has answered a hit in DIR across restarts of this service")
+    p.add_argument("--cold-store-max-gb", type=float, default=0.0, metavar="GB",
+                   help="evict oldest-used entries past this size (0: no budget)")
     a = p.parse_args()
     port, kind = a.port, a.kind
     proofs = []
@@ -211,8 +217,14 @@ def main() -> None:
         with open(path, encoding="utf-8") as proof_file:
             proofs.append(json.load(proof_file))
     spill = ssd_kv.PrefixSpill(ssd_kv.BlockStore(a.prefix_spill)) if a.prefix_spill else None
+    cold = None
+    if a.cold_store:
+        if a.cold_store_max_gb < 0:
+            p.error("--cold-store-max-gb must not be negative")
+        cold = cold_store.ColdStore(a.cold_store, max_bytes=int(a.cold_store_max_gb * (1 << 30)))
     srv = Service((a.bind, port), _engine(kind, a.args), kind, allow=a.allow,
-                  allow_prefill=a.allow_prefill, proofs=proofs, require_admission=True, prefix_spill=spill)
+                  allow_prefill=a.allow_prefill, proofs=proofs, require_admission=True, prefix_spill=spill,
+                  cold_store=cold)
     print(f"xkv decode service: {kind} {srv.engine.model_id} on :{port}", flush=True)
     srv.serve_forever()
 
