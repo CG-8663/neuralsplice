@@ -93,10 +93,14 @@ pub const ManagedReflex = struct {
         return ceiling;
     }
 
-    /// A new request keeps the learned price, debt and cooldown but restarts
-    /// the round count, so its first plain step is again the unpriced warm-up.
+    /// A new request keeps the learned price, debt and cooldown length but restarts
+    /// the round count, so its first plain step is again the unpriced warm-up. The
+    /// cooldown left over from the last request is cut to cool_first: a new prompt may
+    /// be one the draft pays on, so it probes within cool_first rounds instead of
+    /// sitting out up to cool_cap. A draft that still loses parks again after that probe.
     pub fn beginRequest(self: *ManagedReflex) void {
         self.seen = 0;
+        self.cool = @min(self.cool, cool_first);
     }
 
     /// The worker's counters for the round `pick` just sized.
@@ -2684,6 +2688,32 @@ test "managed reflex memory parks the draft for the next request, not just this 
     // hide a draft that starts paying.
     try std.testing.expect(second.stats.managed.drafted > 0);
     try std.testing.expect(second.stage.plain_rounds > first.stage.plain_rounds);
+}
+
+test "a paying request after parked ones probes within cool_first rounds and recovers" {
+    const alloc = std.testing.allocator;
+    var fresh_reflex = ManagedReflex{};
+    const fresh = try runManagedStage(alloc, 'f', 3, .none, &fresh_reflex);
+    defer alloc.free(fresh.tokens);
+    try std.testing.expectEqual(@as(usize, 0), fresh.stage.plain_rounds);
+
+    // Two losing requests grow the cooldown to its cap and leave rounds of it unspent.
+    var reflex = ManagedReflex{};
+    for ("uv") |tag| {
+        const lost = try runManagedStage(alloc, tag, 3, .hopeless, &reflex);
+        alloc.free(lost.tokens);
+    }
+    try std.testing.expectEqual(ManagedReflex.cool_cap, reflex.cool_len);
+
+    const paid = try runManagedStage(alloc, 'w', 3, .none, &reflex);
+    defer alloc.free(paid.tokens);
+    try std.testing.expectEqualSlices(u32, fresh.tokens, paid.tokens);
+    // The carried park costs the new request at most cool_first plain rounds, then the
+    // draft pays again: the reflex is back to its first cooldown and nearly every
+    // accepted proposal of the fresh run is still accepted.
+    try std.testing.expect(paid.stage.plain_rounds <= ManagedReflex.cool_first);
+    try std.testing.expectEqual(ManagedReflex.cool_first, reflex.cool_len);
+    try std.testing.expect(paid.stats.accepted + 2 * ManagedReflex.cool_first >= fresh.stats.accepted);
 }
 
 test "a client that hung up ends the decode between rounds, with nothing left in flight" {

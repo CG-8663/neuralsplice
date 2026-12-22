@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PINS = {
     "xkv-bridge/xkv/wire.py": "fa34ad01dbc93423abd196459f5436555517f6308092bddf19374003035ec2ff",
     "layer-splice/layersplice/spec_verify_batch.py": "77269b06a0eb7c80a4e5ea39a41f5e419de454b740d17b76788976fe0b0db7ff",
-    "layer-splice/native/splice-core/src/driver.zig": "e1c09642ef9c0189de0c42f63b68a7b2a7e4e35d43aa092564a931ae6b8918c1",
+    "layer-splice/native/splice-core/src/driver.zig": "50b47a0ae07e3161ab51fe65ec4d4ce25010e8a0d29c814dceae72963f544703",
     "layer-splice/native/ls_q4_rejection.h": "1526bc5ff1accede9b7be9154f4cd58c80172f6245aa97564779d2e19a4f00c0",
     "layer-splice/native/ls_q4_sample_window.h": "10df7e7fe1db08985574ae1c05dd4dacaf1e6f8d122d803bf902edb8e14d14c2",
     "layer-splice/layersplice/ls_bench.py": "9253dea0f2e8ac726cda138402f74b3abec49a40432c5efa4b31ac08eed12d1b",
