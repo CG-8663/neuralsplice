@@ -17,6 +17,7 @@ from collections import deque
 import os
 import re
 import selectors
+import itertools
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,14 @@ PATCHES = (
     # carry that one must still be recognized as patched.
     ("layer-splice/native/strata-q4-prefix-int8.patch", "q4 prefix int8 KV"),
 )
+
+# Revisions of series patches that shipped before. A checkout holding one was patched by this installer, so it can be
+# reset and upgraded. Editing a patch in PATCHES means keeping its old revision here, or upgrades from it are refused.
+RETIRED = {
+    "layer-splice/native/strata-q4-prefix.patch": ("layer-splice/native/retired/strata-q4-prefix.r1.patch",),
+    "layer-splice/native/strata-q4-sm86-win-exact.patch":
+        ("layer-splice/native/retired/strata-q4-sm86-win-exact.r1.patch",),
+}
 
 CMAKE_TARGETS = ("q4lite_gpu", "q4lite_core", "strata_zstd_dec")
 BUILD_TIMEOUT_S = 3600.0
@@ -205,6 +214,41 @@ def _patch_series_files(patch_paths: Sequence[Path]) -> set[str]:
         if p.is_file():
             touched.update(_patch_touched_files(p))
     return touched
+
+
+def _content(path: Path) -> bytes | None:
+    """A file's bytes with LF line ends, None when absent. No install writes a link or a directory."""
+    if path.is_symlink() or path.is_dir():
+        return b"\0not a regular file"
+    return path.read_bytes().replace(b"\r\n", b"\n") if path.exists() else None
+
+
+def _foreign_paths(strata: Path, root: Path) -> list[str]:
+    """The patch-touched paths holding content that no install of this series wrote: anything staged, and any file that
+    matches neither HEAD nor a state reached by applying some shipped revision of the series to HEAD. The pinned commit
+    says nothing about who owns uncommitted changes, so a reset is safe only when this is empty."""
+    choices = [(rel, *RETIRED.get(rel, ())) for rel, _ in PATCHES]
+    touched = sorted(_patch_series_files([root / rel for options in choices for rel in options]))
+    blobs = {}
+    for rel in touched:
+        shown = subprocess.run(["git", "-C", str(strata), "show", f"HEAD:{rel}"], capture_output=True, timeout=60)
+        blobs[rel] = shown.stdout if shown.returncode == 0 else None
+    known: dict[str, set[bytes | None]] = {rel: set() for rel in touched}
+    for series in itertools.product(*choices):
+        with tempfile.TemporaryDirectory(prefix="splice-strata-known-") as td:
+            box = Path(td)
+            for rel, blob in blobs.items():
+                if blob is not None:
+                    (box / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (box / rel).write_bytes(blob)
+            subprocess.run(["git", "-C", td, "init", "-q"], capture_output=True, timeout=30, check=True)
+            for patch in (None, *series):
+                if patch is not None and _git(box, "apply", str(root / patch)).returncode != 0:
+                    break
+                for rel in touched:
+                    known[rel].add(_content(box / rel))
+    staged = _git(strata, "diff", "--cached", "--name-only", "HEAD", "--", *touched).stdout.split()
+    return sorted(set(staged) | {rel for rel in touched if _content(strata / rel) not in known[rel]})
 
 
 def _reset_patch_files(strata: Path, patch_paths: Sequence[Path]) -> list[str]:
@@ -387,7 +431,14 @@ def install(
         # own patch series (e.g. strata-q4-sm86-win-exact.patch edited after
         # an older install) can be rebuilt from scratch: every dirty path our
         # patches touch goes back to HEAD, then the current series re-applies.
-        reset = _reset_patch_files(strata, patch_paths)
+        # Only when every one of those paths is ours; anything else is the user's.
+        foreign = _foreign_paths(strata, root)
+        if foreign:
+            print("splice install strata: not resetting the checkout; these files hold changes this installer did "
+                  f"not write: {', '.join(foreign)}. Commit, stash or move them, then run it again.", file=err)
+            result["applied"] = []
+            return result, 3
+        reset = _reset_patch_files(strata, patch_paths + [root / old for olds in RETIRED.values() for old in olds])
         if reset:
             notes.append(
                 f"checkout carried a stale patch-series revision; reset "

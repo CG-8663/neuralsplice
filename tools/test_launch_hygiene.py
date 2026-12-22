@@ -137,7 +137,9 @@ def test_external_patch_budget():
     # V3sr/chonk.cpp v1.1 patch at llama.cpp 80ca635e — moe_prefetch_active,
     # the GDP rollback oracle, and the worker gates. Measured adapter total
     # excluding the Q4Lite patches is 11703.
-    patches = [ROOT / p for p in tracked_files(ROOT, "*.patch") if ROOT / p not in (visitor, prefill, parity, winexact, kvint8)]
+    # retired/ holds earlier revisions the Strata installer must still recognize; they are not adapters.
+    patches = [ROOT / p for p in tracked_files(ROOT, "*.patch")
+               if ROOT / p not in (visitor, prefill, parity, winexact, kvint8) and "/retired/" not in str(p)]
     assert len(patches) <= 17
     # Budget raised 9700 -> 9932: #31's llama-cuda-verify.patch adds +72 plain
     # delta-net op for ubatches with nothing to replay, +54 a graph arena for

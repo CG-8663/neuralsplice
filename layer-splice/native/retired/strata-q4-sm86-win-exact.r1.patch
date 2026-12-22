@@ -1,0 +1,234 @@
+diff --git a/engine/src/q4lite/kexp_tests/CMakeLists.txt b/engine/src/q4lite/kexp_tests/CMakeLists.txt
+index efb6330f6..9bfd8f79a 100644
+--- a/engine/src/q4lite/kexp_tests/CMakeLists.txt
++++ b/engine/src/q4lite/kexp_tests/CMakeLists.txt
+@@ -62,12 +62,12 @@ if(Q4K_CUDA)
+   set(CMAKE_CUDA_STANDARD 17)
+   enable_language(CUDA)
+   find_package(CUDAToolkit REQUIRED)
+-  add_library(q4k_gpu STATIC ${q4_src}/q4_moe.cu)
++  add_library(q4k_gpu STATIC ${q4_src}/q4_moe.cu ${q4_src}/q4_prefill_bw.cu)
+   target_include_directories(q4k_gpu PUBLIC ${engine_root}/include ${q4_src} ${l32_src})
+   target_compile_options(q4k_gpu PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr;-lineinfo>)
+   target_link_libraries(q4k_gpu PUBLIC q4k_core CUDA::cudart)
+   set_target_properties(q4k_gpu PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
+-  foreach(_t q4_moe_test q4_moe_bench)
++  foreach(_t q4_moe_test q4_moe_bench q4_win_grouped_test)
+     add_executable(${_t} ${tests_dir}/${_t}.cpp)
+     target_link_libraries(${_t} PRIVATE q4k_gpu)
+     set_target_properties(${_t} PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
+diff --git a/engine/src/q4lite/q4_bw.hpp b/engine/src/q4lite/q4_bw.hpp
+index 49a123d95..979a3daa8 100644
+--- a/engine/src/q4lite/q4_bw.hpp
++++ b/engine/src/q4lite/q4_bw.hpp
+@@ -526,8 +526,8 @@ inline bool df2_chain_on(int dev = -1)  { return sub_lossless_on(dev, "STRATA_BW
+ inline bool wide_win_on(int dev = -1)   {
+     const auto& p = device_profile(dev);
+     if (!p.has_tc_sm80 || p.vram_bytes < 22ULL * kGiB) return false;
+-    return (p.cc_major >= 12) ? sub_lossless_on(dev, "STRATA_BW_Q4_WIDE_WIN", true)
+-                              : sub_fast_on(dev, "STRATA_BW_Q4_WIDE_WIN", true);
++    return (p.cc_major >= 12 || p.exact) ? sub_lossless_on(dev, "STRATA_BW_Q4_WIDE_WIN", true)
++                                         : sub_fast_on(dev, "STRATA_BW_Q4_WIDE_WIN", true);
+ } // Wide-32/64 linear suffix verify (>=24 GB sm_80+ cards when VRAM headroom >= 512 MiB; 0 extra VRAM on 16 GB cards)
+ inline int  win_tc_ns(int dev = -1) {
+     const int ov = env_int_val("STRATA_BW_Q4_WIN_NS", 0);
+diff --git a/engine/src/q4lite/q4_engine.cu b/engine/src/q4lite/q4_engine.cu
+index 01bdb2bd8..b5913c6eb 100644
+--- a/engine/src/q4lite/q4_engine.cu
++++ b/engine/src/q4lite/q4_engine.cu
+@@ -125,7 +125,7 @@ bool tc_codes_ok(const GpuModel& m, MoeScratch& ms) {
+     return mask != 0 && (mask & ~((1u << 1) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8))) == 0;
+ }
+ void moe_routed(const GpuModel& m, MoeScratch& ms, int grouped_min_n, int il, int N, const int* d_idx, const float* d_xr, float* d_gu, float* d_act, float* d_ye, cudaStream_t s,
+-                const uint8_t* const* slab_override = nullptr, gpu::Q8Blk* d_xr_q8 = nullptr, gpu::Q8Blk* d_act_q8 = nullptr, bool xr_q8_ready = false) {
++                const uint8_t* const* slab_override = nullptr, gpu::Q8Blk* d_xr_q8 = nullptr, gpu::Q8Blk* d_act_q8 = nullptr, bool xr_q8_ready = false, bool exact_win = false) {
+     const Q4Cfg& c = m.cfg;
+     const int lb = il * c.n_exp;
+     const int P = N * c.top_k;
+@@ -133,7 +133,7 @@ void moe_routed(const GpuModel& m, MoeScratch& ms, int grouped_min_n, int il, in
+     static const bool use_fused = std::getenv("STRATA_Q4_FUSED") != nullptr;   // the three-kernel chain is faster at N = 1 (KEXP: 33-43 us vs 52-58 us)
+     if (use_fused && N == 1 && gpu::moe_experts_fused_ok(c.top_k, c.D, c.I_moe)) {
+         gpu::moe_experts_fused(m.d_sec4, m.d_experts, lb, d_idx, c.top_k, c.D, c.I_moe, d_xr, 0.0f, false, d_gu, d_ye, ms.ctr, slabs, s);
+-    } else if (grouped_min_n > 0 && ms.tc && N >= ms.tc_min_n && ms.gw.perm && tc_codes_ok(m, ms)) {
++    } else if (grouped_min_n > 0 && ms.tc && !exact_win && N >= ms.tc_min_n && ms.gw.perm && tc_codes_ok(m, ms)) {   // exact verify windows: scalar grouped only (TC MoE is lossy off Blackwell)
+         gpu::grouped_tc_route(ms.gw, d_idx, P, s);
+         gpu::grouped_tc_gu(ms.gw, m.d_sec4, m.d_experts, lb, slabs, P, c.top_k, c.D, c.I_moe, d_xr, d_gu, ms.tc_mode, ms.tc_mask, s);
+         gpu::moe_act(m.d_sec4, m.d_experts, lb, d_idx, d_gu, N, c.top_k, c.I_moe, 0.0f, false, d_act, false, s, slabs);
+@@ -1725,10 +1725,10 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>*
+             }
+ #endif
+             if (!spec_off_done && !moe_win_tc_done) {
+-                int eff_grp_min = (I.win_mode && N >= 2 && N <= 16 && bw::win_group_on(opt.device)) ? 2 : ((I.win_mode && (N <= 16 || bw::exact_mode(opt.device))) ? 0 : opt.moe_tc_min_n);
++                int eff_grp_min = (I.win_mode && N >= 2 && ((N <= 16 && bw::win_group_on(opt.device)) || bw::exact_mode(opt.device))) ? 2 : ((I.win_mode && N <= 16) ? 0 : opt.moe_tc_min_n);   // EXACT windows: grouped (deduplicated, bit-exact to the per-pair kernels) for every N
+                 static const int halo_win_grp = halo_q4_env_sub_int("STRATA_HALO_Q4_WIN_GRP", 4);   // STRATA_HALO_Q4: verify windows take the grouped kernel from this many rows
+                 if (I.halo && I.win_mode && halo_win_grp > 0) eff_grp_min = halo_win_grp;
+-                moe_routed(*m_, I.moe, eff_grp_min, il, N, I.ridx, I.xr, I.gu, I.act, I.ye, st, eff_slabs, q8_in, q8_act, xr_q8_ready);
++                moe_routed(*m_, I.moe, eff_grp_min, il, N, I.ridx, I.xr, I.gu, I.act, I.ye, st, eff_slabs, q8_in, q8_act, xr_q8_ready, bw::exact_mode(opt.device));
+             }
+ #if !defined(STRATA_USE_HIP)
+             if (pf_stage_active) {
+diff --git a/engine/tests/q4lite/q4_win_grouped_test.cpp b/engine/tests/q4lite/q4_win_grouped_test.cpp
+new file mode 100644
+index 000000000..64d1fdbf8
+--- /dev/null
++++ b/engine/tests/q4lite/q4_win_grouped_test.cpp
+@@ -0,0 +1,159 @@
++// tests/q4lite/q4_win_grouped_test.cpp - SM86 exact-verify fix harness (Wiktor retest follow-up).
++//
++//   q4_win_grouped_test
++//
++// Builds a synthetic Section-4 slab region (random superb-block bodies, sane fp16 headers) for 8 experts covering the
++// code pairs the Compact file uses, then for each window size N in {1,2,4,8,16,32,64}:
++//   (a) per-pair  moe_gu / moe_dn   (what an exact verify window ran before this change)
++//   (b) grouped   grouped_gu / grouped_dn  (what it runs now, one slab read per tile of 16 pairs of an expert)
++// and compares every output bit. Then it times both paths so we can see the dedup win per N without a model.
++#include <cuda_runtime.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++#include "q4_moe.hpp"
++
++using namespace strata::q4lite;
++namespace gpu = strata::q4lite::gpu;
++
++static int g_fail = 0;
++#define CK(x)                                                                     \
++    do {                                                                          \
++        const cudaError_t e_ = (x);                                               \
++        if (e_ != cudaSuccess) {                                                  \
++            std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, cudaGetErrorString(e_)); \
++            std::exit(1);                                                         \
++        }                                                                         \
++    } while (0)
++
++static size_t count_diff(const float* a, const float* b, size_t n) {
++    size_t bad = 0;
++    for (size_t i = 0; i < n; ++i)
++        if (std::memcmp(a + i, b + i, 4) != 0) ++bad;
++    return bad;
++}
++
++// xorshift64*
++struct Rng {
++    uint64_t s;
++    uint64_t next() { s ^= s >> 12; s ^= s << 25; s ^= s >> 27; return s * 0x2545F4914F6CDD1DULL; }
++    uint8_t byte() { return static_cast<uint8_t>(next() >> 56); }
++    float f() { return (next() >> 40) * (1.0f / 16777216.0f) * 4.0f - 2.0f; }
++};
++
++int main() {
++    constexpr int D = 2048, I = 512, TOP_K = 8, E = 8;
++    const int code_pairs[E][2] = {{1, 1}, {3, 4}, {4, 4}, {7, 7}, {2, 2}, {5, 6}, {6, 8}, {8, 8}};
++
++    // ---- synthetic slab:  fp16 S_xd[I] = 1.0 | W_gu[2I, D] | W_dn[D, I] at dn_off; superb-block headers get a sane fp16 scale
++    std::vector<ExpertDesc> descs(E);
++    std::vector<uint8_t> slab;
++    Rng rng{0x9E3779B97F4A7C15ULL};
++    for (int e = 0; e < E; ++e) {
++        const int gb = sb_bytes(code_pairs[e][0]), db = sb_bytes(code_pairs[e][1]);
++        const size_t gu_bytes = static_cast<size_t>(2 * I) * (D / 256) * gb;
++        const size_t dn_bytes = static_cast<size_t>(D) * (I / 256) * db;
++        const size_t off = (slab.size() + 16383) & ~size_t(16383);
++        slab.resize(off + 2 * I + gu_bytes + dn_bytes);
++        uint8_t* body = slab.data() + off;
++        for (size_t i = 0; i < 2 * I + gu_bytes + dn_bytes; ++i) body[i] = rng.byte();
++        for (int i = 0; i < I; ++i) { body[2 * i] = 0x00; body[2 * i + 1] = 0x3C; }   // S_xd = 1.0
++        for (size_t p = 2 * I; p < 2 * I + gu_bytes; p += gb) { body[p] = 0x00; body[p + 1] = 0x3C; }
++        for (size_t p = 2 * I + gu_bytes; p < 2 * I + gu_bytes + dn_bytes; p += db) { body[p] = 0x00; body[p + 1] = 0x3C; }
++        descs[e] = ExpertDesc{off, code_pairs[e][0], code_pairs[e][1], static_cast<int>(2 * I + gu_bytes), static_cast<int>(2 * I + gu_bytes + dn_bytes)};
++    }
++    uint8_t* dsec4;
++    CK(cudaMalloc(&dsec4, slab.size()));
++    CK(cudaMemcpy(dsec4, slab.data(), slab.size(), cudaMemcpyHostToDevice));
++    ExpertDesc* ddesc;
++    CK(cudaMalloc(&ddesc, E * sizeof(ExpertDesc)));
++    CK(cudaMemcpy(ddesc, descs.data(), E * sizeof(ExpertDesc), cudaMemcpyHostToDevice));
++    if (!gpu::moe_init(0)) { std::printf("FAIL moe_init\n"); return 1; }
++
++    std::printf("slab %.1f MiB, D=%d I=%d top_k=%d E=%d\n", slab.size() / 1048576.0, D, I, TOP_K, E);
++
++    for (int N : {1, 2, 4, 8, 16, 32, 64}) {
++        const int P = N * TOP_K;
++        std::vector<float> hx(static_cast<size_t>(N) * D), hact(static_cast<size_t>(P) * I);
++        std::vector<int> hidx(P);
++        for (auto& v : hx) v = rng.f();
++        for (auto& v : hidx) v = static_cast<int>(rng.next() % E);
++        float *dx, *didx_gu, *dgu_pair, *dgu_grp, *dact, *dye_pair, *dye_grp;
++        int* didx;
++        CK(cudaMalloc(&dx, hx.size() * 4));
++        CK(cudaMemcpy(dx, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice));
++        CK(cudaMalloc(&didx, P * 4));
++        CK(cudaMemcpy(didx, hidx.data(), P * 4, cudaMemcpyHostToDevice));
++        CK(cudaMalloc(&dgu_pair, static_cast<size_t>(P) * 2 * I * 4));
++        CK(cudaMalloc(&dgu_grp, static_cast<size_t>(P) * 2 * I * 4));
++        CK(cudaMalloc(&dact, static_cast<size_t>(P) * I * 4));
++        CK(cudaMalloc(&dye_pair, static_cast<size_t>(P) * D * 4));
++        CK(cudaMalloc(&dye_grp, static_cast<size_t>(P) * D * 4));
++        (void)didx_gu;
++
++        gpu::GroupWork w;
++        if (!gpu::grouped_alloc(w, P, E)) { std::printf("FAIL grouped_alloc N=%d\n", N); return 1; }
++        gpu::grouped_route(w, didx, P, 0);
++
++        // gu: pairwise vs grouped, same rotated input
++        gpu::moe_gu(dsec4, ddesc, 0, didx, N, TOP_K, E, D, I, dx, false, dgu_pair, 0);
++        gpu::grouped_gu(w, dsec4, ddesc, 0, nullptr, P, TOP_K, D, I, dx, dgu_grp, 0);
++        // act: single shared computation (same call in both paths)
++        gpu::moe_act(dsec4, ddesc, 0, didx, dgu_pair, N, TOP_K, I, 0.0f, false, dact, false, 0);
++        // dn: pairwise vs grouped, same act
++        gpu::moe_dn(dsec4, ddesc, 0, didx, N, TOP_K, E, D, I, dact, false, dye_pair, 0);
++        gpu::grouped_dn(w, dsec4, ddesc, 0, nullptr, P, TOP_K, D, I, dact, dye_grp, 0);
++        CK(cudaDeviceSynchronize());
++
++        std::vector<float> gu_p(static_cast<size_t>(P) * 2 * I), gu_g(static_cast<size_t>(P) * 2 * I),
++            ye_p(static_cast<size_t>(P) * D), ye_g(static_cast<size_t>(P) * D);
++        CK(cudaMemcpy(gu_p.data(), dgu_pair, gu_p.size() * 4, cudaMemcpyDeviceToHost));
++        CK(cudaMemcpy(gu_g.data(), dgu_grp, gu_g.size() * 4, cudaMemcpyDeviceToHost));
++        CK(cudaMemcpy(ye_p.data(), dye_pair, ye_p.size() * 4, cudaMemcpyDeviceToHost));
++        CK(cudaMemcpy(ye_g.data(), dye_grp, ye_g.size() * 4, cudaMemcpyDeviceToHost));
++        const size_t bad_gu = count_diff(gu_p.data(), gu_g.data(), gu_p.size());
++        const size_t bad_dn = count_diff(ye_p.data(), ye_g.data(), ye_p.size());
++        if (bad_gu || bad_dn) {
++            std::printf("N=%2d  gu diff %zu/%zu  dn diff %zu/%zu   <-- MISMATCH\n", N, bad_gu, gu_p.size(), bad_dn, ye_p.size());
++            ++g_fail;
++        }
++
++        // ---- timing: pairwise chain vs grouped chain, 20 iters of each, best-of
++        cudaEvent_t t0, t1;
++        CK(cudaEventCreate(&t0));
++        CK(cudaEventCreate(&t1));
++        float ms_pair = 1e30f, ms_grp = 1e30f;
++        for (int rep = 0; rep < 20; ++rep) {
++            CK(cudaEventRecord(t0));
++            gpu::moe_gu(dsec4, ddesc, 0, didx, N, TOP_K, E, D, I, dx, false, dgu_pair, 0);
++            gpu::moe_dn(dsec4, ddesc, 0, didx, N, TOP_K, E, D, I, dact, false, dye_pair, 0);
++            CK(cudaEventRecord(t1));
++            CK(cudaEventSynchronize(t1));
++            float m; CK(cudaEventElapsedTime(&m, t0, t1));
++            if (m < ms_pair) ms_pair = m;
++            CK(cudaEventRecord(t0));
++            gpu::grouped_gu(w, dsec4, ddesc, 0, nullptr, P, TOP_K, D, I, dx, dgu_grp, 0);
++            gpu::grouped_dn(w, dsec4, ddesc, 0, nullptr, P, TOP_K, D, I, dact, dye_grp, 0);
++            CK(cudaEventRecord(t1));
++            CK(cudaEventSynchronize(t1));
++            CK(cudaEventElapsedTime(&m, t0, t1));
++            if (m < ms_grp) ms_grp = m;
++        }
++        std::printf("N=%2d  gu+dn pairwise %7.3f ms   grouped %7.3f ms   %5.2fx   bits: gu %s dn %s\n", N, ms_pair, ms_grp,
++                    ms_pair / ms_grp, bad_gu ? "DIFF" : "same", bad_dn ? "DIFF" : "same");
++
++        gpu::grouped_free(w);
++        cudaEventDestroy(t0);
++        cudaEventDestroy(t1);
++        cudaFree(dx); cudaFree(didx); cudaFree(dgu_pair); cudaFree(dgu_grp); cudaFree(dact); cudaFree(dye_pair); cudaFree(dye_grp);
++    }
++    cudaFree(dsec4);
++    cudaFree(ddesc);
++    if (g_fail == 0) std::printf("PASS: grouped == per-pair bit for bit at every N\n");
++    else std::printf("FAIL: %d section(s) mismatched\n", g_fail);
++    return g_fail;
++}
