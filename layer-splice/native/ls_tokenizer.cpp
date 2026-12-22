@@ -46,6 +46,7 @@
 #include <cstdlib>
 #include <random>
 #include <string>
+#include <type_traits>
 
 static void fatal(const char * msg) {
     fprintf(stderr, "ls-tokenizer: %s\n", msg);
@@ -68,9 +69,15 @@ static common_chat_templates_inputs chat_inputs(const common_json & body) {
     inputs.enable_thinking = body.value("enable_thinking", true);
     if (body.contains("tools"))
         inputs.tools = common_chat_tools_parse_oaicompat(body.at("tools"));
-    if (body.contains("tool_choice"))
-        inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(
-            body.at("tool_choice"), inputs.tools);
+    if (body.contains("tool_choice")) {
+        const auto & choice = body.at("tool_choice");
+        inputs.tool_choice = [&](auto parse) {
+            if constexpr (std::is_invocable_v<decltype(parse), decltype(choice), decltype(inputs.tools) &>)
+                return parse(choice, inputs.tools);
+            else
+                return parse(choice.get<std::string>());
+        }(common_chat_tool_choice_parse_oaicompat);
+    }
     inputs.use_jinja = true;
     return inputs;
 }

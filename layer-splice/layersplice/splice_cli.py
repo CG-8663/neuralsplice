@@ -817,6 +817,14 @@ def managed_flags(args) -> list:
     return flags
 
 
+def embedded_mtp_requested(args) -> bool:
+    """True when draft-mtp would draft from the target's own NextN head."""
+    if getattr(args, "draft_model", ""):
+        return False
+    specs = [s.strip() for s in (getattr(args, "draft_spec", "") or "").split(",")]
+    return "draft-mtp" in specs
+
+
 def format_worker_cmd(argv: list[str], *, platform: str | None = None) -> str:
     """Serialize worker argv in the quoting dialect door.workerArgs expects."""
     plat = sys.platform if platform is None else platform
@@ -1029,11 +1037,12 @@ def find_dflash2_draft(model, roots):
     return ""
 
 
-def native_commands(args, draft="", *, embedded_mtp=False, candidates=(), kv_flags=()):
+def native_commands(args, draft="", *, embedded_mtp=False, candidates=(), kv_flags=(),
+                    stock_gguf=True):
     """Only interchangeable local OpenAI servers. Explicit door contracts stay on LSP1."""
     if (getattr(args, "splice_only", False) or args.no_tokenizer or args.tokenizer_url
             or args.meta_trace or getattr(args, "tier2_shm", "") or getattr(args, "hot_experts", 0)
-            or args.metacontroller not in ("on", "online", "adaptive")):
+            or args.metacontroller not in ("on", "online", "adaptive") or not stock_gguf):
         return []
     base = ["--model", args.model, "--host", "127.0.0.1"]
     if args.model.endswith(".strata"):
@@ -1206,7 +1215,7 @@ def splice_wins(native, candidate):
 
 def managed_arm(args, r, plan, spec: str, path: str):
     """(args, plan) for in-worker managed decode with one admitted drafter, or None."""
-    if r.mode != "monolith" or r.engine not in LLAMA_TARGETS or not r.verify:
+    if r.mode != "monolith" or r.engine not in (*LLAMA_TARGETS, "prismml") or not r.verify:
         return None
     arm = argparse.Namespace(**{**vars(args), "draft_spec": spec, "draft_model": path,
                                 "metacontroller": "off", "mc_state": "", "router_state": "",
@@ -1484,6 +1493,10 @@ def serve(args) -> int:
     if managed and args.draft_model and not os.path.isfile(args.draft_model):
         print(f"[splice] --draft-model {args.draft_model}: no such file", file=sys.stderr)
         return 2
+    if embedded_mtp_requested(args) and getattr(p, "nextn_layers", 0) <= 0:
+        print("[splice] --draft-spec draft-mtp without --draft-model needs NextN metadata "
+              "in the target GGUF (nextn_predict_layers > 0)", file=sys.stderr)
+        return 2
     try:
         # An in-worker drafter replaces the second draft worker a discovered draft model would get.
         draft = "" if managed else auto_router.discover_draft(p, roots, args.draft)
@@ -1491,6 +1504,13 @@ def serve(args) -> int:
         print(f"[splice] {exc}", file=sys.stderr)
         return 2
     if args.hot_experts:
+        ws = auto_router.expert_working_set(p)
+        if p.is_looped and args.hot_experts < ws:
+            print(f"[splice] --hot-experts {args.hot_experts} < looped working set "
+                  f"{ws} (~{auto_router.LOOPED_UNIQUE_FACTOR}x{p.top_k} unique "
+                  f"experts/layer/token over {p.loop_count} passes); clamping to {ws}",
+                  file=sys.stderr)
+            args.hot_experts = ws
         if (p.fmt != "gguf" or not 0 < args.hot_experts <= p.num_experts <= 4096
                 or not 0 < p.n_layers <= 512 or p.n_layers * args.hot_experts > args.n_ctx
                 or args.metacontroller not in ("on", "online") or args.alt_target):
@@ -1532,7 +1552,8 @@ def serve(args) -> int:
         print("[splice] --mc-state, --component-profile and --router-state require --metacontroller "
               "online or adaptive", file=sys.stderr)
         return 2
-    if managed and r.engine and (r.mode != "monolith" or r.engine not in (*LLAMA_TARGETS, "strata-q4")):
+    if managed and r.engine and (r.mode != "monolith"
+                                 or r.engine not in (*LLAMA_TARGETS, "prismml", "strata-q4")):
         print(f"[splice] --draft-spec/--draft-model need the whole model on one llama.cpp worker (or strata-q4); "
               f"this model routes {r.mode} on {r.engine}", file=sys.stderr)
         return 2
@@ -1560,7 +1581,10 @@ def serve(args) -> int:
     embedded_mtp = ((p.arch == "qwen4exp" and p.nextn_layers == 1)
                     or (p.arch == "nemochonk" and p.nextn_layers in (1, 2)))
     commands = native_commands(args, draft, embedded_mtp=embedded_mtp,
-                               candidates=candidates, kv_flags=kv_native_flags)
+                               candidates=candidates, kv_flags=kv_native_flags,
+                               stock_gguf=not (getattr(p, "fmt", "") == "gguf" and
+                                               getattr(p, "file_type", 0)
+                                               in adapters.SPECIAL_GGUF_FILE_TYPES))
     if r.engine and not r.verify:
         # The door must never send drafts to a worker that cannot verify them.
         args.metacontroller = "off"
@@ -1608,7 +1632,7 @@ def serve(args) -> int:
           + (f" (managed decode, in-worker drafter: {' '.join(managed[1::2])})" if managed else ""),
           file=sys.stderr)
 
-    # tokenizer daemon: llamacpp route + .gguf model + ls-tokenizer
+    # tokenizer daemon: llama.cpp-family route + .gguf model + ls-tokenizer
     # (vocab_only, keep-alive); llama-server is the legacy fallback.
     # --tokenizer-url / --no-tokenizer bypass entirely.
     tok_port = None
@@ -1616,7 +1640,7 @@ def serve(args) -> int:
     tok_kind = None
     tok_base = args.tokenizer_url.rstrip("/") if args.tokenizer_url else ""
     if (not args.no_tokenizer and not tok_base
-            and r.engine.startswith("llamacpp")
+            and (r.engine.startswith("llamacpp") or r.engine == "prismml")
             and args.model.endswith(".gguf")):
         tok_bin, tok_kind = find_tokenizer()
         if tok_bin:
@@ -1759,7 +1783,9 @@ def run_plan(args, p, r, plan, door_cmd, door_env, tok_port, tok_bin, tok_kind, 
 
         for i, st in enumerate(plan["stages"]):
             engine, model = st["engine"], st["model"]
-            share = sys.platform == "linux" and engine.startswith("llamacpp") and model.endswith(".gguf")
+            share = (sys.platform == "linux"
+                     and (engine.startswith("llamacpp") or engine == "prismml")
+                     and model.endswith(".gguf"))
             # Only the door may respawn stage0: two readers would violate SPSC.
             kids.spawn(f"stage{i}", st["argv"], st.get("env"),
                        supervise=(i != 0), ready_file=st.get("ready_file", ""),

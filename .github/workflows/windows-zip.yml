@@ -1,0 +1,61 @@
+name: windows-zip
+
+# Workbook #243: the next release zip contains splice.exe and
+# ls-worker-llamacpp.exe. Dispatch or a published release only. Not on
+# every push: this tree's worker source is POSIX, so a hosted run has no
+# ls-worker-llamacpp.exe until that binary is built and placed at
+# layer-splice/native/ls-worker-llamacpp.exe. The packager refuses a zip
+# that omits it. This workflow does not fetch llama.cpp or weights.
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-zip-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install pinned zig 0.17.1
+        shell: pwsh
+        run: |
+          $index = Invoke-RestMethod https://ziglang.org/download/index.json
+          $rel = $index.'0.17.1'.'x86_64-windows'
+          if (-not $rel.tarball -or -not $rel.shasum) { throw "zig 0.17.1 windows tarball missing from the index" }
+          Invoke-WebRequest $rel.tarball -OutFile zig.zip
+          $got = (Get-FileHash zig.zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $rel.shasum.ToLower()) { throw "zig tarball sha256 mismatch" }
+          Expand-Archive zig.zip -DestinationPath zig-dist
+          $root = Get-ChildItem zig-dist -Directory | Select-Object -First 1
+          "$($root.FullName)" >> $env:GITHUB_PATH
+
+      - name: zig build windows
+        shell: pwsh
+        working-directory: layer-splice/native/splice-core
+        run: zig build windows
+
+      - name: refuse a bundle without the worker
+        shell: pwsh
+        run: |
+          $worker = "layer-splice/native/ls-worker-llamacpp.exe"
+          if (-not (Test-Path -LiteralPath $worker)) {
+            throw "ls-worker-llamacpp.exe is not built. Refusing a zip that has splice.exe without the worker."
+          }
+
+      - name: package zip
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package-release.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neuralsplice-windows-x86_64
+          path: dist/neuralsplice-windows-x86_64.zip
+          if-no-files-found: error

@@ -52,7 +52,10 @@ def _flag(cmd, name):
 
 
 def test_draft_spec_starts_one_worker_with_the_drafter_and_a_managed_door(target, capsys):
-    rc, out, err = _dry_run(capsys, "--model", str(target), "--draft-spec", "ngram-simple,draft-mtp")
+    model = target.with_name("target-mtp.gguf")
+    _mk_gguf(model, n_layers=65, hidden=5120, heads=40, inter=25600, vocab=3,
+             extra=[*TOKENS, ("qwen3.nextn_predict_layers", 4, 1)])
+    rc, out, err = _dry_run(capsys, "--model", str(model), "--draft-spec", "ngram-simple,draft-mtp")
     assert rc == 0
     (stage,) = out["plan"]["stages"]  # the draft GGUF beside the target is not spawned as a second worker
     assert _flag(stage["argv"], "--draft-spec") == "ngram-simple,draft-mtp"

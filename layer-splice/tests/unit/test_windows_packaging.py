@@ -142,7 +142,9 @@ def test_both_scripts_enforce_fixed_payload_allowlist_and_manifest_hygiene():
         text = ps1.read_text(encoding="utf-8")
         assert '"splice-windows-smoke.ps1"' in text
         assert "$RequiredScripts" in text
-        assert "$AllowedPayload = @($RequiredExes + $RequiredScripts)" in text
+        assert "$BundledExes" in text
+        assert '"splice.exe"' in text and '"ls-worker-llamacpp.exe"' in text
+        assert "$AllowedPayload = @($RequiredExes + $BundledExes + $RequiredScripts)" in text
         # Reject malformed, disallowed (e.g. path traversal), and duplicate entries.
         assert "-notmatch '^([0-9a-fA-F]{64}) [ *](\\S+)\\s*$'" in text
         assert "$AllowedPayload -notcontains $name" in text
@@ -155,6 +157,25 @@ def test_both_scripts_enforce_fixed_payload_allowlist_and_manifest_hygiene():
         )
     pkg_text = PACKAGE_PS1.read_text(encoding="utf-8")
     assert 'throw "missing required packaging script: $src"' in pkg_text
+    assert "Compress-Archive" in pkg_text
+    assert "WorkerBin" in pkg_text
+    assert "splice-core.exe" in pkg_text
+    # splice.exe is a copy of the zig splice-core binary, not a sixth win_bin.
+    assert '"splice.exe"' in pkg_text and '"ls-worker-llamacpp.exe"' in pkg_text
+
+
+def test_windows_zip_workflow_bundles_worker_beside_splice_exe():
+    wf = REPO / ".github" / "workflows" / "windows-zip.yml"
+    assert wf.is_file(), "Windows zip workflow missing"
+    text = wf.read_text(encoding="utf-8")
+    assert "splice.exe" in text
+    assert "ls-worker-llamacpp.exe" in text
+    assert "neuralsplice-windows-x86_64.zip" in text
+    assert "actions/upload-artifact@" in text
+    assert "package-release.ps1" in text
+    # The worker is a local build product. Do not fetch llama.cpp or weights here.
+    assert "git clone" not in text
+    assert "gguf" not in text.lower()
 
 
 def test_smoke_script_tracks_created_tasks_and_fails_on_delete_error():

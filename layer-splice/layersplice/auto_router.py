@@ -28,6 +28,7 @@ import argparse
 import glob
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
@@ -39,6 +40,7 @@ from dataclasses import dataclass, field, asdict
 from . import adapters, checkout, release_models, stage_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SPECIAL_GGUF_FILE_TYPES = adapters.SPECIAL_GGUF_FILE_TYPES
 LS_ROOT = str(checkout.LS_ROOT)
 REPO_ROOT = os.path.dirname(LS_ROOT)
 
@@ -71,7 +73,6 @@ class ModelProfile:
     params_total: float = 0.0      # billions
     params_active: float = 0.0     # billions per token
     quant_bits: float = 0.0
-    file_type: int = 0
     quant_name: str = ""
     size_bytes: int = 0
     tokenizer_fp: str = ""         # hash for same-vocab draft matching
@@ -84,6 +85,32 @@ class ModelProfile:
     moe_layers: int = 0
     dsa_top_k: int = 0
     profile_only: str = ""
+    # looped trunk (inkling2_loop, GLM-5.4): physical layers
+    # [loop_start, loop_end) run loop_count passes; n_layers is the
+    # EXPANDED logical count (llama.cpp expands cache slots, not weights)
+    loop_start: int = 0
+    loop_end: int = 0
+    loop_count: int = 0
+    file_type: int = -1            # GGUF general.file_type; zero means F32
+
+    @property
+    def is_looped(self) -> bool:
+        return self.loop_count > 1 and self.loop_end > self.loop_start
+
+    @property
+    def physical_layers(self) -> int:
+        if not self.is_looped:
+            return self.n_layers
+        return self.n_layers - (self.loop_count - 1) * (self.loop_end - self.loop_start)
+
+    @property
+    def loop_span(self) -> tuple[int, int] | None:
+        """Expanded layer range [lo, hi) the loop block occupies; every
+        physical layer's passes live inside it."""
+        if not self.is_looped:
+            return None
+        return (self.loop_start,
+                self.loop_end + (self.loop_count - 1) * (self.loop_end - self.loop_start))
 
     def to_json(self):
         d = asdict(self)
@@ -335,20 +362,22 @@ def profile_gguf(path: str) -> ModelProfile:
         p.profile_only = "DwarfStar mistral5 layout needs a DwarfStar worker"
     for k, v in estimate_params(cfg).items():
         setattr(p, k, v)
-    if arch == "inkling2_loop":
-        start, end, passes = g("loop.start"), g("loop.end"), g("loop.count")
+    # Looped trunks (inkling2_loop, GLM-5.4) carry loop.start/end/count:
+    # physical layers [start, end) re-run `count` passes. Any arch may ship
+    # the keys; llama.cpp expands cache slots, not physical weights.
+    start, end, passes = g("loop.start"), g("loop.end"), g("loop.count")
+    if start or end or passes:
         if not (0 < start < end <= p.n_layers and passes >= 1):
-            raise ValueError("invalid Inkling loop geometry")
-        # llama.cpp expands cache slots, not physical weights.
-        p.n_layers += (passes - 1) * (end - start)
+            raise ValueError(f"invalid {arch} loop geometry")
+        p.loop_start, p.loop_end, p.loop_count = start, end, passes
+        if passes > 1:
+            p.n_layers += (passes - 1) * (end - start)
     p.head_dim_v = g("attention.value_length", p.head_dim)
     p.rope_theta = float(meta.get(pfx + "rope.freq_base", 0))
     if p.params_total <= 0 and p.size_bytes and cfg["num_hidden_layers"]:
         # last resort: infer weights size at ~2 bits slack-free lower bound
         pass
-    raw_ftype = meta.get("general.file_type")
-    ftype = int(raw_ftype) if raw_ftype is not None else -1
-    p.file_type = ftype if ftype >= 0 else 0
+    p.file_type = int(meta.get("general.file_type", -1))
     _ftype_names = {
         0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1",
         10: "Q2_K", 11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S",
@@ -359,11 +388,11 @@ def profile_gguf(path: str) -> ModelProfile:
     }
     _ftype_bits = {
         0: 32, 1: 16, 7: 8, 10: 4.5, 12: 5, 14: 6, 15: 4, 18: 8,
-        19: 6, 20: 4, 24: 4.5, 25: 4.5, 30: 4.25, 32: 16, 38: 4,
+        19: 6, 20: 4, 24: 4.5, 25: 4.5, 30: 4.25, 32: 16, 38: 4, 143: 1.75,
     }
-    if raw_ftype is not None:
-        p.quant_name = _ftype_names.get(ftype, "")
-        p.quant_bits = _ftype_bits.get(ftype, 0)
+    if p.file_type >= 0:
+        p.quant_name = _ftype_names.get(p.file_type, "")
+        p.quant_bits = _ftype_bits.get(p.file_type, 0)
     else:
         low_name = os.path.basename(path).lower()
         if "iq4_xs" in low_name or "iq4-xs" in low_name:
@@ -379,7 +408,7 @@ def is_iq4_xs(p: ModelProfile) -> bool:
     if p.file_type == 30 or p.quant_name.upper() == "IQ4_XS":
         return True
     low = os.path.basename(p.path).lower()
-    return p.file_type == 0 and ("iq4_xs" in low or "iq4-xs" in low)
+    return p.file_type == -1 and ("iq4_xs" in low or "iq4-xs" in low)
 
 
 def profile_strata(path: str) -> ModelProfile:
@@ -639,6 +668,48 @@ def manifests(root: str, engines: list) -> dict:
 
 # ------------------------------------------------------------ decision -----
 
+# A looped MoE layer routes top_k afresh on every pass over the same physical
+# expert bank, so the unique experts one token touches on a physical layer is
+# more than top_k but far less than count*top_k — the measured footprint is
+# ~1.75x k per layer per token (Inkling-2-Mini / GLM-5.4 receipts). The hot
+# expert working set must cover it or later passes thrash cold experts.
+LOOPED_UNIQUE_FACTOR = 1.75
+
+
+def expert_working_set(p: ModelProfile) -> int:
+    """Unique experts a token touches per physical layer -> hot slots needed
+    for full residency across all of that layer's looped passes."""
+    if not (p.is_moe and p.top_k > 0 and p.num_experts > 0):
+        return 0
+    need = p.top_k * LOOPED_UNIQUE_FACTOR if p.is_looped else p.top_k
+    return min(p.num_experts, math.ceil(need))
+
+
+def legal_split_cut(p: ModelProfile, want: int) -> int:
+    """Nearest layer cut to `want` that keeps every physical layer's looped
+    passes on one node.
+
+    Expanded layer j's pass p lives at j + p*(loop_end-loop_start), so a cut
+    strictly inside (loop_start, expanded_end) always strands at least one
+    physical layer's passes across nodes — its expert bank would need to be
+    resident (and hot) on both, which is the cross-node thrash the
+    co-location rule exists to prevent. A `want` already outside that span
+    is legal as-is and passes through unchanged.
+    """
+    want = max(1, min(want, p.n_layers - 1))
+    if not p.is_looped:
+        return want
+    lo, hi = p.loop_span
+    if want <= lo or want >= hi:
+        return want
+    cands = [c for c in (lo, hi) if 0 < c < p.n_layers]
+    if not cands:
+        raise ValueError(
+            f"{p.model_type}: the looped trunk spans the whole model — no "
+            "interior cut keeps every physical layer's passes on one node")
+    return min(cands, key=lambda c: (abs(c - want), c))
+
+
 DENSE_SPEC_MIN_B = 14.0     # measured boundary: spec pays at dense 14B+
 # params_total is an estimate — marketed 14B models compute to ~13.9;
 # compare with slack so the boundary includes the models it was
@@ -677,12 +748,24 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
     if p.profile_only:
         r.reasons.append(p.profile_only)
         return r
-    whole_only = p.model_type in release_models.FAMILIES
+    whole_only = p.model_type in release_models.FAMILIES or p.file_type in SPECIAL_GGUF_FILE_TYPES
     # drop engines whose spec pins a model_types set the pack fails — the
     # worker would spawn, die on parse, and leave requests hanging
     keep = []
     for e in spawn:
         spec = adapters.SPECS.get(e, {})
+        fts = spec.get("file_types", ())
+        if p.fmt == "gguf" and p.file_type in SPECIAL_GGUF_FILE_TYPES:
+            if p.file_type not in fts:
+                r.reasons.append(
+                    f"{e} skipped: general.file_type={p.file_type} needs its "
+                    "dedicated fork worker")
+                continue
+        elif fts:
+            r.reasons.append(
+                f"{e} skipped: its worker only loads general.file_type "
+                f"{sorted(fts)}, this pack is {p.file_type}")
+            continue
         if whole_only and e not in adapters.WHOLE_MODEL_WORKERS.get(p.fmt, ()):
             r.reasons.append(f"{e} skipped: no whole-model adapter for {p.model_type} ({p.fmt})")
             continue
@@ -709,8 +792,14 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
         keep.append(e)
     spawn = keep
     if not spawn:
-        r.reasons.append("no spawnable engines (adapters.SPECS paths or "
-                         "LS_*_BIN/_PY env missing)")
+        if p.fmt == "gguf" and p.file_type in SPECIAL_GGUF_FILE_TYPES:
+            r.reasons.append(
+                f"no spawnable worker decodes general.file_type={p.file_type} "
+                "(PTQ1_0 and PQ2_0 need the PrismML worker ls-worker-prismml; build it "
+                "or set LS_PRISMML_BIN)")
+        else:
+            r.reasons.append("no spawnable engines (adapters.SPECS paths or "
+                             "LS_*_BIN/_PY env missing)")
         return r
 
     # prefer a verify-capable engine for the target; llamacpp family first
@@ -731,7 +820,12 @@ def decide(p: ModelProfile, engines: dict, draft_path: str = "",
         if whole_only:
             raise ValueError(f"{p.model_type}: over budget and no qualified layer-range split")
         r.mode = "split"
-        r.cut = max(1, p.n_layers // 2)
+        want = max(1, p.n_layers // 2)
+        r.cut = legal_split_cut(p, want)
+        if r.cut != want:
+            r.reasons.append(
+                f"cut {want}->{r.cut}: looped passes of a physical layer "
+                f"stay resident on one node (no cross-node expert thrash)")
         r.reasons.append(
             f"weights ~{w_gb:.1f}GB exceed budget {budget_gb}GB "
             f"-> layer-range split at {r.cut}/{p.n_layers}")

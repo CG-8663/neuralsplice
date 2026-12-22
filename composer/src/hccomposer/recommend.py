@@ -166,6 +166,11 @@ def detect_weight_format(path: str | Path | None) -> WeightFormat:
     if any("ptq1" in n or "ptq_1" in n for n in names):
         return WeightFormat("ptq1-ternary", "PTQ1_0 ternary weight file on disk",
                             str(p))
+    # PQ2_0 is the fork's other private weight type, shipped as *-PQ2_0.gguf,
+    # so it has to be matched before the generic GGUF rule below.
+    if any("pq2_0" in n for n in names):
+        return WeightFormat("ptq1-ternary", "PrismML PQ2_0 weight file on disk",
+                            str(p))
     cfg = p / "config.json" if p.is_dir() else (p if p.name == "config.json" else None)
     if cfg is not None and cfg.is_file():
         try:
@@ -218,8 +223,8 @@ _FORMAT_RANK: dict[str, tuple[FormatFit, ...]] = {
     "ptq1-ternary": (
         FormatFit(
             "prism",
-            "PTQ1_0 ternary weights need the PrismML llama.cpp fork — stock "
-            "llama.cpp/vLLM/SGLang cannot decode the 1.58-bit format; the fork "
+            "PTQ1_0 ternary and PQ2_0 weights need the PrismML llama.cpp fork — stock "
+            "llama.cpp/vLLM/SGLang cannot decode these formats; the fork "
             "also ships the built-in MTP the pack expects",
             "upstream",
         ),
@@ -589,19 +594,22 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
         runs_on=("linux",),
     ),
     "prism": EngineInfo(
-        "prism", "PrismML llama.cpp", "MIT", "PrismML/llama.cpp",
+        "prism", "PrismML llama.cpp", "MIT", "PrismML-Eng/llama.cpp",
         InstallSpec(
             kind="manual",
             manual_steps=(
                 "build the PrismML llama.cpp fork (prism-b12368+): "
-                "git clone https://github.com/PrismML/llama.cpp && cmake -B build && cmake --build build -j",
+                "git clone https://github.com/PrismML-Eng/llama.cpp && cd llama.cpp "
+                "&& cmake -B build && cmake --build build -j",
                 "serve: llama-server -m MODEL.PTQ1_0 --port 8080",
             ),
             verify_port=8080,
         ),
         ("*",),
         note="llama.cpp fork that executes PTQ1_0 ternary (Bonsai) weights + built-in MTP; "
-             "stock llama.cpp cannot decode the 1.58-bit weight format",
+             "stock llama.cpp cannot decode the 1.58-bit weight format. "
+             "Measure Ternary-Bonsai-2.5-27B-PTQ1_0 with `splice mtp-bench URL`: "
+             "one POST scores every draft row, and a non-batched reply is an error",
     ),
     "betelgeuse": EngineInfo(
         "betelgeuse", "Betelgeuse", "MIT", "Betelgeuse-AI/Betelgeuse",

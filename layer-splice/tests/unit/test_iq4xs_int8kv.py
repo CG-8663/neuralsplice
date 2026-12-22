@@ -60,7 +60,7 @@ def test_profile_gguf_detects_iq4_xs_header_and_filename_fallback(tmp_path: Path
 
     fallback = _write_gguf(tmp_path / "Qwen4-35B-A3B-IQ4_XS.gguf", file_type=None)
     p_fb = auto_router.profile_gguf(str(fallback))
-    assert p_fb.file_type == 0
+    assert p_fb.file_type == -1
     assert p_fb.quant_name == "IQ4_XS"
     assert auto_router.is_iq4_xs(p_fb)
 

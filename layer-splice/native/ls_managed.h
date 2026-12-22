@@ -102,7 +102,8 @@ struct LsSpecDrafter final : LsDrafter {
         auto params_dft = common_base_params_to_speculative(base);
         loaded = common_speculative_init_from_params(params_dft, model, tgt);
         dft = loaded->context();
-        if (!draft_model.empty() && !dft) throw std::runtime_error("draft model load failed");
+        if ((!draft_model.empty() || types.find("draft-mtp") != std::string::npos) && !dft)
+            throw std::runtime_error("draft model load failed");
         if (device) {
             const auto * head = llama_get_model(dft);
             char arch[64] = {};
@@ -112,9 +113,17 @@ struct LsSpecDrafter final : LsDrafter {
                 llama_vocab_n_tokens(llama_model_get_vocab(head)) != llama_vocab_n_tokens(llama_model_get_vocab(model)))
                 throw std::runtime_error("expected a matching NemoChonk MTP head");
         }
-        // shortcut: no checkpointed draft contexts, add llama-server's snapshot path for a recurrent draft model.
-        if (dft && common_context_can_seq_rm(dft) != COMMON_CONTEXT_SEQ_RM_TYPE_PART)
-            throw std::runtime_error("draft context cannot trim positions");
+        if (dft) {
+            const auto trim = common_context_can_seq_rm(dft);
+            // PrismML reports bounded rollback even for the dense NextN KV on a hybrid trunk.
+            bool can_trim = trim == COMMON_CONTEXT_SEQ_RM_TYPE_PART;
+#if defined(HAVE_LLAMA_PTQ1) && defined(HAVE_LLAMA_RS_SEQ)
+            can_trim |= trim == COMMON_CONTEXT_SEQ_RM_TYPE_RS && types == "draft-mtp" &&
+                        (llama_model_ftype(model) & ~LLAMA_FTYPE_GUESSED) == LLAMA_FTYPE_MOSTLY_PTQ1_0 &&
+                        llama_n_rs_seq(dft) >= (uint32_t) n_max;
+#endif
+            if (!can_trim) throw std::runtime_error("draft context cannot trim positions");
+        }
         sp.draft.ctx_tgt = tgt;
         sp.draft.ctx_dft = dft;
         spec.reset(common_speculative_init(sp, 1));
@@ -135,9 +144,6 @@ struct LsSpecDrafter final : LsDrafter {
         history.insert(history.end(), ids, ids + n);
     }
 
-    // shortcut: a snapshot-replay rollback does not restore speculator state (draft-mtp's
-    // pending hidden row), so the next draft may be weaker; save it with the snapshot via
-    // common_speculative_get_state if that shows up in acceptance.
     void rewind(int32_t pos) override {
         if (pos == 0) {
             synced = true;
