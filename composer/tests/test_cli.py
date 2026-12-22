@@ -231,6 +231,39 @@ def test_bench_compares_against_a_named_baseline(capsys, monkeypatch, reference,
     assert "decode_tok/s" in cap.err and "prefill_x" in cap.err
 
 
+def test_bench_baseline_sends_the_same_nonce_sequence(capsys, monkeypatch, reference, baseline):
+    """Proxy and baseline legs must send byte-identical prompts: one nonce
+    sequence is drawn and each bench() gets a fresh iterator over it, so the
+    two engines report the same prompt_tokens for the same --lengths entry."""
+    from hccomposer import cli
+    ticks = itertools.count()
+    monkeypatch.setattr("hccomposer.cli.time.perf_counter", lambda: next(ticks) ** 2 * 1e-6)
+    real_bench = cli.bench
+    sequences = []
+
+    def spy(engine, lengths, **kwargs):
+        nonce = kwargs["nonce"]
+        seq = []
+
+        def recording():
+            value = nonce()
+            seq.append(value)
+            return value
+
+        kwargs["nonce"] = recording
+        sequences.append(seq)
+        return real_bench(engine, lengths, **kwargs)
+
+    monkeypatch.setattr(cli, "bench", spy)
+    code = main(["bench", reference, "m", "--name", "e", "--lengths", "16,32",
+                 "--baseline", baseline])
+    assert code == 0
+    assert len(sequences) == 2
+    assert sequences[0] == sequences[1]
+    # still one fresh nonce per request: no prefix cache can apply
+    assert len(sequences[0]) == len(set(sequences[0])) == 1 + 2 * 2
+
+
 def test_bench_baseline_auto_picks_another_healthy_engine(capsys, monkeypatch, reference, baseline):
     from datetime import UTC, datetime
 

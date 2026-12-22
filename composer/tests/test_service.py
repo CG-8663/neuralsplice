@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -966,7 +967,12 @@ def test_install_windows_places_scripts_and_registers_hkcu_run_and_limited_watch
     # itself) so the action fits schtasks' 261-character /TR limit.
     assert "-Launcher" not in watchdog_cmd[12]
     assert '-BaseUrl "http://127.0.0.1:18092"' in watchdog_cmd[12]
-    assert len(watchdog_cmd[12]) <= 261
+    # schtasks' /TR limit is a property of the rendered template, not of the
+    # pytest host's tmp_path (which is longer than any real Windows profile):
+    # re-render against the longest realistic profile path and measure that.
+    worst_home = Path("C:/Users") / ("u" * 20)
+    worst_tr = service.windows_schtasks_commands(worst_home)[1][12]
+    assert len(worst_tr) <= 261
     assert "HIGHEST" not in watchdog_cmd
 
     assert start_cmd[:5] == [

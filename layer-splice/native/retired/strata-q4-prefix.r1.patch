@@ -1,0 +1,99 @@
+--- a/engine/src/q4lite/q4_engine.hpp
++++ b/engine/src/q4lite/q4_engine.hpp
+@@ -21,6 +21,7 @@
+ 
+ namespace strata::q4lite {
+ 
++using PrefixVisit = std::function<bool(void*, size_t)>;
+ class KvElastic;   // q4_kv_elastic.hpp
+ namespace gpu { struct BwTree16Dev; }   // q4_tree_bw.hpp
+ 
+@@ -66,6 +67,7 @@
+ 
+     void set_graphs(bool on);            // Q4-ELASTIC: off while the SSD tier is attached (it synchronises the stream at every MoE layer: nothing may be captured)
+     void reset();                        // empty context: position 0, zero recurrent state / histories / caches
++    bool visit_prefix(const int* restore_ids, int n, const PrefixVisit& visit);
+     // ---- pictures (--vision).  enable_mm() allocates the device M-RoPE table [max_ctx][3] (identity: text) and registers it for the rope kernels; it must be called before the first forward (the decode
+     // graphs capture the table's address).  set_mm_positions() uploads the (t, h, w) of cells 0..cells-1 (host int32 [cells][3]); null = the identity again.  set_embd_rows() gives the NEXT forward() call
+     // the embedding of some of its N rows: rows[i] (float [D], the model's true domain, no FWHT) replaces the token embedding of row i when not null; consumed by that call.  Rows are read during the call.
+--- a/engine/src/q4lite/q4_engine.cu
++++ b/engine/src/q4lite/q4_engine.cu
+@@ -863,6 +863,23 @@
+ 
+ void Q4Engine::set_graphs(bool on) { if (p_) p_->graphs = on && p_->graphs; }
+ 
++bool Q4Engine::visit_prefix(const int* restore_ids, int n, const PrefixVisit& visit) {
++    Impl& I = *p_;
++    if (n <= 0 || n > pos_ || I.nslots != 1 || I.d_mrope || I.spec_verify || I.win_mode) return false;
++    if (I.ple_hist && !visit(I.ple_hist, sizeof(float) * m_->cfg.hcD() *
++                             (m_->cfg.ple_conv_k - 1) * m_->cfg.ngram)) return false;
++    if (!I.mix->visit_prefix(n, restore_ids != nullptr, visit)) return false;
++    if (restore_ids) {
++        I.pre_valid = false;
++        I.hint.clear();
++        if (I.spec_off_inited) I.spec_off.ple_cancel_batch(I.ple);
++        I.ple_ctx[0] = n > 1 ? restore_ids[n - 2] : m_->cfg.eos_id;
++        I.ple_ctx[1] = restore_ids[n - 1];
++        pos_ = n;
++    }
++    return true;
++}
++
+ void Q4Engine::reset() {
+     Impl& I = *p_;
+     pos_ = 0;
+--- a/engine/src/q4lite/q4_mixers.hpp
++++ b/engine/src/q4lite/q4_mixers.hpp
+@@ -27,6 +27,7 @@
+     virtual bool gdn(int il, const float* x, const float* xr, int N, int pos0, float* y, cudaStream_t s, std::string& err) = 0;
+     virtual bool attn(int il, const float* x, const float* xr, int N, int pos0, float* y, cudaStream_t s, std::string& err) = 0;
+     // speculative verify support (MTP): state after the first n_keep of the last forward()'s N tokens (positions pos0 .. pos0 + n_keep - 1)
++    virtual bool visit_prefix(int, bool, const PrefixVisit&) { return false; }
+     virtual void checkpoint() {}                                    // snapshot of the state before a verify batch
+     virtual bool rollback(int pos0, int n_keep, std::string&) { (void)pos0; (void)n_keep; return false; }
+     virtual bool rollback_on_stream(int pos0, int n_keep, cudaStream_t s, std::string& err) { (void)s; return rollback(pos0, n_keep, err); }
+--- a/engine/src/q4lite/q4_mixers_fn.cu
++++ b/engine/src/q4lite/q4_mixers_fn.cu
+@@ -1048,6 +1048,27 @@
+             if (gdn_state_present(gdn_[il].st)) { pos_[il] = pos; gdn_[il].pending = false; }
+     }
+ 
++    // The live slot owns all KV pages and finished index blocks below n. Only append
++    // until restore: reset(), a slot change or recycling a page invalidates the image.
++    bool visit_prefix(int n, bool restore, const PrefixVisit& visit) override {
++        if (S_ != 1 || T_ != 1 || verify_mode_ || radix_arena_.active()) return false;
++        for (int il = 0; il < nl_; ++il) {
++            auto& g = gdn_[il].st;
++            if (g.S) {
++                if (!visit(g.S, gdn_state_bytes(gs_)) || !visit(g.hist, gdn_hist_bytes(gs_))) return false;
++            } else {
++                auto& a = attn_[il].st;
++                if (!a.k_pool || a.ix_i8 || a.ward.centroids) return false;
++                const size_t row = as_.ixd * sizeof(float);
++                if (!visit(a.ix_tail, 3 * row) || !visit(a.ix_dead, row) ||
++                    !visit(a.ix_block_pos, sizeof(int32_t))) return false;
++                if (n % as_.ixb && !visit(a.ix_pooled + (n / as_.ixb) * as_.ixd, row)) return false;
++            }
++        }
++        if (restore) window_committed(0, n);
++        return true;
++    }
++
+     void checkpoint() override { verify_mode_ = true; }
+ 
+     bool rollback(int pos0, int n_keep, std::string& err) override {
+--- a/engine/src/q4lite/q4_dflash2_bw.hpp
++++ b/engine/src/q4lite/q4_dflash2_bw.hpp
+@@ -81,6 +81,12 @@
+     int mask_token() const { return mask_token_; }
+     int hidden() const { return N_; }
+     int layers() const { return L_; }
++    bool visit_prefix(const PrefixVisit& visit) {
++        const size_t bytes = sizeof(float) * NKV_ * kRing * HD_;
++        for (int i = 0; i < L_; ++i)
++            if (!visit(kring_[i], bytes) || !visit(vring_[i], bytes)) return false;
++        return visit(tag_, kRing * sizeof(*tag_)) && visit(d_epoch_, sizeof(*d_epoch_));
++    }
+     uint64_t vram_bytes() const { return vram_; }
+ 
+     const int32_t* d_b1_tok() const { return d_b1_tok_; }

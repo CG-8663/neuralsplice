@@ -1,5 +1,6 @@
 """Tests for hccomposer.strata_sdk — `splice install strata`."""
 
+import io
 import subprocess
 from pathlib import Path
 
@@ -239,6 +240,86 @@ def test_overlapping_series_install_then_no_build_is_idempotent(tmp_path):
     plan3, rc3 = strata_sdk.install(strata, root=root, no_build=True)
     assert rc3 == 3
     assert plan3["applied"] == []
+
+
+def _retire_stale_revision(strata, root, monkeypatch) -> None:
+    """Ship an older revision of patch 4 as retired, and apply it to the checkout as an older install did."""
+    current = strata_sdk.PATCHES[4][0]
+    old = root / "retired-p4.patch"
+    old.write_text((root / current).read_text().replace("line2_p4", "line2_p4_stale"))
+    monkeypatch.setattr(strata_sdk, "RETIRED", {current: (old.name,)})
+    subprocess.run(["git", "apply", str(old)], cwd=strata, check=True)
+
+
+def _pin(strata, monkeypatch) -> None:
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=strata, capture_output=True, text=True, check=True)
+    monkeypatch.setattr(strata_sdk, "STRATA_PINNED", head.stdout.strip())
+
+
+def _snapshot(strata) -> tuple:
+    index = subprocess.run(["git", "diff", "--cached"], cwd=strata, capture_output=True, check=True).stdout
+    files = {str(p.relative_to(strata)): p.read_bytes() for p in (strata / "engine").rglob("*") if p.is_file()}
+    return index, files
+
+
+@pytest.mark.parametrize("case", ["unstaged edit", "staged edit", "untracked file at a patch destination",
+                                  "stale install with one more line"])
+def test_install_never_resets_content_it_did_not_write(tmp_path, monkeypatch, case):
+    """The pinned commit does not make uncommitted content ours: refuse, and leave index and files as they were."""
+    strata, root = _make_overlapping_series(tmp_path)
+    core = strata / "engine/src/q4lite/core.cu"
+    if case == "stale install with one more line":
+        for rel, _ in strata_sdk.PATCHES[:4]:
+            subprocess.run(["git", "apply", str(root / rel)], cwd=strata, check=True)
+        _retire_stale_revision(strata, root, monkeypatch)
+        core.write_text(core.read_text() + "my own line\n")
+    else:
+        core.write_text("my own work\n")  # conflicts with the series on a tree that was never patched
+        if case == "staged edit":
+            subprocess.run(["git", "add", str(core)], cwd=strata, check=True)
+        if case == "untracked file at a patch destination":
+            core.write_text(subprocess.run(["git", "show", "HEAD:engine/src/q4lite/core.cu"], cwd=strata,
+                                           capture_output=True, text=True, check=True).stdout.replace("line1", "mine"))
+            (strata / "engine/src/q4lite/added.hpp").write_text("my header\n")
+    _pin(strata, monkeypatch)
+    before = _snapshot(strata)
+
+    err = io.StringIO()
+    plan, rc = strata_sdk.install(strata, root=root, no_build=True, err=err)
+
+    assert rc == 3 and plan["applied"] == []
+    assert _snapshot(strata) == before
+    assert "did not write" in err.getvalue()
+
+
+def test_install_resets_stale_patch_revision_at_pinned_head(tmp_path, monkeypatch):
+    """5->6 upgrade: a checkout at the pinned revision carrying an older
+    revision of one tracked patch (e.g. strata-q4-sm86-win-exact.patch edited
+    after the original five-patch install) is reset and the whole current
+    series re-applied, instead of refusing with exit 3."""
+    strata, root = _make_overlapping_series(tmp_path)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=strata, check=True,
+        capture_output=True, text=True).stdout.strip()
+    # The old checkout: patches 0-3 at the current revision plus a stale
+    # revision of patch 4 — the patch-5-of-6 sm86-win-exact upgrade case.
+    for rel, _ in strata_sdk.PATCHES[:4]:
+        subprocess.run(["git", "apply", str(root / rel)], cwd=strata, check=True)
+    _retire_stale_revision(strata, root, monkeypatch)
+
+    # Off the pinned revision the same conflict still refuses.
+    plan, rc = strata_sdk.install(strata, root=root, no_build=True)
+    assert rc == 3
+
+    monkeypatch.setattr(strata_sdk, "STRATA_PINNED", head)
+    plan, rc = strata_sdk.install(strata, root=root, no_build=True)
+    assert rc == 0
+    assert plan["applied"] == [rel for rel, _ in strata_sdk.PATCHES]
+    assert any("stale patch-series" in n for n in plan["notes"])
+    core = (strata / "engine/src/q4lite/core.cu").read_text()
+    assert "line2_p4\n" in core and "stale" not in core
+    assert (strata / "engine/src/q4lite/added.hpp").is_file()
+    assert (strata / "engine/src/q4lite/flag.txt").read_text() == "new\n"
 
 
 @pytest.mark.parametrize("applied_count", [2, len(strata_sdk.PATCHES) - 1])

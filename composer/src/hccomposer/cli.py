@@ -140,8 +140,14 @@ def _bench_table(name: str, points: Sequence[Any], baseline: Mapping[str, Any] |
 
 def _bench(args: argparse.Namespace) -> int:
     engine = OpenAICompletions(args.url, args.model)
+    # bench() draws 1 + 2*len(lengths) nonces (one filler probe, a prefill and
+    # a decode nonce per length). Draw the sequence once and hand each engine
+    # a fresh iterator over it, so the baseline leg sends byte-identical
+    # prompts and reports the same prompt_tokens for the same --lengths entry.
+    nonces = [secrets.token_hex(8) for _ in range(1 + 2 * len(args.lengths))]
     try:
-        points = bench(engine, args.lengths, decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
+        points = bench(engine, args.lengths, decode_tokens=args.decode_tokens,
+                       clock=time.perf_counter, nonce=iter(nonces).__next__)
     except (OSError, ValueError) as error:
         print(f"splice bench: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
@@ -165,7 +171,8 @@ def _bench(args: argparse.Namespace) -> int:
             url, base_model = picked
             try:
                 base_points = bench(OpenAICompletions(url, base_model), args.lengths,
-                                    decode_tokens=args.decode_tokens, clock=time.perf_counter, nonce=_nonce)
+                                    decode_tokens=args.decode_tokens, clock=time.perf_counter,
+                                    nonce=iter(nonces).__next__)
             except (OSError, ValueError) as error:
                 # The baseline is a comparison, not the measurement: its failure
                 # is recorded on the receipt and the primary result still ships.
