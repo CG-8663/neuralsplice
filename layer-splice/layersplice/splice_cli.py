@@ -923,6 +923,22 @@ def _parked_root_int8_kv(p: auto_router.ModelProfile, n_ctx: int) -> tuple[int, 
     return None
 
 
+def _parked_root_strata_int8_kv(p: auto_router.ModelProfile, n_ctx: int) -> tuple[int, int, int] | None:
+    """Strata mirror of _parked_root_int8_kv: the q4lite KV pool is the
+    snapshot payload, so when the fp16 pool at n_ctx exceeds the parked-root
+    budget but the int8 pool fits, int8 KV is what lets 240K-class prefix
+    snapshots park (and halves the VRAM pool, relieving expert-chunk
+    displacement). Returns (fp16_bytes, int8_bytes, budget) when it fires."""
+    if getattr(p, "fmt", "") != "strata" or n_ctx <= 0:
+        return None
+    f16 = llama_kv.strata_kv_pool_bytes(p, n_ctx, "fp16")
+    i8 = llama_kv.strata_kv_pool_bytes(p, n_ctx, "int8")
+    budget = llama_kv.host_root_limit()
+    if f16 > budget and 0 < i8 <= budget:
+        return f16, i8, budget
+    return None
+
+
 def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
                      engines: dict | None = None) -> tuple[list[str], list[str], dict]:
     """Resolve KV cache precision flags for worker and native reference arms.
@@ -954,14 +970,34 @@ def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
             if k_norm != v_norm or k_norm not in ("f16", "q8_0"):
                 raise ValueError("strata-q4 supports symmetric fp16 or int8/q8_0 KV cache only")
             want_int8 = (k_norm == "q8_0")
+        auto = False
+        if not explicit:
+            n_ctx = getattr(args, "n_ctx", 0) or auto_router.default_context(p)
+            parked = _parked_root_strata_int8_kv(p, n_ctx)
+            if parked is not None:
+                want_int8 = True
+                auto = True
         if want_int8:
             precs = (engines or {}).get("strata-q4", {}).get("kv_precisions")
             if precs is not None and "int8" not in precs:
-                raise ValueError(
-                    "installed ls-worker-strata-q4 does not advertise int8 KV support; "
-                    "rebuild ls-worker-strata-q4 or serve an IQ4_XS GGUF on ls-worker-llamacpp with --kv-int8"
-                )
-            return ["--kv-int8"], [], {"k": "int8", "v": "int8", "auto": False}
+                if not auto:
+                    raise ValueError(
+                        "installed ls-worker-strata-q4 does not advertise int8 KV support; "
+                        "rebuild ls-worker-strata-q4 or serve an IQ4_XS GGUF on ls-worker-llamacpp with --kv-int8"
+                    )
+                print(f"[splice] {Path(getattr(p, 'path', 'model') or 'model').stem}: installed "
+                      "ls-worker-strata-q4 predates int8 KV, serving fp16; rebuild it "
+                      "(make -C layer-splice/native ls-worker-strata-q4) to enable it",
+                      file=sys.stderr)
+                return [], [], {"k": "fp16", "v": "fp16", "auto": False}
+            if auto:
+                gib = float(1 << 30)
+                print(f"[splice] {Path(getattr(p, 'path', 'model') or 'model').stem}: fp16 KV "
+                      f"at this context is ~{parked[0] / gib:.1f} GiB, over the "
+                      f"~{parked[2] / gib:.1f} GiB parked-root budget; int8/q8_0 KV "
+                      f"(~{parked[1] / gib:.1f} GiB) enables prefix snapshot reuse",
+                      file=sys.stderr)
+            return ["--kv-int8"], [], {"k": "int8", "v": "int8", "auto": auto}
         return [], [], {"k": "fp16", "v": "fp16", "auto": False}
     if r.engine not in LLAMA_TARGETS:
         if explicit:

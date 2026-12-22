@@ -50,6 +50,40 @@ def kv_total_bytes(p, n_ctx: int, kind_k: str = "f16", kind_v: str = "f16") -> i
     return kb + vb
 
 
+# Strata Q4Lite KV pool layout (mirror of native/ls_q4_kv.h): K and V are
+# paged in 4-token cells. fp16 stores 2 raw bytes per element; int8 stores
+# one quant byte per element plus one fp16 scale per 64 elements.
+_STRATA_PAGE = 4
+
+
+def strata_per_cell_bytes(n_kv_heads: int, head_dim: int, fmt: str) -> int:
+    """K+V bytes for one position in one attention layer (ls_q4_kv_per_cell_bytes)."""
+    if min(n_kv_heads, head_dim) <= 0:
+        return 0
+    if fmt == "fp16":
+        return 2 * n_kv_heads * head_dim * 2
+    if fmt == "int8":
+        if head_dim % 64:
+            return 0
+        scale = n_kv_heads * (head_dim // 64) * 2
+        return 2 * n_kv_heads * head_dim + 2 * scale
+    return 0
+
+
+def strata_kv_pool_bytes(p, n_ctx: int, fmt: str) -> int:
+    """Total KV pool bytes for a .strata profile at n_ctx (ls_q4_kv_pool_bytes)."""
+    n_attn = getattr(p, "attention_layers", 0) or getattr(p, "n_layers", 0)
+    n_kv = getattr(p, "n_kv", 0)
+    head_dim = getattr(p, "head_dim", 0)
+    if min(n_attn, n_ctx) <= 0:
+        return 0
+    per_cell = strata_per_cell_bytes(n_kv, head_dim, fmt)
+    if not per_cell:
+        return 0
+    pages = (n_ctx + _STRATA_PAGE - 1) // _STRATA_PAGE
+    return n_attn * pages * _STRATA_PAGE * per_cell
+
+
 def host_root_limit(meminfo: str | None = None, fallback_limit: int = ROOT_SNAPSHOT_CAP) -> int:
     """Mirror of ls_llama_host_root_limit: host RAM ceiling for one parked-root
     snapshot. Preserves min(10 GiB, MemTotal / 4) for the OS and caps at
