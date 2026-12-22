@@ -241,6 +241,40 @@ def test_overlapping_series_install_then_no_build_is_idempotent(tmp_path):
     assert plan3["applied"] == []
 
 
+def test_install_resets_stale_patch_revision_at_pinned_head(tmp_path, monkeypatch):
+    """5->6 upgrade: a checkout at the pinned revision carrying an older
+    revision of one tracked patch (e.g. strata-q4-sm86-win-exact.patch edited
+    after the original five-patch install) is reset and the whole current
+    series re-applied, instead of refusing with exit 3."""
+    strata, root = _make_overlapping_series(tmp_path)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=strata, check=True,
+        capture_output=True, text=True).stdout.strip()
+    # The old checkout: patches 0-3 at the current revision plus a stale
+    # revision of patch 4 — the patch-5-of-6 sm86-win-exact upgrade case.
+    for rel, _ in strata_sdk.PATCHES[:4]:
+        subprocess.run(["git", "apply", str(root / rel)], cwd=strata, check=True)
+    stale = (root / strata_sdk.PATCHES[4][0]).read_text().replace(
+        "line2_p4", "line2_p4_stale")
+    stale_patch = tmp_path / "stale-sm86.diff"
+    stale_patch.write_text(stale)
+    subprocess.run(["git", "apply", str(stale_patch)], cwd=strata, check=True)
+
+    # Off the pinned revision the same conflict still refuses.
+    plan, rc = strata_sdk.install(strata, root=root, no_build=True)
+    assert rc == 3
+
+    monkeypatch.setattr(strata_sdk, "STRATA_PINNED", head)
+    plan, rc = strata_sdk.install(strata, root=root, no_build=True)
+    assert rc == 0
+    assert plan["applied"] == [rel for rel, _ in strata_sdk.PATCHES]
+    assert any("stale patch-series" in n for n in plan["notes"])
+    core = (strata / "engine/src/q4lite/core.cu").read_text()
+    assert "line2_p4\n" in core and "stale" not in core
+    assert (strata / "engine/src/q4lite/added.hpp").is_file()
+    assert (strata / "engine/src/q4lite/flag.txt").read_text() == "new\n"
+
+
 @pytest.mark.parametrize("applied_count", [2, len(strata_sdk.PATCHES) - 1])
 def test_overlapping_series_partial_resume(tmp_path, applied_count):
     strata, root = _make_overlapping_series(tmp_path)

@@ -162,10 +162,7 @@ def series_states(strata: Path, patch_paths: Sequence[Path]) -> list[str]:
     if "conflict" not in raw:
         return raw
 
-    touched: set[str] = set()
-    for p in patch_paths:
-        if p.is_file():
-            touched.update(_patch_touched_files(p))
+    touched = _patch_series_files(patch_paths)
     if not touched:
         return raw
 
@@ -200,6 +197,36 @@ def series_states(strata: Path, patch_paths: Sequence[Path]) -> list[str]:
                 else:
                     states[i] = "conflict"
         return states
+
+
+def _patch_series_files(patch_paths: Sequence[Path]) -> set[str]:
+    touched: set[str] = set()
+    for p in patch_paths:
+        if p.is_file():
+            touched.update(_patch_touched_files(p))
+    return touched
+
+
+def _reset_patch_files(strata: Path, patch_paths: Sequence[Path]) -> list[str]:
+    """Restore every file the patch series touches to HEAD and drop files it
+    created, so a checkout carrying a stale revision of the series can be
+    re-applied cleanly. Returns the paths reset (empty when nothing was)."""
+    touched = _patch_series_files(patch_paths)
+    if not touched:
+        return []
+    modified = set(_git(strata, "diff", "--name-only", "HEAD").stdout.split())
+    untracked = set(_git(strata, "ls-files", "--others", "--exclude-standard").stdout.split())
+    tracked = sorted(modified & touched)
+    created = sorted(untracked & touched)
+    if tracked:
+        proc = _git(strata, "restore", "--source=HEAD", "--staged", "--worktree", "--", *tracked)
+        if proc.returncode != 0:
+            return []
+    for rel in created:
+        path = strata / rel
+        if path.is_file() or path.is_symlink():
+            path.unlink()
+    return tracked + created
 
 
 def cuda_arch(strata: Path) -> str:
@@ -353,6 +380,21 @@ def install(
     if dry_run:
         result["dry_run"] = True
         return result, 0
+
+    patch_paths = [root / rel for rel, _ in PATCHES]
+    if head == STRATA_PINNED and any(p["state"] == "conflict" for p in result["patches"]):
+        # A checkout at the pinned revision carrying a stale revision of our
+        # own patch series (e.g. strata-q4-sm86-win-exact.patch edited after
+        # an older install) can be rebuilt from scratch: every dirty path our
+        # patches touch goes back to HEAD, then the current series re-applies.
+        reset = _reset_patch_files(strata, patch_paths)
+        if reset:
+            notes.append(
+                f"checkout carried a stale patch-series revision; reset "
+                f"{len(reset)} patch-touched file(s) to the pinned tree")
+            result = plan(strata, root, cuda=cuda, jobs=jobs)
+            result["head"] = head
+            result["notes"] = notes
 
     for entry in result["patches"]:
         if entry["state"] == "conflict":
