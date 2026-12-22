@@ -141,7 +141,7 @@ static std::vector<float> drafter_probe(llama_context * ctx, llama_batch_ext * b
     const int sizes[] = { 48, width, 1 };
     for (int s = 0; s < 3; ++s) {
         const int n = sizes[s];
-        const bool prefill = s == 0; // only its last row has logits
+        const bool prefill = s == 0;
         std::vector<int32_t> ids(n);
         llama_batch_ext_clear(batch);
         for (int i = 0; i < n; ++i) {
@@ -155,7 +155,7 @@ static std::vector<float> drafter_probe(llama_context * ctx, llama_batch_ext * b
         if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) return {};
         if (drafter) drafter->observe(ids.data(), n, pos);
         for (int i = prefill ? n - 1 : 0; i < n; ++i) {
-            const float * row = llama_get_logits_ith(ctx, prefill ? -1 : i);
+            const float * row = llama_get_logits_ith(ctx, prefill && !prefill_all_rows ? -1 : i);
             if (!row) return {};
             rows.insert(rows.end(), row, row + vocab);
         }
@@ -352,8 +352,8 @@ int main(int argc, char ** argv) {
 #ifndef HAVE_LLAMA_COMMON
     if (!draft_spec.empty() || !draft_model.empty())
         die("--draft-spec/--draft-model need a build against llama-common");
-    (void) draft_n_max;
 #endif
+    if (draft_n_max < 1 || draft_n_max > 512) die("--draft-n-max must be between 1 and 512");
 
     const bool chonk_mtp = chonk_cache && !draft_model.empty();
     if (chonk_cache) {
@@ -418,11 +418,22 @@ int main(int argc, char ** argv) {
 #endif
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!model) die("model load failed");
+#ifdef HAVE_LLAMA_COMMON
+    if (mparams.load_mtp && draft_model.empty() && llama_model_n_layer_nextn(model) <= 0)
+        die("draft-mtp needs a target with a NextN head, or a --draft-model");
+#endif
+#ifdef HAVE_LLAMA_PTQ1
+    const bool bonsai = (llama_model_ftype(model) & ~LLAMA_FTYPE_GUESSED) == LLAMA_FTYPE_MOSTLY_PTQ1_0;
+    if (bonsai) fprintf(stderr, "ls-worker-prismml: PTQ1_0\n");
+#else
+    constexpr bool bonsai = false;
+#endif
 
     auto cparams = llama_context_default_params();
     cparams.n_ctx = (uint32_t) n_ctx;
     cparams.n_batch = (uint32_t) n_ctx;
     cparams.n_ubatch = 512;
+    if (bonsai) cparams.n_batch = std::min(cparams.n_batch, cparams.n_ubatch);
 #ifdef HAVE_LLAMA_CHONK
     if (chonk_cache) {
         char family[64] = {}, experts[32] = {};
@@ -615,7 +626,7 @@ int main(int argc, char ** argv) {
             llama_model_is_recurrent(model) || llama_model_is_hybrid(model);
         const bool lcp_base = first && last && !hop_mode && !component && !chonk_cache &&
                               parts == 0 && chan_kv_in.empty();
-        lcp_ok = lcp_base && !(getenv("LS_LCP") && atoi(getenv("LS_LCP")) == 0) &&
+        lcp_ok = lcp_base && !(bonsai && mparams.load_mtp) && !(getenv("LS_LCP") && atoi(getenv("LS_LCP")) == 0) &&
                  (snap_state || !model_recurrent);
         lcp_dense = lcp_ok && !snap_state;
     }
@@ -632,9 +643,20 @@ int main(int argc, char ** argv) {
                                  (!cuda && (cpu_only || !ggml_backend_dev_by_name("Vulkan0")));
     int verify_limit = cpu_only ? 3 : (cuda ? 1 : 0);
     // Recurrent multi-row VERIFY can change later greedy tokens even on CPU.
-    if (snap_state) verify_limit = 1;
+    if (snap_state || bonsai) verify_limit = 1;
+#if defined(HAVE_LLAMA_PTQ1) && defined(HAVE_LLAMA_STATE_SEQ) && defined(HAVE_LLAMA_TOP2)
+    if (bonsai && snap_state && first && last && !parts && !lo && (hi < 0 || hi == n_layers) &&
+        chan_kv_in.empty() && !model_moe && n_ctx >= 257 && (!draft_spec.empty() || !draft_model.empty()) &&
+        !(getenv("LS_CUDA_VERIFY") && atoi(getenv("LS_CUDA_VERIFY")) == 0)) {
+        const int width = std::min(draft_n_max + 1, cpu_only ? 3 : CUDA_VERIFY_ROWS);
+        if (!cuda_verify_failures(ctx, batch, n_vocab, {1, 48, 256 - width}, width, true, true))
+            verify_limit = width;
+        llama_memory_clear(llama_get_memory(ctx), true);
+        llama_batch_ext_clear(batch);
+    }
+#endif
     if (q4_ring) verify_limit = CUDA_VERIFY_ROWS;   // calibrated before the context was created
-    else if (!snap_state && cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
+    else if (!bonsai && !snap_state && cuda && first && last && !hop_mode && !parts && !lo && (hi < 0 || hi == n_layers) &&
         n_gpu_layers > n_layers && main_gpu == 0 && !model_moe && chan_kv_in.empty() && !component && n_ctx >= 259 && n_ctx <= 2048) {
         verify_limit = cuda_verify_limit(cuda, model, ctx, batch, n_vocab, n_ctx);
     }
@@ -664,8 +686,6 @@ int main(int argc, char ** argv) {
     if (!draft_spec.empty() || !draft_model.empty()) {
         if (!first || !last || hop_mode || parts || !chan_kv_in.empty() || lo > 0 || (hi >= 0 && hi < n_layers))
             die("an in-worker drafter requires a whole-model --first --last worker");
-        if (mparams.load_mtp && draft_model.empty() && llama_model_n_layer_nextn(model) <= 0)
-            die("draft-mtp needs a target with a NextN head, or a --draft-model");
         const int width = verify_limit ? verify_limit : draft_n_max + 1;
         const auto before = drafter_probe(ctx, batch, n_vocab, width, prompt_all_rows, nullptr);
         try {
@@ -1016,7 +1036,8 @@ int main(int argc, char ** argv) {
         if (!trimmed && snap_state && n_trim <= history.size()) {
             const llama_pos goal = pos - (llama_pos) n_trim;
             const size_t keep = history.size() - n_trim;
-            if (n_trim && snap_pos >= 0 && goal >= snap_pos) {
+            const bool restore = n_trim && snap_pos >= 0 && goal >= snap_pos;
+            if (restore) {
                 if (LS_SNAP_SET_DATA(ctx, snap_buf.data(), snap_len) == 0)
                     die("commit state restore failed");
                 pos = snap_pos;
@@ -1024,7 +1045,7 @@ int main(int argc, char ** argv) {
                 if (history.size() != (size_t) pos) die("cannot replay imported prefix");
                 auto mem = llama_get_memory(ctx);
                 if (!llama_memory_seq_rm(mem, 0, 0, -1)) llama_memory_clear(mem, true);
-                if (chonk_mtp) drafter->rewind(0);
+                if (drafter && mparams.load_mtp) drafter->rewind(0);
                 pos = 0;
             }
             while (pos < goal) {
@@ -1039,11 +1060,13 @@ int main(int argc, char ** argv) {
                     if (idx < 0) die("batch add failed");
                     llama_pos p_i = pos + (llama_pos) i;
                     llama_batch_ext_set_pos(batch, idx, &p_i);
-                    if (chonk_mtp) llama_batch_ext_set_output_logits(batch, idx, true);
+                    if (mparams.load_mtp) llama_batch_ext_set_output_logits(batch, idx, true);
                 }
                 if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0)
                     die("commit replay failed");
-                if (drafter) drafter->observe((const int32_t *) history.data() + start, (int) rows, pos);
+                // accept() already selected the MTP hidden row. Only the target lost these rows.
+                if (drafter && !(restore && managed_round && mparams.load_mtp))
+                    drafter->observe((const int32_t *) history.data() + start, (int) rows, pos);
                 pos += (llama_pos) rows;
             }
             history.resize(keep);
@@ -1081,10 +1104,10 @@ int main(int argc, char ** argv) {
     std::vector<uint16_t> vgaps;
 #ifdef HAVE_LLAMA_TOP2
     // The top-2 tie fallback rewinds a whole 4-row submit, one row deeper than the ring keeps.
-    bool compact = verify_limit == CUDA_VERIFY_DENSE_ROWS && !q4_ring;
+    bool compact = verify_limit == CUDA_VERIFY_DENSE_ROWS && !q4_ring && !snap_state;
     // Dense CUDA VERIFY was calibrated one KV pad block at a time; the Qwen4 ring needs its whole last batch,
     // so on Vulkan a managed round stops its draft at the pad block instead.
-    const bool kv_blocks = chonk_mtp || (cuda && !q4_ring) || (q4_ring && q4_vulkan);
+    const bool kv_blocks = bonsai || chonk_mtp || (cuda && !q4_ring) || (q4_ring && q4_vulkan);
     // A managed round may verify more proposals than one ring block holds, in chained blocks.
     const bool chain = q4_ring && draft_chain;
     llama_sampler * sampler = nullptr;
@@ -1314,6 +1337,7 @@ int main(int argc, char ** argv) {
             // (scalar rows, or ring-width blocks with --draft-chain): a rejection then trims inside
             // the rows the rollback ring holds and the drafter's accept() indexes.
             int cap = (int) std::min<uint32_t>(K, verify_limit > 1 && !chain ? verify_limit - 1 : K);
+            if (bonsai) cap = std::min(cap, draft_n_max);
             if (!econ_bypass && !econ.drafting()) cap = 0;   // losing or calibrating: anchor row only
             if (kv_blocks && !chain) cap = kv_block_rows(pos, cap + 1) - 1;   // one submit, so one ring block
             proposed.resize(cap);

@@ -1,5 +1,6 @@
 #include "ls_managed.h"
 #include "chonk.h"
+#include "verify_rows.h"
 #include <cstring>
 #include <unistd.h>
 #include <cassert>
@@ -61,7 +62,38 @@ static void test_chonk() {
     std::puts("PASS Chonk budget, controls and LSP1 K=0..2 acceptance, correction, EOG and stats");
 }
 
+static void test_recurrent_verify() {
+    int pos = 0, n = 0, last_width = 0, fault = 0;
+    float logits[3][2];
+    auto reset = [&] { pos = last_width = 0; };
+    auto submit = [&](int start, int rows, bool output) {
+        assert(start == pos);
+        pos += rows;
+        if (!output) return true;
+        assert(rows <= 3);
+        n = rows;
+        for (int i = 0; i < rows; ++i) {
+            logits[i][0] = float(start + i);
+            logits[i][1] = -1.0f;
+        }
+        if (fault == 1 && rows == 2) logits[0][1] = std::nextafter(-1.f, 0.f);
+        if (fault == 2 && last_width == 3) logits[0][1] = 0.f;
+        if (fault == 3) logits[rows - 1][0] = INFINITY;
+        last_width = rows;
+        return fault != 4;
+    };
+    auto row = [&](int i) -> const float * {
+        assert(i >= 0 && i < n);
+        return fault == 5 ? nullptr : logits[i];
+    };
+    auto probe = [&] { return verify_rows(2, {1, 48, 253}, 3, true, true, reset, submit, row); };
+    assert(probe() == 0);
+    for (fault = 1; fault <= 5; ++fault) assert(probe() != 0);
+    std::puts("PASS recurrent VERIFY: every logit, continuation, nonfinite, decode and missing-row controls");
+}
+
 int main() {
+    test_recurrent_verify();
     const uint32_t draft[] = { 5, 6, 7 };
     {   // Full accept: all three proposals plus the target's next token, nothing to trim.
         const uint32_t argmax[] = { 5, 6, 7, 8 };

@@ -65,7 +65,7 @@ def _xdg_venv_python(*parts):
 # it cannot stand in for a per-layer SWA, GDP or Mamba-2 implementation.
 # These are candidates only: the installed engine must still load the pack.
 WHOLE_MODEL_WORKERS = {
-    "gguf": {"llamacpp", "llamacpp-cpu"},
+    "gguf": {"llamacpp", "llamacpp-cpu", "prismml"},
     "hf": {"omlx"},
 }
 
@@ -139,16 +139,14 @@ SPECS = {
     "prismml": {
         # PrismML-Eng/llama.cpp (branch `prism`, PTQ1_0/PQ2_0 ternary quants):
         # the same ls_worker_llamacpp source linked against a PrismML tree —
-        #   make ls-worker-llamacpp LLAMA_SRC=<prismml> \
-        #       LLAMA_BUILD=<prismml>/build-ls
-        # then rename/copy the output to ls-worker-prismml. No upstream patch:
-        # the worker's draft/verify (ngram/mtp/dflash specs) + the door's
-        # LSP1_MANAGED rounds carry lossless managed decode — verified
-        # token-exact on RTX 3090 with Ternary-Bonsai-2.5-27B-PTQ1_0.
+        #   make ls-worker-prismml LLAMA_SRC=<prismml> LLAMA_BUILD=<prismml>/build-ls
+        # Only packs with an embedded NextN head can draft without a separate MTP model.
         "bin": "ls-worker-prismml",
         "extra": ["--n-ctx", "8192", "--n-gpu-layers", "99"],
         "verify": True,
         "gguf": True,
+        # PrismML llama_ftype: PQ2_0, legacy PQ2_0, PTQ1_0. Only PTQ1_0 adds batched verification.
+        "file_types": frozenset({141, 142, 143}),
     },
     "mlxserve-native": {
         # mlx-serve (Zig/Metal, ddalcu/mlx-serve): native
@@ -242,6 +240,10 @@ def _register(path):
 
 for manifest in sorted((Path(HERE) / "engines").glob("*.engine.json")):
     _register(manifest)
+
+# GGUF general.file_type values that only their dedicated fork worker decodes.
+SPECIAL_GGUF_FILE_TYPES = frozenset(
+    ft for spec in SPECS.values() for ft in spec.get("file_types", ()))
 
 
 def _resolve_bin(name):

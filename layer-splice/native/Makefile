@@ -18,6 +18,7 @@ llama_flags = $(shell grep -q llama_ls_set_layer_range $(1)/include/llama.h && e
                       grep -q n_outputs_max_per_seq $(1)/include/llama.h && \
                       grep -q llama_get_sampled_candidates_count_ith $(1)/include/llama.h && echo -DHAVE_LLAMA_TOP2; \
                       grep -q ple_prewarm $(1)/include/llama.h && echo -DHAVE_LLAMA_PLE_PREWARM; \
+                      grep -q LLAMA_FTYPE_MOSTLY_PTQ1_0 $(1)/include/llama.h && echo -DHAVE_LLAMA_PTQ1; \
                       grep -q llama_moe_prefetch_active $(1)/include/llama.h && echo -DHAVE_LLAMA_CHONK)
 
 all: liblsp1.a liblsp1.so lsp1_echo
@@ -46,13 +47,19 @@ LLAMA_COMMON := $(if $(wildcard $(LLAMA_SRC)/common/speculative.h),$(wildcard $(
 LLAMA_COMMON_FLAGS := $(if $(LLAMA_COMMON),-DHAVE_LLAMA_COMMON -I$(LLAMA_SRC)/common)
 LLAMA_COMMON_LIBS := $(if $(LLAMA_COMMON),-lllama-common)
 
-ls-worker-llamacpp: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h ls_managed.h chonk.h lsp1.o lsp1.h $(LLAMA_SRC)/include/llama.h
+.PHONY: check-prismml
+check-prismml:
+	@test -n "$(LLAMA_COMMON)" && grep -q LLAMA_FTYPE_MOSTLY_PTQ1_0 $(LLAMA_SRC)/include/llama.h || \
+	    { echo "ls-worker-prismml requires PrismML llama.cpp and a shared llama-common build" >&2; exit 1; }
+
+ls-worker-prismml: check-prismml
+ls-worker-llamacpp ls-worker-prismml: ls_worker_llamacpp.cpp cuda_verify.h verify_rows.h draft_pick.h ls_managed.h chonk.h lsp1.o lsp1.h $(LLAMA_SRC)/include/llama.h
 	$(CXX) $(CXXFLAGS) $(call llama_flags,$(LLAMA_SRC)) $(LLAMA_COMMON_FLAGS) -I$(LLAMA_SRC)/include -I$(LLAMA_SRC)/ggml/include -o $@ \
 	    ls_worker_llamacpp.cpp lsp1.o \
 	    -L$(LLAMA_BUILD)/bin $(LLAMA_COMMON_LIBS) -lllama -lggml -lggml-base \
 	    -Wl,-rpath,$(abspath $(LLAMA_BUILD)/bin)
 
-test_cuda_verify: test_cuda_verify.cpp cuda_verify.h $(LLAMA_SRC)/include/llama.h
+test_cuda_verify: test_cuda_verify.cpp cuda_verify.h verify_rows.h $(LLAMA_SRC)/include/llama.h
 	$(CXX) $(CXXFLAGS) -I$(LLAMA_SRC)/include -I$(LLAMA_SRC)/ggml/include -o $@ $< \
 	    -L$(LLAMA_BUILD)/bin -lllama -lggml -lggml-base \
 	    -Wl,-rpath,$(abspath $(LLAMA_BUILD)/bin)
@@ -224,7 +231,7 @@ ls-worker-ane: ls_worker_generic.o ls_ane.o lsp1.o ls_engine.h
 # symlinks them next to the worker so ggml_backend_load_all finds them.
 OLLAMA_BUILD ?= $(HOME)/src/ollama-ls/build/llama-server-cpu
 OLLAMA_SRC = $(OLLAMA_BUILD)/_deps/llama_cpp-src
-ls-worker-ollama: ls_worker_llamacpp.cpp cuda_verify.h draft_pick.h ls_managed.h chonk.h lsp1.o lsp1.h $(OLLAMA_SRC)/include/llama.h
+ls-worker-ollama: ls_worker_llamacpp.cpp cuda_verify.h verify_rows.h draft_pick.h ls_managed.h chonk.h lsp1.o lsp1.h $(OLLAMA_SRC)/include/llama.h
 	$(CXX) $(CXXFLAGS) $(call llama_flags,$(OLLAMA_SRC)) -I$(OLLAMA_SRC)/include \
 	    -I$(OLLAMA_SRC)/ggml/include -o $@ \
 	    ls_worker_llamacpp.cpp lsp1.o -L$(OLLAMA_BUILD)/bin -lllama -lggml -lggml-base \
@@ -306,7 +313,7 @@ test-chonk-gdp:
 	$(CXX) $(CXXFLAGS) -I$(LLAMA_SRC)/ggml/include -isystem $(LLAMA_SRC)/ggml/src \
 	    -x c++ - -o "$$bin"; "$$bin"
 
-test_managed: test_managed.cpp ls_managed.h chonk.h lsp1.o lsp1.h
+test_managed: test_managed.cpp ls_managed.h verify_rows.h chonk.h lsp1.o lsp1.h
 	$(CXX) $(CXXFLAGS) -o $@ $< lsp1.o
 
 test_econ_gate: test_econ_gate.cpp econ_gate.h
