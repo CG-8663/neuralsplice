@@ -154,3 +154,16 @@ def test_cli_requires_src(tmp_path, monkeypatch, capsys):
     rc = cli.main(["install", "llamacpp"])
     assert rc == 2
     assert "LLAMA_SRC" in capsys.readouterr().err
+
+
+def test_plan_cuda_off_disables_ggml_cuda_explicitly(tmp_path):
+    """A reused build dir keeps GGML_CUDA=ON in CMakeCache.txt; --cuda-arch
+    off must pass -DGGML_CUDA=OFF or the "CPU" build still compiles CUDA."""
+    llama = make_llama(tmp_path)
+    root = make_root(tmp_path, PATCH)
+    plan = llamacpp_sdk.plan(llama, root, build=llama / "build-ls",
+                             cuda=False, cuda_arch="", jobs=4)
+    configure = plan["commands"][0]
+    assert "-DGGML_CUDA=OFF" in configure
+    assert "-DGGML_CUDA=ON" not in configure
+    assert not any("CUDA_ARCHITECTURES" in str(a) for a in configure)

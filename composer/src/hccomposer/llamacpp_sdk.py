@@ -74,9 +74,12 @@ def plan(
     cmake = [
         "cmake", "-S", str(llama), "-B", str(build),
         "-DCMAKE_BUILD_TYPE=Release",
+        # Always explicit: a reused build dir keeps GGML_CUDA=ON in
+        # CMakeCache.txt otherwise, silently building CUDA for --cuda-arch off.
+        "-DGGML_CUDA=ON" if cuda else "-DGGML_CUDA=OFF",
     ]
     if cuda:
-        cmake += ["-DGGML_CUDA=ON", f"-DCMAKE_CUDA_ARCHITECTURES={cuda_arch}"]
+        cmake.append(f"-DCMAKE_CUDA_ARCHITECTURES={cuda_arch}")
     return {
         "llama": str(llama),
         "build": str(build),

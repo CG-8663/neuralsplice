@@ -112,3 +112,50 @@ def test_emit_plan_budgets_specsplit_draft_against_remainder(tmp_path):
     assert main_ngl == 53
     # the draft sees only gpu_left - main_bytes: far less than the card
     assert 0 <= draft_ngl < 99
+
+
+def test_layers_for_zero_vram_is_zero_not_unknown():
+    """A probed card with no room left is a known 0, not an absent probe —
+    None would fall back to the legacy full offload and OOM the card."""
+    p = _prof()
+    for vram in (0, -1, (2 << 30) - 1, 2 << 30, (2 << 30) + 1):
+        got = gpu_budget.layers_for(p, n_ctx=8192, vram_bytes=vram,
+                                    headroom_bytes=2 << 30)
+        assert got == 0, (vram, got)
+
+
+def test_emit_plan_specsplit_draft_gets_zero_when_main_takes_the_card(tmp_path):
+    """Regression: remainder <= 0 used to emit the legacy 99 for the draft
+    stage; a known-exhausted budget must emit 0."""
+    target = _prof(n_layers=64, n_kv=8)
+    draft = _prof(path="/tmp/d.gguf", n_layers=8, n_kv=8,
+                  size_bytes=1 << 30)
+    r = ar.Route(mode="specsplit", engine="llamacpp",
+                 draft_engine="llamacpp", draft_model=draft.path, spec_k=4)
+    import layersplice.auto_router as _ar
+    orig = _ar.profile_model
+    _ar.profile_model = lambda path: draft if "d.gguf" in str(path) else target
+    try:
+        # gpu_left exactly equals the main stage's bytes at its chosen ngl,
+        # so the draft's remainder is a known zero.
+        probe = gpu_budget.gpu_bytes_for(target, 10, 8192, "f16", "f16")
+        gpu = {"vram_bytes": probe + (2 << 30), "kv_k": "f16", "kv_v": "f16",
+               "headroom": 2 << 30, "draft_bytes": 0, "n_ctx": 8192}
+        plan = ar.emit_plan(target, r, "t", n_ctx=8192, gpu=gpu)
+    finally:
+        _ar.profile_model = orig
+    assert _ngl(plan["stages"][0]["argv"]) == "10"
+    assert _ngl(plan["stages"][1]["argv"]) == "0"
+
+
+def test_sysfs_vram_bytes_finds_cardN_device(tmp_path):
+    """Linux exposes the pool at cardN/device/mem_info_vram_total; the old
+    amdgpu*/xe* globs missed it and returned None (full offload)."""
+    dev = tmp_path / "card0" / "device"
+    dev.mkdir(parents=True)
+    (dev / "mem_info_vram_total").write_text(str(24 << 30))
+    (tmp_path / "card1" / "device").mkdir(parents=True)  # no file: skipped
+    assert gpu_budget._sysfs_vram_bytes(tmp_path) == 24 << 30
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert gpu_budget._sysfs_vram_bytes(empty) is None

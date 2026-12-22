@@ -475,7 +475,8 @@ def _direct_engine_health(base: str, timeout_s: float) -> Mapping[str, Any] | No
     """Health body when `base` is a healthy engine with no splice door in
     front (a bare llama-server answers /health but 404s every /v1/splice/*
     path). None for a splice door — its /v1/splice/stats answers — or for
-    anything that is not plainly healthy."""
+    anything that is not plainly healthy: an unparseable or non-object
+    body, or one that explicitly reports unhealthy, is not a pass."""
     try:
         with urllib.request.urlopen(f"{base}/v1/splice/stats", timeout=timeout_s):
             return None  # a /v1/splice/* route exists: this is a splice door
@@ -492,7 +493,13 @@ def _direct_engine_health(base: str, timeout_s: float) -> Mapping[str, Any] | No
     except (OSError, ValueError, urllib.error.HTTPError):
         return None
     if not isinstance(body, Mapping):
-        return {"status": "ok"}
+        return None
+    if body.get("healthy") is False:
+        return None
+    status = body.get("status")
+    if isinstance(status, str) and status.strip().lower() in {
+            "error", "unhealthy", "failed", "down", "dead"}:
+        return None
     return body
 
 
@@ -523,7 +530,11 @@ def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]
             body = None
         if not isinstance(body, Mapping):
             body = {"error": f"HTTP {error.code}"}
-        health = _direct_engine_health(base, timeout_s)
+        # Only an absent managed endpoint (404) can be a healthy engine
+        # serving without the door; a 401/503 means a door or proxy IS
+        # there and simply not ready.
+        health = (_direct_engine_health(base, timeout_s)
+                  if error.code == 404 else None)
         if health is not None:
             return True, {"ready": True, "splice_door": False,
                           "engine": "direct", "health": dict(health),

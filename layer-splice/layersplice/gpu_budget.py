@@ -72,20 +72,34 @@ def probe_vram_bytes() -> int | None:
                 return mib * _MIB
         except (OSError, ValueError, IndexError, subprocess.SubprocessError):
             pass
+    root = Path("/sys/class/drm")
+    if not root.is_dir():
+        return None
+    return _sysfs_vram_bytes(root)
+
+
+def _sysfs_vram_bytes(root) -> int | None:
+    """Largest mem_info_vram_total under a DRM sysfs root, or None.
+
+    Linux exposes the VRAM pool at cardN/device/mem_info_vram_total for
+    both amdgpu and xe; the amdgpu*/xe* vendor symlinks are a fallback.
+    """
+    devices = list(root.glob("card[0-9]*/device"))
     for vendor in ("amdgpu", "xe"):
-        root = Path("/sys/class/drm")
-        if not root.is_dir():
-            return None
-        best = 0
-        for device in root.glob(f"{vendor}*/device"):
-            try:
-                total = int((device / "mem_info_vram_total").read_text().strip())
-            except (OSError, ValueError):
-                continue
-            best = max(best, total)
-        if best:
-            return best
-    return None
+        devices += list(root.glob(f"{vendor}*/device"))
+    best = 0
+    seen = set()
+    for device in devices:
+        key = os.path.realpath(device)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            total = int((device / "mem_info_vram_total").read_text().strip())
+        except (OSError, ValueError):
+            continue
+        best = max(best, total)
+    return best or None
 
 
 def file_size(path: str | os.PathLike[str] | None) -> int:
@@ -189,8 +203,12 @@ def layers_for(p, *, n_ctx: int, kv_k: str = "f16", kv_v: str = "f16",
     """
     vram = vram_bytes if vram_bytes is not None else probe_vram_bytes()
     n_layers = getattr(p, "n_layers", 0) or 0
-    if not vram or n_layers <= 0 or getattr(p, "size_bytes", 0) <= 0:
+    if vram is None or n_layers <= 0 or getattr(p, "size_bytes", 0) <= 0:
         return None
+    # A probed-but-exhausted card is a known zero, not an absent probe:
+    # callers keep the legacy full offload only on None.
+    if vram <= 0:
+        return 0
     if ceiling is None:
         ceiling = max(99, n_layers + 1)
     ceiling = max(0, min(ceiling, max(99, n_layers + 1)))

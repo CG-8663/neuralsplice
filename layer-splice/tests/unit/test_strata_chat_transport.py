@@ -5,6 +5,7 @@ import socket
 import struct
 import subprocess
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -34,6 +35,25 @@ pytestmark = [
 ]
 TOOL = {"type": "function", "function": {"name": "read_code", "parameters": {"type": "object"}}}
 CALL = "<tool_call>\n<function=read_code>\n</function>\n</tool_call>"
+
+
+def wait_listening(port: int, proc: subprocess.Popen, timeout: float = 15.0) -> None:
+    """Block until the door's port accepts a TCP connection.
+
+    Popen returns before the child has bound --listen; under CI load the
+    first POST can race the bind and take ConnectionRefused. A dead child
+    fails fast with its exit code instead of a bare refused connect."""
+    end = time.monotonic() + timeout
+    while True:
+        if proc.poll() is not None:
+            raise RuntimeError(f"splice-core exited rc={proc.returncode} before listening")
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                return
+        except OSError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.05)
 
 
 def complete(port, body, stream):
@@ -84,6 +104,7 @@ def test_two_turn_http_wire(tmp_path, stream):
                              "--chans", "drv2a:u32:1x4096;b2drv:u32:1x32", "--metacontroller", "off",
                              "--strata-chat", "--timeout", "8", "--template-url", base + "/apply-template",
                              "--detokenize-url", base + "/detokenize", "--tokenize-url", base + "/tokenize"])
+    wait_listening(port, proc)
     try:
         with closing(mb.ChannelReader.open(sess, "drv2a", timeout_s=5)) as incoming, \
              closing(mb.ChannelWriter.attach(sess, "b2drv", timeout_s=5)) as outgoing:
