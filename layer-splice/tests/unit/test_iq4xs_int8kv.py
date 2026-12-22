@@ -29,7 +29,7 @@ def _gguf_kv_u32(key: str, value: int) -> bytes:
 def _gguf_kv_bool_array(key: str, values: list[bool]) -> bytes:
     kb = key.encode("utf-8")
     return (struct.pack("<Q", len(kb)) + kb
-            + struct.pack("<IQ", 7, len(values))
+            + struct.pack("<IIQ", 9, 7, len(values))
             + bytes(1 if v else 0 for v in values))
 
 
@@ -429,17 +429,18 @@ def test_serve_dry_run_arbitrary_gguf_quant_wires_int8_kv_for_parked_roots(
     assert native0[native0.index("--flash-attn") + 1] == "on"
 
 
-def _hybrid_qwen4_gguf(path: Path, *, with_mask: bool = True) -> Path:
+def _hybrid_qwen4_gguf(path: Path, *, with_mask: bool = True,
+                       with_interval: bool = True,
+                       mask: list[bool] | None = None) -> Path:
     """Qwen4-35B Q4_K_M layout: 41 blocks, 1 NextN, interval-4 full attention
     (10 KV layers of 40 trunk layers), GQA-2, K/V width 256."""
-    extra = [
-        _gguf_kv_u32("qwen4exp.nextn_predict_layers", 1),
-        _gguf_kv_u32("qwen4exp.full_attention_interval", 4),
-    ]
+    extra = [_gguf_kv_u32("qwen4exp.nextn_predict_layers", 1)]
+    if with_interval:
+        extra.append(_gguf_kv_u32("qwen4exp.full_attention_interval", 4))
     if with_mask:
         extra.append(_gguf_kv_bool_array(
             "qwen4exp.attention.recurrent_layers",
-            [True, True, True, False] * 10 + [True]))
+            mask if mask is not None else [True, True, True, False] * 10 + [True]))
     return _write_gguf(path, arch="qwen4exp", file_type=15, layers=41,
                        kv_heads=2, key_length=256, extra_kvs=extra)
 
@@ -456,6 +457,20 @@ def test_profile_gguf_attention_layers_from_recurrent_mask_and_interval(tmp_path
     assert p2.n_layers == 40
     assert p2.attention_layers == 10
 
+    # With neither key the qwen4exp engine default (interval 4) still applies.
+    bare = _hybrid_qwen4_gguf(tmp_path / "bare.gguf",
+                              with_mask=False, with_interval=False)
+    p2b = auto_router.profile_gguf(str(bare))
+    assert p2b.n_layers == 40
+    assert p2b.attention_layers == 10
+
+    # A mask that disagrees with the interval wins: 8 full trunk layers.
+    odd = _hybrid_qwen4_gguf(
+        tmp_path / "odd.gguf",
+        mask=[False] * 8 + [True] * 32 + [False])
+    p2c = auto_router.profile_gguf(str(odd))
+    assert p2c.attention_layers == 8
+
     # Dense GGUF keeps attention_layers=0 -> estimator uses n_layers.
     dense = _write_gguf(tmp_path / "dense.gguf", arch="qwen3", file_type=15,
                         layers=28, kv_heads=4, key_length=128)
@@ -464,8 +479,8 @@ def test_profile_gguf_attention_layers_from_recurrent_mask_and_interval(tmp_path
 
 
 def test_resolve_kv_cache_hybrid_mask_sizes_snapshot_correctly(tmp_path: Path, monkeypatch):
-    """wBM's reproducer: 10 KV layers, not 40. f16 @122880 fits an 8 GiB
-    budget; q8_0 @245760 fits a 4 GiB budget where f16 does not."""
+    """41-block/1-NextN Q4_K_M reproducer: 10 KV layers, not 40. f16 @122880
+    fits an 8 GiB budget; q8_0 @245760 fits a 4 GiB budget where f16 does not."""
     from layersplice import llama_kv
     gguf = _hybrid_qwen4_gguf(tmp_path / "Qwen4-35B-Q4_K_M.gguf")
     prof = auto_router.profile_gguf(str(gguf))

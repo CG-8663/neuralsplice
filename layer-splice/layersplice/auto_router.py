@@ -319,6 +319,12 @@ def read_gguf_meta(path: str, want_arrays: bool = False) -> dict:
     return out
 
 
+# llama.cpp src/models/{qwen4exp,qwen3next}.cpp: hybrid linear-attention trunks
+# default full_attention_interval to 4 when the GGUF ships neither the
+# recurrent mask nor the interval key. Dense architectures have no default.
+_DEFAULT_FULL_ATTN_INTERVAL = {"qwen4exp": 4, "qwen3next": 4}
+
+
 def profile_gguf(path: str) -> ModelProfile:
     meta = read_gguf_meta(path)
     raw_arch = meta.get("general.architecture", "")
@@ -381,7 +387,8 @@ def profile_gguf(path: str) -> ModelProfile:
         if isinstance(rec, list) and len(rec) >= p.n_layers:
             p.attention_layers = sum(1 for v in rec[:p.n_layers] if not v)
         elif not p.attention_layers:
-            interval = int(g("full_attention_interval") or 0)
+            interval = int(g("full_attention_interval")
+                           or _DEFAULT_FULL_ATTN_INTERVAL.get(arch, 0))
             if interval > 1:
                 p.attention_layers = sum(
                     1 for i in range(p.n_layers) if (i + 1) % interval == 0)
