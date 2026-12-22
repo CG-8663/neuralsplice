@@ -122,3 +122,32 @@ def test_projection_is_deterministic():
     first, _ = b.read(3, k, k)
     second, _ = b.read(3, k, k)
     np.testing.assert_array_equal(first, second)
+
+
+def test_expanded_kv_slots_do_not_collapse_loop_passes():
+    geometry = LoopGeometry(n_layers=48, loop_start=6, loop_end=18, loop_count=3)
+    bridge = FrozenTrunkKVBridge(geometry)
+    cache = [np.full((1, 1, 4), i, dtype=np.float32) for i in range(48)]
+    for expanded in range(48):
+        slot = bridge.kv_slot(expanded)
+        assert slot == expanded
+        k, v = bridge.read(expanded, cache[slot], -cache[slot])
+        np.testing.assert_array_equal(k, cache[expanded])
+        np.testing.assert_array_equal(v, -cache[expanded])
+        k[...] = -999
+        assert cache[expanded][0, 0, 0] == expanded
+    assert bridge.physical_layer(30) == 6
+    assert bridge.kv_slot(30) == 30
+    assert bridge.physical_layer(42) == 18
+    assert bridge.kv_slot(42) == 42
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"n_layers": 10, "loop_start": 2, "loop_end": 6, "loop_count": 3},
+    {"n_layers": 48, "loop_count": 3},
+    {"n_layers": 48, "loop_start": 6, "loop_end": 18},
+    {"n_layers": 48.5},
+])
+def test_impossible_or_incomplete_geometry_is_refused(kwargs):
+    with pytest.raises(ValueError):
+        LoopGeometry(**kwargs)

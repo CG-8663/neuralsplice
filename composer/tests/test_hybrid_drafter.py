@@ -167,10 +167,10 @@ class TestDeepKVRead(unittest.TestCase):
 
     def test_layers_below_the_floor_stay_owned_deep_ones_are_shared(self):
         r = HybridDrafterRouter(self.CFG)
-        plan = r.kv_plan(20)
+        plan = r.kv_plan(40)
         self.assertEqual(plan[:8], [KVLayerAccess.OWNED] * 8)
-        self.assertEqual(plan[8:], [KVLayerAccess.SHARED_READ] * 12)
-        self.assertEqual(r.writable_layers(20), list(range(8)))
+        self.assertEqual(plan[8:], [KVLayerAccess.SHARED_READ] * 32)
+        self.assertEqual(r.writable_layers(40), list(range(8)))
 
     def test_draft_writes_are_refused_on_shared_read_layers(self):
         r = HybridDrafterRouter(self.CFG)
@@ -231,3 +231,28 @@ class TestDeepKVRead(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestExpandedKVSlots(unittest.TestCase):
+    def test_48_slots_for_24_physical_layers(self):
+        router = HybridDrafterRouter(HybridDrafterConfig(
+            deep_kv_read=True, deep_kv_floor=18, loop_start=6, loop_end=18, loop_count=3,
+        ))
+        self.assertEqual([router.kv_slot(i) for i in range(48)], list(range(48)))
+        self.assertEqual(router.physical_layer(30), 6)
+        self.assertEqual(router.kv_slot(30), 30)
+        self.assertEqual(router.kv_slot(42), 42)
+        self.assertEqual(router.writable_layers(48), list(range(18)))
+        with self.assertRaises(ValueError):
+            router.assert_draft_write(30)
+
+    def test_loop_block_must_fit_the_declared_depth(self):
+        router = HybridDrafterRouter(HybridDrafterConfig(
+            deep_kv_read=True, loop_start=2, loop_end=6, loop_count=3,
+        ))
+        with self.assertRaisesRegex(ValueError, "exceeds n_layers"):
+            router.kv_plan(10)
+
+    def test_negative_kv_address_is_never_writable(self):
+        with self.assertRaises(ValueError):
+            HybridDrafterRouter().assert_draft_write(-1)

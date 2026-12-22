@@ -1,48 +1,55 @@
-# Frozen-trunk rank-64 KVBridge (deep_kv_read)
+# Frozen-trunk KVBridge contract
 
-Spec for the adapter `xkv/deep_kv.py` implements. It exists so a drafter on a
-**looped** or **elastic-depth** trunk can use the trunk's deep-layer KV without
-ever writing it.
+`xkv/deep_kv.py` provides a reference projection and read-only ownership API.
+`hccomposer.hybrid_drafter` declares which expanded layers a drafter may write.
+Neither API is wired into managed decode yet; this is not an acceleration claim.
 
-## Why
+## KV addresses are expanded indices
 
-A looped trunk re-runs physical layers `[loop_start, loop_end)` for
-`loop_count` passes; llama.cpp-style caches expand slots, not weights, so the
-expanded index of physical layer `j`'s pass `p` is `j + p·B` where
-`B = loop_end − loop_start`. The deep layers a draft head most needs are shared
-physical layers: a draft write into one lands in trunk-owned cache and the next
-pass reads it as trunk state — every later pass is poisoned. An elastic-depth
-model is the degenerate case (`loop_count ≤ 1`, expanded ≡ physical): the same
-read-only rule still applies because the trunk resumes from that cache.
+Looped passes share physical weights, not cache slots. With 24 physical layers,
+loop `[6, 18)` and 3 passes, the expanded model has 48 KV slots. Expanded layer
+30 uses physical weights 6 but KV slot 30. Expanded layer 42 uses physical
+weights 18 but KV slot 42. The committed Inkling loop CPU receipt records
+24 physical layers and 48 cache slots.
 
-## Contract
+`kv_slot(expanded)` returns the expanded index. `physical_layer(expanded)`
+returns weight/expert identity only: never use it to index KV. Each pass's
+K/V can differ even when the physical weights are identical.
 
-1. **Frozen trunk.** Trunk K/V are inputs only. `read` returns new arrays the
-   drafter owns; trunk buffers are never modified and never aliased for
-   mutation. `write`/`append` refuse unconditionally (`FrozenTrunkError`). A
-   drafter's own KV lives in its private cache — outside this adapter's scope.
-2. **Rank-64 projection.** K and V each carry a factor pair `P [src_dim, rank]`,
-   `Q [rank, dst_dim]` (spec rank `SPEC_RANK = 64`), applied per head on the
-   last axis: `K' = K @ (P @ Q)`. A side whose spaces already agree uses the
-   identity (no factors). Refused at construction: rank `> min(src, dst)`,
-   non-2-D or non-finite factors, a `src_dim` that disagrees with the declared
-   trunk head dims — so a mismatched checkpoint fails before decode, not during.
-3. **Expanded → physical.** `physical_layer(expanded)` resolves the trunk layer
-   that computed the expanded layer's KV: identity outside/below the loop
-   block, `loop_start + (e − loop_start) % B` inside it, `e − (count−1)·B`
-   above it. Reads must resolve first — expanded indexing aliases pass-0
-   slots. Out-of-range expanded layers are refused.
-4. **Determinism.** No clocks, no global state; same inputs → same outputs.
-   The composer-side feature path (`hccomposer.hybrid_drafter`,
-   `KVLayerAccess.SHARED_READ` + `assert_draft_write`) mirrors this contract:
-   ownership is decided there, the byte-level read happens here.
+`FrozenTrunkKVBridge.read(expanded, trunk_k, trunk_v)` takes arrays from that
+expanded slot. The caller is responsible for supplying the correct slot;
+raw arrays do not encode their layer identity. Identity paths copy, projections
+allocate independent outputs, and write/append always raise `FrozenTrunkError`.
+No result aliases trunk buffers for mutation.
 
-## Non-goals
+## Projection
 
-- No drafter-side KV writes anywhere: draft KV lives in the drafter's own
-  cache, outside the trunk's. The bridge owns reads only.
-- No cross-pass trunk writes either — pass `p`'s KV is trunk state; the adapter
-  exposes it read-only regardless of which pass produced it.
-- 16 GiB host budget: the bridge adds `rank · (src + dst)` parameters per side
-  (rank 64 × 128 × 2 ≈ 64 KiB in f32) — negligible; nothing here allocates
-  trunk-scale buffers.
+A factor pair `P [src_dim, rank]`, `Q [rank, dst_dim]` maps the last axis.
+The reference default specification rank is 64; the generic projector accepts
+other positive ranks no larger than `min(src_dim, dst_dim)`. It rejects
+nonfinite factors, mismatched ranks and source dimensions. These are adapter
+parameters, not trained weights shipped by this change. The trunk stays frozen.
+
+A side without a projector uses an independent copy. A production engine must
+supply its own slot-aware cache reader, adapter loading, RoPE-compatible model
+binding and target verification before enabling this path.
+
+## Geometry and ownership
+
+All geometry fields must be integers. An absent loop is all-zero; a declared
+loop requires `0 <= start < end`, `count >= 1`, and expanded block end
+`end + (count - 1) * (end - start) <= n_layers`. XKV checks the bound at
+construction; composer checks it when building the declared-depth access plan.
+An elastic-depth/no-loop model uses identity KV addresses too.
+
+With `deep_kv_read` enabled, expanded layers below `deep_kv_floor` are private
+and writable; layers at or above it are trunk-owned and read-only. Because
+passes have distinct slots, this floor may split passes without aliasing.
+The APIs declare/enforce access only when used by their caller.
+
+## Memory scope
+
+For rank 64 and 128-dimensional source/destination, factor storage is 64 KiB
+per side in float32. Read outputs and projection temporaries also allocate;
+the API does not enforce a whole-process 16 GiB budget. Unit tests use small
+arrays and do not establish model memory consumption or inference performance.

@@ -1,28 +1,10 @@
 """Frozen-trunk rank-64 KVBridge: read-only deep-layer KV for a drafter.
 
-On a looped or elastic-depth trunk the layers a drafter most wants —
-the deep ones, computed last — are the same physical layers the trunk
-re-runs every pass. A draft head that writes its own KV there would
-land it in a cache the trunk still owns: the next pass reads the draft
-write as trunk state and every later pass is poisoned. The bridge is
-the safe path: the drafter reads a physical layer's K and V through a
-rank-64 low-rank projection into its own head space and never writes.
-
-The contract, stated so a caller can rely on it:
-
-* **Frozen trunk.** Trunk K/V are inputs only. ``read`` returns new
-  arrays the drafter owns; the trunk buffers are never aliased for
-  mutation and ``write``/``append`` refuse unconditionally.
-* **Rank-64.** The projection is a factor pair ``P [src_dim, rank]``,
-  ``Q [rank, dst_dim]`` (spec rank 64) applied per head on the last
-  axis: ``K' = K @ (P @ Q)``. A rank above ``min(src_dim, dst_dim)``
-  is refused — it buys nothing and hides a config error.
-* **Expanded → physical.** A looped trunk re-runs physical layers
-  [loop_start, loop_end) for loop_count passes: pass p of physical
-  layer j lands at expanded index j + p*B (B = loop_end - loop_start).
-  Reads resolve the physical layer — the passes share one physical KV
-  slot set, so indexing the expanded layer directly aliases pass-0
-  slots. An elastic-depth model (loop_count <= 1) maps identically.
+Looped passes share physical weights, not KV addresses: every expanded
+layer has a separate cache slot. ``kv_slot`` preserves that expanded index;
+``physical_layer`` is for weight/expert identity only. The drafter reads
+trunk-owned arrays through a low-rank projection into its own head space.
+Returned arrays never alias trunk buffers; write/append refuse.
 """
 
 from __future__ import annotations
@@ -48,6 +30,13 @@ class LoopGeometry:
     loop_count: int = 0
 
     def __post_init__(self) -> None:
+        for name in ("n_layers", "loop_start", "loop_end", "loop_count"):
+            if type(getattr(self, name)) is not int:
+                raise ValueError(f"{name} must be an integer")
+        if any((self.loop_start, self.loop_end, self.loop_count)) and not (
+            self.loop_start < self.loop_end and self.loop_count >= 1
+        ):
+            raise ValueError("incomplete loop geometry: needs loop_start < loop_end and loop_count >= 1")
         if self.n_layers <= 0:
             raise ValueError(f"n_layers must be > 0, got {self.n_layers!r}")
         for name in ("loop_start", "loop_end", "loop_count"):
@@ -57,14 +46,22 @@ class LoopGeometry:
             raise ValueError("loop geometry needs loop_start < loop_end, "
                              f"got {self.loop_start!r} >= {self.loop_end!r}")
 
+        block_end = self.loop_end + max(0, self.loop_count - 1) * (self.loop_end - self.loop_start)
+        if block_end > self.n_layers:
+            raise ValueError("expanded loop block exceeds n_layers")
+
+    def kv_slot(self, expanded: int) -> int:
+        if type(expanded) is not int or not 0 <= expanded < self.n_layers:
+            raise ValueError(f"expanded layer {expanded!r} outside [0, {self.n_layers})")
+        return expanded
+
     @property
     def is_looped(self) -> bool:
         return self.loop_count > 1 and self.loop_end > self.loop_start
 
     def physical_layer(self, expanded: int) -> int:
-        """The trunk layer that computed expanded layer `expanded`'s KV."""
-        if not 0 <= expanded < self.n_layers:
-            raise ValueError(f"expanded layer {expanded} outside [0, {self.n_layers})")
+        """Physical weight/expert layer, never a KV-cache address."""
+        self.kv_slot(expanded)
         if not self.is_looped or expanded < self.loop_start:
             return expanded
         block = self.loop_end - self.loop_start
@@ -141,19 +138,19 @@ class FrozenTrunkKVBridge:
     def physical_layer(self, expanded: int) -> int:
         return self.geometry.physical_layer(expanded)
 
+    def kv_slot(self, expanded: int) -> int:
+        return self.geometry.kv_slot(expanded)
+
     def read(self, expanded: int, trunk_k: np.ndarray,
              trunk_v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Project one physical layer's trunk K/V into the drafter's space.
+        """Project K/V from this expanded layer's own cache slot.
 
-        `expanded` names the expanded layer; the trunk arrays belong to its
-        physical layer (the caller resolves `physical_layer(expanded)` on
-        its cache). Returns new arrays — the trunk inputs are never
-        modified and never aliased, so a later trunk pass cannot observe
-        anything the drafter did with them. A side with no projector still
-        returns a copy: handing out the trunk buffer itself would alias it
-        for mutation.
+        The caller supplies arrays from kv_slot(expanded), NOT from
+        physical_layer(expanded). Each loop pass owns distinct KV even
+        when it reuses the same physical weights. Results are independent
+        copies/projections so mutations cannot reach the trunk.
         """
-        self.geometry.physical_layer(expanded)   # validates the range once
+        self.kv_slot(expanded)
         k = np.asarray(trunk_k)
         v = np.asarray(trunk_v)
         return (k.copy() if self.k_proj is None else self.k_proj.apply(k),

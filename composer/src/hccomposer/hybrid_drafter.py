@@ -11,15 +11,9 @@ Pure and deterministic: no clocks, no sleeps — the caller drives steps
 and supplies measurements. Ported constants are the measured defaults
 from aurora-lily#140 (commits 2410635a, c7cbf36b).
 
-deep_kv_read (looped / elastic-depth trunks): with the feature on, the
-active drafter reads the frozen trunk's deep-layer KV through the
-rank-64 KVBridge adapter instead of keeping a private deep cache. The
-feature changes KV ownership, never arbitration: the same window edge,
-probe and cooldown logic runs either way. What it adds is an access
-plan — which expanded layers the drafter may write (OWNED) and which it
-may only read through the bridge (SHARED_READ) — and the expanded→
-physical layer map a looped trunk needs, so a draft write can never
-land in a shared loop layer and poison every later pass.
+deep_kv_read declares read-only access to expanded deep-layer KV slots.
+Looped passes share physical weights, but each expanded layer keeps its
+own KV slot. The feature changes ownership only, not arbitration.
 """
 
 from __future__ import annotations
@@ -139,6 +133,13 @@ class HybridDrafterRouter:
 
     def _validate_kv_feature(self) -> None:
         cfg = self.cfg
+        for name in ("deep_kv_floor", "loop_start", "loop_end", "loop_count"):
+            if type(getattr(cfg, name)) is not int:
+                raise ValueError(f"{name} must be an integer")
+        if any((cfg.loop_start, cfg.loop_end, cfg.loop_count)) and not (
+            cfg.loop_start < cfg.loop_end and cfg.loop_count >= 1
+        ):
+            raise ValueError("incomplete loop geometry: needs loop_start < loop_end and loop_count >= 1")
         if cfg.deep_kv_floor < 0:
             raise ValueError(f"deep_kv_floor must be >= 0, got {cfg.deep_kv_floor!r}")
         for name in ("loop_start", "loop_end", "loop_count"):
@@ -156,15 +157,7 @@ class HybridDrafterRouter:
         return self.cfg.loop_count > 1 and self.cfg.loop_end > self.cfg.loop_start
 
     def physical_layer(self, expanded: int) -> int:
-        """The trunk layer that computed expanded layer `expanded`'s KV.
-
-        Pass p of physical layer j lands at expanded index j + p*B
-        (B = loop_end - loop_start), so inside the loop block the physical
-        layer is loop_start + (expanded - loop_start) % B and past it the
-        expansion offset (loop_count - 1)*B comes back out. Reads must go
-        through this map: indexing the expanded layer directly aliases
-        pass-0 KV slots with later passes.
-        """
+        """Physical weight/expert layer, never a KV-cache address."""
         cfg = self.cfg
         if expanded < 0:
             raise ValueError(f"expanded layer must be >= 0, got {expanded!r}")
@@ -176,14 +169,25 @@ class HybridDrafterRouter:
             return expanded - (cfg.loop_count - 1) * block
         return cfg.loop_start + (expanded - cfg.loop_start) % block
 
+    def kv_slot(self, expanded: int) -> int:
+        if type(expanded) is not int or expanded < 0:
+            raise ValueError("expanded layer must be a nonnegative integer")
+        return expanded
+
     def kv_access(self, expanded: int) -> KVLayerAccess:
         """Who owns expanded layer `expanded`'s KV under deep_kv_read."""
+        self.kv_slot(expanded)
         if self.cfg.deep_kv_read and expanded >= self.cfg.deep_kv_floor:
             return KVLayerAccess.SHARED_READ
         return KVLayerAccess.OWNED
 
     def kv_plan(self, n_layers: int) -> list[KVLayerAccess]:
         """The access mode of every expanded layer, in order."""
+        if type(n_layers) is not int or n_layers <= 0:
+            raise ValueError("n_layers must be a positive integer")
+        cfg = self.cfg
+        if cfg.loop_end + max(0, cfg.loop_count - 1) * (cfg.loop_end - cfg.loop_start) > n_layers:
+            raise ValueError("expanded loop block exceeds n_layers")
         return [self.kv_access(e) for e in range(n_layers)]
 
     def writable_layers(self, n_layers: int) -> list[int]:
