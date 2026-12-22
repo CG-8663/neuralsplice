@@ -1,9 +1,10 @@
 """Synthetic multi-objective engine verification: no GPU or model weights."""
 import struct
+from array import array
 
 import pytest
 
-from hccomposer.reward_swap import Measurement, select
+from hccomposer.reward_swap import Measurement, exact_fp32, select, tune
 
 
 def fp32(*values):
@@ -41,17 +42,33 @@ def test_latency_and_vram_limits_are_hard_gates():
 def test_resource_limits_include_their_exact_boundaries():
     reference = fp32(1.0)
     verdict = select(
-        [Measurement("boundary", 1.0, 8, reference)], reference_output=reference,
-        reward="latency", latency_limit_s=1.0, vram_limit_bytes=8,
+        [Measurement("boundary", 0.5, 0, reference)], reference_output=reference,
+        reward="latency", latency_limit_s=0.5, vram_limit_bytes=0,
     )
     assert verdict.chosen == "boundary"
+    empty = select([], reference_output=reference, reward="latency", latency_limit_s=0.0, vram_limit_bytes=0)
+    assert empty.chosen is None
 
 
-@pytest.mark.parametrize("latency,vram", [(0.0, 1), (float("nan"), 1), (float("inf"), 1), (1.0, -1)])
+@pytest.mark.parametrize("latency,vram", [
+    (0.0, 1), (float("nan"), 1), (float("inf"), 1), (1.0, -1),
+    (1.0, float("nan")), (1.0, float("inf")), (1.0, 1.5),
+])
 def test_invalid_metrics_cannot_win(latency, vram):
     reference = fp32(1.0)
     verdict = select([Measurement("bad", latency, vram, reference)], reference_output=reference, reward="latency")
     assert verdict.chosen is None and verdict.rejected == {"bad": "invalid metrics"}
+
+
+@pytest.mark.parametrize("limits", [
+    {"latency_limit_s": float("nan")}, {"latency_limit_s": float("inf")},
+    {"vram_limit_bytes": float("nan")}, {"vram_limit_bytes": float("inf")}, {"vram_limit_bytes": -1},
+    {"latency_limit_s": -1}, {"latency_limit_s": True}, {"vram_limit_bytes": True},
+])
+def test_nonfinite_or_invalid_limits_are_refused(limits):
+    reference = fp32(1.0)
+    with pytest.raises(ValueError, match="limits"):
+        select([Measurement("engine", 1.0, 0, reference)], reference_output=reference, reward="latency", **limits)
 
 
 def test_equal_objectives_do_not_hide_dominance_or_identical_frontier_entries():
@@ -65,6 +82,46 @@ def test_equal_objectives_do_not_hide_dominance_or_identical_frontier_entries():
     ], reference_output=reference, reward="latency")
     assert verdict.frontier == ("same-time-smaller", "identical", "zero-vram")
     assert verdict.rejected == {"same-time-larger": "dominated", "same-memory-slower": "dominated"}
+
+
+def test_duplicate_names_cannot_win_through_either_entry_point():
+    reference = fp32(1.0)
+    off = fp32(1.0000001192092896)
+    verdict = select([
+        Measurement("same", 1.0, 1, off), Measurement("same", 2.0, 2, reference),
+    ], reference_output=reference, reward="latency")
+    assert verdict.chosen is None and verdict.rejected == {"same": "duplicate engine"}
+
+    outputs = iter([off, reference])
+    result = tune(
+        candidates=["same", "same"], bench=lambda cfg: pytest.fail("duplicate was benchmarked"),
+        parity=lambda cfg: pytest.fail("duplicate was parity checked"), reward="latency",
+        vram=lambda cfg: 1, output_bits=lambda cfg: next(outputs), reference_bits=reference,
+    )
+    assert result.chosen is None and result.rejected == {"same": ("duplicate engine",)}
+
+
+def test_byte_and_float_memoryviews_compare_as_raw_bytes():
+    reference = memoryview(array("f", [1.0, -0.0]))
+    assert exact_fp32(reference, memoryview(array("f", [1.0, -0.0])))
+    raw = fp32(1.0, -0.0)
+    assert exact_fp32(memoryview(raw), memoryview(raw))
+
+
+@pytest.mark.parametrize("buffer", [memoryview(array("d", [1.0])), memoryview(array("h", [1])), [1.0]])
+def test_non_fp32_buffers_are_refused(buffer):
+    with pytest.raises(ValueError, match="FP32 output"):
+        exact_fp32(fp32(1.0), buffer)
+
+
+def test_typed_float_memoryview_preserves_the_sign_of_zero():
+    reference = memoryview(array("f", [1.0, -0.0, 2.0, 3.0]))
+    changed = array("f", [1.0, -0.0, 2.0, 3.0])
+    changed[1] = 0.0
+    output = memoryview(changed)
+    assert not exact_fp32(reference, output)
+    verdict = select([Measurement("signed-zero", 1.0, 1, output)], reference_output=reference, reward="latency")
+    assert verdict.chosen is None and verdict.rejected == {"signed-zero": "0-ULP parity"}
 
 
 def test_zero_ulp_requires_nonempty_aligned_raw_fp32_and_exact_sign_bits():

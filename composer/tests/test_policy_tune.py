@@ -103,7 +103,8 @@ def test_an_unstable_reference_means_no_winner_rather_than_a_wrong_one():
     assert any("stable" in reason for reason in result.unverified["k4"])
 
 
-def test_vram_reward_swap_requires_zero_ulp_and_records_resource_measurements():
+@pytest.mark.parametrize("reward,expected", [("vram", "small"), ("latency", "fast")])
+def test_vram_reward_swap_requires_zero_ulp_and_records_resource_measurements(tmp_path, reward, expected):
     reference = b"\x3f\x80\x00\x00"
     speeds = {"fast": (0.010, 0.010), "small": (0.010, 0.020), "lossy": (0.001, 0.001)}
     memory = {"fast": 12, "small": 4, "lossy": 1}
@@ -112,15 +113,21 @@ def test_vram_reward_swap_requires_zero_ulp_and_records_resource_measurements():
         candidates=tuple(speeds),
         bench=lambda cfg: bench_point(*speeds[cfg]),
         parity=lambda cfg: receipt(True),
-        reward="vram",
+        reward=reward,
         vram=lambda cfg: memory[cfg],
         output_bits=lambda cfg: outputs[cfg],
         reference_bits=reference,
     )
-    assert result.chosen == "small"
+    assert result.chosen == expected
     assert result.rejected == {"lossy": ("0-ULP parity",)}
     assert {c["config"]: c["vram_bytes"] for c in result.profile["candidates"]} == {"fast": 12, "small": 4}
     assert all(c["zero_ulp"] is True for c in result.profile["candidates"])
+    path = tmp_path / f"{reward}.json"
+    policy_tune.save(result, path)
+    loaded = policy_tune.load(path)
+    assert loaded.chosen == expected
+    loaded_rows = {c["config"]: (c["vram_bytes"], c["zero_ulp"]) for c in loaded.profile["candidates"]}
+    assert loaded_rows == {"fast": (12, True), "small": (4, True)}
 
 
 @pytest.mark.parametrize("missing", ["vram", "output_bits", "reference_bits"])

@@ -62,6 +62,8 @@ class Candidate:
     parity_passed: bool
     parity_fingerprint: str | None = None
     reasons: tuple[str, ...] = ()
+    vram_bytes: int | None = None
+    zero_ulp: bool | None = None
 
     def as_json(self) -> dict:
         return {

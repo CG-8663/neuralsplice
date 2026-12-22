@@ -6,6 +6,7 @@ but only exact raw FP32 output (0 ULP) admits an engine to the Pareto frontier.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -18,7 +19,7 @@ class Measurement:
     name: str
     latency_s: float
     vram_bytes: int
-    output: bytes
+    output: bytes | memoryview
 
 
 @dataclass(frozen=True)
@@ -28,14 +29,31 @@ class Verdict:
     rejected: dict[str, str]
 
 
-def exact_fp32(reference: bytes, output: bytes) -> bool:
-    return bool(output) and len(output) % 4 == 0 and output == reference
+def _raw_fp32(value: bytes | memoryview) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, memoryview) and (value.itemsize == 1 or value.format == "f"):
+        return value.tobytes()
+    raise ValueError("FP32 output must be raw bytes or a float/byte memoryview")
+
+
+def exact_fp32(reference: bytes | memoryview, output: bytes | memoryview) -> bool:
+    reference_bytes, output_bytes = _raw_fp32(reference), _raw_fp32(output)
+    return bool(output_bytes) and len(output_bytes) % 4 == 0 and output_bytes == reference_bytes
+
+
+def _valid_metrics(engine: Measurement) -> bool:
+    return (
+        isinstance(engine.latency_s, (int, float)) and not isinstance(engine.latency_s, bool)
+        and math.isfinite(engine.latency_s) and engine.latency_s > 0
+        and isinstance(engine.vram_bytes, int) and not isinstance(engine.vram_bytes, bool) and engine.vram_bytes >= 0
+    )
 
 
 def _rejection(
     engine: Measurement, reference: bytes, latency_limit_s: float | None, vram_limit_bytes: int | None
 ) -> str | None:
-    if not math.isfinite(engine.latency_s) or engine.latency_s <= 0 or engine.vram_bytes < 0:
+    if not _valid_metrics(engine):
         return "invalid metrics"
     if not exact_fp32(reference, engine.output):
         return "0-ULP parity"
@@ -60,27 +78,51 @@ def _reward_key(engine: Measurement, reward: Literal["latency", "vram"]):
     return (engine.latency_s if reward == "latency" else engine.vram_bytes, engine.name)
 
 
-def _validate(reference: bytes, reward: str) -> None:
-    if not reference or len(reference) % 4:
+def _validate(reference: bytes | memoryview, reward: str) -> bytes:
+    reference_bytes = _raw_fp32(reference)
+    if not reference_bytes or len(reference_bytes) % 4:
         raise ValueError("reference output must be non-empty FP32 bytes")
     if reward not in ("latency", "vram"):
         raise ValueError("reward must be latency or vram")
+    return reference_bytes
+
+
+def _valid_latency_limit(value: float | None) -> bool:
+    return value is None or (
+        not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
+    )
+
+
+def _valid_vram_limit(value: int | None) -> bool:
+    return value is None or (not isinstance(value, bool) and isinstance(value, int) and value >= 0)
+
+
+def _validate_limits(latency: float | None, vram: int | None) -> None:
+    if not _valid_latency_limit(latency):
+        raise ValueError("latency limits must be finite and nonnegative")
+    if not _valid_vram_limit(vram):
+        raise ValueError("VRAM limits must be finite nonnegative integers")
 
 
 def select(
     engines: list[Measurement],
     *,
-    reference_output: bytes,
+    reference_output: bytes | memoryview,
     reward: Literal["latency", "vram"],
     latency_limit_s: float | None = None,
     vram_limit_bytes: int | None = None,
 ) -> Verdict:
     """Select one exactly equivalent engine; lower latency/VRAM break each other's ties."""
-    _validate(reference_output, reward)
+    reference = _validate(reference_output, reward)
+    _validate_limits(latency_limit_s, vram_limit_bytes)
+    duplicates = {name for name, count in Counter(engine.name for engine in engines).items() if count > 1}
     admitted: list[Measurement] = []
     rejected: dict[str, str] = {}
     for engine in engines:
-        reason = _rejection(engine, reference_output, latency_limit_s, vram_limit_bytes)
+        reason = (
+            "duplicate engine" if engine.name in duplicates
+            else _rejection(engine, reference, latency_limit_s, vram_limit_bytes)
+        )
         if reason is None:
             admitted.append(engine)
         else:
@@ -102,8 +144,8 @@ def tune(
     parity: policy_tune.Parity,
     reward: Literal["latency", "vram"],
     vram: Callable[[str], int] | None = None,
-    output_bits: Callable[[str], bytes] | None = None,
-    reference_bits: bytes | None = None,
+    output_bits: Callable[[str], bytes | memoryview] | None = None,
+    reference_bits: bytes | memoryview | None = None,
     latency_limit_s: float | None = None,
     vram_limit_bytes: int | None = None,
     model: str = "",
@@ -112,9 +154,12 @@ def tune(
     """Reuse the real policy bench/parity loop, then swap latency/VRAM rewards exactly."""
     if vram is None or output_bits is None or reference_bits is None:
         raise ValueError("reward-swap gates require vram and raw FP32 reference/output measurements")
+    counts = Counter(candidates)
     exact, rejected = [], {}
-    for config in candidates:
-        if exact_fp32(reference_bits, output_bits(config)):
+    for config in dict.fromkeys(candidates):
+        if counts[config] > 1:
+            rejected[config] = ("duplicate engine",)
+        elif exact_fp32(reference_bits, output_bits(config)):
             exact.append(config)
         else:
             rejected[config] = ("0-ULP parity",)
