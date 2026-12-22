@@ -15,10 +15,11 @@ Two rules the tests pin:
 
 import argparse
 import json
+from array import array
 
 import pytest
 
-from hccomposer import policy_tune
+from hccomposer import policy_tune, reward_swap
 from hccomposer.parity import ParityReceipt, PromptResult
 
 
@@ -101,6 +102,106 @@ def test_an_unstable_reference_means_no_winner_rather_than_a_wrong_one():
     )
     assert result.chosen is None
     assert any("stable" in reason for reason in result.unverified["k4"])
+
+
+@pytest.mark.parametrize("reward,expected", [("vram", "small"), ("latency", "fast")])
+def test_vram_reward_swap_requires_zero_ulp_and_records_resource_measurements(tmp_path, reward, expected):
+    reference = b"\x3f\x80\x00\x00"
+    speeds = {"fast": (0.010, 0.010), "small": (0.010, 0.020), "lossy": (0.001, 0.001)}
+    memory = {"fast": 12, "small": 4, "lossy": 1}
+    outputs = {"fast": reference, "small": reference, "lossy": b"\x3f\x80\x00\x01"}
+    result = reward_swap.tune(
+        candidates=tuple(speeds),
+        bench=lambda cfg: bench_point(*speeds[cfg]),
+        parity=lambda cfg: receipt(True),
+        reward=reward,
+        vram=lambda cfg: memory[cfg],
+        output_bits=lambda cfg: outputs[cfg],
+        reference_bits=reference,
+    )
+    assert result.chosen == expected
+    assert result.rejected == {"lossy": ("0-ULP parity",)}
+    assert {c["config"]: c["vram_bytes"] for c in result.profile["candidates"]} == {"fast": 12, "small": 4}
+    assert all(c["zero_ulp"] is True for c in result.profile["candidates"])
+    path = tmp_path / f"{reward}.json"
+    policy_tune.save(result, path)
+    loaded = policy_tune.load(path)
+    assert loaded.chosen == expected
+    loaded_rows = {c["config"]: (c["vram_bytes"], c["zero_ulp"]) for c in loaded.profile["candidates"]}
+    assert loaded_rows == {"fast": (12, True), "small": (4, True)}
+
+
+def test_reference_is_snapshotted_before_candidate_output_callbacks():
+    backing = array("f", [1.0])
+    reference = memoryview(backing).toreadonly()
+
+    def reused_output(_cfg):
+        backing[0] = 1.0000001192092896
+        return memoryview(backing).toreadonly()
+
+    result = reward_swap.tune(
+        candidates=("shared-buffer",), bench=lambda cfg: pytest.fail("drift was benchmarked"),
+        parity=lambda cfg: pytest.fail("drift reached parity"), reward="latency",
+        vram=lambda cfg: 1, output_bits=reused_output, reference_bits=reference,
+    )
+    assert result.chosen is None
+    assert result.rejected == {"shared-buffer": ("0-ULP parity",)}
+
+
+@pytest.mark.parametrize("drift_first", [False, True])
+@pytest.mark.parametrize("shared", [False, True])
+def test_shared_buffer_drift_never_rejects_the_exact_candidate(drift_first, shared):
+    backing = array("f", [1.0])
+    reference = memoryview(backing).toreadonly()
+    drift = 1.0000001192092896
+
+    def output(cfg):
+        value = drift if cfg == "drift" else 1.0
+        if shared:
+            backing[0] = value
+            return memoryview(backing).toreadonly()
+        return array("f", [value]).tobytes()
+
+    candidates = ("drift", "exact") if drift_first else ("exact", "drift")
+    result = reward_swap.tune(
+        candidates=candidates, bench=lambda cfg: bench_point(0.01, 0.01), parity=lambda cfg: receipt(True),
+        reward="latency", vram=lambda cfg: 1, output_bits=output, reference_bits=reference,
+    )
+    assert result.chosen == "exact"
+    assert result.rejected == {"drift": ("0-ULP parity",)}
+
+
+@pytest.mark.parametrize("bad_vram", [float("nan"), float("inf")])
+def test_rejected_nonfinite_metrics_never_enter_a_winners_json_profile(tmp_path, bad_vram):
+    reference = b"\x3f\x80\x00\x00"
+    speeds = {"good": (0.01, 0.01), "bad": (0.01, 0.02)}
+    result = reward_swap.tune(
+        candidates=("good", "bad"), bench=lambda cfg: bench_point(*speeds[cfg]), parity=lambda cfg: receipt(True),
+        reward="latency", vram=lambda cfg: 0 if cfg == "good" else bad_vram,
+        output_bits=lambda cfg: reference, reference_bits=reference,
+    )
+    assert result.chosen == "good"
+    assert result.rejected["bad"] == ("invalid metrics",)
+    assert [row["config"] for row in result.profile["candidates"]] == ["good"]
+    json.dumps(result.profile, allow_nan=False)
+    path = tmp_path / "profile.json"
+    policy_tune.save(result, path)
+    assert policy_tune.load(path).chosen == "good"
+
+
+@pytest.mark.parametrize("missing", ["vram", "output_bits", "reference_bits"])
+def test_vram_reward_refuses_to_guess_without_raw_output_and_vram(missing):
+    measurements = {
+        "vram": lambda cfg: 4,
+        "output_bits": lambda cfg: b"\x3f\x80\x00\x00",
+        "reference_bits": b"\x3f\x80\x00\x00",
+    }
+    measurements.pop(missing)
+    with pytest.raises(ValueError, match="require vram and raw FP32 reference/output"):
+        reward_swap.tune(
+            candidates=("fast",), bench=lambda cfg: bench_point(0.01, 0.01),
+            parity=lambda cfg: receipt(True), reward="vram", **measurements,
+        )
 
 
 def test_ttft_objective_picks_by_time_to_first_token():
