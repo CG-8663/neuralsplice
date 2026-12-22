@@ -21,7 +21,7 @@ from xkv.tensor import encode
 
 N, TAIL = 4096, 256  # a small token axis: the restart is what is under test
 SHARED = np.arange(N - TAIL, dtype=np.int64)
-PEER = ("10.0.0.1", 8000)
+PEER = ("192.0.2.1", 8000)
 
 
 def _prompt(tail_at: int, shared=SHARED) -> np.ndarray:
@@ -230,18 +230,18 @@ def test_the_budget_evicts_the_oldest_used_entry_and_never_one_a_seeded_prefix_m
     a, b, c = "a" * 64, "b" * 64, "c" * 64
     store = cold_store.ColdStore(str(tmp_path / "cold"))
     try:
-        _keep(store, a, ("10.0.0.9", 1))
+        _keep(store, a, ("192.0.2.9", 1))
         _keep(store, b)
         later = store.manifest_file(b).stat().st_mtime + 10
         os.utime(store.manifest_file(a), (later, later))  # a was used again after b was written
         store.max_bytes = 2 * store.scan()[a].nbytes
 
         seeded: dict = {}
-        assert store.seed(("10.0.0.9", 1), seeded) == {("model", a)}
+        assert store.seed(("192.0.2.9", 1), seeded) == {("model", a)}
         _keep(store, c)
         assert sorted(store.scan()) == [a, c]  # the oldest-used entry went; the mapped one stayed
 
-        ssd_kv.release(next(iter(seeded[("10.0.0.9", 1)].values())))
+        ssd_kv.release(next(iter(seeded[("192.0.2.9", 1)].values())))
         os.utime(store.manifest_file(a), (later - 20, later - 20))  # now a is the oldest-used and mapped by nobody
         _keep(store, "d" * 64)
         assert sorted(store.scan()) == [c, "d" * 64]
@@ -304,7 +304,7 @@ def test_layers_are_rebuilt_from_the_mapping_without_copying(tmp_path):
     cache: dict = {}
     assert store.seed(PEER, cache) == {("model", "a" * 64)}
     other: dict = {}
-    assert store.seed(("10.0.0.2", 2), other) == {("model", "a" * 64)}  # no entry of its own: another peer's is offered
+    assert store.seed(("198.51.100.2", 2), other) == {("model", "a" * 64)}  # no entry of its own: another peer's is offered
     (prefix,) = cache[PEER].values()
     layers = prefix.layers
     assert len(layers) == 2 and prefix.tokens == np.arange(64, dtype="<u4").tobytes()
