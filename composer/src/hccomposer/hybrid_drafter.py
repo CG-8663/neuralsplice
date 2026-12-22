@@ -10,18 +10,26 @@ drafter's caller keeps its cache warm, so a handoff is free.
 Pure and deterministic: no clocks, no sleeps — the caller drives steps
 and supplies measurements. Ported constants are the measured defaults
 from aurora-lily#140 (commits 2410635a, c7cbf36b).
+
+deep_kv_read declares read-only access to expanded deep-layer KV slots.
+Looped passes share physical weights, but each expanded layer keeps its
+own KV slot. The feature changes ownership only, not arbitration.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Literal
 
 
 class DrafterKind(Enum):
     CHEAP = "cheap"          # sliding-window block-diffusion (DFlash2 analog)
     FULL = "full"            # full-context MTP head
+
+
+class KVLayerAccess(Enum):
+    OWNED = "owned"              # drafter-private cache: the drafter writes it
+    SHARED_READ = "shared_read"  # frozen trunk KV via the KVBridge: read-only
 
 
 # Bit-disjoint proposal RNG namespaces: target draws [0x0000_0000,
@@ -42,6 +50,16 @@ class HybridDrafterConfig:
     lock_win_frac: float = 0.03
     cooldown_steps: int = 24
     depth_trigger_frac: float = 0.65
+    # deep_kv_read: expanded layers at or above deep_kv_floor are served
+    # read-only from the frozen trunk through the rank-64 KVBridge instead
+    # of a drafter-private cache. loop_* describe the trunk's looped block
+    # in expanded-layer terms (GGUF loop.start/loop.end/loop.count): every
+    # zero means no loop. All fields are ignored while deep_kv_read is off.
+    deep_kv_read: bool = False
+    deep_kv_floor: int = 0
+    loop_start: int = 0
+    loop_end: int = 0
+    loop_count: int = 0
 
     def trigger_threshold(self, max_drafts: int = 4) -> float:
         """Depth-scaled trigger: min(1.35, 0.65 * max_drafts) — a 1-draft
@@ -111,6 +129,78 @@ class HybridDrafterRouter:
             DrafterKind.CHEAP: 0,
             DrafterKind.FULL: 0,
         }
+        self._validate_kv_feature()
+
+    def _validate_kv_feature(self) -> None:
+        cfg = self.cfg
+        for name in ("deep_kv_floor", "loop_start", "loop_end", "loop_count"):
+            if type(getattr(cfg, name)) is not int:
+                raise ValueError(f"{name} must be an integer")
+        if any((cfg.loop_start, cfg.loop_end, cfg.loop_count)) and not (
+            cfg.loop_start < cfg.loop_end and cfg.loop_count >= 1
+        ):
+            raise ValueError("incomplete loop geometry: needs loop_start < loop_end and loop_count >= 1")
+        if cfg.deep_kv_floor < 0:
+            raise ValueError(f"deep_kv_floor must be >= 0, got {cfg.deep_kv_floor!r}")
+        for name in ("loop_start", "loop_end", "loop_count"):
+            if getattr(cfg, name) < 0:
+                raise ValueError(f"{name} must be >= 0, got {getattr(cfg, name)!r}")
+        if cfg.loop_end and cfg.loop_start >= cfg.loop_end:
+            raise ValueError("loop geometry needs loop_start < loop_end, "
+                             f"got {cfg.loop_start!r} >= {cfg.loop_end!r}")
+
+    @property
+    def is_looped(self) -> bool:
+        """The trunk re-runs physical layers [loop_start, loop_end) loop_count
+        times; an elastic-depth model reports loop_count <= 1 and maps
+        expanded layers to themselves."""
+        return self.cfg.loop_count > 1 and self.cfg.loop_end > self.cfg.loop_start
+
+    def physical_layer(self, expanded: int) -> int:
+        """Physical weight/expert layer, never a KV-cache address."""
+        cfg = self.cfg
+        if expanded < 0:
+            raise ValueError(f"expanded layer must be >= 0, got {expanded!r}")
+        if not self.is_looped or expanded < cfg.loop_start:
+            return expanded
+        block = cfg.loop_end - cfg.loop_start
+        hi = cfg.loop_end + (cfg.loop_count - 1) * block
+        if expanded >= hi:
+            return expanded - (cfg.loop_count - 1) * block
+        return cfg.loop_start + (expanded - cfg.loop_start) % block
+
+    def kv_slot(self, expanded: int) -> int:
+        if type(expanded) is not int or expanded < 0:
+            raise ValueError("expanded layer must be a nonnegative integer")
+        return expanded
+
+    def kv_access(self, expanded: int) -> KVLayerAccess:
+        """Who owns expanded layer `expanded`'s KV under deep_kv_read."""
+        self.kv_slot(expanded)
+        if self.cfg.deep_kv_read and expanded >= self.cfg.deep_kv_floor:
+            return KVLayerAccess.SHARED_READ
+        return KVLayerAccess.OWNED
+
+    def kv_plan(self, n_layers: int) -> list[KVLayerAccess]:
+        """The access mode of every expanded layer, in order."""
+        if type(n_layers) is not int or n_layers <= 0:
+            raise ValueError("n_layers must be a positive integer")
+        cfg = self.cfg
+        if cfg.loop_end + max(0, cfg.loop_count - 1) * (cfg.loop_end - cfg.loop_start) > n_layers:
+            raise ValueError("expanded loop block exceeds n_layers")
+        return [self.kv_access(e) for e in range(n_layers)]
+
+    def writable_layers(self, n_layers: int) -> list[int]:
+        """The expanded layers a drafter may write. SHARED_READ layers are
+        excluded — a drafter write into the trunk's shared loop KV poisons
+        every later pass's deep attention."""
+        return [e for e, a in enumerate(self.kv_plan(n_layers)) if a is KVLayerAccess.OWNED]
+
+    def assert_draft_write(self, expanded: int) -> None:
+        """Fail loudly before a drafter write lands in the shared deep cache."""
+        if self.kv_access(expanded) is KVLayerAccess.SHARED_READ:
+            raise ValueError(f"expanded layer {expanded} is a frozen-trunk read "
+                             "(deep_kv_read): drafter writes are refused")
 
     def allocate_rng_slots(self, drafter: DrafterKind, count: int) -> tuple[int, ...]:
         base = RNG_NAMESPACE_BASE[drafter]

@@ -3,12 +3,13 @@
 import unittest
 
 from hccomposer.hybrid_drafter import (
+    RNG_NAMESPACE_BASE,
+    RNG_NAMESPACE_MASK,
     AdaptiveDepth,
     DrafterKind,
     HybridDrafterConfig,
     HybridDrafterRouter,
-    RNG_NAMESPACE_BASE,
-    RNG_NAMESPACE_MASK,
+    KVLayerAccess,
     StepObservation,
 )
 
@@ -25,7 +26,7 @@ def obs(pos: int, accepted: float, drafted: int, active: float = FAST,
 class TestHybridDrafter(unittest.TestCase):
     def test_in_window_zero_acceptance_never_triggers(self):
         r = HybridDrafterRouter()
-        for i in range(100):
+        for _i in range(100):
             d = r.step(obs(pos=1000, accepted=0, drafted=4))
             self.assertIs(d.active, DrafterKind.CHEAP)
             self.assertFalse(d.probing)
@@ -150,3 +151,108 @@ class TestDepthTriggerAndRngSlots(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDeepKVRead(unittest.TestCase):
+    """The deep_kv_read feature path: access plan, layer map, write guard."""
+
+    CFG = HybridDrafterConfig(deep_kv_read=True, deep_kv_floor=8,
+                              loop_start=8, loop_end=16, loop_count=4)
+
+    def test_feature_off_owns_every_layer(self):
+        r = HybridDrafterRouter()
+        plan = r.kv_plan(20)
+        self.assertEqual(set(plan), {KVLayerAccess.OWNED})
+        self.assertEqual(r.writable_layers(20), list(range(20)))
+
+    def test_layers_below_the_floor_stay_owned_deep_ones_are_shared(self):
+        r = HybridDrafterRouter(self.CFG)
+        plan = r.kv_plan(40)
+        self.assertEqual(plan[:8], [KVLayerAccess.OWNED] * 8)
+        self.assertEqual(plan[8:], [KVLayerAccess.SHARED_READ] * 32)
+        self.assertEqual(r.writable_layers(40), list(range(8)))
+
+    def test_draft_writes_are_refused_on_shared_read_layers(self):
+        r = HybridDrafterRouter(self.CFG)
+        r.assert_draft_write(0)                    # owned: fine
+        with self.assertRaises(ValueError, msg="deep layer write"):
+            r.assert_draft_write(8)
+        with self.assertRaises(ValueError):
+            r.assert_draft_write(19)
+
+    def test_physical_layer_maps_looped_passes(self):
+        r = HybridDrafterRouter(self.CFG)
+        # block B = 8, expanded [8, 40): pass p of physical j sits at j + p*8
+        for expanded, physical in ((0, 0), (7, 7), (8, 8), (15, 15),
+                                   (16, 8), (23, 15), (24, 8), (39, 15)):
+            self.assertEqual(r.physical_layer(expanded), physical)
+
+    def test_physical_layer_is_identity_when_not_looped(self):
+        r = HybridDrafterRouter(HybridDrafterConfig(deep_kv_read=True,
+                                                  deep_kv_floor=4))
+        self.assertFalse(r.is_looped)
+        self.assertEqual(r.physical_layer(17), 17)
+
+    def test_elastic_depth_is_identity_too(self):
+        cfg = HybridDrafterConfig(deep_kv_read=True, deep_kv_floor=4,
+                                  loop_start=8, loop_end=16, loop_count=1)
+        r = HybridDrafterRouter(cfg)
+        self.assertFalse(r.is_looped)
+        self.assertEqual(r.physical_layer(20), 20)
+
+    def test_bad_geometry_is_refused_at_construction(self):
+        with self.assertRaises(ValueError):
+            HybridDrafterRouter(HybridDrafterConfig(deep_kv_floor=-1))
+        with self.assertRaises(ValueError):
+            HybridDrafterRouter(HybridDrafterConfig(loop_start=16, loop_end=8,
+                                                    loop_count=2))
+        with self.assertRaises(ValueError):
+            HybridDrafterRouter(HybridDrafterConfig(loop_count=-2))
+
+    def test_negative_expanded_layer_is_refused(self):
+        r = HybridDrafterRouter(self.CFG)
+        with self.assertRaises(ValueError):
+            r.physical_layer(-1)
+
+    def test_arbitration_is_unchanged_under_the_feature(self):
+        """deep_kv_read changes KV ownership, never the probe/cooldown logic."""
+        cfg = HybridDrafterConfig(deep_kv_read=True, deep_kv_floor=8,
+                                  loop_start=8, loop_end=16, loop_count=4)
+        routed = HybridDrafterRouter(cfg)
+        plain = HybridDrafterRouter()
+        for i in range(60):
+            o = obs(pos=2100 + i, accepted=0, drafted=4)
+            d1 = routed.step(o)
+            d2 = plain.step(o)
+            self.assertIs(d1.active, d2.active)
+            self.assertEqual(d1.probing, d2.probing)
+            self.assertEqual(d1.switched, d2.switched)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestExpandedKVSlots(unittest.TestCase):
+    def test_48_slots_for_24_physical_layers(self):
+        router = HybridDrafterRouter(HybridDrafterConfig(
+            deep_kv_read=True, deep_kv_floor=18, loop_start=6, loop_end=18, loop_count=3,
+        ))
+        self.assertEqual([router.kv_slot(i) for i in range(48)], list(range(48)))
+        self.assertEqual(router.physical_layer(30), 6)
+        self.assertEqual(router.kv_slot(30), 30)
+        self.assertEqual(router.kv_slot(42), 42)
+        self.assertEqual(router.writable_layers(48), list(range(18)))
+        with self.assertRaises(ValueError):
+            router.assert_draft_write(30)
+
+    def test_loop_block_must_fit_the_declared_depth(self):
+        router = HybridDrafterRouter(HybridDrafterConfig(
+            deep_kv_read=True, loop_start=2, loop_end=6, loop_count=3,
+        ))
+        with self.assertRaisesRegex(ValueError, "exceeds n_layers"):
+            router.kv_plan(10)
+
+    def test_negative_kv_address_is_never_writable(self):
+        with self.assertRaises(ValueError):
+            HybridDrafterRouter().assert_draft_write(-1)

@@ -82,6 +82,23 @@ def test_until_token_removes_only_the_decode_steps_after_token_k():
     assert node.until_token(10.0, 12.0, [], 0) == pytest.approx(2.0)
 
 
+def test_remote_accounts_for_fetch_work_outside_the_socket_span(prefill_node, monkeypatch):
+    _, addr = prefill_node
+    prompt = [11, 12, 13, 14, 15]
+    seq, _ = node.fetch(addr, prompt)
+    seq.client_timing = node.client_split(10.1, 10.3, {
+        "prefill_ms": 1.0, "export_ms": 2.0, "parse_ms": 0.5,
+    })
+    monkeypatch.setattr(node, "fetch", lambda *_args, **_kwargs: (seq, 10.2))
+    clock = iter([10.0, 10.5, 10.8])
+    monkeypatch.setattr(node.time, "perf_counter", lambda: next(clock))
+    live = node.run_remote(EchoDecoder(), addr, prompt, 2)["timings"]["client"]
+    total = sum(live[key] for key in ("pfast_s", "export_s", "wire_s", "import_s", "dfast_s"))
+    assert total == pytest.approx(live["client_e2e_s"])
+    assert live["import_s"] == pytest.approx(0.598)
+    assert live["clocks_consistent"] is True
+
+
 @pytest.mark.parametrize("n_gen", [1, 4])
 def test_remote_run_receives_the_prefill_nodes_kv_exactly(prefill_node, n_gen):
     engine, addr = prefill_node
