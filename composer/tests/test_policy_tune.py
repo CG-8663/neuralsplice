@@ -148,6 +148,29 @@ def test_reference_is_snapshotted_before_candidate_output_callbacks():
     assert result.rejected == {"shared-buffer": ("0-ULP parity",)}
 
 
+@pytest.mark.parametrize("drift_first", [False, True])
+@pytest.mark.parametrize("shared", [False, True])
+def test_shared_buffer_drift_never_rejects_the_exact_candidate(drift_first, shared):
+    backing = array("f", [1.0])
+    reference = memoryview(backing).toreadonly()
+    drift = 1.0000001192092896
+
+    def output(cfg):
+        value = drift if cfg == "drift" else 1.0
+        if shared:
+            backing[0] = value
+            return memoryview(backing).toreadonly()
+        return array("f", [value]).tobytes()
+
+    candidates = ("drift", "exact") if drift_first else ("exact", "drift")
+    result = reward_swap.tune(
+        candidates=candidates, bench=lambda cfg: bench_point(0.01, 0.01), parity=lambda cfg: receipt(True),
+        reward="latency", vram=lambda cfg: 1, output_bits=output, reference_bits=reference,
+    )
+    assert result.chosen == "exact"
+    assert result.rejected == {"drift": ("0-ULP parity",)}
+
+
 @pytest.mark.parametrize("bad_vram", [float("nan"), float("inf")])
 def test_rejected_nonfinite_metrics_never_enter_a_winners_json_profile(tmp_path, bad_vram):
     reference = b"\x3f\x80\x00\x00"

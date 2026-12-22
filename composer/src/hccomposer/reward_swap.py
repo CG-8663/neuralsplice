@@ -171,7 +171,7 @@ def tune(
         config = row["config"]
         memory = vram(config)
         rows.append({**row, "vram_bytes": memory, "zero_ulp": True})
-        measured.append(Measurement(config, row["total_s"], memory, reference_bits))
+        measured.append(Measurement(config, row["total_s"], memory, reference))
     verdict = select(
         measured,
         reference_output=reference,
