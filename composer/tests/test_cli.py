@@ -599,6 +599,12 @@ def test_windows_supervisor_commands_also_wait_for_exit(tmp_path, monkeypatch, w
     model = tmp_path / "my model.gguf"
     model.touch()
     monkeypatch.setattr(cli.shutil, "which", lambda name: "splice-door.exe" if name == "splice-door" else None)
+    # sys.platform is process-global: a real urllib opener built under the
+    # win32 mock makes ssl load the Windows cert store (enum_certificates,
+    # absent on Linux, Python 3.12+). This test is about exit-code plumbing,
+    # not endpoint discovery.
+    monkeypatch.setattr(cli, "_live_http_llamacpp_url", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_native_dflash2_running", lambda weights: None)
     assert main(["tune"]) == 17
     windows_runner.assert_called_once_with(["splice-door.exe", "tune"])
     assert main(["up", str(model), "--no-auto-draft"]) == 17
