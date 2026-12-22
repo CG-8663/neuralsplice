@@ -1123,6 +1123,13 @@ def _xkv_proc(role: str, report: Path, *allowed: str, proof: Path | None = None,
         proc.wait()
 
 
+@pytest.fixture
+def patient_health(monkeypatch):
+    """Real xkv subprocesses on a loaded runner can stall past the router's 1 s health deadline."""
+    monkeypatch.setattr(router_module, "HEALTH_TIMEOUT_S", 30.0)
+
+
+@pytest.mark.usefixtures("patient_health")
 def test_xkv_handoff_moves_kv_over_the_canonical_wire(tmp_path):
     """A cross-engine xkv mode must really run xkv-bridge: a subprocess prefill node answers node.fetch's
     REQUEST by streaming real XKV frames through transport.send, the decode endpoint is a real xkv.service
@@ -1194,6 +1201,7 @@ def test_xkv_handoff_moves_kv_over_the_canonical_wire(tmp_path):
     assert stages["kv_layers"] == 2 and stages["kv_bytes"] > 0 and stages["xkv_admitted"] is True
 
 
+@pytest.mark.usefixtures("patient_health")
 def test_xkv_delta_handoffs_miss_hit_change_evict_and_fall_back_on_a_bad_digest(tmp_path):
     """Repeated compulsory handoffs through Router.complete(): the same prompt IDs re-transfer
     only the tail, changed IDs are a miss, publishing a new prefix evicts the held snapshot,

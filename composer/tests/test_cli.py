@@ -571,6 +571,9 @@ def windows_runner(monkeypatch):
     import hccomposer.cli as cli
 
     monkeypatch.setattr(cli.sys, "platform", "win32")
+    # A first urlopen under the win32 mock makes ssl read the Windows cert store, which POSIX Python lacks.
+    monkeypatch.setattr(cli, "_live_http_llamacpp_url", lambda: None)
+    monkeypatch.setattr(cli, "_native_dflash2_running", lambda weights: None)
     monkeypatch.setattr(cli.os, "execv", lambda *a: pytest.fail("POSIX exec on Windows"))
     run = Mock()
     run.return_value.returncode = 17
