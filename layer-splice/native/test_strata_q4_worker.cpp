@@ -24,6 +24,7 @@ struct LsQ4Refusal : std::exception {
 };
 
 #define LS_STRATA_Q4_DIE(msg) throw LsQ4Refusal(msg)
+#include "ls_q4_kv.h"
 #include "ls_strata_q4_loop.h"
 
 #include <atomic>
@@ -568,6 +569,16 @@ int main(int argc, char ** argv) {
     t_managed_and_send_logits();
     t_prefix();
     t_refusals();
+    {
+        int fmt = -1;
+        CHECK(ls_q4_parse_kv_format("fp16", fmt) && fmt == LS_Q4_KV_FP16, "parse fp16");
+        CHECK(ls_q4_parse_kv_format("int8", fmt) && fmt == LS_Q4_KV_INT8, "parse int8");
+        CHECK(ls_q4_parse_kv_format("q8_0", fmt) && fmt == LS_Q4_KV_INT8, "parse q8_0");
+        CHECK(!ls_q4_parse_kv_format("invalid", fmt), "reject invalid kv format");
+        CHECK(std::strcmp(ls_q4_kv_format_name(LS_Q4_KV_INT8), "int8") == 0, "int8 name");
+        CHECK(ls_q4_kv_per_cell_bytes(2, 256, LS_Q4_KV_INT8) == 1056, "int8 per-cell bytes");
+        CHECK(ls_q4_kv_per_cell_bytes(2, 256, LS_Q4_KV_FP16) == 2048, "fp16 per-cell bytes");
+    }
     t_stop_flag_unwinds_the_idle_loop();
     t_stop_interrupts_output_wait_without_ack();
     t_pending_input_not_dispatched_on_stop();

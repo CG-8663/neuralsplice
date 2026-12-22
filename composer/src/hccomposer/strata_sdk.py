@@ -37,6 +37,9 @@ PATCHES = (
     ("layer-splice/native/strata-q4-prefill.patch", "q4 cold prefill"),
     ("layer-splice/native/strata-q4-parity.patch", "q4 greedy parity"),
     ("layer-splice/native/strata-q4-sm86-win-exact.patch", "q4 SM86 exact-window speed"),
+    # A new patch, not an edit to the prefix patch above: checkouts that already
+    # carry that one must still be recognized as patched.
+    ("layer-splice/native/strata-q4-prefix-int8.patch", "q4 prefix int8 KV"),
 )
 
 CMAKE_TARGETS = ("q4lite_gpu", "q4lite_core", "strata_zstd_dec")

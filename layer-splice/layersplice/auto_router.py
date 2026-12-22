@@ -73,6 +73,7 @@ class ModelProfile:
     params_total: float = 0.0      # billions
     params_active: float = 0.0     # billions per token
     quant_bits: float = 0.0
+    quant_name: str = ""
     size_bytes: int = 0
     tokenizer_fp: str = ""         # hash for same-vocab draft matching
     head_dim_v: int = 0
@@ -377,9 +378,37 @@ def profile_gguf(path: str) -> ModelProfile:
         # last resort: infer weights size at ~2 bits slack-free lower bound
         pass
     p.file_type = int(meta.get("general.file_type", -1))
-    p.quant_bits = {0: 32, 1: 16, 7: 8, 10: 4.5, 12: 5, 14: 6,
-                    15: 4, 18: 8, 19: 6, 20: 4, 24: 4.5, 38: 4, 143: 1.75}.get(p.file_type, 0)
+    _ftype_names = {
+        0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1",
+        10: "Q2_K", 11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S",
+        15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K", 19: "IQ2_XXS",
+        20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS", 23: "IQ3_XXS", 24: "IQ1_S",
+        25: "IQ4_NL", 26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S", 29: "IQ2_M",
+        30: "IQ4_XS", 31: "IQ1_M", 32: "BF16", 38: "MXFP4",
+    }
+    _ftype_bits = {
+        0: 32, 1: 16, 7: 8, 10: 4.5, 12: 5, 14: 6, 15: 4, 18: 8,
+        19: 6, 20: 4, 24: 4.5, 25: 4.5, 30: 4.25, 32: 16, 38: 4, 143: 1.75,
+    }
+    if p.file_type >= 0:
+        p.quant_name = _ftype_names.get(p.file_type, "")
+        p.quant_bits = _ftype_bits.get(p.file_type, 0)
+    else:
+        low_name = os.path.basename(path).lower()
+        if "iq4_xs" in low_name or "iq4-xs" in low_name:
+            p.quant_name = "IQ4_XS"
+            p.quant_bits = 4.25
     return p
+
+
+def is_iq4_xs(p: ModelProfile) -> bool:
+    """True when a GGUF profile carries IQ4_XS weights (general.file_type 30 or filename)."""
+    if p.fmt != "gguf":
+        return False
+    if p.file_type == 30 or p.quant_name.upper() == "IQ4_XS":
+        return True
+    low = os.path.basename(p.path).lower()
+    return p.file_type == -1 and ("iq4_xs" in low or "iq4-xs" in low)
 
 
 def profile_strata(path: str) -> ModelProfile:
@@ -491,27 +520,28 @@ def _py_imports(py: str, module: str, path: str = "", timeout: float = 30) -> bo
         return False
 
 
-def _probe_bin_capabilities(binp: str, timeout: float = 5.0) -> tuple[bool, bool]:
+def _probe_bin_capability_details(binp: str, timeout: float = 5.0) -> tuple[bool, bool, tuple[str, ...]]:
     """Query a native worker binary's --capabilities manifest.
 
-    Returns (linked_engine, verify_supported). A protocol-only build built
+    Returns (linked_engine, verify_supported, kv_precisions). A protocol-only build built
     without its engine SDK reports `engine_bind=none ...` and `cap=verify stub`
     and exits 1 on start, so it must never be treated as spawnable or
     verify-capable.
     """
     exe = binp if os.path.isfile(binp) else shutil.which(binp)
     if not exe or not os.access(exe, os.X_OK):
-        return False, False
+        return False, False, ()
     try:
         proc = subprocess.run(
             [exe, "--capabilities"], stdin=subprocess.DEVNULL,
             capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
-        return False, False
+        return False, False, ()
     if proc.returncode != 0:
-        return False, False
+        return False, False, ()
     engine_bind = ""
     verify_cap = ""
+    kv_cap = ""
     for line in proc.stdout.splitlines():
         s = line.strip()
         if s.startswith("engine_bind="):
@@ -519,9 +549,39 @@ def _probe_bin_capabilities(binp: str, timeout: float = 5.0) -> tuple[bool, bool
         elif s.startswith("cap=verify"):
             parts = s.split(None, 1)
             verify_cap = parts[1].strip() if len(parts) > 1 else ""
+        elif s.startswith("cap=kv_precision"):
+            parts = s.split(None, 1)
+            kv_cap = parts[1].strip() if len(parts) > 1 else ""
     linked = engine_bind.startswith("linked")
     verify_ok = linked and verify_cap.startswith("supported")
+    kv_precisions: list[str] = []
+    if linked and kv_cap.startswith("supported"):
+        low = kv_cap.lower()
+        for prec in ("fp16", "int8"):
+            if prec in low:
+                kv_precisions.append(prec)
+    elif linked:
+        kv_precisions.append("fp16")
+    return linked, verify_ok, tuple(kv_precisions)
+
+
+def _probe_bin_capabilities(binp: str, timeout: float = 5.0) -> tuple[bool, bool]:
+    linked, verify_ok, _kv = _probe_bin_capability_details(binp, timeout=timeout)
     return linked, verify_ok
+
+
+def _probe_llama_kv(binp: str, timeout: float = 5.0) -> tuple[str, ...]:
+    """KV precisions ls-worker-llamacpp accepts. Builds from before the
+    --cache-type flags exit with "unknown arg" on them; current builds parse
+    the flag and stop at the required-argument check, before any model load."""
+    exe = binp if os.path.isfile(binp) else shutil.which(binp)
+    try:
+        proc = subprocess.run(
+            [exe or binp, "--cache-type-k", "q8_0"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, errors="replace", timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return ("fp16", "int8")  # unrunnable binaries fail at spawn, as before
+    return ("fp16",) if "unknown arg" in proc.stderr else ("fp16", "int8")
 
 
 def probe_engines() -> dict:
@@ -550,11 +610,14 @@ def probe_engines() -> dict:
             bool(py and worker and os.path.isfile(py)
                  and os.path.isfile(worker))
         verify = bool(spec.get("verify"))
+        kv_precisions: tuple[str, ...] = ("fp16", "int8") if eng in ("llamacpp", "llamacpp-cpu") else ("fp16",)
+        if bin_ok and spec.get("bin") == "ls-worker-llamacpp":
+            kv_precisions = _probe_llama_kv(binp)
         if spec.get("probe_capabilities"):
             if bin_ok and binp:
-                ok, verify = _probe_bin_capabilities(binp)
+                ok, verify, kv_precisions = _probe_bin_capability_details(binp)
             else:
-                ok, verify = False, False
+                ok, verify, kv_precisions = False, False, ()
         # An mlx-family worker spawns on the spec's interpreter; off macOS
         # mlx cannot exist there unless a venv carrying it is given, so a
         # spawn would die on ImportError. Probe the interpreter itself.
@@ -568,7 +631,8 @@ def probe_engines() -> dict:
                              os.environ.get(spec.get("path_env", ""), ""), timeout=180)
         out[eng] = {"spawnable": ok and not spec.get("manifest_only", False),
                     "kind": "bin" if binp else "py",
-                    "verify": verify}
+                    "verify": verify,
+                    "kv_precisions": kv_precisions}
     return out
 
 

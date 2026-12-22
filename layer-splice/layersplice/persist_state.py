@@ -106,6 +106,14 @@ def admission_path(p, route, args, env: dict | None = None) -> Path:
             "metacontroller", "meta_max_k", "spec_k", "draft", "draft_spec", "draft_model",
             "draft_candidate", "alt_target", "hot_experts", "n_ctx", "splice_only")),
     ]
+    kv_parts = [
+        getattr(args, "kv_int8", False),
+        getattr(args, "kv", "") or "",
+        getattr(args, "cache_type_k", "") or "",
+        getattr(args, "cache_type_v", "") or "",
+    ]
+    if any(kv_parts):
+        parts.extend(kv_parts)
     return state_root(env) / f"conductor-{fingerprint(*parts)}.json"
 
 

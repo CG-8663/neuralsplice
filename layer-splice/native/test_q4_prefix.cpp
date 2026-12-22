@@ -1,3 +1,4 @@
+#include "ls_q4_kv.h"
 #include "ls_q4_prefix.h"
 
 #include <cassert>
@@ -430,5 +431,31 @@ int main() {
     test_save_peak_stays_in_budget();
     test_host_snapshot_budget();
     test_device_kv_headroom_and_mixed_context_eviction();
+    {
+        // INT8 KV precision parsing and ~1.94x VRAM/snapshot reduction at 240K/256K.
+        int fmt = LS_Q4_KV_FP16;
+        assert(ls_q4_parse_kv_format("fp16", fmt) && fmt == LS_Q4_KV_FP16);
+        assert(ls_q4_parse_kv_format("int8", fmt) && fmt == LS_Q4_KV_INT8);
+        assert(ls_q4_parse_kv_format("q8_0", fmt) && fmt == LS_Q4_KV_INT8);
+        assert(!ls_q4_parse_kv_format("seal4", fmt));
+        assert(ls_q4_kv_supports_prefix_snapshot(LS_Q4_KV_FP16));
+        assert(ls_q4_kv_supports_prefix_snapshot(LS_Q4_KV_INT8));
+        assert(!ls_q4_kv_supports_prefix_snapshot(5));
+        // 10 QSA layers, 2 KV heads, head_dim 256 at 262144 (256K): 5.00 GiB FP16 -> 2.58 GiB INT8.
+        const uint64_t fp16_256k = ls_q4_kv_pool_bytes(10, 2, 256, 262144, LS_Q4_KV_FP16);
+        const uint64_t int8_256k = ls_q4_kv_pool_bytes(10, 2, 256, 262144, LS_Q4_KV_INT8);
+        assert(fp16_256k == 5368709120ull);
+        assert(int8_256k == 2768240640ull);
+        assert(ls_q4_kv_vram_savings_bytes(10, 2, 256, 262144) == fp16_256k - int8_256k);
+        // 16 attention layers at 240K (245760): ~8.0 GiB FP16 -> ~4.12 GiB INT8 (~1.94x reduction).
+        const uint64_t fp16_240k = ls_q4_kv_pool_bytes(16, 2, 256, 245760, LS_Q4_KV_FP16);
+        const uint64_t int8_240k = ls_q4_kv_pool_bytes(16, 2, 256, 245760, LS_Q4_KV_INT8);
+        assert(int8_240k * 64 == fp16_240k * 33);
+        // Elastic KV reserve shrinks directly with INT8 pool size.
+        const uint64_t init_fp16 = ls_q4_kv_pool_bytes(10, 2, 256, 8192, LS_Q4_KV_FP16);
+        const uint64_t init_int8 = ls_q4_kv_pool_bytes(10, 2, 256, 8192, LS_Q4_KV_INT8);
+        assert(ls_q4_kv_elastic_reserve_bytes(int8_256k, init_int8) <
+               ls_q4_kv_elastic_reserve_bytes(fp16_256k, init_fp16));
+    }
     std::cout << "Q4 prefix cache behavior: ok\n";
 }

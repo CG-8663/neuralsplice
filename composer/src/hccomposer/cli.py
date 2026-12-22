@@ -896,6 +896,18 @@ def _up_model(argv: Sequence[str]) -> int:
         type=_context,
         help="context size in tokens (default 262144 for .strata, 8192 otherwise)",
     )
+    parser.add_argument(
+        "--kv-int8",
+        action="store_true",
+        help="enable INT8 (q8_0) KV cache on llama.cpp and strata-q4 workers",
+    )
+    parser.add_argument(
+        "--kv",
+        choices=("fp16", "int8"),
+        help="KV cache precision (fp16 or int8; overrides zero-flag IQ4_XS q8_0 default)",
+    )
+    parser.add_argument("--cache-type-k", help="K cache type for llama.cpp/strata-q4 (e.g. f16, q8_0)")
+    parser.add_argument("--cache-type-v", help="V cache type for llama.cpp/strata-q4 (e.g. f16, q8_0)")
     _draft_options(parser)
     parser.add_argument(
         "--no-persist-state",
@@ -953,6 +965,16 @@ def _up_model(argv: Sequence[str]) -> int:
         cmd.extend(["--splice-only", "--meta-weights", args.meta_weights])
     if args.tier2_shm:
         cmd.extend(["--tier2-shm", args.tier2_shm])
+    if args.kv_int8 and args.kv == "fp16":
+        parser.error("--kv-int8 conflicts with --kv fp16")
+    if args.kv_int8:
+        cmd.append("--kv-int8")
+    elif args.kv:
+        cmd.extend(["--kv", args.kv])
+    if args.cache_type_k:
+        cmd.extend(["--cache-type-k", args.cache_type_k])
+    if args.cache_type_v:
+        cmd.extend(["--cache-type-v", args.cache_type_v])
     if args.n_ctx:
         cmd.extend(["--n-ctx", str(args.n_ctx)])
     if args.no_persist_state:
