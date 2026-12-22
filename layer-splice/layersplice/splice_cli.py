@@ -790,6 +790,14 @@ def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
         tk, tv = "f16", "f16"
     if tk == "f16" and tv == "f16":
         return [], [], {"k": "f16", "v": "f16", "auto": False}
+    precs = (engines or {}).get(r.engine, {}).get("kv_precisions")
+    if precs is not None and "int8" not in precs:
+        rebuild = "rebuild it (make -C layer-splice/native ls-worker-llamacpp)"
+        if not auto:
+            raise ValueError(f"installed ls-worker-llamacpp predates the KV cache flags; {rebuild} or drop them")
+        print(f"[splice] IQ4_XS: installed ls-worker-llamacpp predates q8_0 KV, serving f16; {rebuild} to enable it",
+              file=sys.stderr)
+        return [], [], {"k": "f16", "v": "f16", "auto": False}
     worker_flags = ["--cache-type-k", tk, "--cache-type-v", tv]
     native_flags = ["--cache-type-k", tk, "--cache-type-v", tv]
     if tv in _LLAMA_KV_QUANTIZED:
@@ -1546,6 +1554,9 @@ def serve(args) -> int:
     except ValueError as exc:
         print(f"[splice] {exc}", file=sys.stderr)
         return 2
+    if kv_meta["auto"]:
+        # So the conductor's admission record is keyed on the precision actually served.
+        args.cache_type_k, args.cache_type_v = kv_meta["k"], kv_meta["v"]
     embedded_mtp = ((p.arch == "qwen4exp" and p.nextn_layers == 1)
                     or (p.arch == "nemochonk" and p.nextn_layers in (1, 2)))
     commands = native_commands(args, draft, embedded_mtp=embedded_mtp,

@@ -23,26 +23,8 @@ def _write_gguf(path: Path, file_type: int | None) -> Path:
     return path
 
 
-def test_detect_gguf_quant_and_is_iq4_xs(tmp_path: Path):
-    iq4 = _write_gguf(tmp_path / "weights.gguf", 30)
-    assert cli.detect_gguf_quant(iq4) == "IQ4_XS"
-    assert cli.is_iq4_xs_gguf(iq4)
-
-    q4km = _write_gguf(tmp_path / "weights-IQ4_XS-override.gguf", 15)
-    assert cli.detect_gguf_quant(q4km) == "Q4_K_M"
-    assert not cli.is_iq4_xs_gguf(q4km)
-
-    fb = _write_gguf(tmp_path / "Qwen4-35B-A3B-IQ4_XS.gguf", None)
-    assert cli.detect_gguf_quant(fb) == "IQ4_XS"
-    assert cli.is_iq4_xs_gguf(fb)
-
-    strata = tmp_path / "Qwen4-35B.strata"
-    strata.write_bytes(b"STRATA\x00" + b"\x00" * 32)
-    assert not cli.is_iq4_xs_gguf(strata)
-
-
-def test_up_model_zero_flag_iq4_xs_enables_q8_0_kv_and_dflash2_discovery(
-    tmp_path: Path, monkeypatch, capsys
+def test_up_model_iq4_xs_leaves_kv_to_splice_door_and_discovers_dflash2(
+    tmp_path: Path, monkeypatch
 ):
     iq4 = _write_gguf(tmp_path / "Qwen4-35B-IQ4_XS.gguf", 30)
     draft = _write_gguf(tmp_path / "Qwen4-35B-DFlash2-Q8_0.gguf", 7)
@@ -63,13 +45,12 @@ def test_up_model_zero_flag_iq4_xs_enables_q8_0_kv_and_dflash2_discovery(
     assert rc == 0
     assert len(launched) == 1
     cmd = launched[0]
-    assert "--cache-type-k" in cmd and cmd[cmd.index("--cache-type-k") + 1] == "q8_0"
-    assert "--cache-type-v" in cmd and cmd[cmd.index("--cache-type-v") + 1] == "q8_0"
+    # splice-door picks the KV precision: only it can tell whether the built worker takes the flags.
+    assert not {"--cache-type-k", "--cache-type-v", "--kv-int8", "--kv"} & set(cmd)
     assert "--n-ctx" in cmd and cmd[cmd.index("--n-ctx") + 1] == "245760"
     assert "--draft-candidate" in cmd
     idx = cmd.index("--draft-candidate")
     assert cmd[idx + 1 : idx + 3] == ["draft-dflash2", str(draft)]
-    assert "IQ4_XS" in capsys.readouterr().err
 
 
 def test_up_model_explicit_fp16_opt_out_and_strata_kv_int8(tmp_path: Path, monkeypatch):

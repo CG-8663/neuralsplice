@@ -7,7 +7,6 @@ import platform
 import re
 import secrets
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -766,94 +765,6 @@ def _splice_needs_router(route: Any) -> bool:
     return any(isinstance(spec, dict) and not _ROUTER_ONLY_KEYS.isdisjoint(spec) for spec in engines.values())
 
 
-_GGUF_SCALARS = {
-    0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i",
-    6: "f", 7: "?", 10: "Q", 11: "q", 12: "d",
-}
-GGUF_FTYPE_NAMES = {
-    0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1",
-    10: "Q2_K", 11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S",
-    15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K", 19: "IQ2_XXS",
-    20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS", 23: "IQ3_XXS", 24: "IQ1_S",
-    25: "IQ4_NL", 26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S", 29: "IQ2_M",
-    30: "IQ4_XS", 31: "IQ1_M", 32: "BF16", 38: "MXFP4",
-}
-
-
-def _read_gguf_file_type(path: Path) -> int | None:
-    """Read general.file_type from a GGUF header without loading tensors."""
-    try:
-        with path.open("rb") as f:
-            hdr = f.read(24)
-            if len(hdr) != 24:
-                return None
-            magic, _ver, _nt, n_kv = struct.unpack("<IIQQ", hdr)
-            if magic != 0x46554747 or n_kv > 65536:
-                return None
-            for _ in range(n_kv):
-                raw_len = f.read(8)
-                if len(raw_len) != 8:
-                    return None
-                (klen,) = struct.unpack("<Q", raw_len)
-                if klen > 1024:
-                    return None
-                key = f.read(klen).decode("utf-8", "replace")
-                raw_ty = f.read(4)
-                if len(raw_ty) != 4:
-                    return None
-                (ty,) = struct.unpack("<I", raw_ty)
-                if ty == 9:
-                    arr_hdr = f.read(12)
-                    if len(arr_hdr) != 12:
-                        return None
-                    ety, cnt = struct.unpack("<IQ", arr_hdr)
-                    if ety == 8:
-                        for _ in range(cnt):
-                            sl = f.read(8)
-                            if len(sl) != 8:
-                                return None
-                            (n,) = struct.unpack("<Q", sl)
-                            f.seek(n, os.SEEK_CUR)
-                    elif ety in _GGUF_SCALARS:
-                        f.seek(cnt * struct.calcsize(_GGUF_SCALARS[ety]), os.SEEK_CUR)
-                    else:
-                        return None
-                elif ty == 8:
-                    sl = f.read(8)
-                    if len(sl) != 8:
-                        return None
-                    (n,) = struct.unpack("<Q", sl)
-                    f.seek(n, os.SEEK_CUR)
-                elif ty in _GGUF_SCALARS:
-                    fmt = "<" + _GGUF_SCALARS[ty]
-                    raw_v = f.read(struct.calcsize(fmt))
-                    if len(raw_v) != struct.calcsize(fmt):
-                        return None
-                    val = struct.unpack(fmt, raw_v)[0]
-                    if key == "general.file_type":
-                        return int(val)
-                else:
-                    return None
-    except (OSError, struct.error, ValueError):
-        return None
-    return None
-
-
-def detect_gguf_quant(path: Path) -> str:
-    """Return the canonical GGUF quant name (e.g. IQ4_XS) from header or filename."""
-    ftype = _read_gguf_file_type(path)
-    if ftype is not None and ftype in GGUF_FTYPE_NAMES:
-        return GGUF_FTYPE_NAMES[ftype]
-    low = path.name.lower()
-    if "iq4_xs" in low or "iq4-xs" in low:
-        return "IQ4_XS"
-    return ""
-
-
-def is_iq4_xs_gguf(path: Path) -> bool:
-    return path.suffix.lower() == ".gguf" and detect_gguf_quant(path) == "IQ4_XS"
-
-
 def _is_model(path: Path) -> bool:
     """A model directory, GGUF file, or .strata pack, told by its magic and not its name."""
     try:
@@ -1024,10 +935,6 @@ def _up_model(argv: Sequence[str]) -> int:
         cmd.extend(["--cache-type-k", args.cache_type_k])
     if args.cache_type_v:
         cmd.extend(["--cache-type-v", args.cache_type_v])
-    if (not args.kv_int8 and not args.kv and not args.cache_type_k and not args.cache_type_v
-            and is_iq4_xs_gguf(args.weights)):
-        print("splice: detected IQ4_XS GGUF; enabling q8_0 INT8 KV cache", file=sys.stderr)
-        cmd.extend(["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"])
     if args.n_ctx:
         cmd.extend(["--n-ctx", str(args.n_ctx)])
     if args.no_persist_state:

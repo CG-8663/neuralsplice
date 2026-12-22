@@ -541,6 +541,20 @@ def _probe_bin_capabilities(binp: str, timeout: float = 5.0) -> tuple[bool, bool
     return linked, verify_ok
 
 
+def _probe_llama_kv(binp: str, timeout: float = 5.0) -> tuple[str, ...]:
+    """KV precisions ls-worker-llamacpp accepts. Builds from before the
+    --cache-type flags exit with "unknown arg" on them; current builds parse
+    the flag and stop at the required-argument check, before any model load."""
+    exe = binp if os.path.isfile(binp) else shutil.which(binp)
+    try:
+        proc = subprocess.run(
+            [exe or binp, "--cache-type-k", "q8_0"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, errors="replace", timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return ("fp16", "int8")  # unrunnable binaries fail at spawn, as before
+    return ("fp16",) if "unknown arg" in proc.stderr else ("fp16", "int8")
+
+
 def probe_engines() -> dict:
     """{engine: {'spawnable': bool, 'kind': 'bin'|'py', 'verify': bool}}.
     Spawnable = the binary (or python + worker script) actually exists here
@@ -568,6 +582,8 @@ def probe_engines() -> dict:
                  and os.path.isfile(worker))
         verify = bool(spec.get("verify"))
         kv_precisions: tuple[str, ...] = ("fp16", "int8") if eng in ("llamacpp", "llamacpp-cpu") else ("fp16",)
+        if bin_ok and spec.get("bin") == "ls-worker-llamacpp":
+            kv_precisions = _probe_llama_kv(binp)
         if spec.get("probe_capabilities"):
             if bin_ok and binp:
                 ok, verify, kv_precisions = _probe_bin_capability_details(binp)

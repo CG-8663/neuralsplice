@@ -125,17 +125,19 @@ def test_external_patch_budget():
     prefill = ROOT / "layer-splice/native/strata-q4-prefill.patch"
     parity = ROOT / "layer-splice/native/strata-q4-parity.patch"
     winexact = ROOT / "layer-splice/native/strata-q4-sm86-win-exact.patch"
+    kvint8 = ROOT / "layer-splice/native/strata-q4-prefix-int8.patch"
     assert len(visitor.read_bytes().splitlines()) <= 99
     assert len(prefill.read_bytes().splitlines()) <= 257
     assert len(parity.read_bytes().splitlines()) <= 42
     assert len(winexact.read_bytes().splitlines()) <= 260
+    assert len(kvint8.read_bytes().splitlines()) <= 35
     # Upstream the next adapter or retire equivalent patch surface first.
     # Count raised 16 -> 17 and budget 11418 -> 11703: llama-chonk-mtp2.patch
     # (+285) adds the NemoChonk MTP-2 overlay on top of the upstream
     # V3sr/chonk.cpp v1.1 patch at llama.cpp 80ca635e — moe_prefetch_active,
     # the GDP rollback oracle, and the worker gates. Measured adapter total
     # excluding the Q4Lite patches is 11703.
-    patches = [ROOT / p for p in tracked_files(ROOT, "*.patch") if ROOT / p not in (visitor, prefill, parity, winexact)]
+    patches = [ROOT / p for p in tracked_files(ROOT, "*.patch") if ROOT / p not in (visitor, prefill, parity, winexact, kvint8)]
     assert len(patches) <= 17
     # Budget raised 9700 -> 9932: #31's llama-cuda-verify.patch adds +72 plain
     # delta-net op for ubatches with nothing to replay, +54 a graph arena for

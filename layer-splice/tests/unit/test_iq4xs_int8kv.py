@@ -234,3 +234,26 @@ def test_admission_path_separates_fp16_and_int8_kv(tmp_path: Path):
     assert persist_state.admission_path(prof, route, base, env=env) != persist_state.admission_path(
         prof, route, q8, env=env
     )
+
+
+@pytest.mark.parametrize("stderr,want", [
+    ("ls-worker-llamacpp: unknown arg", ("fp16",)),
+    ("ls-worker-llamacpp: required: --model --session --layers lo:hi", ("fp16", "int8")),
+])
+def test_llama_worker_kv_probe(tmp_path: Path, stderr, want):
+    worker = tmp_path / "ls-worker-llamacpp"
+    worker.write_text(f"#!/bin/sh\necho '{stderr}' >&2\nexit 1\n")
+    worker.chmod(stat.S_IRWXU)
+    assert auto_router._probe_llama_kv(str(worker)) == want
+
+
+def test_stale_llama_worker_serves_f16_on_zero_flag_and_refuses_explicit(tmp_path: Path, capsys):
+    prof = auto_router.profile_gguf(str(_write_gguf(tmp_path / "m-IQ4_XS.gguf", file_type=30)))
+    route = auto_router.Route(mode="monolith", engine="llamacpp", verify=True)
+    stale = {"llamacpp": {"kv_precisions": ("fp16",)}}
+    worker, native, meta = splice_cli.resolve_kv_cache(prof, route, argparse.Namespace(), stale)
+    assert (worker, native) == ([], [])
+    assert meta == {"k": "f16", "v": "f16", "auto": False}
+    assert "rebuild" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="rebuild"):
+        splice_cli.resolve_kv_cache(prof, route, argparse.Namespace(kv_int8=True), stale)
