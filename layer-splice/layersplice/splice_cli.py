@@ -57,7 +57,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import adapters, admission, auto_router, persist_state, release_models
+from . import adapters, admission, auto_router, llama_kv, persist_state, release_models
 from .checkout import LS_ROOT
 
 XKV = LS_ROOT.parent / "xkv-bridge"
@@ -734,6 +734,21 @@ def _norm_llama_kv(raw: str, flag: str) -> str:
     return val
 
 
+def _parked_root_int8_kv(p: auto_router.ModelProfile, n_ctx: int) -> tuple[int, int, int] | None:
+    """GGUF-only: symmetric q8_0 KV when the f16 KV footprint at n_ctx exceeds
+    the worker's parked-root snapshot budget but q8_0 fits — INT8 KV is what
+    makes large-prefix (240K-class) LSP1_ROOT_SNAP reuse possible for this
+    quant. Returns (f16_bytes, q8_bytes, budget) when the gate fires."""
+    if getattr(p, "fmt", "") != "gguf" or n_ctx <= 0:
+        return None
+    f16 = llama_kv.kv_total_bytes(p, n_ctx, "f16", "f16")
+    q8 = llama_kv.kv_total_bytes(p, n_ctx, "q8_0", "q8_0")
+    budget = llama_kv.host_root_limit()
+    if f16 > budget and 0 < q8 <= budget:
+        return f16, q8, budget
+    return None
+
+
 def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
                      engines: dict | None = None) -> tuple[list[str], list[str], dict]:
     """Resolve KV cache precision flags for worker and native reference arms.
@@ -741,7 +756,10 @@ def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
     Zero-flag IQ4_XS GGUF models on llama.cpp workers automatically enable
     q8_0 INT8 KV on both ls-worker-llamacpp and the native llama-server arm
     (with flash attention on) so exactness calibration compares matched KV
-    precision. Explicit --kv fp16 or --cache-type-k/--cache-type-v always win.
+    precision. Any other GGUF quant gets the same treatment when its f16 KV
+    footprint at the requested context would exceed the parked-root snapshot
+    budget but q8_0 fits. Explicit --kv fp16 or --cache-type-k/--cache-type-v
+    always win.
     """
     kv_int8 = bool(getattr(args, "kv_int8", False))
     kv_mode = (getattr(args, "kv", "") or "").strip().lower()
@@ -786,6 +804,15 @@ def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
     elif auto_router.is_iq4_xs(p) is True:
         tk, tv = "q8_0", "q8_0"
         auto = True
+    elif (parked := _parked_root_int8_kv(
+            p, getattr(args, "n_ctx", 0) or auto_router.default_context(p))) is not None:
+        tk, tv = "q8_0", "q8_0"
+        auto = True
+        gib = float(1 << 30)
+        print(f"[splice] {getattr(p, 'quant_name', '') or 'GGUF'}: f16 KV at this context is "
+              f"~{parked[0] / gib:.1f} GiB, over the ~{parked[2] / gib:.1f} GiB "
+              f"parked-root budget; q8_0 INT8 KV (~{parked[1] / gib:.1f} GiB) "
+              f"enables prefix snapshot reuse", file=sys.stderr)
     else:
         tk, tv = "f16", "f16"
     if tk == "f16" and tv == "f16":
@@ -795,7 +822,8 @@ def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
         rebuild = "rebuild it (make -C layer-splice/native ls-worker-llamacpp)"
         if not auto:
             raise ValueError(f"installed ls-worker-llamacpp predates the KV cache flags; {rebuild} or drop them")
-        print(f"[splice] IQ4_XS: installed ls-worker-llamacpp predates q8_0 KV, serving f16; {rebuild} to enable it",
+        label = getattr(p, "quant_name", "") or Path(getattr(p, "path", "model") or "model").stem
+        print(f"[splice] {label}: installed ls-worker-llamacpp predates q8_0 KV, serving f16; {rebuild} to enable it",
               file=sys.stderr)
         return [], [], {"k": "f16", "v": "f16", "auto": False}
     worker_flags = ["--cache-type-k", tk, "--cache-type-v", tv]
