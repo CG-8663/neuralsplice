@@ -629,8 +629,9 @@ pub fn main(init: std.process.Init) !void {
         var drive_env: [256]u8 = undefined;
         const end_last = os.getEnvBuf("LS_DRIVE_NO_END", &drive_env) == null;
         var res: driver.PipeResult = undefined;
+        var drive_reflex = driver.ManagedReflex{};
         if (managed) {
-            res = try driver.runManagedPipeline(gpa, drv_in, out_ch, &chunks, n_decode, if (spec_k > 0) spec_k else 2, end_last, hooks);
+            res = try driver.runManagedPipeline(gpa, drv_in, out_ch, &chunks, n_decode, if (spec_k > 0) spec_k else 2, end_last, hooks, &drive_reflex);
         } else if (mc) |*m| {
             res = try driver.runSteeredSpecPipeline(gpa, drv_in, out_ch, &chunks, ids, n_decode, if (drafter) |*d| d else null, alt_target, router_ptr, m, end_last, hooks);
         } else if (spec_k > 0) {

@@ -367,6 +367,8 @@ pub const Session = struct {
     root_n: usize = 0,
     root_epoch: u64 = 0,
     root_owner: ?[32]u8 = null,
+    /// Neural Reflex draft/park memory across requests (managed decode).
+    managed_reflex: driver.ManagedReflex = .{},
 };
 
 /// Per-engine-arm live counters surfaced on /v1/splice/stats
@@ -1218,7 +1220,7 @@ fn runPipelineHooked(
         return driver.runSampledPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, request, hooks);
     }
     switch (pipePath(cfg, session)) {
-        .managed => return driver.runManagedPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, spec_k, false, hooks),
+        .managed => return driver.runManagedPipeline(alloc, session.drv_in, session.stage_out, &chunks, n_max, spec_k, false, hooks, &session.managed_reflex),
         .steered => {
             const result = try driver.runSteeredSpecPipeline(alloc, session.drv_in, session.stage_out, &chunks, ids, n_max, session.drafter, session.alt_target, session.comp_router, session.mc.?, false, hooks);
             if (draft_arm) |ix| {
