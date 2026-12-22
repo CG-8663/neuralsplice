@@ -73,6 +73,23 @@ def test_join_checked_requires_real_mapping(weight_file, tmp_path):
     assert inodes == []  # mapping closed -> no live entry
 
 
+def test_windows_lock_grows_an_empty_registry(tmp_path):
+    """msvcrt.locking cannot lock a byte past EOF. A new share table is empty."""
+    path = tmp_path / "empty.json"
+    path.write_bytes(b"")
+    with path.open("a+b") as handle:
+        wshare._win_lock_span(handle)
+        assert handle.tell() == 0
+        assert path.stat().st_size >= 1
+        assert handle.read() == b"{}"
+
+
+def test_mapped_inodes_missing_proc_is_unmapped(tmp_path):
+    weight = tmp_path / "w.bin"
+    weight.write_bytes(b"x")
+    assert wshare.mapped_inodes(2**31 - 1, weight) == []
+
+
 def test_mapped_inodes_reports_dev_ino(weight_file):
     st = os.stat(weight_file)
     with wshare.SharedWeights.open(weight_file):

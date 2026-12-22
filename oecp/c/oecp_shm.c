@@ -7,11 +7,16 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#if defined(_WIN32)
+#error "oecp_shm.c is the POSIX cxl_shm fabric (mmap, flock, msync). Windows maps with CreateFileMappingW in layer-splice; do not compile this file for Win32."
+#endif
 
 /* Header cache-line offsets */
 #define OFF_MAGIC          0u
@@ -261,6 +266,13 @@ oecp_status_t oecp_cxl_shm_create(const char *path,
         return OECP_ERR_CAPACITY;
     }
     region_size = data_offset + aligned_cap;
+    /* Win32 off_t is 32-bit unless large-file macros are set. A truncating
+     * cast would ftruncate a short file and then mmap the caller's size. */
+    if (region_size > (uint64_t)SIZE_MAX
+        || (off_t)region_size < 0
+        || (uint64_t)(off_t)region_size != region_size) {
+        return OECP_ERR_CAPACITY;
+    }
 
     old_umask = umask(0177);
     fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);

@@ -164,6 +164,54 @@ def test_both_scripts_enforce_fixed_payload_allowlist_and_manifest_hygiene():
     assert '"splice.exe"' in pkg_text and '"ls-worker-llamacpp.exe"' in pkg_text
 
 
+def test_release_bundle_verifier_checks_sums_and_contents():
+    import hashlib
+    import io
+    import sys
+    import tempfile
+    import zipfile
+
+    sys.path.insert(0, str(REPO / "packaging" / "windows"))
+    from verify_bundle import BundleError, verify_windows_bundle
+
+    names = (
+        "splice.exe",
+        "ls-worker-llamacpp.exe",
+        "splice-core.exe",
+        "splice-engine-door.exe",
+        "splice-heat-replay.exe",
+        "splm-dump.exe",
+        "tier2-shm-tool.exe",
+        "splice-windows-smoke.ps1",
+    )
+    files = {name: b"MZ" + name.encode() for name in names if name.endswith(".exe")}
+    files["splice-windows-smoke.ps1"] = b"Write-Host ok\n"
+    lines = [f"{hashlib.sha256(files[name]).hexdigest()} *{name}" for name in names]
+    files["SHA256SUMS"] = ("\n".join(lines) + "\n").encode()
+
+    def zipped(payload):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for name, body in payload.items():
+                zf.writestr(name, body)
+        return buf.getvalue()
+
+    with tempfile.TemporaryDirectory() as td:
+        good = Path(td) / "bundle.zip"
+        good.write_bytes(zipped(files))
+        verify_windows_bundle(good)
+        bad = dict(files)
+        bad["splice.exe"] = b"MZ-tampered"
+        tampered = Path(td) / "tampered.zip"
+        tampered.write_bytes(zipped(bad))
+        try:
+            verify_windows_bundle(tampered)
+        except BundleError as exc:
+            assert "SHA256SUMS" in str(exc)
+        else:
+            raise AssertionError("tampered zip was accepted")
+
+
 def test_windows_zip_workflow_bundles_worker_beside_splice_exe():
     wf = REPO / ".github" / "workflows" / "windows-zip.yml"
     assert wf.is_file(), "Windows zip workflow missing"
