@@ -1276,6 +1276,12 @@ def test_readiness_fails_when_ready_is_401_despite_healthy_direct_health(fake_do
     {"healthy": False},
     {"status": "error"},
     {"status": "unhealthy"},
+    {"status": "loading", "loaded": False},
+    {"ready": False},
+    {"error": "not serving"},
+    {},
+    {"status": "ok", "ready": False},
+    {"status": "ok", "loaded": False},
 ])
 def test_readiness_direct_engine_rejects_unhealthy_health_bodies(fake_door, health_body):
     """Only an absent managed endpoint (404 everywhere under /v1/splice/*)
@@ -1286,3 +1292,17 @@ def test_readiness_direct_engine_rejects_unhealthy_health_bodies(fake_door, heal
     replies["/health"] = health_body
     ok, body = service.readiness(url)
     assert ok is False
+
+
+@pytest.mark.parametrize("health_body", [
+    {"status": "ok"},
+    {"healthy": True},
+    {"ready": True},
+    {"status": "ok", "loaded": True, "version": "0.7.8"},
+])
+def test_readiness_direct_engine_accepts_positive_health_bodies(fake_door, health_body):
+    url, replies = fake_door
+    replies.pop("/v1/splice/ready")
+    replies["/health"] = health_body
+    ok, body = service.readiness(url)
+    assert ok is True and body["splice_door"] is False

@@ -471,12 +471,20 @@ def _engines_answering(base: str, timeout_s: float) -> list[str] | None:
         return None
 
 
+_HEALTHY_STATUSES = {"ok", "healthy", "ready", "serving", "running", "alive"}
+_UNHEALTHY_STATUSES = {
+    "error", "unhealthy", "failed", "failure", "down", "dead",
+    "loading", "starting", "unavailable", "busy", "not_serving",
+}
+
+
 def _direct_engine_health(base: str, timeout_s: float) -> Mapping[str, Any] | None:
     """Health body when `base` is a healthy engine with no splice door in
     front (a bare llama-server answers /health but 404s every /v1/splice/*
     path). None for a splice door — its /v1/splice/stats answers — or for
-    anything that is not plainly healthy: an unparseable or non-object
-    body, or one that explicitly reports unhealthy, is not a pass."""
+    anything that is not plainly healthy: the body must carry a positive
+    signal and no explicit negative one (see _HEALTHY/_UNHEALTHY_STATUSES).
+    """
     try:
         with urllib.request.urlopen(f"{base}/v1/splice/stats", timeout=timeout_s):
             return None  # a /v1/splice/* route exists: this is a splice door
@@ -494,13 +502,28 @@ def _direct_engine_health(base: str, timeout_s: float) -> Mapping[str, Any] | No
         return None
     if not isinstance(body, Mapping):
         return None
-    if body.get("healthy") is False:
+    # Positive health, not a denylist: the body must say something is up
+    # (status ok / healthy / ready / loaded true) and nothing may say the
+    # opposite — {"status":"ok","ready":false} and {"status":"loading",
+    # "loaded":false} are engines still coming up, not a clean bill.
+    negative = (
+        body.get("healthy") is False
+        or body.get("ready") is False
+        or body.get("loaded") is False
+        or bool(body.get("error"))
+        or (isinstance(body.get("status"), str)
+            and body["status"].strip().lower() in _UNHEALTHY_STATUSES)
+    )
+    if negative:
         return None
-    status = body.get("status")
-    if isinstance(status, str) and status.strip().lower() in {
-            "error", "unhealthy", "failed", "down", "dead"}:
-        return None
-    return body
+    positive = (
+        body.get("healthy") is True
+        or body.get("ready") is True
+        or body.get("loaded") is True
+        or (isinstance(body.get("status"), str)
+            and body["status"].strip().lower() in _HEALTHY_STATUSES)
+    )
+    return body if positive else None
 
 
 def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]]:
