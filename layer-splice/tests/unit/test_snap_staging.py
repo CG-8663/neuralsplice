@@ -1,6 +1,6 @@
 """ON_DEVICE seq-snapshot staging failure must not crash the worker.
 
-Regression for the wBG finding on neuralsplice#305: the pinned
+Regression for the ON_DEVICE staging OOM finding on neuralsplice#305: the pinned
 llama_io_write_device destructor allocated device-side staging buffers
 without null checks, and ggml_backend_tensor_copy_n dereferenced the
 null tensor buffers on staging OOM — a SIGSEGV before the worker's host
