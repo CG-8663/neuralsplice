@@ -30,6 +30,43 @@
 extern "C" {
 #endif
 
+/* C23 detection. C23 is __STDC_VERSION__ 202311L. GCC <= 13 spells the mode
+ * -std=c2x and reports 202000, so a `>= 202000L` test would claim C23 and then
+ * fail on single-argument static_assert (a C23-only spelling). Keep the
+ * threshold at the real C23 value; anything older takes the C11 path. */
+#if defined(__cplusplus)
+#define LSP1_C23 0
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define LSP1_C23 1
+#else
+#define LSP1_C23 0
+#endif
+
+/* [[nodiscard]]: standard in C23 and C++17. Under the portable C11 floor it
+ * falls back to the GNU/Clang attribute where available and to nothing
+ * otherwise, so a C11 toolchain compiles this header warning-free.
+ *
+ * One semantic difference to know: [[nodiscard]] is silenced by a `(void)`
+ * cast, while __attribute__((warn_unused_result)) is not — GCC and Clang keep
+ * warning there and only an assignment (or an `if (...)`) suppresses it. A
+ * call site that means to drop a result should bind it to a variable and cast
+ * that, which satisfies both spellings. */
+#if LSP1_C23 || (defined(__cplusplus) && __cplusplus >= 201703L)
+#define LSP1_NODISCARD [[nodiscard]]
+#elif defined(__GNUC__) || defined(__clang__)
+#define LSP1_NODISCARD __attribute__((warn_unused_result))
+#else
+#define LSP1_NODISCARD
+#endif
+
+/* Single-argument static_assert is C23; C11 requires a message. One call shape
+ * at every site, spelled the way the active standard accepts. */
+#if LSP1_C23
+#define LSP1_STATIC_ASSERT(cond) static_assert(cond)
+#else
+#define LSP1_STATIC_ASSERT(cond) _Static_assert(cond, #cond)
+#endif
+
 #define LSP1_MAGIC       0x4C535031u
 #define LSP1_ABI_VERSION 1u
 #define LSP1_HEADER_SIZE 4096u
@@ -99,22 +136,22 @@ typedef struct lsp1_channel lsp1_channel;
 
 /* Create a new channel file (producer side): truncates/creates `path`,
  * writes the header, maps capacity+header bytes. Returns NULL on error. */
-lsp1_channel *lsp1_channel_create(const char *path, const char *name,
-                                  uint64_t capacity, uint32_t dtype,
-                                  uint32_t ndim);
+LSP1_NODISCARD lsp1_channel *lsp1_channel_create(const char *path, const char *name,
+                                                 uint64_t capacity, uint32_t dtype,
+                                                 uint32_t ndim);
 
 /* Open an existing channel (consumer side): waits up to timeout_s for the
  * file to appear and be ftruncated past the header. If skip_existing, only
  * records produced AFTER this open are visible to consume (repatriation
  * mid-stream attach). Returns NULL on timeout/error. */
-lsp1_channel *lsp1_channel_open(const char *path, bool skip_existing,
-                                double timeout_s);
+LSP1_NODISCARD lsp1_channel *lsp1_channel_open(const char *path, bool skip_existing,
+                                               double timeout_s);
 
 void lsp1_channel_close(lsp1_channel *ch);
 
-uint64_t lsp1_channel_capacity(const lsp1_channel *ch);
-uint32_t lsp1_channel_dtype(const lsp1_channel *ch);   /* LSP1_DTYPE_* */
-size_t   lsp1_channel_dtype_size(const lsp1_channel *ch);
+LSP1_NODISCARD uint64_t lsp1_channel_capacity(const lsp1_channel *ch);
+LSP1_NODISCARD uint32_t lsp1_channel_dtype(const lsp1_channel *ch);   /* LSP1_DTYPE_* */
+LSP1_NODISCARD size_t   lsp1_channel_dtype_size(const lsp1_channel *ch);
 
 /* Publish one payload. Blocks (single-slot backpressure) until the consumer
  * acked the previous write. shape has up to 3 dims (extra dims must be 0).
@@ -122,9 +159,9 @@ size_t   lsp1_channel_dtype_size(const lsp1_channel *ch);
 uint32_t lsp1_produce(lsp1_channel *ch, const void *payload, uint64_t nbytes,
                       const uint32_t shape[3], uint32_t flags, bool end);
 /* Returns 1 on publication, 0 on timeout (ETIMEDOUT) or oversize (E2BIG). */
-uint32_t lsp1_produce_timeout(lsp1_channel *ch, const void *payload, uint64_t nbytes,
-                              const uint32_t shape[3], uint32_t flags, bool end,
-                              double timeout_s);
+LSP1_NODISCARD uint32_t lsp1_produce_timeout(lsp1_channel *ch, const void *payload,
+                                             uint64_t nbytes, const uint32_t shape[3],
+                                             uint32_t flags, bool end, double timeout_s);
 
 /* Wait for the next record. Returns:
  *   1  record ready (peek/ack now valid)
@@ -132,12 +169,12 @@ uint32_t lsp1_produce_timeout(lsp1_channel *ch, const void *payload, uint64_t nb
  *  -1  error
  * After this returns 1, call lsp1_peek() for a zero-copy view, then
  * lsp1_ack() when done reading. The view is valid until ack. */
-int lsp1_wait(lsp1_channel *ch, double timeout_s);
+LSP1_NODISCARD int lsp1_wait(lsp1_channel *ch, double timeout_s);
 
 /* Zero-copy view of the current record (valid between lsp1_wait()==1 and
  * lsp1_ack()). Fills shape[3], flags, and returns a pointer into the shm. */
-const void *lsp1_peek(lsp1_channel *ch, uint32_t shape[3], uint32_t *flags,
-                      uint64_t *nbytes);
+LSP1_NODISCARD const void *lsp1_peek(lsp1_channel *ch, uint32_t shape[3], uint32_t *flags,
+                                     uint64_t *nbytes);
 
 /* Copy the current record into dst (capacity dst_cap) then ack in one step.
  * Convenience = lsp1_peek + memcpy + lsp1_ack; safe default. */

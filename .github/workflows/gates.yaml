@@ -154,6 +154,34 @@ jobs:
       - name: build lsp1 mailbox (tests link the shared lib)
         run: make -C layer-splice/native
 
+      # Workbook #244: C11 is the portable floor (the Makefile's -std=c11), but the
+      # header must also stay readable by a future C23 toolchain. This is a
+      # forward-compatibility probe, not a gate: it tries every spelling the local
+      # GCC accepts and reports, never failing the job. GCC <= 13 only knows
+      # -std=c2x and reports __STDC_VERSION__ 202000 there, so the header's C23
+      # branch is exercised by the compile itself only where a real C23 compiler
+      # exists; the c11 build above stays authoritative.
+      - name: c23 forward-compatibility probe (non-blocking)
+        continue-on-error: true
+        run: |
+          set -u
+          cd layer-splice/native
+          status=0
+          for std in c23 c2x; do
+            if ! "$CC" -std="$std" -fsyntax-only -x c /dev/null 2>/dev/null; then
+              echo "::notice::c23 probe: $CC rejects -std=$std; skipping"
+              continue
+            fi
+            if "$CC" -std="$std" -O2 -Wall -Wextra -Werror -fPIC -c -o /dev/null lsp1.c; then
+              echo "::notice::c23 probe: lsp1.c compiles clean under -std=$std"
+            else
+              echo "::warning::c23 probe: lsp1.c does not compile under -std=$std (C11 floor still green)"
+              status=0  # advisory only; the c11 build above is the real gate
+            fi
+          done
+          exit $status
+        env:
+          CC: cc
       - name: keep build dirs out of squeal's change list
         run: |
           { echo ".venv/"; echo "squeal-parts/"; echo "*.pyc"; } >> .git/info/exclude

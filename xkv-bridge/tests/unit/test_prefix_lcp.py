@@ -21,6 +21,17 @@ from xkv.tensor import encode
 L, H, D = 2, 2, 8  # small layer geometry; the token axis is what is under test
 TAIL = 256
 
+# The loopback cases below drive a real handoff through transport.send. CPython
+# exposes socket.sendmsg on Unix only, so on Windows the staged sender takes its
+# sendall fallback (xkv/transport.py:_sendmsg_all) instead of the sendmsg path
+# these cases were written against; their timing and split-detection assumptions
+# do not hold there (Cranot, #289). test_transport.py covers the fallback itself,
+# so skip only the loopback cases and let the pure-numpy case above run everywhere.
+REQUIRES_SENDMSG = pytest.mark.skipif(
+    not hasattr(socket.socket, "sendmsg"),
+    reason="loopback handoff pins the Unix sendmsg staged path; see test_transport for the Windows fallback",
+)
+
 
 @pytest.mark.parametrize(("stored", "request_ids", "cap", "expected"), [
     ([1, 2, 3], [1, 2, 3], 3, 3),  # no mismatch and a mismatch at zero both yield argmax 0
@@ -87,6 +98,7 @@ def _bytes(t) -> bytes:
     return b"".join(t.data[k].tobytes() for k in sorted(t.data))
 
 
+@REQUIRES_SENDMSG
 def test_lcp_salvages_a_block_aligned_partial_prefix(tmp_path):
     """A prompt sharing only part of a cached prefix still streams just its tail."""
     n, keep = 8192, 4608  # keep = 18 full 256-token blocks, below the cached 7936
@@ -109,6 +121,7 @@ def test_lcp_salvages_a_block_aligned_partial_prefix(tmp_path):
             assert _bytes(a) == _bytes(b)
 
 
+@REQUIRES_SENDMSG
 def test_lcp_salvage_aligns_down_to_whole_blocks(tmp_path):
     """An LCP that ends inside a block salvages only complete blocks."""
     n, lcp, want = 8192, 4700, 4608
@@ -123,6 +136,7 @@ def test_lcp_salvage_aligns_down_to_whole_blocks(tmp_path):
         assert hit.desc.tail_offset_tokens == want  # 4700 tokens shared, 4608 proven
 
 
+@REQUIRES_SENDMSG
 def test_lcp_prefers_the_longest_matching_snapshot(tmp_path):
     """Among several sessions' prefixes the deepest match wins."""
     shared_long = np.arange(6144, dtype=np.int64)
@@ -139,6 +153,7 @@ def test_lcp_prefers_the_longest_matching_snapshot(tmp_path):
         assert hit.desc.tail_offset_tokens == len(shared_long)  # not the 2048-token candidate
 
 
+@REQUIRES_SENDMSG
 def test_multi_session_reuse_and_lru_eviction(tmp_path):
     """Four sessions keep four resident prefixes; a fifth evicts the least recently used."""
     n = 4096
@@ -170,6 +185,7 @@ def test_multi_session_reuse_and_lru_eviction(tmp_path):
         assert hit.desc.extra["prefix_hit"] is True  # the most recently used survived
 
 
+@REQUIRES_SENDMSG
 def test_no_shared_block_still_prefills_the_whole_prompt(tmp_path):
     """Below one shared block the request is a plain full handoff, not a wrong hit."""
     n = 4096
@@ -186,6 +202,7 @@ def test_no_shared_block_still_prefills_the_whole_prompt(tmp_path):
         assert len(cache[addr]) == 2  # both sessions' prefixes are kept
 
 
+@REQUIRES_SENDMSG
 def test_a_partial_hit_leaves_the_full_snapshot_reusable(tmp_path):
     """Slicing for a shorter prompt does not trim the longer cached prefix."""
     n, keep = 8192, 4608
@@ -207,3 +224,26 @@ def test_a_partial_hit_leaves_the_full_snapshot_reusable(tmp_path):
         assert np.array_equal(hit.tokens, full.tokens)
         for a, b in zip(hit.k + hit.v, full.k + full.v, strict=True):
             assert _bytes(a) == _bytes(b)
+
+
+def test_the_loopback_cases_skip_only_where_sendmsg_is_missing():
+    """The platform guard must be scoped, not a blanket module skip (Cranot, #289).
+
+    The first-mismatch case is pure numpy and must keep running on every platform;
+    only the loopback handoff cases depend on the Unix sendmsg staged path.
+    """
+    import inspect
+
+    def _requires_sendmsg(fn):
+        return any(getattr(m, "name", "") == "skipif" for m in getattr(fn, "pytestmark", []))
+
+    namespace = globals()
+    assert not _requires_sendmsg(namespace["test_lcp_first_mismatch"]), (
+        "the pure-numpy first-mismatch case must run on Windows too")
+    for name in ("test_lcp_salvages_a_block_aligned_partial_prefix",
+                 "test_lcp_salvage_aligns_down_to_whole_blocks",
+                 "test_lcp_prefers_the_longest_matching_snapshot",
+                 "test_multi_session_reuse_and_lru_eviction",
+                 "test_no_shared_block_still_prefills_the_whole_prompt",
+                 "test_a_partial_hit_leaves_the_full_snapshot_reusable"):
+        assert _requires_sendmsg(namespace[name]), f"{name} should carry the sendmsg guard"
