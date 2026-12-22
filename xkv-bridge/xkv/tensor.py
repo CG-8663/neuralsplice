@@ -8,6 +8,7 @@ hold them, and decode exactly when it cannot.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -31,14 +32,28 @@ def walsh_hadamard(n: int) -> np.ndarray:
     return h
 
 
-def apply_hadamard(x: np.ndarray, n: int) -> np.ndarray:
-    """y = H x on each contiguous chunk of n along the last axis (float64 accumulate)."""
+def apply_hadamard(x: np.ndarray, n: int, out: np.ndarray | None = None) -> np.ndarray:
+    """y = H x on each contiguous chunk of n along the last axis (float64 accumulate).
+
+    Works a few tokens (axis -2) at a time, so the float64 copies stay small
+    whatever the context length. out may be x itself (float32, any memory
+    layout) to rotate in place.
+    """
     if n == 0:
         return x
     h = walsh_hadamard(n).astype(np.float64)
-    shp = x.shape
-    chunks = x.astype(np.float64).reshape(*shp[:-1], shp[-1] // n, n)
-    return (chunks @ h.T).reshape(shp).astype(np.float32)
+    if out is None:
+        out = np.empty(x.shape, np.float32)
+    # Slicing, unlike reshape, is a view of any layout, so writes always land in out.
+    src, dst = np.atleast_2d(x), np.atleast_2d(out)
+    per_token = math.prod(src.shape[:-2]) * src.shape[-1]
+    step = max(1, codecs.CHUNK_VALUES // max(1, per_token))
+    for i in range(0, src.shape[-2], step):
+        part = src[..., i : i + step, :].astype(np.float64)
+        # One (D // n, n) matmul per head and token, so the sums are formed as they were unchunked.
+        y = part.reshape(*part.shape[:-1], part.shape[-1] // n, n) @ h.T
+        dst[..., i : i + step, :] = y.reshape(part.shape)
+    return out
 
 
 @dataclass
@@ -69,7 +84,8 @@ class EncodedTensor:
         else:
             raise ValueError(e)
         x = x.reshape(self.shape)
-        x = apply_hadamard(x, self.hadamard)  # H is its own inverse
+        # H is its own inverse. Every branch above built x, so it can be rotated in place.
+        x = apply_hadamard(x, self.hadamard, out=x)
         return rope.to_hf_order(x, self.dim_order)
 
 
