@@ -135,8 +135,7 @@ def test_cli_dry_run(tmp_path, capsys, monkeypatch):
 
 
 def _make_overlapping_series(tmp_path: Path) -> tuple[Path, Path]:
-    """Create a synthetic 5-patch chain where later patches edit context
-    adjacent to earlier patches (reproducing the real Strata 5-patch chain)."""
+    """Reproduce overlapping edits followed by a standalone INT8 KV patch."""
     strata = make_strata(tmp_path)
     (strata / "engine/src/q4lite/core.cu").write_text(
         "line0\nline1\nline2\nline3\nline4\nline5\n"
@@ -204,6 +203,7 @@ diff --git a/engine/src/q4lite/core.cu b/engine/src/q4lite/core.cu
  line3_p2
  line4
 """,
+        PATCH,
     ]
     for (rel, _), body in zip(strata_sdk.PATCHES, patches, strict=True):
         (root / rel).write_text(body)
@@ -216,13 +216,13 @@ def test_overlapping_series_install_then_no_build_is_idempotent(tmp_path):
     # Even dry-run on clean tree resolves the overlapping forward chain as clean.
     dry, rc = strata_sdk.install(strata, root=root, dry_run=True)
     assert rc == 0
-    assert [p["state"] for p in dry["patches"]] == ["clean"] * 5
+    assert [p["state"] for p in dry["patches"]] == ["clean"] * len(strata_sdk.PATCHES)
     assert dry["already_applied"] is False
 
-    # First real install applies all 5 patches cleanly.
+    # First real install applies the whole series in order.
     plan1, rc1 = strata_sdk.install(strata, root=root, no_build=True)
     assert rc1 == 0
-    assert len(plan1["applied"]) == 5
+    assert plan1["applied"] == [rel for rel, _ in strata_sdk.PATCHES]
     assert plan1["already_applied"] is False
 
     # Individual reverse-check on patch 0 would fail (overlapping patches 3+4),
@@ -232,7 +232,7 @@ def test_overlapping_series_install_then_no_build_is_idempotent(tmp_path):
     assert rc2 == 0
     assert plan2["applied"] == []
     assert plan2["already_applied"] is True
-    assert [p["state"] for p in plan2["patches"]] == ["applied"] * 5
+    assert [p["state"] for p in plan2["patches"]] == ["applied"] * len(strata_sdk.PATCHES)
 
     # Corrupting a patched line is still caught and refused with rc=3.
     (strata / "engine/src/q4lite/core.cu").write_text("corrupted\n")
@@ -241,13 +241,15 @@ def test_overlapping_series_install_then_no_build_is_idempotent(tmp_path):
     assert plan3["applied"] == []
 
 
-def test_overlapping_series_partial_resume(tmp_path):
+@pytest.mark.parametrize("applied_count", [2, len(strata_sdk.PATCHES) - 1])
+def test_overlapping_series_partial_resume(tmp_path, applied_count):
     strata, root = _make_overlapping_series(tmp_path)
-    for rel, _ in strata_sdk.PATCHES[:2]:
+    for rel, _ in strata_sdk.PATCHES[:applied_count]:
         subprocess.run(["git", "apply", str(root / rel)], cwd=strata, check=True)
     plan, rc = strata_sdk.install(strata, root=root, no_build=True)
     assert rc == 0
-    assert plan["applied"] == [rel for rel, _ in strata_sdk.PATCHES[2:]]
+    assert plan["applied"] == [rel for rel, _ in strata_sdk.PATCHES[applied_count:]]
+    assert (strata / "engine/src/q4lite/flag.txt").read_text() == "new\n"
     assert plan["already_applied"] is False
 
     plan_again, rc_again = strata_sdk.install(strata, root=root, no_build=True)
