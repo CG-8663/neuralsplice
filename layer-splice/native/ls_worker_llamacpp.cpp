@@ -856,6 +856,9 @@ int main(int argc, char ** argv) {
     // calibration above, which reads it.
     std::vector<uint8_t>  snap_buf;
     size_t                snap_len = 0;
+    // snap_buf may hold a HOST image (taken after an ON_DEVICE failure);
+    // restore must use the matching setter.
+    bool                  snap_host = false;
     // A watchdog rewind can cross a closed snapshot. Retain IDs, not extra KV copies.
     std::vector<uint32_t> history;
     size_t prompt_rows = 0;
@@ -879,23 +882,66 @@ int main(int argc, char ** argv) {
 #define LS_SNAP_SET_DATA(c, d, n)    (snap_on_device ? \
     llama_state_seq_set_data_ext((c), (d), (n), 0, LLAMA_STATE_SEQ_FLAGS_ON_DEVICE) : \
     llama_state_seq_set_data((c), (d), (n), 0))
+#ifdef LLAMA_LS_SEQ_STAGING_STATUS
+    // True when the last ON_DEVICE get_data returned 0 because the
+    // device-side staging allocation failed (VRAM OOM) rather than because
+    // dst was too small. Growing dst and retrying would repeat the same
+    // cudaMalloc, so the caller must take the host image instead.
+    auto snap_staging_failed = [&]() {
+        return snap_on_device && llama_ls_seq_staging_failed(ctx);
+    };
+#else
+    auto snap_staging_failed = []() { return false; };
+#endif
 #else
 #define LS_SNAP_GET_SIZE(c)          llama_state_seq_get_size((c), 0)
 #define LS_SNAP_GET_DATA(c, d, n)    llama_state_seq_get_data((c), (d), (n), 0)
 #define LS_SNAP_SET_DATA(c, d, n)    llama_state_seq_set_data((c), (d), (n), 0)
+    auto snap_staging_failed = []() { return false; };
 #endif
     auto take_snap = [&]() {
         auto _s0 = std::chrono::steady_clock::now();
-        if (snap_buf.empty())
-            snap_buf.resize(LS_SNAP_GET_SIZE(ctx));
+        snap_host = false;
+        /* The seq state grows between snaps; sizing snap_buf only when
+           empty leaves a buffer for an earlier, smaller state. get_data
+           then fails "unexpectedly reached end of buffer", and every
+           retry runs the ON_DEVICE destructor path, which reallocs the
+           device-side staging copy of every state tensor — the cudaMalloc
+           OOM seen at 240K ctx on a 24 GB card. Re-size from the CURRENT
+           get_size on every call. */
+        const size_t need = LS_SNAP_GET_SIZE(ctx);
+        if (need > snap_buf.size())
+            snap_buf.resize(need);
         // some memories report a smaller size than they serialize
-        // (hybrid meta rows): grow until the copy fits.
+        // (hybrid meta rows): grow until the copy fits. A staging
+        // allocation failure is not a capacity problem - stop growing.
         size_t wr = snap_buf.empty() ? 0 :
             LS_SNAP_GET_DATA(ctx, snap_buf.data(), snap_buf.size());
-        while (wr == 0 && snap_buf.size() < (size_t) 1 << 30) {
+        int snap_grows = 0;
+        while (wr == 0 && !snap_staging_failed() &&
+                snap_buf.size() < (size_t) 1 << 30 && snap_grows++ < 32) {
             snap_buf.resize(snap_buf.size() * 2 + 4096);
             wr = LS_SNAP_GET_DATA(ctx, snap_buf.data(), snap_buf.size());
         }
+#ifdef LLAMA_STATE_SEQ_FLAGS_ON_DEVICE
+        if (wr == 0 && snap_on_device) {
+            /* The ON_DEVICE writer keeps a device-side copy of the whole
+               seq state in mem_storage; when the tensor footprint changes
+               that staging buffer is realloc'd, and on a nearly-full card
+               the cudaMalloc fails even though the host buffer was sized
+               correctly. A HOST image needs no staging alloc — retry the
+               snapshot through the plain path once. */
+            snap_host = true;
+            const size_t hneed = llama_state_seq_get_size(ctx, 0);
+            if (hneed > snap_buf.size())
+                snap_buf.resize(hneed);
+            wr = llama_state_seq_get_data(ctx, snap_buf.data(), snap_buf.size(), 0);
+            while (wr == 0 && snap_buf.size() < (size_t) 1 << 30) {
+                snap_buf.resize(snap_buf.size() * 2 + 4096);
+                wr = llama_state_seq_get_data(ctx, snap_buf.data(), snap_buf.size(), 0);
+            }
+        }
+#endif
         if (wr == 0) die("state snapshot failed");
         snap_len = wr;
         snap_pos = pos;
@@ -1111,7 +1157,10 @@ int main(int argc, char ** argv) {
             const size_t keep = history.size() - n_trim;
             const bool restore = n_trim && snap_pos >= 0 && goal >= snap_pos;
             if (restore) {
-                if (LS_SNAP_SET_DATA(ctx, snap_buf.data(), snap_len) == 0)
+                const size_t restored = snap_host
+                    ? llama_state_seq_set_data(ctx, snap_buf.data(), snap_len, 0)
+                    : (size_t) LS_SNAP_SET_DATA(ctx, snap_buf.data(), snap_len);
+                if (restored == 0)
                     die("commit state restore failed");
                 pos = snap_pos;
             } else if (n_trim) {

@@ -1,0 +1,228 @@
+"""VRAM-aware --n-gpu-layers budgeting for llama.cpp-family workers.
+
+A 24 GB card cannot hold a 240K-context IQ4_XS trunk plus a DFlash2/MTP
+drafter plus the KV cache plus compute headroom at full offload: llama.cpp
+then dies in cudaMalloc (or the worker SIGSEGVs) mid-run instead of at a
+predictable launch. This module sizes the offload so that
+
+    weights_on_gpu(ngl) + KV_on_gpu(ngl, n_ctx, kv_k, kv_v)
+        <= vram_total - draft_model_bytes - HEADROOM
+
+where HEADROOM is ~2 GiB of compute/activation/fragmentation slack. When no
+VRAM figure is knowable (no nvidia-smi, unified memory, CPU-only hosts)
+layers_for() returns None and callers keep their legacy value.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+# Compute buffers, the verify ring, CUDA graphs and allocator slack. The
+# wiktor RTX 3090 retest peaked at 22.9 GiB of 24 GiB before the snapshot
+# staging pushed it over — 2 GiB is the observed-safe margin.
+HEADROOM_BYTES = 2 << 30
+
+# Bytes per stored element for each --cache-type-* value llama.cpp accepts
+# (ggml block formats: q4_0 18B/32, q4_1 20B/32, q5_0 22B/32, q5_1 24B/32,
+# q8_0 34B/32).
+KV_ELEM_BYTES = {
+    "f16": 2.0,
+    "fp16": 2.0,
+    "bf16": 2.0,
+    "f32": 4.0,
+    "int8": 1.0,
+    "q8_0": 34.0 / 32.0,
+    "q4_0": 18.0 / 32.0,
+    "q4_1": 20.0 / 32.0,
+    "q5_0": 22.0 / 32.0,
+    "q5_1": 24.0 / 32.0,
+}
+
+_MIB = 1024 * 1024
+
+
+def probe_vram_bytes() -> int | None:
+    """Total bytes of the primary GPU's dedicated memory, or None.
+
+    Order: LS_GPU_VRAM_BYTES (test/operator override), nvidia-smi GPU0,
+    then the roomiest amdgpu/xe sysfs pool. Unified-memory parts report no
+    dedicated pool and correctly yield None.
+    """
+    env = os.environ.get("LS_GPU_VRAM_BYTES", "").strip()
+    if env:
+        try:
+            value = int(env)
+        except ValueError:
+            value = 0
+        if value > 0:
+            return value
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        try:
+            out = subprocess.run(
+                [smi, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=15,
+            )
+            first = out.stdout.strip().splitlines()[0].strip()
+            mib = int(first.split(".")[0])
+            if mib > 0:
+                return mib * _MIB
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            pass
+    root = Path("/sys/class/drm")
+    if not root.is_dir():
+        return None
+    return _sysfs_vram_bytes(root)
+
+
+def _sysfs_vram_bytes(root) -> int | None:
+    """Largest mem_info_vram_total under a DRM sysfs root, or None.
+
+    Linux exposes the VRAM pool at cardN/device/mem_info_vram_total for
+    both amdgpu and xe; the amdgpu*/xe* vendor symlinks are a fallback.
+    """
+    devices = list(root.glob("card[0-9]*/device"))
+    for vendor in ("amdgpu", "xe"):
+        devices += list(root.glob(f"{vendor}*/device"))
+    best = 0
+    seen = set()
+    for device in devices:
+        key = os.path.realpath(device)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            total = int((device / "mem_info_vram_total").read_text().strip())
+        except (OSError, ValueError):
+            continue
+        best = max(best, total)
+    return best or None
+
+
+def file_size(path: str | os.PathLike[str] | None) -> int:
+    """Bytes of a draft/model file, 0 when absent or unknown."""
+    if not path:
+        return 0
+    try:
+        return os.path.getsize(path)
+    except (OSError, TypeError, ValueError):
+        return 0
+
+
+def _kv_elem(kind: str) -> float:
+    """Stored bytes per KV element; unknown kinds budget as f16 (safe)."""
+    return KV_ELEM_BYTES.get((kind or "").strip().lower(), 2.0)
+
+
+def kv_layer_count(p) -> int:
+    """Layers that carry a per-token KV cache at n_ctx depth.
+
+    attention_layers + sliding_layers when the profile knows the hybrid
+    layout (sliding windows are counted at full depth — conservative);
+    recurrent layers hold fixed-size state, not per-ctx KV. Unknown layouts
+    budget every layer as attention.
+    """
+    attn = getattr(p, "attention_layers", 0) or 0
+    sliding = getattr(p, "sliding_layers", 0) or 0
+    if attn or sliding:
+        return attn + sliding
+    return getattr(p, "n_layers", 0) or 0
+
+
+def _kv_per_token_layer(p, kv_k: str, kv_v: str) -> int:
+    """KV bytes per token per KV-bearing layer: K and V planes can carry
+    different head dims (head_dim_v), each at its own element size."""
+    n_kv = getattr(p, "n_kv", 0) or 0
+    head_dim = getattr(p, "head_dim", 0) or 0
+    head_dim_v = getattr(p, "head_dim_v", 0) or head_dim
+    if min(n_kv, head_dim, head_dim_v) <= 0:
+        return 0
+    return int(n_kv * (head_dim * _kv_elem(kv_k)
+                     + head_dim_v * _kv_elem(kv_v)))
+
+
+def kv_ctx_bytes(p, n_ctx: int, kv_k: str = "f16", kv_v: str = "f16") -> int:
+    """GPU KV bytes for `n_ctx` tokens across all KV-bearing layers, K+V."""
+    per_token_layer = _kv_per_token_layer(p, kv_k, kv_v)
+    if per_token_layer <= 0:
+        return 0
+    return int(kv_layer_count(p) * n_ctx * per_token_layer)
+
+
+def _layer_geometry(p) -> tuple[float, float]:
+    """(per-layer weight bytes, non-layer weight bytes) estimated from the
+    GGUF size and parameter count. Embedding + output head are the
+    non-layer share (~2*vocab*hidden params, untied worst case); they stay
+    on CPU for any partial offload and only reach the GPU at full offload,
+    which gpu_bytes_for() models via the size_bytes branch."""
+    size = float(getattr(p, "size_bytes", 0) or 0)
+    n_layers = getattr(p, "n_layers", 0) or 0
+    params_b = float(getattr(p, "params_total", 0.0) or 0.0)
+    vocab = getattr(p, "vocab", 0) or 0
+    hidden = getattr(p, "hidden", 0) or 0
+    if size <= 0 or n_layers <= 0:
+        return 0.0, 0.0
+    if params_b > 0:
+        bytes_per_param = size / (params_b * 1e9)
+        fixed_params = min(2.0 * vocab * hidden, params_b * 1e9)
+        fixed = fixed_params * bytes_per_param
+        fixed = min(fixed, size * 0.5)
+        per_layer = max(0.0, (size - fixed) / n_layers)
+        return per_layer, fixed
+    # No parameter estimate: assume a uniform per-layer split; the
+    # non-layer share is unknowable, so keep it inside the per-layer rate
+    # (slight overestimate of GPU bytes at partial offload — safe).
+    return size / n_layers, 0.0
+
+
+def gpu_bytes_for(p, ngl: int, n_ctx: int,
+                  kv_k: str = "f16", kv_v: str = "f16") -> int:
+    """Estimated device bytes for `ngl` offloaded layers of `p`."""
+    n_layers = getattr(p, "n_layers", 0) or 0
+    if n_layers <= 0 or ngl <= 0:
+        return 0
+    per_layer, _fixed = _layer_geometry(p)
+    size = float(getattr(p, "size_bytes", 0) or 0)
+    if ngl >= n_layers:
+        weights = size
+    else:
+        weights = per_layer * ngl
+    kv_layers = min(ngl, kv_layer_count(p))
+    per_token_layer = _kv_per_token_layer(p, kv_k, kv_v)
+    kv = int(kv_layers * n_ctx * per_token_layer) if per_token_layer > 0 else 0
+    return int(weights) + kv
+
+
+def layers_for(p, *, n_ctx: int, kv_k: str = "f16", kv_v: str = "f16",
+               draft_bytes: int = 0, vram_bytes: int | None = None,
+               headroom_bytes: int = HEADROOM_BYTES,
+               ceiling: int | None = None) -> int | None:
+    """Largest --n-gpu-layers that keeps the worker inside the VRAM budget.
+
+    Returns None when budgeting does not apply (no VRAM figure, unusable
+    profile, or nothing fits even at ngl=0 is still reported as 0 — a
+    CPU-resident worker beats an OOM). `ceiling` defaults to the largest
+    value the launch paths already emit (max(99, n_layers + 1)).
+    """
+    vram = vram_bytes if vram_bytes is not None else probe_vram_bytes()
+    n_layers = getattr(p, "n_layers", 0) or 0
+    if vram is None or n_layers <= 0 or getattr(p, "size_bytes", 0) <= 0:
+        return None
+    # A probed-but-exhausted card is a known zero, not an absent probe:
+    # callers keep the legacy full offload only on None.
+    if vram <= 0:
+        return 0
+    if ceiling is None:
+        ceiling = max(99, n_layers + 1)
+    ceiling = max(0, min(ceiling, max(99, n_layers + 1)))
+    budget = vram - int(draft_bytes or 0) - int(headroom_bytes)
+    if budget <= 0:
+        return 0
+    # gpu_bytes_for is non-decreasing in ngl; scan down from the ceiling.
+    for ngl in range(ceiling, -1, -1):
+        if gpu_bytes_for(p, ngl, n_ctx, kv_k, kv_v) <= budget:
+            return ngl
+    return 0

@@ -212,6 +212,13 @@ def test_external_patch_budget():
     # (cancelled and joined in ~llama_model::impl before mappings are freed;
     # readiness no longer waits on populate).
     # Measured total at this commit is 11418.
-    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11703
+    # Budget 11703 -> 11886: llama-ls-partial.patch +183 adds the ON_DEVICE
+    # seq-staging failure path — llama_io_write_device::finish() runs the
+    # deferred device copy inside state_seq_get_data's try, null-buffer
+    # guards precede ggml_backend_tensor_copy_n, and
+    # llama_ls_seq_staging_failed() lets the worker skip dst growth and take
+    # the host image instead of null-derefing or repeating the OOM alloc.
+    # Measured total at this commit is 11886.
+    assert sum(len(path.read_bytes().splitlines()) for path in patches) <= 11886
     for path in [*patches, visitor, prefill, parity, winexact]:
         assert subprocess.check_output(["git", "apply", "--numstat", str(path)], cwd=ROOT).strip(), path

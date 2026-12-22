@@ -471,12 +471,68 @@ def _engines_answering(base: str, timeout_s: float) -> list[str] | None:
         return None
 
 
+_HEALTHY_STATUSES = {"ok", "healthy", "ready", "serving", "running", "alive"}
+_UNHEALTHY_STATUSES = {
+    "error", "unhealthy", "failed", "failure", "down", "dead",
+    "loading", "starting", "unavailable", "busy", "not_serving",
+}
+
+
+def _direct_engine_health(base: str, timeout_s: float) -> Mapping[str, Any] | None:
+    """Health body when `base` is a healthy engine with no splice door in
+    front (a bare llama-server answers /health but 404s every /v1/splice/*
+    path). None for a splice door — its /v1/splice/stats answers — or for
+    anything that is not plainly healthy: the body must carry a positive
+    signal and no explicit negative one (see _HEALTHY/_UNHEALTHY_STATUSES).
+    """
+    try:
+        with urllib.request.urlopen(f"{base}/v1/splice/stats", timeout=timeout_s):
+            return None  # a /v1/splice/* route exists: this is a splice door
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            return None
+    except (OSError, ValueError):
+        return None
+    try:
+        with urllib.request.urlopen(f"{base}/health", timeout=timeout_s) as resp:
+            if resp.status != 200:
+                return None
+            body = json.loads(resp.read())
+    except (OSError, ValueError, urllib.error.HTTPError):
+        return None
+    if not isinstance(body, Mapping):
+        return None
+    # Positive health, not a denylist: the body must say something is up
+    # (status ok / healthy / ready / loaded true) and nothing may say the
+    # opposite — {"status":"ok","ready":false} and {"status":"loading",
+    # "loaded":false} are engines still coming up, not a clean bill.
+    negative = (
+        body.get("healthy") is False
+        or body.get("ready") is False
+        or body.get("loaded") is False
+        or bool(body.get("error"))
+        or (isinstance(body.get("status"), str)
+            and body["status"].strip().lower() in _UNHEALTHY_STATUSES)
+    )
+    if negative:
+        return None
+    positive = (
+        body.get("healthy") is True
+        or body.get("ready") is True
+        or body.get("loaded") is True
+        or (isinstance(body.get("status"), str)
+            and body["status"].strip().lower() in _HEALTHY_STATUSES)
+    )
+    return body if positive else None
+
+
 def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]]:
     """What `splice doctor` reports about a running front door. True only on a
     200 /v1/splice/ready — a wrong body or a dead door is False, never raised.
     The engine door's ready reply only reads its route file, so where the door
     also offers a live engine probe, a door none of whose engines answers is
-    not ready either."""
+    not ready either. A healthy engine serving WITHOUT the door (bare
+    llama-server: /health 200, /v1/splice/* 404) is clean, not a failure."""
     base = url.rstrip("/")
     try:
         request = urllib.request.Request(f"{base}/v1/splice/ready", method="GET")
@@ -497,6 +553,16 @@ def readiness(url: str, timeout_s: float = 3.0) -> tuple[bool, Mapping[str, Any]
             body = None
         if not isinstance(body, Mapping):
             body = {"error": f"HTTP {error.code}"}
+        # Only an absent managed endpoint (404) can be a healthy engine
+        # serving without the door; a 401/503 means a door or proxy IS
+        # there and simply not ready.
+        health = (_direct_engine_health(base, timeout_s)
+                  if error.code == 404 else None)
+        if health is not None:
+            return True, {"ready": True, "splice_door": False,
+                          "engine": "direct", "health": dict(health),
+                          "next": "healthy engine without the splice door — point clients at "
+                                  "it directly, or run `splice up` to put the door in front"}
         return False, body
     except (OSError, ValueError) as error:
         return False, {"error": f"{type(error).__name__}: {error}"}

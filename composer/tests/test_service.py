@@ -493,8 +493,15 @@ def fake_door():
     class Door(BaseHTTPRequestHandler):
         def do_GET(self):
             time.sleep(0.5 if replies.get("slow") == self.path else 0)
-            body = json.dumps(replies.get(self.path, {})).encode()
-            self.send_response(200 if self.path in replies else 404)
+            entry = replies.get(self.path)
+            if isinstance(entry, tuple):
+                status, payload = entry
+            elif self.path in replies:
+                status, payload = 200, entry
+            else:
+                status, payload = 404, {}
+            body = json.dumps(payload).encode()
+            self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -557,6 +564,37 @@ def test_readiness_is_false_when_the_ready_reply_is_a_string(fake_door):
     replies["/v1/splice/ready"] = "ready"
     ok, body = service.readiness(url)
     assert ok is False and "not an object" in body["error"]
+
+
+def test_readiness_is_clean_for_a_healthy_direct_engine(fake_door):
+    """A bare llama-server answers /health 200 and 404s every /v1/splice/*
+    path. `splice doctor` pointed at it used to exit 1; the engine itself
+    is healthy, so readiness is clean."""
+    url, replies = fake_door
+    replies.pop("/v1/splice/ready")          # no splice door on this port
+    replies["/health"] = {"status": "ok"}
+    ok, body = service.readiness(url)
+    assert ok is True
+    assert body["splice_door"] is False and body["health"]["status"] == "ok"
+
+
+def test_readiness_still_fails_for_a_direct_engine_that_is_not_healthy(fake_door):
+    url, replies = fake_door
+    replies.pop("/v1/splice/ready")
+    # no /health route: the port answers but nothing there is healthy
+    ok, body = service.readiness(url)
+    assert ok is False and not body.get("ready")
+
+
+def test_readiness_does_not_excuse_a_splice_door_missing_ready(fake_door):
+    """/v1/splice/stats answering means the splice door IS there — a 404
+    /v1/splice/ready on it is a real not-ready, not a direct engine."""
+    url, replies = fake_door
+    replies.pop("/v1/splice/ready")
+    replies["/v1/splice/stats"] = {"spec": {}}
+    replies["/health"] = {"status": "ok"}
+    ok, body = service.readiness(url)
+    assert ok is False
 
 
 def test_render_cli_fails_loud_when_no_mode_survives(tmp_path):
@@ -1213,3 +1251,58 @@ def test_a_missing_input_is_one_line_not_a_traceback(argv, says, native_door, tm
     err = capsys.readouterr().err
     assert err.startswith("splice: ") and err.count("\n") == 1, err
     assert says in err
+
+
+def test_readiness_fails_when_ready_is_503_despite_healthy_direct_health(fake_door):
+    """A 503 on /v1/splice/ready means SOMETHING splice-shaped is there and
+    not ready — it must not be excused as a bare engine."""
+    url, replies = fake_door
+    replies["/v1/splice/ready"] = (503, {"error": "starting"})
+    replies["/health"] = {"status": "ok"}
+    ok, body = service.readiness(url)
+    assert ok is False
+
+
+def test_readiness_fails_when_ready_is_401_despite_healthy_direct_health(fake_door):
+    url, replies = fake_door
+    replies["/v1/splice/ready"] = (401, {"error": "unauthorized"})
+    replies["/health"] = {"status": "ok"}
+    ok, body = service.readiness(url)
+    assert ok is False
+
+
+@pytest.mark.parametrize("health_body", [
+    False,
+    {"healthy": False},
+    {"status": "error"},
+    {"status": "unhealthy"},
+    {"status": "loading", "loaded": False},
+    {"ready": False},
+    {"error": "not serving"},
+    {},
+    {"status": "ok", "ready": False},
+    {"status": "ok", "loaded": False},
+])
+def test_readiness_direct_engine_rejects_unhealthy_health_bodies(fake_door, health_body):
+    """Only an absent managed endpoint (404 everywhere under /v1/splice/*)
+    plus a plainly healthy /health body passes; explicit unhealthy bodies
+    and non-object replies do not."""
+    url, replies = fake_door
+    replies.pop("/v1/splice/ready")
+    replies["/health"] = health_body
+    ok, body = service.readiness(url)
+    assert ok is False
+
+
+@pytest.mark.parametrize("health_body", [
+    {"status": "ok"},
+    {"healthy": True},
+    {"ready": True},
+    {"status": "ok", "loaded": True, "version": "0.7.8"},
+])
+def test_readiness_direct_engine_accepts_positive_health_bodies(fake_door, health_body):
+    url, replies = fake_door
+    replies.pop("/v1/splice/ready")
+    replies["/health"] = health_body
+    ok, body = service.readiness(url)
+    assert ok is True and body["splice_door"] is False

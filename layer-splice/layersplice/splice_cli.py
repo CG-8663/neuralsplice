@@ -57,7 +57,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import adapters, admission, auto_router, llama_kv, persist_state, release_models
+from . import adapters, admission, auto_router, gpu_budget, llama_kv, persist_state, release_models
 from .checkout import LS_ROOT
 
 XKV = LS_ROOT.parent / "xkv-bridge"
@@ -1785,6 +1785,24 @@ def serve(args) -> int:
                     or (p.arch == "nemochonk" and p.nextn_layers in (1, 2)))
     n_layers = getattr(p, "n_layers", 0)
     native_ngl = 0 if r.engine == "llamacpp-cpu" else max(99, (n_layers if isinstance(n_layers, int) else 0) + 1)
+    # VRAM-aware offload: on a card that cannot hold weights + KV(n_ctx) +
+    # drafter + ~2 GiB compute slack, a blind full offload dies in cudaMalloc
+    # or SIGSEGVs mid-run (the 240K RTX 3090 retest). Probe once; when no
+    # dedicated VRAM figure exists every budget call returns None and the
+    # legacy values stand.
+    vram_bytes = gpu_budget.probe_vram_bytes()
+    draft_bytes = max(gpu_budget.file_size(r.draft_model),
+                      gpu_budget.file_size(getattr(args, "draft_model", "")))
+    native_draft_bytes = draft_bytes
+    for _spec, _gguf in candidates:
+        native_draft_bytes = max(native_draft_bytes, gpu_budget.file_size(_gguf))
+    if vram_bytes and r.engine != "llamacpp-cpu":
+        budgeted = gpu_budget.layers_for(
+            p, n_ctx=args.n_ctx, kv_k=kv_meta["k"], kv_v=kv_meta["v"],
+            draft_bytes=native_draft_bytes, vram_bytes=vram_bytes,
+            ceiling=native_ngl)
+        if budgeted is not None:
+            native_ngl = budgeted
     commands = native_commands(args, draft, embedded_mtp=embedded_mtp,
                                candidates=candidates, kv_flags=kv_native_flags,
                                stock_gguf=not (getattr(p, "fmt", "") == "gguf" and
@@ -1822,7 +1840,13 @@ def serve(args) -> int:
     if args.hot_experts and r.mode != "monolith":
         print("--hot-experts requires a full CPU worker", file=sys.stderr)
         return 2
-    plan = auto_router.emit_plan(p, r, session, args.n_ctx, args.alt_target)
+    gpu_plan = None
+    if vram_bytes:
+        gpu_plan = {"vram_bytes": vram_bytes, "kv_k": kv_meta["k"],
+                    "kv_v": kv_meta["v"], "headroom": gpu_budget.HEADROOM_BYTES,
+                    "draft_bytes": draft_bytes, "n_ctx": args.n_ctx}
+    plan = auto_router.emit_plan(p, r, session, args.n_ctx, args.alt_target,
+                                 gpu=gpu_plan)
     if kv_worker_flags:
         model_path = getattr(p, "path", None)
         for st in plan["stages"]:
