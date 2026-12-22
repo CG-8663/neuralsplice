@@ -132,13 +132,23 @@ def kv_layer_count(p) -> int:
     return getattr(p, "n_layers", 0) or 0
 
 
-def kv_ctx_bytes(p, n_ctx: int, kv_k: str = "f16", kv_v: str = "f16") -> int:
-    """GPU KV bytes for `n_ctx` tokens across all KV-bearing layers, K+V."""
+def _kv_per_token_layer(p, kv_k: str, kv_v: str) -> int:
+    """KV bytes per token per KV-bearing layer: K and V planes can carry
+    different head dims (head_dim_v), each at its own element size."""
     n_kv = getattr(p, "n_kv", 0) or 0
     head_dim = getattr(p, "head_dim", 0) or 0
-    if min(n_ctx, n_kv, head_dim) <= 0:
+    head_dim_v = getattr(p, "head_dim_v", 0) or head_dim
+    if min(n_kv, head_dim, head_dim_v) <= 0:
         return 0
-    per_token_layer = n_kv * head_dim * (_kv_elem(kv_k) + _kv_elem(kv_v))
+    return int(n_kv * (head_dim * _kv_elem(kv_k)
+                     + head_dim_v * _kv_elem(kv_v)))
+
+
+def kv_ctx_bytes(p, n_ctx: int, kv_k: str = "f16", kv_v: str = "f16") -> int:
+    """GPU KV bytes for `n_ctx` tokens across all KV-bearing layers, K+V."""
+    per_token_layer = _kv_per_token_layer(p, kv_k, kv_v)
+    if per_token_layer <= 0:
+        return 0
     return int(kv_layer_count(p) * n_ctx * per_token_layer)
 
 
@@ -181,12 +191,8 @@ def gpu_bytes_for(p, ngl: int, n_ctx: int,
     else:
         weights = per_layer * ngl
     kv_layers = min(ngl, kv_layer_count(p))
-    n_kv = getattr(p, "n_kv", 0) or 0
-    head_dim = getattr(p, "head_dim", 0) or 0
-    kv = 0
-    if min(n_ctx, n_kv, head_dim, kv_layers) > 0:
-        per_token_layer = n_kv * head_dim * (_kv_elem(kv_k) + _kv_elem(kv_v))
-        kv = int(kv_layers * n_ctx * per_token_layer)
+    per_token_layer = _kv_per_token_layer(p, kv_k, kv_v)
+    kv = int(kv_layers * n_ctx * per_token_layer) if per_token_layer > 0 else 0
     return int(weights) + kv
 
 

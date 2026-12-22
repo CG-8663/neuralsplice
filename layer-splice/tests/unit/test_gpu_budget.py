@@ -159,3 +159,30 @@ def test_sysfs_vram_bytes_finds_cardN_device(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
     assert gpu_budget._sysfs_vram_bytes(empty) is None
+
+
+def test_kv_sizing_uses_head_dim_v_for_v_plane():
+    """K and V planes can carry different head dims (GQA-style profiles):
+    sizing V with head_dim undercounts the cache and over-offloads."""
+    p = _prof(n_layers=32, n_kv=8, head_dim=128, head_dim_v=256)
+    # per token per layer: 8 * (128*2B K + 256*2B V) = 6144 B
+    assert gpu_budget.kv_ctx_bytes(p, 65536) == 32 * 65536 * 8 * (128 * 2 + 256 * 2)
+    per_layer = gpu_budget._kv_per_token_layer(p, "f16", "f16")
+    assert per_layer == 8 * (128 * 2 + 256 * 2)
+    # no head_dim_v on the profile: V falls back to the K head dim
+    same = _prof(n_layers=32, n_kv=8, head_dim=128)
+    assert gpu_budget.kv_ctx_bytes(same, 65536) == 32 * 65536 * 8 * (128 * 2 + 128 * 2)
+
+
+def test_layers_for_and_emit_plan_count_wider_v_heads():
+    """wBM repro: 8 GiB weights, 32 layers, n_kv=8, hd=128, hd_v=256,
+    64K ctx f16, 18 GiB card -> K=4 GiB + V=8 GiB KV, 20 GiB at full
+    offload; only 25 layers fit under the 2 GiB headroom, not 99."""
+    p = _prof(n_layers=32, n_kv=8, head_dim=128, head_dim_v=256,
+              size_bytes=8 << 30)
+    assert gpu_budget.layers_for(p, n_ctx=65536, vram_bytes=18 << 30) == 25
+    r = ar.Route(mode="monolith", engine="llamacpp")
+    gpu = {"vram_bytes": 18 << 30, "kv_k": "f16", "kv_v": "f16",
+           "headroom": 2 << 30, "draft_bytes": 0, "n_ctx": 65536}
+    plan = ar.emit_plan(p, r, "t", n_ctx=65536, gpu=gpu)
+    assert _ngl(plan["stages"][0]["argv"]) == "25"
