@@ -294,7 +294,16 @@ def _advertise(entries, ids, claim: int, block: int = PREFIX_BLOCK_TOKENS):
         return None
     if end == len(snap.tokens) // 4:
         return key, snap
-    sliced = wire.slice_prefix(snap, end)
+    try:
+        sliced = wire.slice_prefix(snap, end)
+    except ssd_kv.KVReadError:
+        # same-length disk corruption surfaces here, before the receive handler can
+        # retry: evict the damaged snapshot and offer nothing (full fetch instead)
+        if entries is not None:
+            old = entries.pop(key, None)
+            if old is not None:
+                ssd_kv.release(old)
+        return None
     return (key[0], wire.slice_digest(snap, end, ids)), sliced
 
 

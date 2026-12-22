@@ -256,6 +256,17 @@ class ColdStore:
             for path in sorted(self.root.iterdir()):
                 if path.name == ".lock":
                     continue
+                if path.name.startswith(".") and path.name.endswith(".tmp"):
+                    # a writer temp: .<64 hex>.<8 hex>.tmp or .<64 hex>.manifest.<8 hex>.tmp;
+                    # only sweep names the writer actually mints so foreign .tmp files survive
+                    body = path.name[1:-4].split(".")
+                    if (len(body) in (2, 3) and len(body[0]) == 64
+                            and all(ch in "0123456789abcdef" for ch in body[0].lower())
+                            and (len(body) == 2 or body[1] == "manifest")
+                            and len(body[-1]) == 8
+                            and all(ch in "0123456789abcdef" for ch in body[-1])):
+                        path.unlink(missing_ok=True)
+                    continue
                 stem, dot, ext = path.name.rpartition(".")
                 if not dot or ext not in ("bin", "json"):
                     continue  # not ours: .keep, model.bin and friends are never touched

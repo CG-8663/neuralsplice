@@ -11,6 +11,7 @@ import json
 import os
 import threading
 
+import time
 import numpy as np
 import pytest
 import test_prefix_residency_e2e as residency
@@ -355,7 +356,7 @@ def test_the_service_hands_its_cold_store_to_every_remote_request(prefill_node, 
 
 
 def test_scan_never_touches_files_the_protocol_does_not_own(tmp_path):
-    """wBM blocker 1: the startup sweep must leave unrelated files (.keep, settings.json, model.bin) alone."""
+    """The startup sweep must leave unrelated files (.keep, settings.json, model.bin) alone."""
     directory = tmp_path / "cold"
     directory.mkdir()
     keep = directory / ".keep"
@@ -373,7 +374,7 @@ def test_scan_never_touches_files_the_protocol_does_not_own(tmp_path):
 
 
 def test_a_corrupted_partial_degrades_to_a_cache_miss(tmp_path):
-    """wBM blockers 2+3: a truncated data file (digest mismatch) and a bad span in the manifest must
+    """A truncated data file (digest mismatch) and a bad span in the manifest must
     both degrade to a cache miss at seed time - never KVReadError, never ValueError."""
     directory = tmp_path / "cold"
     store = cold_store.ColdStore(str(directory))
@@ -414,7 +415,7 @@ def test_a_corrupted_partial_degrades_to_a_cache_miss(tmp_path):
 
 
 def test_a_missing_data_file_degrades_to_a_cache_miss_without_leaking(tmp_path):
-    """wBM blocker 4: a manifest whose data file is gone must not raise FileNotFoundError out of
+    """A manifest whose data file is gone must not raise FileNotFoundError out of
     seeding, and must not leak the live key."""
     directory = tmp_path / "cold"
     store = cold_store.ColdStore(str(directory))
@@ -431,3 +432,60 @@ def test_a_missing_data_file_degrades_to_a_cache_miss_without_leaking(tmp_path):
         assert "c" * 64 not in store.scan()  # the ghost entry was swept, not left live
     finally:
         store.close()
+
+
+def test_writer_temp_files_are_swept_and_foreign_ones_kept(tmp_path):
+    """Startup sweeps the writer's .<64hex>.[manifest.]<8hex>.tmp names; a foreign .tmp survives."""
+    directory = tmp_path / "cold"
+    store = cold_store.ColdStore(str(directory))
+    _keep(store, "a" * 64)
+    store.close()
+    good = _newest(store)
+    tmp_data = directory / f".{good.prefix_hash}.1234abcd.tmp"
+    tmp_manifest = directory / f".{good.prefix_hash}.manifest.beef00ff.tmp"
+    foreign = directory / ".half-written.tmp"
+    for path in (tmp_data, tmp_manifest, foreign):
+        path.write_bytes(b"partial write")
+    store = cold_store.ColdStore(str(directory))
+    try:
+        assert list(store.scan()) == [good.prefix_hash]
+    finally:
+        store.close()
+    assert not tmp_data.exists() and not tmp_manifest.exists()
+    assert foreign.exists()
+
+
+def test_a_same_length_corrupted_partial_hit_degrades_to_a_full_fetch(tmp_path):
+    """Same-length corruption surfaces inside the partial-hit slice, before the receive path can
+    retry: the damaged snapshot must be evicted and the whole prompt fetched without error."""
+    directory = _hit_then_restart(tmp_path)
+    data = min((path for path in directory.iterdir() if path.name.endswith(".bin")),
+               key=lambda path: path.stat().st_mtime)  # advertise walks seed order: oldest first
+    store = cold_store.ColdStore(str(directory))
+    manifest_sha = store.digest(data.stem)
+    store.close()
+    # the helper's writer thread may still be draining: corrupt until the bytes actually stick
+    import hashlib as _h
+    for _ in range(50):
+        raw = bytearray(data.read_bytes())
+        raw[20_000] ^= 0xFF  # a layer-record byte the partial slice re-reads; length unchanged
+        data.write_bytes(bytes(raw))
+        if _h.sha256(data.read_bytes()).hexdigest() != manifest_sha:
+            break
+        time.sleep(0.02)
+    assert _h.sha256(data.read_bytes()).hexdigest() != manifest_sha  # the damage is on disk
+    with residency.positional_server(tmp_path) as (_engine, addr):
+        store = cold_store.ColdStore(str(directory))
+        cache: dict = {}
+        try:
+            prompt = _prompt(30_000)
+            seq, _ = node.fetch(addr, prompt, prefix_tokens=10 * 256, prefix_cache=cache,
+                                cold_store=store)  # a partial claim: the slice must re-read the record
+            assert seq.desc.extra["prefix_hit"] is False and seq.desc.wire_start == 0
+            full, _ = node.fetch(addr, prompt)
+            _same(seq, full)
+            again, _ = node.fetch(addr, prompt, prefix_tokens=10 * 256, prefix_cache=cache,
+                                  cold_store=store)
+            _same(again, full)  # the evicted damaged copy cannot fail a second fetch
+        finally:
+            store.close()
