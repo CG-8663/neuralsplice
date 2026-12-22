@@ -58,7 +58,8 @@ def check_profiles(model):
             profile = json.loads(path.read_text())
             assert profile["engine_name"] == name
             assert profile["components"]["decode"]["p50_us"] > 0
-            assert profile["components"]["draft"]["samples"] == int(name == "llamacpp")
+            # Both names use the same worker, whose manifest declares draft:false.
+            assert profile["components"]["draft"]["samples"] == 0
     print("PASS full decode profiles for llama and generic adapter contracts")
 
 
@@ -81,9 +82,11 @@ def check_generation(post):
             assert choice["text"] == expected, choice
         assert post(prompt, max_tokens=32, stream=stream)["text"] == answer["text"]
         assert post(prompt, chat=True, max_tokens=32, stream=stream)["text"] == answer["text"]
-    for bad in (dict(temperature=0.3), dict(top_p=0.9), dict(n=2), dict(stop=[""])):
+    assert post(ids, max_tokens=3, temperature=0, top_p=0.9)["text"] == " find the value"
+    for bad in (dict(temperature=-0.1), dict(temperature=2.1), dict(top_p=0), dict(top_p=1.1),
+                dict(n=2), dict(stop=[""])):
         try:
-            post(ids, **bad)
+            post(ids, max_tokens=1, **bad)
         except urllib.error.HTTPError as e:
             assert e.code == 400
         else:
@@ -96,6 +99,8 @@ def run(model, prime, mode):
     shm = Path(f"/dev/shm/layersplice-{session}")
     children = []
     recovery = mode == "recovery"
+    # Pressure replays the 464-token prefix on a second CPU worker.
+    timeout = 2 if recovery else 60 if mode in ("pressure", "pressure-control") else 15
 
     def start(*args):
         children.append(subprocess.Popen(args, start_new_session=True))
@@ -107,7 +112,7 @@ def run(model, prime, mode):
     def post(ids, chat=False, **params):
         body = json.dumps(dict(prompt_token_ids=ids, **params)).encode()
         path = "chat/completions" if chat else "completions"
-        with urllib.request.urlopen(f"http://{addr}/v1/{path}", body, timeout=30) as r:
+        with urllib.request.urlopen(f"http://{addr}/v1/{path}", body, timeout=timeout + 15) as r:
             if not params.get("stream"):
                 reply = json.load(r)
                 assert reply["object"] == ("chat.completion" if chat else "text_completion")
@@ -131,8 +136,7 @@ def run(model, prime, mode):
         with tempfile.TemporaryDirectory() as tmp:
             extra = []
             if recovery:
-                # Deliberately start without a target. The first request must time out,
-                # respawn and retry; the next must still own valid channel handles.
+                # An expired request is never retried. Respawn repairs the next request's channels.
                 extra = ["--worker-cmd", f"./ls-worker-llamacpp --model {shlex.quote(model)} --session {session} "
                          f"--layers 0:28 --first --last --chan-in a --chan-out b --ready-file {shlex.quote(tmp)}/ready "
                          "--threads 4 --n-ctx 512 --n-gpu-layers 0", "--respawn-wait", "8"]
@@ -148,7 +152,7 @@ def run(model, prime, mode):
                 chans += ";alt_in:u32:1x512;alt_out:u32:1x151936"
                 extra = ["--alt-target", "alt_in:alt_out", "--kv-host-arm", "1", "--n-ctx", "512"]
             start("splice-core/zig-out/bin/splice-core", "serve", "--session", session,
-                  "--listen", addr, "--in", "a", "--out", "b", "--timeout", "2" if recovery else "15",
+                  "--listen", addr, "--in", "a", "--out", "b", "--timeout", str(timeout),
                   "--chans", chans,
                   "--metacontroller", "on" if mode in ("on", "recovery", "tier2", "pressure") else "off",
                   "--watchdog", "--intervene", *extra,
@@ -159,9 +163,16 @@ def run(model, prime, mode):
                     assert time.monotonic() < deadline and children[0].poll() is None
                     time.sleep(0.05)
                 ids = [40, 1079, 311]
+                try:
+                    post(ids, max_tokens=4)
+                except urllib.error.HTTPError as e:
+                    assert e.code == 504 and json.load(e)["error"] == "deadline"
+                else:
+                    raise AssertionError("missing worker should time out, not replay the request")
+                assert Path(tmp, "ready").exists()
                 a = post(ids, max_tokens=4)["token_ids"]
                 b = post(ids, max_tokens=4)["token_ids"]
-                assert a == b and len(a) == 4 and Path(tmp, "ready").exists()
+                assert a == b and len(a) == 4
                 print("PASS steered dead-target respawn + next request:", b)
                 return
             stages = [("0:1", "a", "mid", "--first"), ("1:28", "mid", "b", "--last")]
@@ -233,8 +244,8 @@ def run(model, prime, mode):
                         if action == TIER2_ACTION_ESCALATE_PRECISION:
                             assert count == 11 and offered == 0, after
                         elif action == TIER2_ACTION_ANCHOR_CHECKPOINT:
-                            # Only the buffered detokenizer can retract text.
-                            assert count == int(len(sys.argv) > 2) and offered > 0, after
+                            # Greedy requests always use a piece sink, so rollback is unsafe.
+                            assert count == 0 and offered > 0, after
                         else:
                             assert count > 0 and offered > 0, after
                     return forced
