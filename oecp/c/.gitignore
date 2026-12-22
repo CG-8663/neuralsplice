@@ -3,4 +3,6 @@
 *.so
 test_oecp
 test_oecp_asan
+test_oecp_port
+test_oecp_port_win32
 oecp-shm-cli
