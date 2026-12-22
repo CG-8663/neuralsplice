@@ -80,6 +80,11 @@ def test_smoke_script_registers_hkcu_run_and_limited_watchdog_and_cleans_up():
     assert "HIGHEST" not in text
     assert "schtasks.exe /Create" in text
     assert "schtasks.exe /Query" in text
+    # The smoke registers the REAL production /TR shape — an inert short
+    # action would pass while the real command overflows schtasks'
+    # 261-character /TR limit.
+    assert "splice-healthcheck.ps1" in text and "-ExecutionPolicy Bypass -File" in text
+    assert "watchdogAction.Length -gt 261" in text
     # finally-block cleanup unless -KeepTasks; per-run suffix avoids
     # colliding with a real installation's task/value names.
     assert "schtasks.exe /Delete" in text and "schtasks.exe /End" in text
