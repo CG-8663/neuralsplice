@@ -4,9 +4,18 @@ CFLAGS  ?= -std=c99 -O2 -Wall -Wextra -Werror -pedantic
 POSIX_FLAGS := -D_POSIX_C_SOURCE=200809L
 ASAN_FLAGS  := -std=c99 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer
 
-.PHONY: all test test-asan clean
+.PHONY: all test test-asan test-port clean
 
 all: liboecp.a test_oecp oecp-shm-cli
+
+# C11 is the portable floor for the Win32 scaffold. Existing objects stay C99.
+PORT_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -pedantic
+
+test-port: test_oecp_port.c oecp_port.h
+	$(CC) $(PORT_CFLAGS) -o test_oecp_port test_oecp_port.c
+	./test_oecp_port
+	$(CC) $(PORT_CFLAGS) -D_WIN32 -o test_oecp_port_win32 test_oecp_port.c
+	./test_oecp_port_win32
 
 oecp.o: oecp.c oecp.h
 	$(CC) $(CFLAGS) -fPIC -c -o $@ $<
@@ -37,4 +46,4 @@ test-asan: test_oecp.c oecp.c oecp_shm.c oecp.h oecp_shm.h
 	fi
 
 clean:
-	rm -f oecp.o oecp_shm.o liboecp.a liboecp.so test_oecp test_oecp_asan oecp-shm-cli
+	rm -f oecp.o oecp_shm.o liboecp.a liboecp.so test_oecp test_oecp_asan oecp-shm-cli test_oecp_port test_oecp_port_win32
