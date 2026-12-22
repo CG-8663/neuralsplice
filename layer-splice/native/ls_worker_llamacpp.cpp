@@ -882,10 +882,22 @@ int main(int argc, char ** argv) {
 #define LS_SNAP_SET_DATA(c, d, n)    (snap_on_device ? \
     llama_state_seq_set_data_ext((c), (d), (n), 0, LLAMA_STATE_SEQ_FLAGS_ON_DEVICE) : \
     llama_state_seq_set_data((c), (d), (n), 0))
+#ifdef LLAMA_LS_SEQ_STAGING_STATUS
+    // True when the last ON_DEVICE get_data returned 0 because the
+    // device-side staging allocation failed (VRAM OOM) rather than because
+    // dst was too small. Growing dst and retrying would repeat the same
+    // cudaMalloc, so the caller must take the host image instead.
+    auto snap_staging_failed = [&]() {
+        return snap_on_device && llama_ls_seq_staging_failed(ctx);
+    };
+#else
+    auto snap_staging_failed = []() { return false; };
+#endif
 #else
 #define LS_SNAP_GET_SIZE(c)          llama_state_seq_get_size((c), 0)
 #define LS_SNAP_GET_DATA(c, d, n)    llama_state_seq_get_data((c), (d), (n), 0)
 #define LS_SNAP_SET_DATA(c, d, n)    llama_state_seq_set_data((c), (d), (n), 0)
+    auto snap_staging_failed = []() { return false; };
 #endif
     auto take_snap = [&]() {
         auto _s0 = std::chrono::steady_clock::now();
@@ -901,10 +913,13 @@ int main(int argc, char ** argv) {
         if (need > snap_buf.size())
             snap_buf.resize(need);
         // some memories report a smaller size than they serialize
-        // (hybrid meta rows): grow until the copy fits.
+        // (hybrid meta rows): grow until the copy fits. A staging
+        // allocation failure is not a capacity problem - stop growing.
         size_t wr = snap_buf.empty() ? 0 :
             LS_SNAP_GET_DATA(ctx, snap_buf.data(), snap_buf.size());
-        while (wr == 0 && snap_buf.size() < (size_t) 1 << 30) {
+        int snap_grows = 0;
+        while (wr == 0 && !snap_staging_failed() &&
+                snap_buf.size() < (size_t) 1 << 30 && snap_grows++ < 32) {
             snap_buf.resize(snap_buf.size() * 2 + 4096);
             wr = LS_SNAP_GET_DATA(ctx, snap_buf.data(), snap_buf.size());
         }
