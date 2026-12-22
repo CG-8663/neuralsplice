@@ -927,8 +927,13 @@ def emit_plan(p: ModelProfile, r: Route, session: str,
             engine, model=model, layers=layers, session=session,
             chan_in=cin, chan_out=cout, first=first, last=last,
             ready=ready, extra_flags=extra or [], inherit_env=False)
-        if "--n-ctx" in adapters.SPECS[engine].get("extra", ()):
+        extra_spec = adapters.SPECS[engine].get("extra", ())
+        if "--n-ctx" in extra_spec:
             argv[argv.index("--n-ctx") + 1] = str(n_ctx)
+        if "--n-gpu-layers" in extra_spec:
+            ngl_idx = argv.index("--n-gpu-layers") + 1
+            if argv[ngl_idx] != "0" and isinstance(p.n_layers, int) and p.n_layers >= 99:
+                argv[ngl_idx] = str(p.n_layers + 1)
         return {"argv": argv, "env": env, "ready_file": ready,
                 "engine": engine, "model": model}
 

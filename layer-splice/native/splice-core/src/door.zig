@@ -86,6 +86,7 @@ const ChatReq = struct {
     max_tokens: ?usize = null,
     max_completion_tokens: ?usize = null, // the name current OpenAI clients send
     stream: bool = false,
+    ignore_eos: bool = false,
     temperature: f64 = 0,
     top_p: f64 = 1,
     seed: ?u64 = null,
@@ -1082,6 +1083,7 @@ fn runPipelineHooked(
     root: ?RootReq,
     ev: ?*RootEvidence,
     sampled: ?sampling.Request,
+    ignore_eos: bool,
 ) !driver.PipeResult {
     // A client that left while queued behind another request costs no decode at all.
     if (cancel) |c| if (c.gone(c.ctx)) return error.ClientGone;
@@ -1120,7 +1122,7 @@ fn runPipelineHooked(
     const hooks = driver.Hooks{
         .suffix = suffix,
         .sink = sink,
-        .stop_on_eog = true,
+        .stop_on_eog = !ignore_eos,
         .watch = if (wd) |*w| w else null,
         .intervene = interveneOk(cfg, session),
         .deadline_us = if (cfg.timeout_s > 0) deadline_us else null,
@@ -1236,7 +1238,7 @@ fn runPipelineHooked(
 /// the channel files so a zombie can't hold the shared memory), sleeps a
 /// bounded exponential backoff, and retries — up to cfg.respawn_max.
 /// Only retry before any stream bytes have been sent.
-fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, ids: []const u32, n_max: usize, text: *TextSink, root: ?RootReq, ev: ?*RootEvidence, sampled: ?sampling.Request) !driver.PipeResult {
+fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, ids: []const u32, n_max: usize, text: *TextSink, root: ?RootReq, ev: ?*RootEvidence, sampled: ?sampling.Request, ignore_eos: bool) !driver.PipeResult {
     const sink = driver.StepSink{ .ctx = text, .emit = TextSink.emit };
     const use_sink = text.needsPieces();
     const cancel: ?driver.Cancel = if (text.peer != null) .{ .ctx = text, .gone = TextSink.gone } else null;
@@ -1246,7 +1248,7 @@ fn driveWithRecovery(door: *Door, alloc: std.mem.Allocator, io: std.Io, cfg: *co
         // model reload must not be charged against the failed attempt's
         // deadline
         const deadline = nowUs() + @as(i128, @intFromFloat(cfg.timeout_s * 1e6));
-        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, cancel, deadline, root, ev, sampled) catch |e| {
+        return runPipelineHooked(alloc, cfg, door.session, ids, n_max, if (use_sink) &sink else null, cancel, deadline, root, ev, sampled, ignore_eos) catch |e| {
             // A disconnected session has no healthy channel to restart into: refuse at once.
             // A client that hung up stopped the decode between rounds: the worker is idle and sound.
             if (e == error.Stop or e == error.Detokenize or e == error.NoHealthyEngine or e == error.ClientGone) return e;
@@ -1883,7 +1885,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
         var seed: u64 = undefined;
         if (parsed.seed) |s| seed = s else io.random(std.mem.asBytes(&seed));
         sampler = try sampling.Sampler.init(alloc, .{ .temperature = parsed.temperature, .top_p = parsed.top_p, .seed = seed }, vocab.?.n_vocab);
-        sampled = .{ .sampler = &sampler, .eog = vocab.?.eog };
+        sampled = .{ .sampler = &sampler, .eog = if (parsed.ignore_eos) &.{} else vocab.?.eog };
     }
     var rev: RootEvidence = .{};
     const root_ev: ?*RootEvidence = if (root != null) &rev else null;
@@ -1892,11 +1894,11 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     if (parsed.stream and tools == null) {
         if (encoded) |enc| sink.reasoning = enc.template_meta.thinking_prefilled_open;
     }
-    if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root, tools, sampled);
+    if (parsed.stream) return streamRespond(alloc, io, cfg, door, &sink, req, ids, n_max, started, root, tools, sampled, parsed.ignore_eos);
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
-    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, &sink, root, root_ev, sampled) catch |e| switch (e) {
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, &sink, root, root_ev, sampled, parsed.ignore_eos) catch |e| switch (e) {
         error.ClientGone => return clientGone(),
         error.Timeout, error.Deadline => return writeJson(req, .gateway_timeout, "{\"error\":\"deadline\"}"),
         error.Detokenize => return writeJson(req, .bad_gateway, "{\"error\":\"detokenize\"}"),
@@ -1937,7 +1939,7 @@ fn route(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, 
     door.checkFloor(started, res.tokens.len);
 }
 
-fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, sink: *TextSink, req: *std.http.Server.Request, ids: []const u32, n_max: usize, started: i128, root: ?RootReq, tools: ?ChatReq, sampled: ?sampling.Request) !void {
+fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door: *Door, sink: *TextSink, req: *std.http.Server.Request, ids: []const u32, n_max: usize, started: i128, root: ?RootReq, tools: ?ChatReq, sampled: ?sampling.Request, ignore_eos: bool) !void {
     var sbuf: [8 * 1024]u8 = undefined;
     var bw = req.respondStreaming(&sbuf, .{ .respond_options = .{
         .extra_headers = &.{
@@ -1954,7 +1956,7 @@ fn streamRespond(alloc: std.mem.Allocator, io: std.Io, cfg: *const Config, door:
 
     door.mu.lockUncancelable(io);
     defer door.mu.unlock(io);
-    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink, root, null, sampled) catch |e| {
+    const res = driveWithRecovery(door, alloc, io, cfg, ids, n_max, sink, root, null, sampled, ignore_eos) catch |e| {
         if (e == error.ClientGone) return clientGone();
         // mid-stream failure: terminal error frame, then DONE
         bw.writer.writeAll("data: {\"error\":{\"message\":\"pipeline\",\"type\":\"server_error\"}}\n\n") catch {};
@@ -2494,7 +2496,7 @@ const SilentWorker = struct {
     /// produce fail with RecordTooBig before it waits, with no worker involved.
     fn requestPrompt(self: *SilentWorker, a: std.mem.Allocator, streamed: bool, ids: []const u32) !void {
         var sink = TextSink{ .alloc = a, .io = std.testing.io, .client = &self.client, .cfg = &self.cfg, .id = 1, .stops = &.{}, .streamed = streamed };
-        _ = try driveWithRecovery(&self.door, a, std.testing.io, &self.cfg, ids, 4, &sink, null, null, null);
+        _ = try driveWithRecovery(&self.door, a, std.testing.io, &self.cfg, ids, 4, &sink, null, null, null, false);
     }
 
     fn spawnCount(self: *SilentWorker, a: std.mem.Allocator) !usize {
@@ -2555,7 +2557,7 @@ test "a client that hung up is not decoded for, and the worker is not restarted"
     defer _ = std.c.close(fds[0]);
     _ = std.c.close(fds[1]);
     var sink = TextSink{ .alloc = a, .io = std.testing.io, .client = &w.client, .cfg = &w.cfg, .id = 1, .stops = &.{}, .peer = fds[0] };
-    try std.testing.expectError(error.ClientGone, driveWithRecovery(&w.door, a, std.testing.io, &w.cfg, &.{ 1, 2, 3 }, 4, &sink, null, null, null));
+    try std.testing.expectError(error.ClientGone, driveWithRecovery(&w.door, a, std.testing.io, &w.cfg, &.{ 1, 2, 3 }, 4, &sink, null, null, null, false));
     // No record went to the worker, so there is no round in flight and nothing to restart.
     try std.testing.expectEqual(0, try w.spawnCount(a));
     try std.testing.expectError(error.Timeout, w.session.drv_in.wait(0.02));
@@ -2935,4 +2937,14 @@ test "failed job assignment aborts respawn and kills the spawned worker" {
     defer child.kill(std.testing.io);
     try std.testing.expect(accepting.seen_id != null);
     try std.testing.expectEqual(accepting.seen_id, child.id);
+}
+
+test "ignore_eos defaults false and parses true on ChatReq" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const def_req = try chatReq(alloc, "{\"prompt\":\"hi\",\"max_tokens\":8}");
+    try std.testing.expect(!def_req.ignore_eos);
+    const ign_req = try chatReq(alloc, "{\"prompt\":\"hi\",\"max_tokens\":8,\"ignore_eos\":true}");
+    try std.testing.expect(ign_req.ignore_eos);
 }

@@ -1038,7 +1038,7 @@ def find_dflash2_draft(model, roots):
 
 
 def native_commands(args, draft="", *, embedded_mtp=False, candidates=(), kv_flags=(),
-                    stock_gguf=True):
+                    stock_gguf=True, n_gpu_layers: int = 99):
     """Only interchangeable local OpenAI servers. Explicit door contracts stay on LSP1."""
     if (getattr(args, "splice_only", False) or args.no_tokenizer or args.tokenizer_url
             or args.meta_trace or getattr(args, "tier2_shm", "") or getattr(args, "hot_experts", 0)
@@ -1063,7 +1063,8 @@ def native_commands(args, draft="", *, embedded_mtp=False, candidates=(), kv_fla
                 seen.add(resolved)
         commands = []
         for server in filter(None, servers):
-            plain = [server, "--ctx-size", str(args.n_ctx), "--parallel", "1", "--temp", "0", *kv_flags, *base]
+            plain = [server, "--ctx-size", str(args.n_ctx), "--n-gpu-layers", str(n_gpu_layers),
+                     "--parallel", "1", "--temp", "0", *kv_flags, *base]
             commands.extend([plain, [*plain, "--spec-type", "ngram-simple"]])
             if embedded_mtp:
                 commands.append([*plain, "--spec-type", "draft-mtp"])
@@ -1580,11 +1581,14 @@ def serve(args) -> int:
         args.cache_type_k, args.cache_type_v = kv_meta["k"], kv_meta["v"]
     embedded_mtp = ((p.arch == "qwen4exp" and p.nextn_layers == 1)
                     or (p.arch == "nemochonk" and p.nextn_layers in (1, 2)))
+    n_layers = getattr(p, "n_layers", 0)
+    native_ngl = 0 if r.engine == "llamacpp-cpu" else max(99, (n_layers if isinstance(n_layers, int) else 0) + 1)
     commands = native_commands(args, draft, embedded_mtp=embedded_mtp,
                                candidates=candidates, kv_flags=kv_native_flags,
                                stock_gguf=not (getattr(p, "fmt", "") == "gguf" and
                                                getattr(p, "file_type", 0)
-                                               in adapters.SPECIAL_GGUF_FILE_TYPES))
+                                               in adapters.SPECIAL_GGUF_FILE_TYPES),
+                               n_gpu_layers=native_ngl)
     if r.engine and not r.verify:
         # The door must never send drafts to a worker that cannot verify them.
         args.metacontroller = "off"
