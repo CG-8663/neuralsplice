@@ -373,6 +373,180 @@ def find_strata_tokenizer(model: str) -> str | None:
     return None
 
 
+# A .strata pack has no vision tower of its own; image chat is a verbatim
+# relay to a loopback OpenAI endpoint (--strata-vision-url). These helpers
+# find that endpoint with zero flags: a running server that advertises the
+# served model id, plus a hint when a projector sits beside the pack.
+
+_PROJECTOR_GLOBS = ("*mmproj*.gguf", "*vision*projector*.gguf",
+                    "*projector*.gguf", "*vision*.gguf")
+
+# Conventional vision-server ports, probed beside whatever listener discovery
+# finds (it finds nothing on a host with a restricted /proc and no tools).
+_VISION_PROBE_PORTS = (8080, 18100)
+
+
+def find_strata_projector(model: str) -> str | None:
+    """An mmproj/vision projector file adjacent to the .strata pack."""
+    env = os.environ.get("LS_STRATA_MMPROJ")
+    if env:
+        return env if os.path.isfile(env) else None
+    mp = Path(model)
+    for d in (mp.parent, mp.parent.parent):
+        for pat in _PROJECTOR_GLOBS:
+            for cand in sorted(d.glob(pat)):
+                if cand.is_file() and cand != mp:
+                    return str(cand)
+    return None
+
+
+def _proc_listen_ports(paths=("/proc/net/tcp", "/proc/net/tcp6")) -> set[int]:
+    """LISTEN ports from procfs (Linux). Empty elsewhere or on any error."""
+    ports = set()
+    for path in paths:
+        try:
+            with open(path, encoding="ascii") as f:
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 4 or parts[3] != "0A":
+                        continue
+                    try:
+                        ports.add(int(parts[1].rsplit(":", 1)[1], 16))
+                    except (ValueError, IndexError):
+                        continue
+        except OSError:
+            continue
+    return ports
+
+
+def _tool_output(argv: list[str]) -> str:
+    tool = shutil.which(argv[0])
+    if not tool:
+        return ""
+    try:
+        return subprocess.run([tool, *argv[1:]], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _netstat_listen_ports() -> set[int]:
+    """Windows `netstat -ano -p tcp`: `TCP  127.0.0.1:8080  0.0.0.0:0  LISTENING  1234`."""
+    ports = set()
+    for line in _tool_output(["netstat", "-ano", "-p", "tcp"]).splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[3].upper() == "LISTENING":
+            with suppress(ValueError, IndexError):
+                ports.add(int(parts[1].rsplit(":", 1)[1]))
+    return ports
+
+
+def _lsof_listen_ports() -> set[int]:
+    """macOS/BSD `lsof -nP -iTCP -sTCP:LISTEN`: `... TCP 127.0.0.1:8080 (LISTEN)`."""
+    ports = set()
+    for line in _tool_output(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"]).splitlines():
+        m = re.search(r":(\d+)\s+\(LISTEN\)", line)
+        if m:
+            ports.add(int(m.group(1)))
+    return ports
+
+
+def _tool_listen_ports() -> set[int]:
+    """Best-effort LISTEN ports: netstat first on Windows, lsof first elsewhere (macOS
+    ships netstat too, but its output is not Windows'), each falling back to the other."""
+    order = ((_netstat_listen_ports, _lsof_listen_ports) if sys.platform == "win32"
+             else (_lsof_listen_ports, _netstat_listen_ports))
+    for scan in order:
+        ports = scan()
+        if ports:
+            return ports
+    return set()
+
+
+def _vision_candidate_ports(exclude: set[int]) -> list[int]:
+    ports = (_proc_listen_ports() or _tool_listen_ports()) | set(_VISION_PROBE_PORTS)
+    return sorted(p for p in ports
+                  if p not in exclude and 0 < p < 65536)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # the 3xx surfaces as an HTTPError: only the probed listener may answer
+
+
+# The probe must reach the listener it names and nothing else: no environment proxy
+# (http_proxy would send the request off the machine and take the proxy's answer as
+# the listener's) and no redirect (another port's ids would be credited to this one).
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def _v1_model_ids(port: int, timeout: float) -> list[str]:
+    """Model ids a loopback endpoint advertises; [] on any failure."""
+    try:
+        with _LOOPBACK_OPENER.open(
+                f"http://127.0.0.1:{port}/v1/models", timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception:
+        return []
+    ids = []
+    for m in data.get("data") or []:
+        if isinstance(m, dict) and isinstance(m.get("id"), str):
+            ids.append(m["id"])
+    return ids
+
+
+def discover_strata_vision(model_id: str, exclude: set[int],
+                           timeout: float = 0.5) -> str | None:
+    """A running loopback vision server that serves `model_id`, if any."""
+    ports = _vision_candidate_ports(exclude)
+    if not ports:
+        return None
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(24, len(ports))) as pool:
+        futs = {pool.submit(_v1_model_ids, p, timeout): p for p in ports}
+        for fut, port in futs.items():
+            try:
+                if model_id in fut.result():
+                    return f"http://127.0.0.1:{port}"
+            except Exception:
+                continue
+    return None
+
+
+def resolve_strata_vision(args, door_port: int, tok_port: int | None) -> str:
+    """Zero-flag vision handoff for a managed .strata route.
+
+    Returns a loopback base URL when a running local vision server
+    advertises the served model id; "" otherwise. An explicit
+    --strata-vision-url always wins. LS_STRATA_VISION_PROBE=0 skips the
+    listener scan for hosts where startup latency matters.
+
+    The match is a claim, not proof of ownership: whichever loopback server
+    advertises the id at the lowest port receives image requests verbatim.
+    """
+    explicit = (getattr(args, "strata_vision_url", "") or "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    if os.environ.get("LS_STRATA_VISION_PROBE", "1") == "0":
+        return ""
+    model_id = Path(args.model).stem
+    exclude = {door_port, tokenizer_port(door_port)}
+    if tok_port:
+        exclude.add(tok_port)
+    found = discover_strata_vision(model_id, exclude)
+    if found:
+        print(f"[splice] vision handoff: auto-wired {found} (serves {model_id!r}); image "
+              "requests go to it verbatim. Any local process that advertises this id is "
+              "trusted with them: pass --strata-vision-url to choose the server, or "
+              "LS_STRATA_VISION_PROBE=0 to turn the scan off", file=sys.stderr)
+    elif find_strata_projector(args.model):
+        print("[splice] vision projector found beside the .strata pack but no "
+              "loopback vision server advertises this model; image requests "
+              "will 400 — pass --strata-vision-url or start a local vision "
+              "server", file=sys.stderr)
+    return found or ""
+
+
 def chans_spec(plan: dict) -> str:
     """plan channels -> the door's --chans 'name:dtype:d0xd1;...' spec."""
     return ";".join(
@@ -1722,6 +1896,13 @@ def serve(args) -> int:
             args.router_state = str(
                 persist_state.state_root()
                 / f"router-{persist_state.fingerprint(p.arch, getattr(p, 'size_bytes', 0), r.engine, r.mode)}.json")
+
+    if r.engine == "strata-q4" and not args.dry_run:
+        # Zero-flag vision handoff: wire --strata-vision-url when a running
+        # loopback server advertises this model id. Explicit flag wins.
+        vision = resolve_strata_vision(args, args.port, tok_port)
+        if vision:
+            args.strata_vision_url = vision
 
     try:
         door_cmd = build_door_cmd(core, plan, r, args, tok_port, p.params_total)

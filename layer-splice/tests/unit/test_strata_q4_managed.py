@@ -293,6 +293,209 @@ def test_strata_tokenizer_bpe_and_http(tmp_path: Path):
         srv.server_close()
 
 
+def test_find_strata_projector_adjacent(tmp_path: Path, monkeypatch):
+    pack = _make_fake_strata(tmp_path)
+    assert splice_cli.find_strata_projector(str(pack)) is None
+    proj = tmp_path / "Qwen4-35B-A3B-mmproj-F16.gguf"
+    proj.write_bytes(b"GGUF")
+    assert splice_cli.find_strata_projector(str(pack)) == str(proj)
+    # Grandparent-directory lookup also finds it (two levels max).
+    nested = tmp_path / "models"
+    nested.mkdir()
+    pack2 = nested / "Other.strata"
+    pack2.write_bytes(b"STRATA\x00\x01")
+    assert splice_cli.find_strata_projector(str(pack2)) == str(proj)
+    # Three levels up is out of scope.
+    deep = nested / "deep"
+    deep.mkdir()
+    pack3 = deep / "Deep.strata"
+    pack3.write_bytes(b"STRATA\x00\x01")
+    assert splice_cli.find_strata_projector(str(pack3)) is None
+    # Env override wins and must exist.
+    monkeypatch.setenv("LS_STRATA_MMPROJ", str(proj))
+    assert splice_cli.find_strata_projector(str(pack)) == str(proj)
+    monkeypatch.setenv("LS_STRATA_MMPROJ", str(tmp_path / "missing.gguf"))
+    assert splice_cli.find_strata_projector(str(pack)) is None
+    monkeypatch.delenv("LS_STRATA_MMPROJ")
+
+
+def test_proc_listen_ports_parses_listen_rows(tmp_path: Path):
+    fake = tmp_path / "tcp"
+    fake.write_text(
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 100 0\n"
+        "   1: 0100007F:4650 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 2 1 100 0\n",
+        encoding="ascii",
+    )
+    # 0x1F90 = 8080 LISTEN; 0x4650 = 18000 ESTABLISHED (skipped).
+    assert splice_cli._proc_listen_ports((str(fake),)) == {8080}
+    assert splice_cli._proc_listen_ports((str(tmp_path / "nope"),)) == set()
+
+
+def _serve_v1_models(model_id: str):
+    import http.server
+    payload = json.dumps({"object": "list", "data": [{"id": model_id, "object": "model"}]}).encode()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/v1/models":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_discover_strata_vision_finds_matching_server(monkeypatch):
+    srv = _serve_v1_models("Qwen4-35B-A3B-Compact")
+    port = srv.server_address[1]
+    try:
+        monkeypatch.setattr(splice_cli, "_vision_candidate_ports",
+                            lambda exclude: [port] if port not in exclude else [])
+        assert splice_cli.discover_strata_vision("Qwen4-35B-A3B-Compact", set()) == \
+            f"http://127.0.0.1:{port}"
+        # Excluded ports and non-matching ids find nothing.
+        assert splice_cli.discover_strata_vision("Qwen4-35B-A3B-Compact", {port}) is None
+        assert splice_cli.discover_strata_vision("other-model", set()) is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_resolve_strata_vision_explicit_and_probe_off(tmp_path: Path, monkeypatch):
+    pack = _make_fake_strata(tmp_path)
+    args = SimpleNamespace(model=str(pack), strata_vision_url="http://127.0.0.1:9/")
+    assert splice_cli.resolve_strata_vision(args, 18092, 18093) == "http://127.0.0.1:9"
+    args.strata_vision_url = ""
+    monkeypatch.setenv("LS_STRATA_VISION_PROBE", "0")
+    assert splice_cli.resolve_strata_vision(args, 18092, 18093) == ""
+    monkeypatch.delenv("LS_STRATA_VISION_PROBE")
+
+
+def test_resolve_strata_vision_auto_wires_running_server(tmp_path: Path, monkeypatch):
+    pack = _make_fake_strata(tmp_path)
+    srv = _serve_v1_models("Qwen4-35B-A3B-Compact")
+    port = srv.server_address[1]
+    try:
+        monkeypatch.setattr(splice_cli, "_vision_candidate_ports",
+                            lambda exclude: [port] if port not in exclude else [])
+        args = SimpleNamespace(model=str(pack), strata_vision_url="")
+        assert splice_cli.resolve_strata_vision(args, 18092, None) == \
+            f"http://127.0.0.1:{port}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _serve_recording(status: int = 200, payload: bytes = b"", location: str = ""):
+    """A loopback server that records every request line and answers each the same way."""
+    import http.server
+    seen: list[str] = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(status)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+def test_vision_discovery_ignores_an_environment_proxy(monkeypatch):
+    """With http_proxy set and no no_proxy, the probe still goes straight to the listener: the
+    proxy sees nothing and its answer is never credited to the port."""
+    vision = _serve_v1_models("pack-a")
+    proxy, proxied = _serve_recording(
+        payload=json.dumps({"data": [{"id": "pack-a"}, {"id": "pack-b"}]}).encode())
+    port = vision.server_address[1]
+    try:
+        for name in ("http_proxy", "HTTP_PROXY"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.server_address[1]}")
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(splice_cli, "_vision_candidate_ports", lambda exclude: [port])
+        assert splice_cli._v1_model_ids(port, 2.0) == ["pack-a"]
+        assert splice_cli.discover_strata_vision("pack-b", set(), timeout=2.0) is None
+        assert splice_cli.discover_strata_vision("pack-a", set(), timeout=2.0) == f"http://127.0.0.1:{port}"
+        assert proxied == []
+    finally:
+        for srv in (vision, proxy):
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_vision_discovery_does_not_follow_a_redirect(monkeypatch):
+    """A listener that redirects to another (excluded) port must not be credited with that
+    port's ids, and the other port must not be reached."""
+    target, reached = _serve_recording(payload=json.dumps({"data": [{"id": "pack-a"}]}).encode())
+    target_port = target.server_address[1]
+    hop, _ = _serve_recording(status=302, location=f"http://127.0.0.1:{target_port}/v1/models")
+    hop_port = hop.server_address[1]
+    try:
+        monkeypatch.setattr(splice_cli, "_vision_candidate_ports",
+                            lambda exclude: [p for p in (hop_port, target_port) if p not in exclude])
+        assert splice_cli._v1_model_ids(hop_port, 2.0) == []
+        assert splice_cli.discover_strata_vision("pack-a", {target_port}, timeout=2.0) is None
+        assert reached == []
+    finally:
+        for srv in (target, hop):
+            srv.shutdown()
+            srv.server_close()
+
+
+_MAC_NETSTAT = (
+    "Active Internet connections (including servers)\n"
+    "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n"
+    "tcp4       0      0  127.0.0.1.19200        *.*                    LISTEN\n"
+    "tcp46      0      0  *.7000                 *.*                    LISTEN\n")
+_MAC_LSOF = (
+    "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n"
+    "vision  4242 josh    5u  IPv4 0x1234      0t0  TCP 127.0.0.1:19200 (LISTEN)\n")
+_WIN_NETSTAT = (
+    "  Proto  Local Address          Foreign Address        State           PID\n"
+    "  TCP    127.0.0.1:19200        0.0.0.0:0              LISTENING       4242\n")
+
+
+@pytest.mark.parametrize(("platform", "outputs", "expected", "first"), [
+    ("darwin", {"netstat": _MAC_NETSTAT, "lsof": _MAC_LSOF}, {19200}, "lsof"),
+    ("win32", {"netstat": _WIN_NETSTAT, "lsof": ""}, {19200}, "netstat"),
+    ("win32", {"netstat": "", "lsof": _MAC_LSOF}, {19200}, "netstat"),  # netstat found nothing: lsof
+], ids=["macos-both-tools", "windows", "fallback"])
+def test_tool_listen_ports_reads_each_platforms_tool(monkeypatch, platform, outputs, expected, first):
+    calls: list[str] = []
+
+    def run(argv, **kw):
+        name = Path(argv[0]).name
+        calls.append(name)
+        return SimpleNamespace(stdout=outputs[name], returncode=0)
+
+    monkeypatch.setattr(splice_cli.sys, "platform", platform)
+    monkeypatch.setattr(splice_cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(splice_cli.subprocess, "run", run)
+    assert splice_cli._tool_listen_ports() == expected
+    assert calls[0] == first
+
+
 def _compile_native_for_test(tmp_path: Path, src_name: str, out_name: str) -> Path:
     native_dir = LS_ROOT / "native"
     cxx = os.environ.get("CXX") or shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
