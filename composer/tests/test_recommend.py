@@ -650,6 +650,24 @@ def test_detect_ptq1_ternary_by_filename(tmp_path):
     assert "PTQ1_0" in f.note
 
 
+def test_detect_pq2_gguf_routes_to_prism_not_stock_llamacpp(tmp_path):
+    model = tmp_path / "Ternary-Bonsai-27B-PQ2_0.gguf"
+    model.write_bytes(b"GGUF")
+    f = recommend.detect_weight_format(model)
+    assert f.fmt == "ptq1-ternary"
+    assert "PQ2_0" in f.note
+    recs = recommend.recommendations(nvidia_host(), [], "*", model_path=model)
+    assert recs[0].engine == "prism"
+    assert "llamacpp" not in {r.engine for r in recs}
+
+
+def test_prism_install_steps_clone_the_published_fork():
+    info = recommend.ENGINE_CATALOG["prism"]
+    assert info.upstream == "PrismML-Eng/llama.cpp"
+    step = info.install.manual_steps[0]
+    assert "https://github.com/PrismML-Eng/llama.cpp && cd llama.cpp && cmake" in step
+
+
 def test_detect_ptq1_ternary_by_config(tmp_path):
     d = tmp_path / "plain-dir"
     d.mkdir()
