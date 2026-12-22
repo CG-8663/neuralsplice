@@ -207,8 +207,10 @@ def test_a_cold_start_reads_manifests_only_and_sweeps_what_a_crash_left(tmp_path
     finally:
         store.close()
     assert not [path for path in opened if path.endswith(".bin")]  # the data file is never opened
-    assert sorted(p.name for p in directory.iterdir()) == sorted(
-        [f"{good.prefix_hash}.bin", f"{good.prefix_hash}.json", ".lock"])
+    leftovers = sorted(p.name for p in directory.iterdir())
+    assert f"{good.prefix_hash}.bin" in leftovers and f"{good.prefix_hash}.json" in leftovers and ".lock" in leftovers
+    assert ".half-written.tmp" in leftovers  # a dot-file that is not ours is now left alone too
+    assert not any("bbbbbbbb" in name or "cccccccc" in name for name in leftovers)  # broken pairs still swept
 
 
 def test_an_entry_whose_descriptor_no_longer_parses_costs_only_itself(tmp_path):
@@ -304,7 +306,8 @@ def test_layers_are_rebuilt_from_the_mapping_without_copying(tmp_path):
     cache: dict = {}
     assert store.seed(PEER, cache) == {("model", "a" * 64)}
     other: dict = {}
-    assert store.seed(("198.51.100.2", 2), other) == {("model", "a" * 64)}  # no entry of its own: another peer's is offered
+    # no entry of its own: another peer's is offered to a returning peer just the same
+    assert store.seed(("198.51.100.2", 2), other) == {("model", "a" * 64)}
     (prefix,) = cache[PEER].values()
     layers = prefix.layers
     assert len(layers) == 2 and prefix.tokens == np.arange(64, dtype="<u4").tobytes()
@@ -348,4 +351,83 @@ def test_the_service_hands_its_cold_store_to_every_remote_request(prefill_node, 
         srv.shutdown()
         srv.server_close()
         t.join(timeout=10)
+        store.close()
+
+
+def test_scan_never_touches_files_the_protocol_does_not_own(tmp_path):
+    """wBM blocker 1: the startup sweep must leave unrelated files (.keep, settings.json, model.bin) alone."""
+    directory = tmp_path / "cold"
+    directory.mkdir()
+    keep = directory / ".keep"
+    keep.write_bytes(b"")
+    settings = directory / "settings.json"  # a json extension that is not a manifest of ours
+    settings.write_text('{"unrelated": true}')
+    model = directory / "model.bin"  # a bin extension that is not our data
+    model.write_bytes(b"\x00" * 16)
+    store = cold_store.ColdStore(str(directory))
+    try:
+        assert store.scan() == {}
+        assert keep.exists() and settings.read_text() == '{"unrelated": true}' and model.stat().st_size == 16
+    finally:
+        store.close()
+
+
+def test_a_corrupted_partial_degrades_to_a_cache_miss(tmp_path):
+    """wBM blockers 2+3: a truncated data file (digest mismatch) and a bad span in the manifest must
+    both degrade to a cache miss at seed time - never KVReadError, never ValueError."""
+    directory = tmp_path / "cold"
+    store = cold_store.ColdStore(str(directory))
+    _keep(store, "a" * 64)
+    _keep(store, "b" * 64)
+    store.close()
+
+    # blocker 2: truncate one data file behind the store's back -> digest mismatch
+    data = directory / ("a" * 64 + ".bin")  # explicit target: glob order is implementation detail
+    with open(data, "r+b") as f:
+        f.truncate(4)
+    store = cold_store.ColdStore(str(directory))
+    try:
+        cache: dict = {}
+        seeded = store.seed(PEER, cache)  # must not raise KVReadError
+        assert len(seeded) == 1  # the truncated entry is dropped, the healthy one seeds
+        for prefixes in cache.values():
+            for prefix in prefixes.values():  # every seeded entry reads cleanly, no defect waiting
+                prefix.layers.prefetch()
+    finally:
+        store.close()
+
+    # blocker 3: a manifest whose span overflows its nbytes -> rejected at parse, cache miss.
+    # Tamper first, then reopen: the restart story. (A live store trusts the index it built at
+    # construction; scan() re-validates whatever it reads from disk.)
+    import json as _json
+    manifest = directory / ("b" * 64 + ".json")  # b survived phase 1 (a was truncated)
+    blob = _json.loads(manifest.read_text())
+    blob["spans"] = [[0, blob["nbytes"] + 999]]  # overflows: _read must refuse it
+    manifest.write_text(_json.dumps(blob))
+    store = cold_store.ColdStore(str(directory))
+    try:
+        cache: dict = {}
+        seeded = store.seed(PEER, cache)  # must not raise ValueError
+        assert seeded == set()  # b's manifest is refused; a was swept in phase 1; nothing else kept
+    finally:
+        store.close()
+
+
+def test_a_missing_data_file_degrades_to_a_cache_miss_without_leaking(tmp_path):
+    """wBM blocker 4: a manifest whose data file is gone must not raise FileNotFoundError out of
+    seeding, and must not leak the live key."""
+    directory = tmp_path / "cold"
+    store = cold_store.ColdStore(str(directory))
+    _keep(store, "c" * 64)
+    _keep(store, "d" * 64)
+    store.close()
+    (directory / ("c" * 64 + ".bin")).unlink()  # the data file vanishes behind the store's back
+    store = cold_store.ColdStore(str(directory))
+    try:
+        cache: dict = {}
+        seeded = store.seed(PEER, cache)  # must not raise FileNotFoundError
+        assert ("model", "c" * 64) not in seeded
+        assert ("model", "d" * 64) in seeded
+        assert "c" * 64 not in store.scan()  # the ghost entry was swept, not left live
+    finally:
         store.close()

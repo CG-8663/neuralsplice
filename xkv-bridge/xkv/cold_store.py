@@ -143,6 +143,9 @@ def _read(path: Path) -> Manifest | None:
         )
         if len(m.metas) != 2 * len(m.spans):  # a map for K and one for V, per layer
             return None
+        for o, n in m.spans:  # a negative or overflowing span is corruption: cache-miss it, never ValueError
+            if o < 0 or n < 0 or o + n > m.nbytes:
+                return None
         return m
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -253,11 +256,13 @@ class ColdStore:
             for path in sorted(self.root.iterdir()):
                 if path.name == ".lock":
                     continue
-                if path.name.startswith("."):
-                    path.unlink(missing_ok=True)  # a write that did not finish
-                    continue
                 stem, dot, ext = path.name.rpartition(".")
-                if not dot:
+                if not dot or ext not in ("bin", "json"):
+                    continue  # not ours: .keep, model.bin and friends are never touched
+                if not (len(stem) == 64 and all(ch in "0123456789abcdef" for ch in stem.lower())):
+                    continue  # not a content-addressed stem: settings.json etc. are never touched
+                if stem.startswith("."):
+                    path.unlink(missing_ok=True)  # a temp write of ours that did not finish
                     continue
                 data, manifest = self.data_file(stem), self.manifest_file(stem)
                 if ext == "bin" and not manifest.is_file():
@@ -298,7 +303,11 @@ class ColdStore:
             except ValueError:
                 self.discard(key)  # one unreadable descriptor costs its own entry, never the request
                 continue
-            layers = ColdLayers(self, key, m.spans, m.metas)
+            try:
+                layers = ColdLayers(self, key, m.spans, m.metas)
+            except (OSError, ValueError):  # data gone or a corrupted partial: degrade to a cache miss,
+                self.discard(key)           # never KVReadError/FileNotFoundError out of seeding
+                continue
             seeded[(m.model_id, key)] = _Prefix(m.layout, layers.tokens, layers, desc)
         if seeded:
             prefix_cache[addr] = seeded
