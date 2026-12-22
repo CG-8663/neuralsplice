@@ -154,12 +154,14 @@ def tune(
     """Reuse the real policy bench/parity loop, then swap latency/VRAM rewards exactly."""
     if vram is None or output_bits is None or reference_bits is None:
         raise ValueError("reward-swap gates require vram and raw FP32 reference/output measurements")
+    reference = _validate(reference_bits, reward)
+    _validate_limits(latency_limit_s, vram_limit_bytes)
     counts = Counter(candidates)
     exact, rejected = [], {}
     for config in dict.fromkeys(candidates):
         if counts[config] > 1:
             rejected[config] = ("duplicate engine",)
-        elif exact_fp32(reference_bits, output_bits(config)):
+        elif exact_fp32(reference, output_bits(config)):
             exact.append(config)
         else:
             rejected[config] = ("0-ULP parity",)
@@ -172,12 +174,14 @@ def tune(
         measured.append(Measurement(config, row["total_s"], memory, reference_bits))
     verdict = select(
         measured,
-        reference_output=reference_bits,
+        reference_output=reference,
         reward=reward,
         latency_limit_s=latency_limit_s,
         vram_limit_bytes=vram_limit_bytes,
     )
     rejected.update(tuned.rejected)
     rejected.update({name: (reason,) for name, reason in verdict.rejected.items()})
+    invalid = {name for name, reason in verdict.rejected.items() if reason == "invalid metrics"}
+    rows = [row for row in rows if row["config"] not in invalid]
     profile = {**tuned.profile, "objective": reward, "chosen": verdict.chosen, "candidates": rows}
     return policy_tune.Tuned(verdict.chosen, profile, rejected, tuned.unverified)

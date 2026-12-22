@@ -15,6 +15,7 @@ Two rules the tests pin:
 
 import argparse
 import json
+from array import array
 
 import pytest
 
@@ -128,6 +129,41 @@ def test_vram_reward_swap_requires_zero_ulp_and_records_resource_measurements(tm
     assert loaded.chosen == expected
     loaded_rows = {c["config"]: (c["vram_bytes"], c["zero_ulp"]) for c in loaded.profile["candidates"]}
     assert loaded_rows == {"fast": (12, True), "small": (4, True)}
+
+
+def test_reference_is_snapshotted_before_candidate_output_callbacks():
+    backing = array("f", [1.0])
+    reference = memoryview(backing).toreadonly()
+
+    def reused_output(_cfg):
+        backing[0] = 1.0000001192092896
+        return memoryview(backing).toreadonly()
+
+    result = reward_swap.tune(
+        candidates=("shared-buffer",), bench=lambda cfg: pytest.fail("drift was benchmarked"),
+        parity=lambda cfg: pytest.fail("drift reached parity"), reward="latency",
+        vram=lambda cfg: 1, output_bits=reused_output, reference_bits=reference,
+    )
+    assert result.chosen is None
+    assert result.rejected == {"shared-buffer": ("0-ULP parity",)}
+
+
+@pytest.mark.parametrize("bad_vram", [float("nan"), float("inf")])
+def test_rejected_nonfinite_metrics_never_enter_a_winners_json_profile(tmp_path, bad_vram):
+    reference = b"\x3f\x80\x00\x00"
+    speeds = {"good": (0.01, 0.01), "bad": (0.01, 0.02)}
+    result = reward_swap.tune(
+        candidates=("good", "bad"), bench=lambda cfg: bench_point(*speeds[cfg]), parity=lambda cfg: receipt(True),
+        reward="latency", vram=lambda cfg: 0 if cfg == "good" else bad_vram,
+        output_bits=lambda cfg: reference, reference_bits=reference,
+    )
+    assert result.chosen == "good"
+    assert result.rejected["bad"] == ("invalid metrics",)
+    assert [row["config"] for row in result.profile["candidates"]] == ["good"]
+    json.dumps(result.profile, allow_nan=False)
+    path = tmp_path / "profile.json"
+    policy_tune.save(result, path)
+    assert policy_tune.load(path).chosen == "good"
 
 
 @pytest.mark.parametrize("missing", ["vram", "output_bits", "reference_bits"])
