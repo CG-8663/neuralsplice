@@ -80,6 +80,8 @@ class ModelProfile:
     rope_theta: float = 0.0
     nextn_layers: int = 0
     attention_layers: int = 0
+    kv_layers: int = 0            # strata: layers that hold a K/V pool (QSA is_full); 0 = use attention_layers/n_layers
+    kv_head_dim: int = 0          # strata: K/V element width (QSA 256); 0 = use head_dim
     sliding_layers: int = 0
     recurrent_layers: int = 0
     moe_layers: int = 0
@@ -441,6 +443,10 @@ def profile_strata(path: str) -> ModelProfile:
     return ModelProfile(
         path=path, fmt="strata", arch="qwen4exp", model_type="qwen4_moe",
         n_layers=40, hidden=2048, vocab=248320, n_kv=2, head_dim=128,
+        # Qwen4-35B Q4Lite KV cache geometry (pinned SDK q4_manifest.hpp:
+        # 2 KV heads x 256; only is_full QSA layers hold a K/V pool —
+        # 10 QSA + 30 GDN, native/test_q4_prefix.cpp).
+        kv_layers=10, kv_head_dim=256,
         intermediate=512, is_moe=True, num_experts=256, top_k=8,
         moe_intermediate=512, shared_intermediate=512,
         params_total=35.0, params_active=3.0, quant_bits=2.5,
