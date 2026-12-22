@@ -79,25 +79,49 @@ QK8_0 = 32
 Q8_0_BLOCK = np.dtype([("d", "<f2"), ("qs", "i1", (QK8_0,))])
 Q8_0_BLOCK_BYTES = Q8_0_BLOCK.itemsize
 
+# Values per pass of the quantize/dequantize loops. A long context holds
+# hundreds of millions of values per layer; working a pass at a time keeps the
+# float temporaries at a few hundred KiB (cache resident) instead of several
+# copies of the whole tensor.
+CHUNK_VALUES = 1 << 16
+
+
+def _roundf(v: np.ndarray) -> np.ndarray:
+    """C roundf (half away from zero) on float32.
+
+    floor(|v| + 0.5) is not that: the float32 sum itself rounds, so the largest
+    value below 0.5 came out as 1. |v| - floor(|v|) is exact.
+    """
+    a = np.abs(v)
+    r = np.floor(a)
+    a -= r
+    r += a >= 0.5
+    return np.copysign(r, v, out=r)
+
 
 def q8_0_quantize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """ggml quantize_row_q8_0_ref: returns (d float16 [..., nb], qs int8 [..., nb, 32])."""
     x = np.asarray(x, dtype=np.float32)
     assert x.shape[-1] % QK8_0 == 0, "Q8_0 needs the last axis to be a multiple of 32"
-    blocks = x.reshape(*x.shape[:-1], x.shape[-1] // QK8_0, QK8_0)
-    amax = np.max(np.abs(blocks), axis=-1)
-    d = (amax / np.float32(127.0)).astype(np.float32)
-    with np.errstate(divide="ignore"):
-        idv = np.where(d != 0, np.float32(1.0) / d, np.float32(0.0)).astype(np.float32)
-    v = blocks * idv[..., None]
-    # roundf: half away from zero.
-    qs = (np.sign(v) * np.floor(np.abs(v) + np.float32(0.5))).astype(np.int8)
-    return d.astype(np.float16), qs
+    lead = (*x.shape[:-1], x.shape[-1] // QK8_0)
+    d = np.empty(lead, np.float16)
+    qs = np.empty((*lead, QK8_0), np.int8)
+    blocks, flat_d, flat_qs = x.reshape(-1, QK8_0), d.reshape(-1), qs.reshape(-1, QK8_0)
+    step = CHUNK_VALUES // QK8_0
+    for i in range(0, len(blocks), step):
+        v = blocks[i : i + step]
+        dd = np.max(np.abs(v), axis=-1) / np.float32(127.0)
+        with np.errstate(divide="ignore"):
+            idv = np.where(dd != 0, np.float32(1.0) / dd, np.float32(0.0))
+        flat_d[i : i + step] = dd
+        flat_qs[i : i + step] = _roundf(v * idv[:, None])
+    return d, qs
 
 
 def q8_0_dequantize(d: np.ndarray, qs: np.ndarray) -> np.ndarray:
     """ggml dequantize_row_q8_0: y = GGML_FP16_TO_FP32(d) * qs (float32)."""
-    out = np.asarray(d, np.float16).astype(np.float32)[..., None] * qs.astype(np.float32)
+    out = np.asarray(qs).astype(np.float32, order="C")  # the result buffer, scaled in place
+    out *= np.asarray(d, np.float16).astype(np.float32)[..., None]
     return out.reshape(*out.shape[:-2], out.shape[-2] * QK8_0)
 
 
@@ -122,7 +146,17 @@ def q8_0_unpack(buf: bytes | memoryview, lead_shape: tuple[int, ...], dim: int):
 # w ~= scales * q + biases per group; q packed little-end-first into uint32.
 
 
+def _u8_codes(wq: np.ndarray) -> np.ndarray:
+    """8-bit affine codes as a byte view of the words (element 0 is bits 0..7).
+
+    No copy for a little-endian uint32 array whose last axis is contiguous.
+    """
+    return np.ascontiguousarray(wq, dtype="<u4").view(np.uint8)
+
+
 def mlx_affine_pack(q: np.ndarray, bits: int) -> np.ndarray:
+    if bits == 8:  # the words are the code bytes
+        return np.ascontiguousarray(q, dtype=np.uint8).view("<u4").astype(np.uint32, copy=False)
     per = 32 // bits
     q = np.asarray(q, dtype=np.uint32)
     q = q.reshape(*q.shape[:-1], q.shape[-1] // per, per)
@@ -131,6 +165,8 @@ def mlx_affine_pack(q: np.ndarray, bits: int) -> np.ndarray:
 
 
 def mlx_affine_unpack(wq: np.ndarray, bits: int) -> np.ndarray:
+    if bits == 8:
+        return _u8_codes(wq).astype(np.uint32)
     per = 32 // bits
     shifts = np.arange(per, dtype=np.uint32) * bits
     q = (np.asarray(wq, dtype=np.uint32)[..., None] >> shifts) & np.uint32((1 << bits) - 1)
@@ -152,11 +188,18 @@ def round_to(x: np.ndarray, scale_dtype: str) -> np.ndarray:
 
 def mlx_affine_dequantize(wq, scales, biases, group_size: int, bits: int, scale_dtype: str) -> np.ndarray:
     """mx.dequantize arithmetic: round(round(s * q) + b), each step rounded to the scale dtype."""
-    q = mlx_affine_unpack(wq, bits).astype(np.float32)
+    q = _u8_codes(wq) if bits == 8 else mlx_affine_unpack(wq, bits)
     q = q.reshape(*q.shape[:-1], q.shape[-1] // group_size, group_size)
-    s = scales_to_f32(scales, scale_dtype)[..., None]
-    b = scales_to_f32(biases, scale_dtype)[..., None]
-    out = round_to(round_to(s * q, scale_dtype) + b, scale_dtype)
+    s, b = (
+        np.broadcast_to(scales_to_f32(a, scale_dtype), q.shape[:-1]).reshape(-1, 1) for a in (scales, biases)
+    )
+    out = np.empty(q.shape, np.float32)
+    flat_q, flat_out = q.reshape(-1, group_size), out.reshape(-1, group_size)
+    step = max(1, CHUNK_VALUES // group_size)
+    for i in range(0, len(flat_out), step):
+        c = slice(i, i + step)
+        product = round_to(s[c] * flat_q[c].astype(np.float32), scale_dtype)
+        flat_out[c] = round_to(product + b[c], scale_dtype)
     return out.reshape(*out.shape[:-2], out.shape[-2] * group_size)
 
 
@@ -173,7 +216,8 @@ def q8_0_to_mlx_affine8(d: np.ndarray, qs: np.ndarray, scale_dtype: str):
     bias = -128.0 * d32
     if scale_dtype == "f16" and np.any(np.abs(bias) > 65504.0):
         raise ValueError("Q8_0 scale too large for a float16 MLX bias")
-    qu = (qs.astype(np.int16) + 128).astype(np.uint32)
+    # q + 128 as a byte is q with its sign bit flipped.
+    qu = np.bitwise_xor(np.asarray(qs, np.int8).view(np.uint8), 0x80, order="C")
     qu = qu.reshape(*qu.shape[:-2], qu.shape[-2] * QK8_0)
     np_dt = np.float32 if scale_dtype == "f32" else np.float16
     return mlx_affine_pack(qu, 8), d32.astype(np_dt), bias.astype(np_dt)
@@ -188,8 +232,8 @@ def mlx_affine8_to_q8_0(wq, scales, biases, group_size: int, scale_dtype: str):
     s16 = s.astype(np.float16)
     exact = bool(np.all(b == -128.0 * s) and np.all(s16.astype(np.float32) == s) and group_size % QK8_0 == 0)
     if exact:
-        q = mlx_affine_unpack(wq, 8).astype(np.int16) - 128
-        q = q.reshape(*q.shape[:-1], q.shape[-1] // QK8_0, QK8_0).astype(np.int8)
+        q = np.bitwise_xor(_u8_codes(wq), 0x80, order="C").view(np.int8)
+        q = q.reshape(*q.shape[:-1], q.shape[-1] // QK8_0, QK8_0)
         return np.repeat(s16, group_size // QK8_0, axis=-1), q, True
     d, q = q8_0_quantize(mlx_affine_dequantize(wq, scales, biases, group_size, 8, scale_dtype))
     return d, q, False
