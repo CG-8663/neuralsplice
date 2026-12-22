@@ -46,20 +46,22 @@ extern "C" {
  * falls back to the GNU/Clang attribute where available and to nothing
  * otherwise, so a C11 toolchain compiles this header warning-free.
  *
- * What actually silences a dropped result depends on the branch, and the two
- * are NOT interchangeable:
+ * The C++17 threshold is load-bearing, not decoration. GCC accepts
+ * `[[nodiscard]]` as an extension under -std=c++11/-std=c++14, but strict Clang
+ * diagnostics it there and -Werror turns that into a build failure, so C++11/14
+ * must take the GNU attribute instead. Do not lower this guard to "any C++":
+ * that compiles on GCC and breaks Clang.
  *
- *   [[nodiscard]]                     -> a `(void)` cast silences it (GCC, Clang)
+ * What silences a dropped result depends on the branch, and the two are NOT
+ * interchangeable:
+ *
+ *   [[nodiscard]]                       -> a `(void)` cast silences it (GCC, Clang)
  *   __attribute__((warn_unused_result)) -> a `(void)` cast does NOT silence it
- *                                        (GCC, and Clang which follows GCC here)
+ *                                          under GCC
  *
- * So under the C11 floor a call site that means to drop a result must bind it
- * (or test it), never `(void)`-cast it. Note C++17 is where [[nodiscard]]
- * arrives, but GCC and Clang both accept it as an extension in C++11/14 too, so
- * every C++ mode takes the standard attribute and only C11/C17 fall back. */
-#if defined(__cplusplus)
-#define LSP1_NODISCARD [[nodiscard]]
-#elif LSP1_C23
+ * So under the C11 floor / C++11-14 a call site that means to drop a result must
+ * bind it (or test it), never `(void)`-cast it. */
+#if LSP1_C23 || (defined(__cplusplus) && __cplusplus >= 201703L)
 #define LSP1_NODISCARD [[nodiscard]]
 #elif defined(__GNUC__) || defined(__clang__)
 #define LSP1_NODISCARD __attribute__((warn_unused_result))

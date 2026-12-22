@@ -252,6 +252,10 @@ def test_a_void_cast_does_silence_the_standard_attribute_under_real_c23():
 def test_the_header_is_still_valid_cpp(std):
     """The header is @cImport'ed and #included from C++ workers, in every mode.
 
+    The result is bound rather than (void)-cast: under C++11/14 the header selects
+    __attribute__((warn_unused_result)), which - unlike [[nodiscard]] - rejects a
+    (void) cast, so a cast would fail -Werror there.
+
     Covers the regression that LSP1_STATIC_ASSERT once had: `_Static_assert` is a
     C keyword C++ does not have, so the C11 branch was a hard error in *every*
     C++ mode — including C++17, the one the original test used. Each mode is
@@ -262,7 +266,7 @@ def test_the_header_is_still_valid_cpp(std):
     source = textwrap.dedent("""
         #include "lsp1.h"
         LSP1_STATIC_ASSERT(sizeof(int) >= 2);
-        int main() { (void)lsp1_channel_capacity(nullptr); return 0; }
+        int main() { auto cap = lsp1_channel_capacity(nullptr); (void)cap; return 0; }
     """)
     result = subprocess.run(
         ["c++", f"-std={std}", "-Wall", "-Wextra", "-Werror", f"-I{NATIVE}", "-c", "-o", "/dev/null", "-x", "c++", "-"],
@@ -284,6 +288,34 @@ def test_a_false_static_assert_still_fails_in_cpp(std):
         ["c++", f"-std={std}", "-I{NATIVE}", "-fsyntax-only", "-x", "c++", "-"],
         input=source, capture_output=True, text=True)
     assert result.returncode != 0, f"a false LSP1_STATIC_ASSERT compiled under -std={std}"
+
+
+@pytest.mark.parametrize(("std", "expect_standard_attribute"),
+                         (("c++11", False), ("c++14", False), ("c++17", True), ("c++20", True)))
+def test_nodiscard_spelling_follows_cpp17_exactly(std, expect_standard_attribute):
+    """C++11/14 must take the GNU attribute; C++17+ must take [[nodiscard]].
+
+    The C++17 threshold is load-bearing and easy to remove by accident: GCC accepts
+    `[[nodiscard]]` as an extension under -std=c++11/-std=c++14, so relaxing the
+    guard to "any C++" still compiles on GCC while strict Clang diagnoses the
+    attribute there and -Werror turns that into a build failure. Asserting the
+    selected spelling catches that on a GCC-only host, where compiling with -Werror
+    cannot, because GCC is permissive about the extension.
+    """
+    if shutil.which("c++") is None:
+        pytest.skip("no C++ compiler")
+    result = subprocess.run(
+        ["c++", f"-std={std}", "-I", str(NATIVE), "-dM", "-E", "-x", "c++", "-"],
+        input="#include \"lsp1.h\"\n", capture_output=True, text=True)
+    line = next((ln for ln in result.stdout.splitlines()
+                 if ln.startswith("#define LSP1_NODISCARD ")), None)
+    if line is None:
+        pytest.skip(f"-std={std} not accepted by the C++ compiler here")
+    uses_standard = "[[nodiscard]]" in line
+    assert uses_standard is expect_standard_attribute, (
+        f"-std={std} selected {line!r}; expected the "
+        f"{'standard' if expect_standard_attribute else 'GNU'} attribute "
+        "(C++11/14 must use the GNU attribute or strict Clang -Werror breaks)")
 
 
 def test_the_abi_offsets_are_asserted_in_the_source():
