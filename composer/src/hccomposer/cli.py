@@ -23,6 +23,7 @@ from hccomposer import (
     drafters,
     hardware,
     host_profile,
+    llamacpp_sdk,
     linkprobe,
     native_draft,
     onboard,
@@ -1190,8 +1191,9 @@ def _install(args: argparse.Namespace) -> int:
     """The same prepare, then the platform service files: systemd user
     units on Linux, launchd agents on macOS. --dry-run prints the plan.
     `splice install strata` instead patches and builds the Strata SDK for
-    the managed-decode worker (docs/standing-service.md without the manual
-    git apply + cmake steps)."""
+    the managed-decode worker, and `splice install llamacpp` does the same
+    for the pinned llama.cpp tree (docs/standing-service.md without the
+    manual git apply + cmake steps)."""
     if getattr(args, "target", None) == "strata":
         src = getattr(args, "strata_src", None) or os.environ.get("STRATA")
         if not src:
@@ -1200,6 +1202,24 @@ def _install(args: argparse.Namespace) -> int:
             return 2
         plan, rc = strata_sdk.install(
             Path(src),
+            cuda_arch_arg=getattr(args, "cuda_arch", None),
+            jobs=args.jobs,
+            no_build=args.no_build,
+            dry_run=args.dry_run,
+        )
+        if plan is not None:
+            _emit(plan)
+        return rc
+    if getattr(args, "target", None) == "llamacpp":
+        src = getattr(args, "llamacpp_src", None) or os.environ.get("LLAMA_SRC")
+        if not src:
+            print("splice install llamacpp: pass --llamacpp-src or set LLAMA_SRC to a clean "
+                  "llama.cpp checkout", file=sys.stderr)
+            return 2
+        llama_build = getattr(args, "llama_build", None) or os.environ.get("LLAMA_BUILD")
+        plan, rc = llamacpp_sdk.install(
+            Path(src),
+            build=Path(llama_build) if llama_build else None,
             cuda_arch_arg=getattr(args, "cuda_arch", None),
             jobs=args.jobs,
             no_build=args.no_build,
@@ -1804,8 +1824,10 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "target",
         nargs="?",
-        choices=("strata",),
-        help="strata: detect+apply the Strata SDK patches and rebuild the managed-decode worker "
+        choices=("strata", "llamacpp"),
+        help="strata: detect+apply the Strata SDK patches and rebuild the managed-decode worker; "
+        "llamacpp: apply llama-ls-partial.patch to the pinned llama.cpp and build "
+        "llama-common/llama-server/ls-worker-llamacpp/ls-tokenizer "
         "(no manual git apply / cmake steps)",
     )
     command.add_argument(
@@ -1813,7 +1835,19 @@ def _parser() -> argparse.ArgumentParser:
         "verified against " + strata_sdk.STRATA_PINNED[:12],
     )
     command.add_argument(
-        "--cuda-arch", help="Q4LITE_CUDA_ARCH (default: the GPU's compute capability, else 86)",
+        "--llamacpp-src", "--llama-src", dest="llamacpp_src", type=Path,
+        help="llama.cpp checkout root (default: $LLAMA_SRC); verified against "
+        + llamacpp_sdk.LLAMACPP_PINNED[:12],
+    )
+    command.add_argument(
+        "--llama-build", type=Path,
+        help="llama.cpp build dir (default: <llamacpp-src>/build-ls, i.e. $LLAMA_BUILD)",
+    )
+    command.add_argument(
+        "--cuda-arch",
+        help="CUDA compute capability for the GPU build, e.g. 86 or 120 "
+        "(strata: Q4LITE_CUDA_ARCH; llamacpp: CMAKE_CUDA_ARCHITECTURES; "
+        "default: GPU-detected, off without nvcc; 'off' forces a CPU build)",
     )
     command.add_argument("--jobs", type=int, default=8, help="parallel build jobs (default: 8)")
     command.add_argument(

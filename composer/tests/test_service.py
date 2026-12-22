@@ -559,6 +559,37 @@ def test_readiness_is_false_when_the_ready_reply_is_a_string(fake_door):
     assert ok is False and "not an object" in body["error"]
 
 
+def test_readiness_is_clean_for_a_healthy_direct_engine(fake_door):
+    """A bare llama-server answers /health 200 and 404s every /v1/splice/*
+    path. `splice doctor` pointed at it used to exit 1; the engine itself
+    is healthy, so readiness is clean."""
+    url, replies = fake_door
+    replies.pop("/v1/splice/ready")          # no splice door on this port
+    replies["/health"] = {"status": "ok"}
+    ok, body = service.readiness(url)
+    assert ok is True
+    assert body["splice_door"] is False and body["health"]["status"] == "ok"
+
+
+def test_readiness_still_fails_for_a_direct_engine_that_is_not_healthy(fake_door):
+    url, replies = fake_door
+    replies.pop("/v1/splice/ready")
+    # no /health route: the port answers but nothing there is healthy
+    ok, body = service.readiness(url)
+    assert ok is False and not body.get("ready")
+
+
+def test_readiness_does_not_excuse_a_splice_door_missing_ready(fake_door):
+    """/v1/splice/stats answering means the splice door IS there — a 404
+    /v1/splice/ready on it is a real not-ready, not a direct engine."""
+    url, replies = fake_door
+    replies.pop("/v1/splice/ready")
+    replies["/v1/splice/stats"] = {"spec": {}}
+    replies["/health"] = {"status": "ok"}
+    ok, body = service.readiness(url)
+    assert ok is False
+
+
 def test_render_cli_fails_loud_when_no_mode_survives(tmp_path):
     """splice render exits 1 when every engine is unmeasured — the unit
     would otherwise start a door that can only ever answer 503."""

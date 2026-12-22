@@ -37,7 +37,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, asdict
 
-from . import adapters, checkout, release_models, stage_plan
+from . import adapters, checkout, gpu_budget, release_models, stage_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPECIAL_GGUF_FILE_TYPES = adapters.SPECIAL_GGUF_FILE_TYPES
@@ -927,8 +927,14 @@ def default_context(p: ModelProfile) -> int:
 
 
 def emit_plan(p: ModelProfile, r: Route, session: str,
-              n_ctx: int | None = None, alt_engine: str = "") -> dict:
-    """splice-core plan.json: channels + stage argvs."""
+              n_ctx: int | None = None, alt_engine: str = "",
+              gpu: dict | None = None) -> dict:
+    """splice-core plan.json: channels + stage argvs.
+
+    `gpu` optionally carries VRAM budgeting inputs
+    (``{"vram_bytes", "kv_k", "kv_v", "headroom", "draft_bytes", "n_ctx"}``)
+    so llama.cpp-family stages get a --n-gpu-layers that fits the card
+    instead of a blind full offload; None keeps the legacy value."""
     if n_ctx is None:
         n_ctx = default_context(p)
     vocab = max(p.vocab, 1)
@@ -938,8 +944,32 @@ def emit_plan(p: ModelProfile, r: Route, session: str,
         {"name": "b2drv", "dtype": "u32", "shape": [1, 1, vocab]},
     ]
     stages = []
+    gpu_left = None
+    kv_k = kv_v = "f16"
+    n_ctx_b = n_ctx
+    draft_bytes = 0
+    if gpu and gpu.get("vram_bytes"):
+        # gpu["headroom"] is extra slack on top of the module default; the
+        # budgeted value already nets it out of vram_bytes here.
+        gpu_left = int(gpu["vram_bytes"]) - int(
+            gpu.get("headroom", gpu_budget.HEADROOM_BYTES) or 0)
+        kv_k = gpu.get("kv_k") or "f16"
+        kv_v = gpu.get("kv_v") or "f16"
+        n_ctx_b = int(gpu.get("n_ctx") or n_ctx)
+        draft_bytes = int(gpu.get("draft_bytes") or 0)
 
-    def worker(engine, model, layers, first, last, cin, cout, idx, extra=None):
+    def budgeted_ngl(prof, draft: int = 0, reserve: int = 0,
+                     kv: tuple[str, str] | None = None):
+        """--n-gpu-layers for one stage, or None to keep the spec default."""
+        if gpu_left is None or prof is None:
+            return None
+        kk, vv = kv or (kv_k, kv_v)
+        return gpu_budget.layers_for(
+            prof, n_ctx=n_ctx_b, kv_k=kk, kv_v=vv, draft_bytes=draft,
+            vram_bytes=gpu_left - reserve, headroom_bytes=0)
+
+    def worker(engine, model, layers, first, last, cin, cout, idx, extra=None,
+               prof=None, ngl=None):
         # ready file: splice-core respawn + the `splice-door serve` supervisor
         # poll it instead of guessing model-load time
         ready = f"/tmp/layersplice-{session}-w{idx}.ready"
@@ -952,21 +982,38 @@ def emit_plan(p: ModelProfile, r: Route, session: str,
             argv[argv.index("--n-ctx") + 1] = str(n_ctx)
         if "--n-gpu-layers" in extra_spec:
             ngl_idx = argv.index("--n-gpu-layers") + 1
-            if argv[ngl_idx] != "0" and isinstance(p.n_layers, int) and p.n_layers >= 99:
-                argv[ngl_idx] = str(p.n_layers + 1)
+            if argv[ngl_idx] != "0":
+                val = ngl
+                if val is None and prof is not None \
+                        and isinstance(prof.n_layers, int) and prof.n_layers >= 99:
+                    val = prof.n_layers + 1
+                if val is not None:
+                    argv[ngl_idx] = str(val)
         return {"argv": argv, "env": env, "ready_file": ready,
                 "engine": engine, "model": model}
 
     if r.mode == "split":
         chans.append({"name": "a2b", "dtype": "fp32",
                       "shape": [1, n_ctx, p.hidden]})
+        # Split stages share the card, so per-stage budgeting cannot see the
+        # other half; keep the legacy value and let llama.cpp's own guard
+        # decide. Monolith/specsplit below budget against real VRAM.
         stages.append(worker(r.engine, p.path, f"0:{r.cut}", True, False,
-                             "drv2a", "a2b", 0))
+                             "drv2a", "a2b", 0, prof=p))
         stages.append(worker(r.engine, p.path, f"{r.cut}:{p.n_layers}",
-                             False, True, "a2b", "b2drv", 1))
+                             False, True, "a2b", "b2drv", 1, prof=p))
     else:
+        # The drafter (in-worker --draft-model or a specsplit stage) shares
+        # the card with the target, so its weights come out of the same
+        # budget. A specsplit draft is a separate stage below and is
+        # accounted there against what the target stage reserved.
+        ngl_main = budgeted_ngl(p, draft=draft_bytes)
+        main_bytes = 0
+        if ngl_main is not None:
+            main_bytes = gpu_budget.gpu_bytes_for(p, ngl_main, n_ctx_b, kv_k, kv_v)
         stages.append(worker(r.engine, p.path, f"0:{p.n_layers}",
-                             True, True, "drv2a", "b2drv", 0))
+                             True, True, "drv2a", "b2drv", 0,
+                             prof=p, ngl=ngl_main))
         if r.mode == "specsplit":
             # draft channels live in the same session dir so splice-core
             # --drafter d2w:w2d attaches without a second --session
@@ -974,9 +1021,13 @@ def emit_plan(p: ModelProfile, r: Route, session: str,
                 chans.append({"name": n, "dtype": "u32",
                               "shape": [1, n_ctx]})
             dprof = profile_model(r.draft_model)
+            # The draft stage gets what the target stage left on the card;
+            # its KV runs f16 (no kv flags are appended to the draft model).
+            ngl_draft = budgeted_ngl(dprof, reserve=main_bytes,
+                                     kv=("f16", "f16"))
             stages.append(worker(r.draft_engine, r.draft_model,
                                  f"0:{dprof.n_layers}", True, True,
-                                 "d2w", "w2d", 1))
+                                 "d2w", "w2d", 1, prof=dprof, ngl=ngl_draft))
     r.serve = {"in": "drv2a", "out": "b2drv", "spec_k": r.spec_k,
                "drafter": "d2w:w2d" if r.mode == "specsplit" else ""}
     if alt_engine:

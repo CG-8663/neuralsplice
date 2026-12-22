@@ -23,7 +23,14 @@ python -m pip install -e ./composer -e ./layer-splice
 ### GGUF with llama.cpp
 
 Set `LLAMA_SRC` to the absolute path of a separate clean llama.cpp checkout
-at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`. Apply the patch once.
+at `fb8774a79f7138415cb6d48d5fc85c632bfcdc0f`. `splice install llamacpp`
+does the patch + build below with zero manual steps (it also builds
+`llama-server`); the manual equivalent is:
+
+```sh
+splice install llamacpp    # or: --llamacpp-src "$LLAMA_SRC" --llama-build "$LLAMA_BUILD"
+```
+
 This builds the default backend; for the Blackwell results see the
 [CUDA verification build](../AGENTS.md#blackwell-verification).
 
@@ -31,8 +38,8 @@ This builds the default backend; for the Blackwell results see the
 git -C "$LLAMA_SRC" apply "$PWD/layer-splice/native/llama-ls-partial.patch"
 export LLAMA_BUILD="$LLAMA_SRC/build-ls"
 cmake -S "$LLAMA_SRC" -B "$LLAMA_BUILD" -DCMAKE_BUILD_TYPE=Release
-cmake --build "$LLAMA_BUILD" --target llama-common -j4
-make -C layer-splice/native LLAMA_SRC="$LLAMA_SRC" ls-worker-llamacpp ls-tokenizer
+cmake --build "$LLAMA_BUILD" --target llama-common llama-server -j4
+make -C layer-splice/native LLAMA_SRC="$LLAMA_SRC" LLAMA_BUILD="$LLAMA_BUILD" ls-worker-llamacpp ls-tokenizer
 splice up MODEL.gguf
 ```
 
