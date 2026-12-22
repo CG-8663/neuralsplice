@@ -212,25 +212,6 @@ def test_release_bundle_verifier_checks_sums_and_contents():
             raise AssertionError("tampered zip was accepted")
 
 
-def test_splice_version_smoke():
-    import io
-    import sys
-    from contextlib import redirect_stdout
-
-    sys.path.insert(0, str(REPO / "composer" / "src"))
-    from hccomposer.cli import main
-
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        try:
-            code = main(["--version"])
-        except SystemExit as exc:
-            code = exc.code
-    assert code == 0
-    assert buf.getvalue().startswith("splice ")
-    assert "1.1.0" in buf.getvalue()
-
-
 def test_windows_zip_workflow_bundles_worker_beside_splice_exe():
     wf = REPO / ".github" / "workflows" / "windows-zip.yml"
     assert wf.is_file(), "Windows zip workflow missing"

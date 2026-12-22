@@ -868,3 +868,12 @@ def test_is_model_detects_strata_magic(tmp_path):
     bad = tmp_path / "not-a-model.bin"
     bad.write_bytes(b"NOTAMODEL")
     assert _is_model(bad) is False
+
+
+def test_splice_version_smoke(capsys):
+    import re
+
+    code = main(["--version"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert re.fullmatch(r"splice \d+\.\d+\.\d+\n?", out), out
