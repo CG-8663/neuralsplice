@@ -923,19 +923,23 @@ def _parked_root_int8_kv(p: auto_router.ModelProfile, n_ctx: int) -> tuple[int, 
     return None
 
 
-def _parked_root_strata_int8_kv(p: auto_router.ModelProfile, n_ctx: int) -> tuple[int, int, int] | None:
-    """Strata mirror of _parked_root_int8_kv: the q4lite KV pool is the
-    snapshot payload, so when the fp16 pool at n_ctx exceeds the parked-root
-    budget but the int8 pool fits, int8 KV is what lets 240K-class prefix
-    snapshots park (and halves the VRAM pool, relieving expert-chunk
-    displacement). Returns (fp16_bytes, int8_bytes, budget) when it fires."""
+# Deliberate policy, not an admission model: prefer int8/q8_0 KV on
+# strata-q4 once the fp16 KV pool alone reaches 2 GiB. The worker admits on
+# live device/host budgets over the whole visit_prefix image (DF2 included),
+# so no host-side constant predicts admission — but a multi-GiB KV pool is
+# what displaces expert chunks on 16-24 GB cards at 128K+ context, and int8
+# halves it (~1.94x). --kv fp16 or --cache-type-* always opt out.
+STRATA_INT8_AUTO_POOL_BYTES = 2 << 30
+
+
+def _strata_auto_int8_kv(p: auto_router.ModelProfile, n_ctx: int) -> tuple[int, int] | None:
+    """fp16/int8 KV pool sizes when the launcher heuristic fires, else None."""
     if getattr(p, "fmt", "") != "strata" or n_ctx <= 0:
         return None
     f16 = llama_kv.strata_kv_pool_bytes(p, n_ctx, "fp16")
     i8 = llama_kv.strata_kv_pool_bytes(p, n_ctx, "int8")
-    budget = llama_kv.host_root_limit()
-    if f16 > budget and 0 < i8 <= budget:
-        return f16, i8, budget
+    if f16 >= STRATA_INT8_AUTO_POOL_BYTES and i8 > 0:
+        return f16, i8
     return None
 
 
@@ -948,7 +952,10 @@ def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
     (with flash attention on) so exactness calibration compares matched KV
     precision. Any other GGUF quant gets the same treatment when its f16 KV
     footprint at the requested context would exceed the parked-root snapshot
-    budget but q8_0 fits. Explicit --kv fp16 or --cache-type-k/--cache-type-v
+    budget but q8_0 fits. On strata-q4 the launcher policy prefers int8 KV
+    once the fp16 pool reaches STRATA_INT8_AUTO_POOL_BYTES (a documented
+    VRAM-relief heuristic; the worker itself admits on live device/host
+    budgets). Explicit --kv fp16 or --cache-type-k/--cache-type-v
     always win.
     """
     kv_int8 = bool(getattr(args, "kv_int8", False))
@@ -973,8 +980,8 @@ def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
         auto = False
         if not explicit:
             n_ctx = getattr(args, "n_ctx", 0) or auto_router.default_context(p)
-            parked = _parked_root_strata_int8_kv(p, n_ctx)
-            if parked is not None:
+            pools = _strata_auto_int8_kv(p, n_ctx)
+            if pools is not None:
                 want_int8 = True
                 auto = True
         if want_int8:
@@ -993,10 +1000,9 @@ def resolve_kv_cache(p: auto_router.ModelProfile, r: auto_router.Route, args,
             if auto:
                 gib = float(1 << 30)
                 print(f"[splice] {Path(getattr(p, 'path', 'model') or 'model').stem}: fp16 KV "
-                      f"at this context is ~{parked[0] / gib:.1f} GiB, over the "
-                      f"~{parked[2] / gib:.1f} GiB parked-root budget; int8/q8_0 KV "
-                      f"(~{parked[1] / gib:.1f} GiB) enables prefix snapshot reuse",
-                      file=sys.stderr)
+                      f"pool at this context is ~{pools[0] / gib:.1f} GiB; int8/q8_0 KV "
+                      f"(~{pools[1] / gib:.1f} GiB) halves it, leaving expert headroom "
+                      "(--kv fp16 opts out)", file=sys.stderr)
             return ["--kv-int8"], [], {"k": "int8", "v": "int8", "auto": auto}
         return [], [], {"k": "fp16", "v": "fp16", "auto": False}
     if r.engine not in LLAMA_TARGETS:

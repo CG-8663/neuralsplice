@@ -71,10 +71,15 @@ def strata_per_cell_bytes(n_kv_heads: int, head_dim: int, fmt: str) -> int:
 
 
 def strata_kv_pool_bytes(p, n_ctx: int, fmt: str) -> int:
-    """Total KV pool bytes for a .strata profile at n_ctx (ls_q4_kv_pool_bytes)."""
-    n_attn = getattr(p, "attention_layers", 0) or getattr(p, "n_layers", 0)
+    """Total KV pool bytes for a .strata profile at n_ctx (ls_q4_kv_pool_bytes).
+
+    The KV geometry is the *cache* geometry, not the weight geometry:
+    ``kv_layers``/``kv_head_dim`` (QSA is_full layers, 256-wide K/V) when
+    the profile carries them, else the generic layer/head fields."""
+    n_attn = (getattr(p, "kv_layers", 0) or getattr(p, "attention_layers", 0)
+              or getattr(p, "n_layers", 0))
     n_kv = getattr(p, "n_kv", 0)
-    head_dim = getattr(p, "head_dim", 0)
+    head_dim = getattr(p, "kv_head_dim", 0) or getattr(p, "head_dim", 0)
     if min(n_attn, n_ctx) <= 0:
         return 0
     per_cell = strata_per_cell_bytes(n_kv, head_dim, fmt)

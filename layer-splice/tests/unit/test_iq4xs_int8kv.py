@@ -501,39 +501,45 @@ def test_resolve_kv_cache_hybrid_mask_sizes_snapshot_correctly(tmp_path: Path, m
     assert meta_245k == {"k": "q8_0", "v": "q8_0", "auto": True}
 
 
+
 def test_strata_kv_pool_math_mirrors_worker(tmp_path: Path):
-    """Python mirror of ls_q4_kv_pool_bytes: Qwen4-35B strata geometry
-    (40 attn layers, n_kv=2, head_dim=128): fp16 cell 1024 B, int8 528 B."""
+    """Byte-exact mirror of ls_q4_kv_pool_bytes on the real .strata profile:
+    10 QSA is_full layers x 2 KV heads x head_dim 256 (pinned SDK
+    q4_manifest.hpp / native test_q4_prefix.cpp), fp16 cell 2048 B,
+    int8 cell 1056 B."""
     from layersplice import llama_kv
     pack = tmp_path / "Qwen4-35B.strata"
     pack.write_bytes(b"STRATA\x00" + b"\x00" * 64)
     prof = auto_router.profile_strata(str(pack))
+    assert (prof.kv_layers, prof.n_kv, prof.kv_head_dim) == (10, 2, 256)
 
-    assert llama_kv.strata_per_cell_bytes(2, 128, "fp16") == 1024
-    assert llama_kv.strata_per_cell_bytes(2, 128, "int8") == 528
+    assert llama_kv.strata_per_cell_bytes(2, 256, "fp16") == 2048
+    assert llama_kv.strata_per_cell_bytes(2, 256, "int8") == 1056
     assert llama_kv.strata_per_cell_bytes(2, 100, "int8") == 0   # hd % 64
-    assert llama_kv.strata_per_cell_bytes(2, 128, "bogus") == 0
+    assert llama_kv.strata_per_cell_bytes(2, 256, "bogus") == 0
 
-    n_ctx = 245760
-    f16 = llama_kv.strata_kv_pool_bytes(prof, n_ctx, "fp16")
-    i8 = llama_kv.strata_kv_pool_bytes(prof, n_ctx, "int8")
-    assert f16 == 40 * n_ctx * 1024            # ~10.1 GiB
-    assert i8 == 40 * n_ctx * 528              # ~5.2 GiB, ~half
-    assert i8 < f16
+    # Native constants (test_q4_prefix.cpp): 10 QSA x 2 x 256 @ 262144.
+    assert llama_kv.strata_kv_pool_bytes(prof, 262144, "fp16") == 5368709120
+    assert llama_kv.strata_kv_pool_bytes(prof, 262144, "int8") == 2768240640
+
+    # 16-attention-layer geometry at 245760: int8*64 == fp16*33 (~1.94x).
+    p16 = argparse.Namespace(fmt="strata", kv_layers=16, n_kv=2, kv_head_dim=256,
+                             attention_layers=0, n_layers=0, head_dim=0)
+    f16_240k = llama_kv.strata_kv_pool_bytes(p16, 245760, "fp16")
+    i8_240k = llama_kv.strata_kv_pool_bytes(p16, 245760, "int8")
+    assert i8_240k * 64 == f16_240k * 33
 
     # 4-token page rounding: n_ctx+1 costs a whole extra page per layer.
-    assert llama_kv.strata_kv_pool_bytes(prof, n_ctx + 1, "fp16") == 40 * (n_ctx + 4) * 1024
+    assert llama_kv.strata_kv_pool_bytes(prof, 262145, "fp16") == 10 * (262144 + 4) * 2048
     # Incomplete geometry -> 0 (no estimate).
-    assert llama_kv.strata_kv_pool_bytes(argparse.Namespace(), n_ctx, "fp16") == 0
+    assert llama_kv.strata_kv_pool_bytes(argparse.Namespace(), 262144, "fp16") == 0
 
 
 def test_resolve_kv_cache_auto_int8_for_strata_packs(tmp_path: Path, monkeypatch, capsys):
-    """Zero-flag .strata at 240K: the fp16 KV pool (~10.1 GiB) clears the
-    8 GiB parked-root budget while int8 (~5.2 GiB) fits, so strata-q4
-    auto-enables --kv-int8 — same reuse gate GGUF quants get."""
-    from layersplice import llama_kv
-    monkeypatch.setattr(llama_kv, "host_root_limit", lambda *a, **k: llama_kv.ROOT_SNAPSHOT_CAP)
-
+    """Deliberate launcher policy (STRATA_INT8_AUTO_POOL_BYTES, 2 GiB):
+    zero-flag .strata prefers --kv-int8 once the fp16 KV pool reaches
+    2 GiB; explicit flags always win; the heuristic does not model
+    worker admission."""
     pack = tmp_path / "Qwen4-35B.strata"
     pack.write_bytes(b"STRATA\x00" + b"\x00" * 64)
     prof = auto_router.profile_strata(str(pack))
@@ -545,28 +551,29 @@ def test_resolve_kv_cache_auto_int8_for_strata_packs(tmp_path: Path, monkeypatch
     assert w_flags == ["--kv-int8"]
     assert n_flags == []
     assert meta == {"k": "int8", "v": "int8", "auto": True}
-    assert "parked-root budget" in capsys.readouterr().err
+    assert "expert headroom" in capsys.readouterr().err
 
-    # Default .strata context (262144) also trips the gate with no --n-ctx.
+    # Default .strata context (262144, fp16 pool 5.0 GiB) fires with no --n-ctx.
     _, _, meta_default = splice_cli.resolve_kv_cache(
         prof, route, argparse.Namespace(kv_int8=False, kv="", cache_type_k="",
                                         cache_type_v="", n_ctx=0))
     assert meta_default["k"] == "int8" and meta_default["auto"] is True
 
-    # Small context: the fp16 pool fits -> stays fp16.
+    # Small context: fp16 pool 160 MiB < 2 GiB -> stays fp16.
     _, _, meta_small = splice_cli.resolve_kv_cache(
         prof, route, argparse.Namespace(**{**vars(args), "n_ctx": 8192}))
     assert meta_small == {"k": "fp16", "v": "fp16", "auto": False}
 
-    # Explicit --kv fp16 always wins over auto-detection.
+    # Explicit --kv fp16 always wins over the policy.
     _, _, meta_fp16 = splice_cli.resolve_kv_cache(
         prof, route, argparse.Namespace(**{**vars(args), "kv": "fp16"}))
     assert meta_fp16 == {"k": "fp16", "v": "fp16", "auto": False}
 
-    # int8 cannot fit either -> stays fp16 (parking is impossible anyway).
-    monkeypatch.setattr(llama_kv, "host_root_limit", lambda *a, **k: 4 << 30)
-    _, _, meta_tight = splice_cli.resolve_kv_cache(prof, route, args)
-    assert meta_tight == {"k": "fp16", "v": "fp16", "auto": False}
+    # Explicit --kv-int8 works even below the auto floor.
+    w_small, _, meta_i8 = splice_cli.resolve_kv_cache(
+        prof, route, argparse.Namespace(kv_int8=True, kv="", cache_type_k="",
+                                        cache_type_v="", n_ctx=8192))
+    assert w_small == ["--kv-int8"] and meta_i8 == {"k": "int8", "v": "int8", "auto": False}
 
 
 def test_resolve_kv_cache_auto_int8_strata_stale_worker_falls_back(
@@ -574,9 +581,6 @@ def test_resolve_kv_cache_auto_int8_strata_stale_worker_falls_back(
 ):
     """An ls-worker-strata-q4 that does not advertise int8 keeps serving fp16
     on auto-detect (warning), while an explicit --kv-int8 still refuses."""
-    from layersplice import llama_kv
-    monkeypatch.setattr(llama_kv, "host_root_limit", lambda *a, **k: llama_kv.ROOT_SNAPSHOT_CAP)
-
     pack = tmp_path / "Qwen4-35B.strata"
     pack.write_bytes(b"STRATA\x00" + b"\x00" * 64)
     prof = auto_router.profile_strata(str(pack))
