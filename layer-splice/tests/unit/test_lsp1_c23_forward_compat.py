@@ -46,8 +46,25 @@ def _accepts_std_cached(std: str) -> bool:
     return _ACCEPTS_STD[std]
 
 
+_CC_BIN: list[str] = []
+
+
+def _cc_bin() -> str:
+    """The one compiler binary this suite probes AND compiles with, resolved once.
+
+    These must be the same binary. A probe that inspected `gcc` while compilation
+    used `cc` silently described the wrong compiler whenever the two differ — the
+    case that bit this file was cc = Clang 14 next to gcc = GCC 12, where the
+    GCC-only branch was selected by probing GCC and then "verified" by compiling
+    with Clang. Resolving once, here, makes that divergence impossible.
+    """
+    if not _CC_BIN:
+        _CC_BIN.append(shutil.which("cc") or "cc")
+    return _CC_BIN[0]
+
+
 def _cc(*args, stdin=None):
-    return subprocess.run(["cc", *args], input=stdin, capture_output=True, text=True)
+    return subprocess.run([_cc_bin(), *args], input=stdin, capture_output=True, text=True)
 
 
 def _accepts_std(std):
@@ -195,10 +212,9 @@ def test_a_void_cast_does_not_silence_the_gnu_fallback_under_gcc():
     standard the header takes `[[nodiscard]]` and the cast *is* silent, which is
     also asserted below rather than skipped.
     """
-    gcc = shutil.which("gcc") or shutil.which("cc")
-    if gcc is None:
-        pytest.skip("no C compiler")
-    probe = subprocess.run([gcc, "-dM", "-E", "-x", "c", "-"], input="", capture_output=True, text=True)
+    # Probe the compiler this test actually compiles with (see _cc_bin), never a
+    # different one that merely happens to be on PATH.
+    probe = _cc("-dM", "-E", "-x", "c", "-", stdin="")
     is_gcc = "__GNUC__" in probe.stdout and "__clang__" not in probe.stdout
     if not is_gcc:
         pytest.skip("the GNU-attribute void-cast behaviour is pinned for GCC, not Clang")
