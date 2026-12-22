@@ -175,7 +175,7 @@ def test_kv_sizing_uses_head_dim_v_for_v_plane():
 
 
 def test_layers_for_and_emit_plan_count_wider_v_heads():
-    """wBM repro: 8 GiB weights, 32 layers, n_kv=8, hd=128, hd_v=256,
+    """8 GiB weights, 32 layers, n_kv=8, hd=128, hd_v=256,
     64K ctx f16, 18 GiB card -> K=4 GiB + V=8 GiB KV, 20 GiB at full
     offload; only 25 layers fit under the 2 GiB headroom, not 99."""
     p = _prof(n_layers=32, n_kv=8, head_dim=128, head_dim_v=256,
