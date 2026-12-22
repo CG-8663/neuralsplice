@@ -494,7 +494,7 @@ test "End-to-end 100% bit-exact parity across monolith, static K=4, shadow, stee
     try std.testing.expect(line_count >= 10);
 }
 
-test "Matched ABBA wall-clock speedup with realistic draft/verify latencies (bit-exact)" {
+fn matchedAbba() !f64 {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -526,7 +526,18 @@ test "Matched ABBA wall-clock speedup with realistic draft/verify latencies (bit
             speedup,
         },
     );
-    try std.testing.expect(speedup > 1.05);
+    try std.testing.expect(std.math.isFinite(speedup) and speedup > 0);
+    return speedup;
+}
+
+test "Matched ABBA wall-clock speedup with realistic draft/verify latencies (bit-exact)" {
+    // Shared runners can stall one arm. Median whole matched blocks, never individual arms.
+    var speedups: [5]f64 = undefined;
+    for (&speedups) |*speedup| speedup.* = try matchedAbba();
+    std.mem.sort(f64, &speedups, {}, std.sort.asc(f64));
+    const median = speedups[speedups.len / 2];
+    std.debug.print("[ABBA] median {d:.2}x across {d} blocks\n", .{ median, speedups.len });
+    try std.testing.expect(median > 1.05);
 }
 
 test "steered prefill honors expired deadline even with a queued output" {
