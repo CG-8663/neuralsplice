@@ -451,7 +451,7 @@ def fetch(addr, tokens, tokens_per_chunk: int = CHUNK_TOKENS, *,
             grown = wire._Prefix(
                 wire._prefix_layout(grown_desc), ids[:prefix_tokens].tobytes(),
                 [(wire._copy_prefix(k, prefix_tokens), wire._copy_prefix(v, prefix_tokens))
-                 for k, v in zip(seq.k, seq.v)],
+                 for k, v in zip(seq.k, seq.v, strict=True)],
                 grown_desc)
             gkey = (d.model_id, wire.prefix_digest(grown_desc, ids, seq.k, seq.v))
             if prefix_spill is not None:
@@ -516,7 +516,9 @@ def run_remote(engine, addr, tokens, n_gen: int, *, prefix_tokens: int = 0, pref
     t_end = time.perf_counter()
     if proof is not None and replay:
         raise admit.AdmissionError("local replay; offload not admitted")
-    import_s = until_token(t_kv, t_end, r["step_ms"], 0)
+    fetch_overhead_s = t_kv - t0 - split.get("span_s", t_kv - t0)
+    engine_import_s = until_token(t_kv, t_end, r["step_ms"], 0)
+    import_s = engine_import_s + fetch_overhead_s
     dfast_s = sum(r["step_ms"]) / 1e3
     live = {
         "pfast_s": split.get("pfast_s", 0.0),
@@ -533,7 +535,7 @@ def run_remote(engine, addr, tokens, n_gen: int, *, prefix_tokens: int = 0, pref
         "decode_weight_hash": _weight_hash(engine),
     }
     if proof is not None:
-        if import_s < 0 or dfast_s < 0 or live["clocks_consistent"] is not True:
+        if engine_import_s < 0 or fetch_overhead_s < 0 or dfast_s < 0 or live["clocks_consistent"] is not True:
             raise admit.AdmissionError("unverified pair: producer clocks exceed the client wall")
         reason = admit.refusal(proof, prompt_tokens=len(tokens), live=live, complete=True)
         if reason:
