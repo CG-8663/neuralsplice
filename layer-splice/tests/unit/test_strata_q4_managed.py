@@ -397,6 +397,105 @@ def test_resolve_strata_vision_auto_wires_running_server(tmp_path: Path, monkeyp
         srv.server_close()
 
 
+def _serve_recording(status: int = 200, payload: bytes = b"", location: str = ""):
+    """A loopback server that records every request line and answers each the same way."""
+    import http.server
+    seen: list[str] = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(status)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+def test_vision_discovery_ignores_an_environment_proxy(monkeypatch):
+    """With http_proxy set and no no_proxy, the probe still goes straight to the listener: the
+    proxy sees nothing and its answer is never credited to the port."""
+    vision = _serve_v1_models("pack-a")
+    proxy, proxied = _serve_recording(
+        payload=json.dumps({"data": [{"id": "pack-a"}, {"id": "pack-b"}]}).encode())
+    port = vision.server_address[1]
+    try:
+        for name in ("http_proxy", "HTTP_PROXY"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.server_address[1]}")
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(splice_cli, "_vision_candidate_ports", lambda exclude: [port])
+        assert splice_cli._v1_model_ids(port, 2.0) == ["pack-a"]
+        assert splice_cli.discover_strata_vision("pack-b", set(), timeout=2.0) is None
+        assert splice_cli.discover_strata_vision("pack-a", set(), timeout=2.0) == f"http://127.0.0.1:{port}"
+        assert proxied == []
+    finally:
+        for srv in (vision, proxy):
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_vision_discovery_does_not_follow_a_redirect(monkeypatch):
+    """A listener that redirects to another (excluded) port must not be credited with that
+    port's ids, and the other port must not be reached."""
+    target, reached = _serve_recording(payload=json.dumps({"data": [{"id": "pack-a"}]}).encode())
+    target_port = target.server_address[1]
+    hop, _ = _serve_recording(status=302, location=f"http://127.0.0.1:{target_port}/v1/models")
+    hop_port = hop.server_address[1]
+    try:
+        monkeypatch.setattr(splice_cli, "_vision_candidate_ports",
+                            lambda exclude: [p for p in (hop_port, target_port) if p not in exclude])
+        assert splice_cli._v1_model_ids(hop_port, 2.0) == []
+        assert splice_cli.discover_strata_vision("pack-a", {target_port}, timeout=2.0) is None
+        assert reached == []
+    finally:
+        for srv in (target, hop):
+            srv.shutdown()
+            srv.server_close()
+
+
+_MAC_NETSTAT = (
+    "Active Internet connections (including servers)\n"
+    "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n"
+    "tcp4       0      0  127.0.0.1.19200        *.*                    LISTEN\n"
+    "tcp46      0      0  *.7000                 *.*                    LISTEN\n")
+_MAC_LSOF = (
+    "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n"
+    "vision  4242 josh    5u  IPv4 0x1234      0t0  TCP 127.0.0.1:19200 (LISTEN)\n")
+_WIN_NETSTAT = (
+    "  Proto  Local Address          Foreign Address        State           PID\n"
+    "  TCP    127.0.0.1:19200        0.0.0.0:0              LISTENING       4242\n")
+
+
+@pytest.mark.parametrize(("platform", "outputs", "expected", "first"), [
+    ("darwin", {"netstat": _MAC_NETSTAT, "lsof": _MAC_LSOF}, {19200}, "lsof"),
+    ("win32", {"netstat": _WIN_NETSTAT, "lsof": ""}, {19200}, "netstat"),
+    ("win32", {"netstat": "", "lsof": _MAC_LSOF}, {19200}, "netstat"),  # netstat found nothing: lsof
+], ids=["macos-both-tools", "windows", "fallback"])
+def test_tool_listen_ports_reads_each_platforms_tool(monkeypatch, platform, outputs, expected, first):
+    calls: list[str] = []
+
+    def run(argv, **kw):
+        name = Path(argv[0]).name
+        calls.append(name)
+        return SimpleNamespace(stdout=outputs[name], returncode=0)
+
+    monkeypatch.setattr(splice_cli.sys, "platform", platform)
+    monkeypatch.setattr(splice_cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(splice_cli.subprocess, "run", run)
+    assert splice_cli._tool_listen_ports() == expected
+    assert calls[0] == first
+
+
 def _compile_native_for_test(tmp_path: Path, src_name: str, out_name: str) -> Path:
     native_dir = LS_ROOT / "native"
     cxx = os.environ.get("CXX") or shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
