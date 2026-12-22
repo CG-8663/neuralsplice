@@ -46,12 +46,20 @@ extern "C" {
  * falls back to the GNU/Clang attribute where available and to nothing
  * otherwise, so a C11 toolchain compiles this header warning-free.
  *
- * One semantic difference to know: [[nodiscard]] is silenced by a `(void)`
- * cast, while __attribute__((warn_unused_result)) is not — GCC and Clang keep
- * warning there and only an assignment (or an `if (...)`) suppresses it. A
- * call site that means to drop a result should bind it to a variable and cast
- * that, which satisfies both spellings. */
-#if LSP1_C23 || (defined(__cplusplus) && __cplusplus >= 201703L)
+ * What actually silences a dropped result depends on the branch, and the two
+ * are NOT interchangeable:
+ *
+ *   [[nodiscard]]                     -> a `(void)` cast silences it (GCC, Clang)
+ *   __attribute__((warn_unused_result)) -> a `(void)` cast does NOT silence it
+ *                                        (GCC, and Clang which follows GCC here)
+ *
+ * So under the C11 floor a call site that means to drop a result must bind it
+ * (or test it), never `(void)`-cast it. Note C++17 is where [[nodiscard]]
+ * arrives, but GCC and Clang both accept it as an extension in C++11/14 too, so
+ * every C++ mode takes the standard attribute and only C11/C17 fall back. */
+#if defined(__cplusplus)
+#define LSP1_NODISCARD [[nodiscard]]
+#elif LSP1_C23
 #define LSP1_NODISCARD [[nodiscard]]
 #elif defined(__GNUC__) || defined(__clang__)
 #define LSP1_NODISCARD __attribute__((warn_unused_result))
@@ -59,9 +67,21 @@ extern "C" {
 #define LSP1_NODISCARD
 #endif
 
-/* Single-argument static_assert is C23; C11 requires a message. One call shape
- * at every site, spelled the way the active standard accepts. */
-#if LSP1_C23
+/* static_assert for both languages, one call shape at every site.
+ *
+ * `_Static_assert` is a C keyword that C++ does not have, so a bare
+ * `_Static_assert(cond, msg)` is a hard error in EVERY C++ mode — including
+ * C++17/20, where `static_assert` (single-argument allowed since C++17) is the
+ * right spelling. The message-carrying form is valid in both languages, so it
+ * is the portable default; single-argument is taken only where the language
+ * actually supports it (C23, C++17+). */
+#if defined(__cplusplus)
+#if __cplusplus >= 201703L
+#define LSP1_STATIC_ASSERT(cond) static_assert(cond)
+#else
+#define LSP1_STATIC_ASSERT(cond) static_assert(cond, #cond)
+#endif
+#elif LSP1_C23
 #define LSP1_STATIC_ASSERT(cond) static_assert(cond)
 #else
 #define LSP1_STATIC_ASSERT(cond) _Static_assert(cond, #cond)
