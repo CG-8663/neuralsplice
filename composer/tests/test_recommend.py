@@ -326,13 +326,15 @@ def test_every_catalog_spec_is_complete():
         spec = info.install
         if spec is None:
             continue  # e.g. merlin: target engine in flight, no spec by design
-        if spec.kind == "manual":
-            assert spec.manual_steps or info.upstream, family
-        else:
-            assert spec.commands, family
-            assert spec.commands[0][0] in ("brew", "pipx", "pip", "curl"), family
-        if spec.kind != "manual":
-            assert spec.launch and spec.verify_port, family
+        all_specs = [spec, *(sub for _, sub in spec.platform_specs)]
+        for item in all_specs:
+            if item.kind == "manual":
+                assert item.manual_steps or info.upstream, family
+            else:
+                assert item.commands, family
+                assert item.commands[0][0] in ("brew", "pipx", "pip", "curl", "winget"), family
+            if item.kind != "manual":
+                assert item.launch and item.verify_port, family
 
 
 def test_plan_install_ollama_brew():
@@ -958,5 +960,5 @@ def test_windows_filters_format_fits_too(tmp_path):
 def test_installable_flag_marks_brew_specs_off_windows():
     recs = recommend.recommendations(win_cuda_host(8), [], "*")
     by_engine = {r.engine: r for r in recs}
-    assert by_engine["llamacpp"].installable is False  # brew has no Windows path
-    assert by_engine["ollama"].installable is False
+    assert by_engine["llamacpp"].installable is True  # Windows winget install spec
+    assert by_engine["ollama"].installable is False  # brew-only spec has no Windows path

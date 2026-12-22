@@ -82,9 +82,15 @@ SYSTEMD_UNITS = (
 )
 SYSTEMD_ENABLE = ("splice-frontdoor.service", "splice-frontdoor-healthcheck.timer")
 LAUNCHD_PLISTS = ("local.splice.frontdoor.plist", "local.splice.watchdog.plist")
-WINDOWS_FRONTDOOR_TASK = "NeuralSpliceFrontdoor"
+WINDOWS_RUN_REG_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+WINDOWS_FRONTDOOR_VALUE = "NeuralSpliceFrontdoor"
+WINDOWS_FRONTDOOR_TASK = WINDOWS_FRONTDOOR_VALUE
 WINDOWS_WATCHDOG_TASK = "NeuralSpliceWatchdog"
-WINDOWS_TASKS = (WINDOWS_FRONTDOOR_TASK, WINDOWS_WATCHDOG_TASK)
+WINDOWS_TASKS = (WINDOWS_WATCHDOG_TASK,)
+# Elevated installs used to register the door as an ONLOGON scheduled task
+# under the same name as the Run value. It is deleted best-effort on install
+# and uninstall so it cannot start a second door next to the watchdog.
+WINDOWS_LEGACY_TASKS = (WINDOWS_FRONTDOOR_TASK,)
 WINDOWS_HEALTHCHECK_SCRIPT = "splice-healthcheck.ps1"
 WINDOWS_LAUNCHER_SCRIPT = "splice-frontdoor.cmd"
 
@@ -530,15 +536,15 @@ def render_windows_launcher(
     splice_bin: str | None = None,
     python_exe: str | None = None,
 ) -> str:
-    """Render the unprivileged Windows batch wrapper invoked by the ONLOGON
-    Scheduled Task.
+    """Render the unprivileged Windows batch wrapper invoked by the HKCU Run
+    autostart entry and watchdog.
 
     - Serves the exact absolute `route` path (defaulting to
       `~/.local/state/splice/route.json`), supporting non-default `--out`
       directories and spaces in paths.
     - Pins the installed `splice` binary (when present) and the installing
-      Python interpreter + `-m hccomposer.cli` fallback so the Scheduled Task
-      works without an activated virtualenv or `splice` on PATH.
+      Python interpreter + `-m hccomposer.cli` fallback so autostart works
+      without an activated virtualenv or `splice` on PATH.
     - Keeps `exit /b %ERRORLEVEL%` at top level (never inside a parenthesized
       `if (...)` block where cmd.exe pre-expands `%ERRORLEVEL%`)."""
     route_path = (route if route is not None else (home / ".local" / "state" / "splice" / ROUTE_NAME)).resolve()
@@ -578,26 +584,38 @@ def windows_schtasks_commands(
     bind: str = "127.0.0.1",
     port: int = 18092,
 ) -> list[list[str]]:
-    """Unprivileged Windows Task Scheduler commands for the standing door +
-    healthcheck watchdog (/SC ONLOGON /RL LIMITED — no elevation required)."""
+    """Unprivileged Windows 11 autostart + watchdog commands (no elevation).
+
+    Windows 11 denies `schtasks /Create /SC ONLOGON` in non-elevated shells
+    even with `/RL LIMITED`. Frontdoor logon autostart therefore uses
+    `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`, while the
+    per-minute watchdog keeps unelevated `/SC MINUTE /MO 1 /RL LIMITED`."""
     share = home / ".local" / "share" / "splice" / "deploy"
     launcher = share / WINDOWS_LAUNCHER_SCRIPT
     healthcheck = share / WINDOWS_HEALTHCHECK_SCRIPT
+    # No -Launcher here: the healthcheck defaults it to the launcher beside
+    # itself, which keeps this /TR under schtasks' 261-character limit even
+    # for a long user name (C:\Users\Administrator\.local\... fits ~205).
     watchdog_cmd = (
         f'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden '
         f'-ExecutionPolicy Bypass -File "{healthcheck}" '
-        f'-BaseUrl "http://{bind}:{port}" -RestartTask "{WINDOWS_FRONTDOOR_TASK}"'
+        f'-BaseUrl "http://{bind}:{port}"'
     )
+    start_cmd = f'Start-Process -FilePath "{launcher}" -WindowStyle Hidden'
     return [
         [
-            "schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED",
-            "/TN", WINDOWS_FRONTDOOR_TASK, "/TR", f'"{launcher}"',
+            "reg", "add", WINDOWS_RUN_REG_KEY,
+            "/v", WINDOWS_FRONTDOOR_VALUE, "/t", "REG_SZ",
+            "/d", f'"{launcher}"', "/f",
         ],
         [
             "schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "1", "/RL", "LIMITED",
             "/TN", WINDOWS_WATCHDOG_TASK, "/TR", watchdog_cmd,
         ],
-        ["schtasks", "/Run", "/TN", WINDOWS_FRONTDOOR_TASK],
+        [
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+            "-Command", start_cmd,
+        ],
     ]
 
 
@@ -617,7 +635,8 @@ def install(
     Linux gets the systemd user units under ~/.config/systemd/user plus
     the healthcheck script the probe unit ExecStarts on; macOS gets the
     launchd plists under ~/Library/LaunchAgents; Windows gets an unprivileged
-    ONLOGON Scheduled Task + watchdog via `schtasks /Create /SC ONLOGON /RL LIMITED`
+    HKCU Run registry autostart entry + MINUTE watchdog via
+    `reg add HKCU\\...\\Run` and `schtasks /Create /SC MINUTE /MO 1 /RL LIMITED`
     plus `splice-healthcheck.ps1` and `splice-frontdoor.cmd`. Returns a report —
     `errors` collects every copy or enable failure rather than stopping,
     so a half-installed host shows exactly which step needs a hand."""
@@ -627,6 +646,7 @@ def install(
         "system": system, "dry_run": dry_run, "installed": [], "enabled": [], "errors": [],
     }
     generated: list[tuple[Path, str]] = []
+    best_effort: list[list[str]] = []
     if system == "Linux":
         target = home / ".config/systemd/user"
         share = home / ".local/share/splice/deploy"
@@ -663,6 +683,10 @@ def install(
             render_windows_launcher(home, route=route, splice_bin=splice_bin, python_exe=python_exe),
         ))
         enables = windows_schtasks_commands(home)
+        # drop the legacy elevated ONLOGON door task if an older install left it
+        best_effort = [
+            ["schtasks", "/Delete", "/TN", task, "/F"] for task in WINDOWS_LEGACY_TASKS
+        ]
         daemon_reload = None
     else:
         report["errors"].append(f"unsupported platform {system!r}")
@@ -683,8 +707,12 @@ def install(
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(content, encoding="utf-8")
     if dry_run:
-        report["enabled"] = [" ".join(argv) for argv in enables]
+        report["enabled"] = [" ".join(argv) for argv in (*best_effort, *enables)]
         return report
+    for argv in best_effort:
+        report["enabled"].append(" ".join(argv))
+        with contextlib.suppress(OSError, subprocess.CalledProcessError):
+            run(argv)
     if daemon_reload:
         try:
             run(daemon_reload)
@@ -729,6 +757,26 @@ def status(
     report: dict[str, Any] = {"system": system, "installed": False, "units": {}, "errors": []}
     if system == "Windows":
         found_any = False
+        reg_argv = ["reg", "query", WINDOWS_RUN_REG_KEY, "/v", WINDOWS_FRONTDOOR_VALUE]
+        try:
+            out = run(reg_argv) or ""
+            found_any = True
+            cmd_val = ""
+            for line in out.splitlines():
+                if WINDOWS_FRONTDOOR_VALUE in line and "REG_SZ" in line:
+                    cmd_val = line.split("REG_SZ", 1)[1].strip()
+                    break
+            report["units"][WINDOWS_FRONTDOOR_VALUE] = {
+                "exists": True,
+                "status": "Registered",
+                "command": cmd_val,
+            }
+        except (OSError, subprocess.CalledProcessError) as error:
+            report["units"][WINDOWS_FRONTDOOR_VALUE] = {
+                "exists": False,
+                "status": "NotFound",
+                "error": str(error),
+            }
         for task in WINDOWS_TASKS:
             argv = ["schtasks", "/Query", "/TN", task, "/FO", "LIST"]
             try:
@@ -778,6 +826,7 @@ def uninstall(
     *,
     system: str | None = None,
     home: Path | None = None,
+    port: int = 18092,
     dry_run: bool = False,
     run: CommandRunner = run_command,
 ) -> dict[str, Any]:
@@ -789,8 +838,19 @@ def uninstall(
     }
     if system == "Windows":
         share = home / ".local" / "share" / "splice" / "deploy"
-        best_effort = [["schtasks", "/End", "/TN", WINDOWS_FRONTDOOR_TASK]]
-        disables = [["schtasks", "/Delete", "/TN", task, "/F"] for task in WINDOWS_TASKS]
+        best_effort = [
+            # stop the running door before its scripts are deleted: whoever
+            # holds the door port in Listen state is the door
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             f"Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue"
+             " | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"],
+            # the legacy elevated ONLOGON door task, if an older install left it
+            *(["schtasks", "/Delete", "/TN", task, "/F"] for task in WINDOWS_LEGACY_TASKS),
+        ]
+        disables = [
+            ["reg", "delete", WINDOWS_RUN_REG_KEY, "/v", WINDOWS_FRONTDOOR_VALUE, "/f"],
+            *([["schtasks", "/Delete", "/TN", task, "/F"] for task in WINDOWS_TASKS]),
+        ]
         files = [share / WINDOWS_LAUNCHER_SCRIPT, share / WINDOWS_HEALTHCHECK_SCRIPT]
         post_cmd = None
     elif system == "Linux":

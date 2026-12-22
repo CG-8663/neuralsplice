@@ -910,7 +910,7 @@ def test_deploy_dir_finds_the_checkout_and_accepts_explicit(tmp_path):
     assert service.deploy_dir(deploy) == deploy
 
 
-def test_install_windows_places_scripts_and_registers_limited_onlogon_tasks(tmp_path):
+def test_install_windows_places_scripts_and_registers_hkcu_run_and_limited_watchdog(tmp_path):
     deploy = service.deploy_dir()
     assert deploy is not None
     home = tmp_path / "home"
@@ -927,6 +927,10 @@ def test_install_windows_places_scripts_and_registers_limited_onlogon_tasks(tmp_
     hc_text = healthcheck.read_text(encoding="utf-8")
     assert "/v1/splice/ready" in hc_text
     assert "Invoke-WebRequest -UseBasicParsing" in hc_text
+    assert 'Join-Path $PSScriptRoot "splice-frontdoor.cmd"' in hc_text
+    assert "Get-NetTCPConnection" in hc_text
+    assert "Stop-Process" in hc_text
+    assert "Start-Process -FilePath $Launcher" in hc_text
     assert "schtasks.exe /End /TN $RestartTask" in hc_text
     assert "schtasks.exe /Run /TN $RestartTask" in hc_text
 
@@ -935,15 +939,21 @@ def test_install_windows_places_scripts_and_registers_limited_onlogon_tasks(tmp_
     assert "--bind 127.0.0.1 --port 18092" in cmd_text
     assert "frontdoor.log" in cmd_text
 
-    # Unprivileged ONLOGON task + watchdog task + immediate run (never /RL HIGHEST).
-    assert len(ran) == 3
-    frontdoor_cmd, watchdog_cmd, run_cmd = ran
-    assert frontdoor_cmd[:9] == [
-        "schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED",
-        "/TN", service.WINDOWS_FRONTDOOR_TASK,
+    # Non-elevated Win11 HKCU Run autostart + MINUTE LIMITED watchdog + hidden start (never ONLOGON or HIGHEST).
+    # The legacy ONLOGON task from elevated installs is dropped best-effort first.
+    assert len(ran) == 4
+    legacy_cmd, frontdoor_cmd, watchdog_cmd, start_cmd = ran
+    assert legacy_cmd == [
+        "schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F",
     ]
-    assert frontdoor_cmd[9] == "/TR"
-    assert str(launcher) in frontdoor_cmd[10]
+    assert frontdoor_cmd[:7] == [
+        "reg", "add", service.WINDOWS_RUN_REG_KEY,
+        "/v", service.WINDOWS_FRONTDOOR_VALUE, "/t", "REG_SZ",
+    ]
+    assert frontdoor_cmd[7] == "/d"
+    assert str(launcher) in frontdoor_cmd[8]
+    assert frontdoor_cmd[9] == "/f"
+    assert "ONLOGON" not in frontdoor_cmd
     assert "HIGHEST" not in frontdoor_cmd
 
     assert watchdog_cmd[:11] == [
@@ -952,13 +962,20 @@ def test_install_windows_places_scripts_and_registers_limited_onlogon_tasks(tmp_
     ]
     assert watchdog_cmd[11] == "/TR"
     assert str(healthcheck) in watchdog_cmd[12]
-    assert f'-RestartTask "{service.WINDOWS_FRONTDOOR_TASK}"' in watchdog_cmd[12]
+    # -Launcher stays out of /TR (the healthcheck finds the launcher beside
+    # itself) so the action fits schtasks' 261-character /TR limit.
+    assert "-Launcher" not in watchdog_cmd[12]
+    assert '-BaseUrl "http://127.0.0.1:18092"' in watchdog_cmd[12]
+    assert len(watchdog_cmd[12]) <= 261
     assert "HIGHEST" not in watchdog_cmd
 
-    assert run_cmd == ["schtasks", "/Run", "/TN", service.WINDOWS_FRONTDOOR_TASK]
+    assert start_cmd[:5] == [
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+    ]
+    assert str(launcher) in start_cmd[-1]
 
 
-def test_install_windows_dry_run_writes_nothing_and_lists_schtasks(tmp_path):
+def test_install_windows_dry_run_writes_nothing_and_lists_hkcu_run_and_watchdog(tmp_path):
     deploy = service.deploy_dir()
     assert deploy is not None
     home = tmp_path / "home"
@@ -970,37 +987,38 @@ def test_install_windows_dry_run_writes_nothing_and_lists_schtasks(tmp_path):
     assert not (home / ".local").exists()
     assert any(p.endswith(service.WINDOWS_HEALTHCHECK_SCRIPT) for p in report["installed"])
     assert any(p.endswith(service.WINDOWS_LAUNCHER_SCRIPT) for p in report["installed"])
-    assert any("/SC ONLOGON /RL LIMITED" in cmd for cmd in report["enabled"])
+    assert any(service.WINDOWS_RUN_REG_KEY in cmd for cmd in report["enabled"])
+    assert any("/SC MINUTE /MO 1 /RL LIMITED" in cmd for cmd in report["enabled"])
+    assert not any("/SC ONLOGON" in cmd for cmd in report["enabled"])
 
 
-def test_status_windows_parses_schtasks_query_and_missing_task(tmp_path):
+def test_status_windows_parses_hkcu_run_and_missing_watchdog(tmp_path):
     queried: list[list[str]] = []
 
     def fake_run(argv):
         queried.append(argv)
-        if service.WINDOWS_FRONTDOOR_TASK in argv:
+        if argv[:2] == ["reg", "query"]:
             return (
-                "HostName:      TESTBOX\r\n"
-                "TaskName:      \\NeuralSpliceFrontdoor\r\n"
-                "Next Run Time: N/A\r\n"
-                "Status:        Running\r\n"
+                f"\r\n{service.WINDOWS_RUN_REG_KEY}\r\n"
+                f"    {service.WINDOWS_FRONTDOOR_VALUE}    REG_SZ    \"C:\\Users\\t\\.local\\share\\splice\\deploy\\splice-frontdoor.cmd\"\r\n"
             )
         raise subprocess.CalledProcessError(1, argv)
 
     st = service.status(system="Windows", home=tmp_path / "home", run=fake_run)
     assert st["installed"] is True
     assert not st["errors"]
-    assert st["units"][service.WINDOWS_FRONTDOOR_TASK]["exists"] is True
-    assert st["units"][service.WINDOWS_FRONTDOOR_TASK]["status"] == "Running"
+    assert st["units"][service.WINDOWS_FRONTDOOR_VALUE]["exists"] is True
+    assert st["units"][service.WINDOWS_FRONTDOOR_VALUE]["status"] == "Registered"
+    assert "splice-frontdoor.cmd" in st["units"][service.WINDOWS_FRONTDOOR_VALUE]["command"]
     assert st["units"][service.WINDOWS_WATCHDOG_TASK]["exists"] is False
     assert st["units"][service.WINDOWS_WATCHDOG_TASK]["status"] == "NotFound"
     assert queried == [
-        ["schtasks", "/Query", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/FO", "LIST"],
+        ["reg", "query", service.WINDOWS_RUN_REG_KEY, "/v", service.WINDOWS_FRONTDOOR_VALUE],
         ["schtasks", "/Query", "/TN", service.WINDOWS_WATCHDOG_TASK, "/FO", "LIST"],
     ]
 
 
-def test_uninstall_windows_stops_deletes_tasks_and_removes_scripts(tmp_path):
+def test_uninstall_windows_deletes_hkcu_run_watchdog_and_removes_scripts(tmp_path):
     deploy = service.deploy_dir()
     assert deploy is not None
     home = tmp_path / "home"
@@ -1009,7 +1027,7 @@ def test_uninstall_windows_stops_deletes_tasks_and_removes_scripts(tmp_path):
     assert (share / service.WINDOWS_LAUNCHER_SCRIPT).is_file()
     assert (share / service.WINDOWS_HEALTHCHECK_SCRIPT).is_file()
 
-    # dry_run leaves files and does not invoke schtasks
+    # dry_run leaves files and does not invoke reg/schtasks
     dry_ran: list[list[str]] = []
     dry = service.uninstall(system="Windows", home=home, dry_run=True, run=lambda argv: dry_ran.append(argv) or "")
     assert dry_ran == [] and not dry["errors"]
@@ -1018,9 +1036,15 @@ def test_uninstall_windows_stops_deletes_tasks_and_removes_scripts(tmp_path):
     ran: list[list[str]] = []
     report = service.uninstall(system="Windows", home=home, run=lambda argv: ran.append(argv) or "")
     assert not report["errors"]
-    assert ran == [
-        ["schtasks", "/End", "/TN", service.WINDOWS_FRONTDOOR_TASK],
-        ["schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F"],
+    # best-effort first: stop the running door, then the legacy ONLOGON task,
+    # then the disables; the registration deletes still report their names.
+    stop_cmd, legacy_cmd = ran[0], ran[1]
+    assert stop_cmd[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    assert "Get-NetTCPConnection -LocalPort 18092 -State Listen" in stop_cmd[4]
+    assert "Stop-Process" in stop_cmd[4]
+    assert legacy_cmd == ["schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F"]
+    assert ran[2:] == [
+        ["reg", "delete", service.WINDOWS_RUN_REG_KEY, "/v", service.WINDOWS_FRONTDOOR_VALUE, "/f"],
         ["schtasks", "/Delete", "/TN", service.WINDOWS_WATCHDOG_TASK, "/F"],
     ]
     assert not (share / service.WINDOWS_LAUNCHER_SCRIPT).exists()
@@ -1036,7 +1060,7 @@ def test_install_windows_collects_errors_without_stopping(tmp_path):
         raise subprocess.CalledProcessError(1, argv)
 
     report = service.install(deploy, system="Windows", home=tmp_path / "home", run=boom)
-    # 1 missing healthcheck.ps1 + 3 failed schtasks commands
+    # 1 missing healthcheck.ps1 + 3 failed registration/start commands
     assert len(report["errors"]) == 4
 
 
@@ -1129,7 +1153,11 @@ def test_cli_install_passes_custom_out_route_with_spaces_to_windows_launcher(tmp
     assert f'"{expected_route}"' in cmd_text
     assert f'"{expected_log}"' in cmd_text
     assert str((home / ".local" / "state" / "splice" / service.ROUTE_NAME).resolve()) not in cmd_text
-    assert len(captured_calls) == 3
+    # legacy ONLOGON task delete (best-effort) + reg add + watchdog + start
+    assert len(captured_calls) == 4
+    assert captured_calls[0] == [
+        "schtasks", "/Delete", "/TN", service.WINDOWS_FRONTDOOR_TASK, "/F",
+    ]
 
 
 # --- a first user's cold commands: one line each, and the model form works where the README names it ---

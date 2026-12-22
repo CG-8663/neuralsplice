@@ -16,6 +16,7 @@ Evidence labels, most to least authoritative:
 
 from __future__ import annotations
 
+import os
 import platform
 import re
 import shutil
@@ -24,7 +25,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -32,7 +33,7 @@ from typing import Any, Literal
 from hccomposer.hardware import HostInventory
 
 Evidence = Literal["receipt", "tier1", "upstream"]
-Kind = Literal["brew", "pip", "manual"]
+Kind = Literal["brew", "pip", "winget", "manual"]
 
 # The hint only names a number we stand behind: a quantified gain of at
 # least this ratio in the matrix. Qualitative "faster" rows list under
@@ -64,6 +65,16 @@ class InstallSpec:
     verify_port: int | None = None
     notes: str = ""
     platforms: tuple[str, ...] | None = None
+    platform_specs: tuple[tuple[str, InstallSpec], ...] = ()
+
+
+def resolve_install_spec(spec: InstallSpec, system: str | None = None) -> InstallSpec:
+    """Return the OS-specific InstallSpec override when present, else `spec`."""
+    os_name = (system or platform.system()).lower()
+    for plat, override in spec.platform_specs:
+        if plat == os_name:
+            return override
+    return spec
 
 
 @dataclass(frozen=True)
@@ -326,8 +337,26 @@ ENGINE_CATALOG: dict[str, EngineInfo] = {
             ),
             launch="llama-server -m MODEL.gguf --port 8080",
             verify_port=8080,
-            notes="brew covers macOS and Linuxbrew; elsewhere build upstream",
+            notes="brew covers macOS and Linuxbrew; winget covers Windows; elsewhere build upstream",
             platforms=("darwin", "linux"),
+            platform_specs=(
+                ("windows", InstallSpec(
+                    kind="winget",
+                    commands=(("winget", "install", "--id", "ggml.llamacpp", "-e"),),
+                    manual_steps=(
+                        "install via winget: winget install --id ggml.llamacpp -e "
+                        "(or download the official Windows release zip from "
+                        "https://github.com/ggml-org/llama.cpp/releases)",
+                        "serve: llama-server.exe -m MODEL.gguf --port 8080",
+                    ),
+                    launch="llama-server.exe -m MODEL.gguf --port 8080",
+                    verify_port=8080,
+                    notes="winget installs official ggml-org/llama.cpp binaries on Windows; "
+                          "for managed LSP1 decode also build ls-worker-llamacpp.exe "
+                          "(packaging/windows/build-worker-llamacpp.ps1)",
+                    platforms=("windows",),
+                )),
+            ),
         ),
         ("*",), note="portable baseline on every backend",
     ),
@@ -1051,7 +1080,7 @@ def recommendations(
             # Linux-only; WSL2 is a different host). Do not recommend what
             # cannot run — a manual-steps footnote is not support.
             continue
-        spec = info.install
+        spec = resolve_install_spec(info.install, host.os) if info.install is not None else None
         out.append(
             Recommendation(
                 engine=r.family,
@@ -1062,8 +1091,8 @@ def recommendations(
                 gain=r.gain,
                 gain_scope=r.gain_scope,
                 # "installable" means the automated path can run HERE —
-                # a brew spec on Windows or a pipx spec for a Linux-only
-                # engine is a manual path on this host.
+                # a brew spec on Windows (without a windows platform_spec) or a
+                # pipx spec for a Linux-only engine is a manual path on this host.
                 installable=(spec is not None and spec.kind != "manual"
                              and (spec.platforms is None or host.os in spec.platforms)),
                 install_command=f"splice engines install {r.family}",
@@ -1115,18 +1144,114 @@ _TOOL_INSTALL_HINTS: dict[str, str] = {
             "(or `brew install pipx`)",
     "pip": "install Python's pip first: https://pip.pypa.io",
     "curl": "install curl via your OS package manager",
+    "winget": "install App Installer (winget) from the Microsoft Store, or download "
+              "the official Windows release zip from https://github.com/ggml-org/llama.cpp/releases",
 }
+
+
+# Spawnable native LSP1 worker binaries that back managed decode per family.
+# An HTTP server (e.g. llama-server.exe :8080) is proxy-only without its
+# corresponding LSP1 worker binary.
+MANAGED_WORKER_BINS: dict[str, str] = {
+    "llamacpp": "ls-worker-llamacpp",
+    "strata": "ls-worker-strata-q4",
+    "prism": "ls-worker-prismml",
+}
+
+
+def find_managed_worker(
+    family: str,
+    *,
+    system: str | None = None,
+    env: Mapping[str, str] | None = None,
+    which: Callable[[str], str | None] | None = None,
+    native_dir: Path | None = None,
+) -> str | None:
+    """Locate the local spawnable LSP1 worker binary for `family`, or None."""
+    base = MANAGED_WORKER_BINS.get(family)
+    if not base:
+        return None
+    os_name = (system or platform.system()).lower()
+    is_win = os_name == "windows"
+    env_map = os.environ if env is None else env
+    probe = which or shutil.which
+
+    eu = family.upper().replace("-", "_")
+    override = env_map.get(f"LS_{eu}_BIN")
+    if override:
+        if os.path.isfile(override):
+            return override
+        if is_win and not override.lower().endswith(".exe") and os.path.isfile(override + ".exe"):
+            return override + ".exe"
+        found = probe(override)
+        if found:
+            return found
+
+    candidates = (base + ".exe", base) if is_win else (base,)
+    ndir = native_dir
+    if ndir is None:
+        ndir = Path(__file__).resolve().parents[3] / "layer-splice" / "native"
+    for cand in candidates:
+        p = ndir / cand
+        if p.is_file():
+            return str(p)
+    for cand in candidates:
+        found = probe(cand)
+        if found:
+            return found
+    return None
+
+
+def engine_mode_summary(
+    present_http: Sequence[str],
+    *,
+    system: str | None = None,
+    env: Mapping[str, str] | None = None,
+    which: Callable[[str], str | None] | None = None,
+    native_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Distinguish live HTTP-only endpoints from spawnable managed LSP1 workers."""
+    os_name = (system or platform.system()).lower()
+    http_endpoints = sorted({f.lower() for f in present_http if f})
+    managed_workers: dict[str, str] = {}
+    for family in sorted(MANAGED_WORKER_BINS):
+        found = find_managed_worker(
+            family, system=os_name, env=env, which=which, native_dir=native_dir,
+        )
+        if found:
+            managed_workers[family] = found
+    http_only = [f for f in http_endpoints if f in MANAGED_WORKER_BINS and f not in managed_workers]
+    mode_note: str | None = None
+    if http_only:
+        worker_name = "ls-worker-llamacpp.exe" if os_name == "windows" else "ls-worker-llamacpp"
+        build_hint = (
+            "packaging/windows/build-worker-llamacpp.ps1"
+            if os_name == "windows"
+            else "make -C layer-splice/native ls-worker-llamacpp"
+        )
+        mode_note = (
+            f"HTTP-only endpoint(s) active ({', '.join(http_only)}) without a spawnable "
+            f"managed LSP1 worker ({worker_name}); bare `splice up` runs in http-proxy mode "
+            f"(no speedup). Build {worker_name} ({build_hint}) or set LS_LLAMACPP_BIN for managed decode."
+        )
+    return {
+        "http_endpoints": http_endpoints,
+        "managed_workers": sorted(managed_workers),
+        "managed_worker_paths": managed_workers,
+        "http_only_endpoints": http_only,
+        "mode_note": mode_note,
+    }
 
 
 def _tool_hint(tool: str) -> str:
     return _TOOL_INSTALL_HINTS.get(tool, f"install {tool} first")
 
 
-def plan_install(family: str) -> dict[str, Any] | None:
+def plan_install(family: str, *, system: str | None = None) -> dict[str, Any] | None:
     info = ENGINE_CATALOG.get(family)
     if info is None or info.install is None:
         return None
-    spec = info.install
+    spec = resolve_install_spec(info.install, system)
     return {
         "engine": family,
         "title": info.title,
@@ -1162,17 +1287,19 @@ def run_install(
     without --auto-install), 3 installer tool missing, 4 timeout,
     5 command exited nonzero."""
     err = err or sys.stderr  # looked up per call so redirected stderr is honoured
-    spec_plan = plan_install(family)
+    os_name = (system or platform.system()).lower()
+    spec_plan = plan_install(family, system=os_name)
     if spec_plan is None:
         print(f"splice engines install: unknown engine or no install spec for {family!r}",
               file=err)
         return None, 2
-    spec = ENGINE_CATALOG[family].install
-    assert spec is not None
+    raw_spec = ENGINE_CATALOG[family].install
+    assert raw_spec is not None
+    spec = resolve_install_spec(raw_spec, os_name)
     if dry_run:
         spec_plan["dry_run"] = True
         return spec_plan, 0
-    system = (system or platform.system()).lower()
+    system = os_name
     if spec.kind == "manual" or not spec.commands:
         steps = spec.manual_steps or ("see upstream docs: " + ENGINE_CATALOG[family].upstream,)
         spec_plan["manual"] = True
