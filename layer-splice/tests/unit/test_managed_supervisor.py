@@ -89,7 +89,10 @@ def chonk(target):
     return ["--model", str(target), "--draft-model", str(head), "--chonk-cache-mib", "4096"]
 
 
-def test_chonk_limits_managed_rounds_and_respawns_with_cache(chonk, capsys):
+def test_chonk_limits_managed_rounds_and_respawns_with_cache(chonk, capsys, monkeypatch):
+    # The pinned expectation is n-gpu-layers > 0 (legacy full offload): budgeting
+    # must not apply, or a GPU host's real probe budgets the fixture down to 0.
+    monkeypatch.setattr(splice_cli.gpu_budget, "probe_vram_bytes", lambda: None)
     rc, out, err = _dry_run(capsys, *chonk)
     assert rc == 0, err
     (stage,) = out["plan"]["stages"]

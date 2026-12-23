@@ -729,6 +729,12 @@ class TestSessionAndSpawnSafety(unittest.TestCase):
         return [
             mock.patch.object(splice_cli, "find_splice_core",
                               return_value="core"),
+            # Session/spawn safety is what these tests exercise, not budgeting.
+            # A GPU host's real probe would push a Mock profile into layers_for
+            # and TypeError on `Mock <= 0` before serve() reaches the session
+            # check, so the probe is pinned to None (budgeting does not apply).
+            mock.patch.object(splice_cli.gpu_budget, "probe_vram_bytes",
+                              return_value=None),
             mock.patch.object(splice_cli.auto_router, "profile_model",
                               return_value=p),
             mock.patch.object(splice_cli.auto_router, "probe_engines",
