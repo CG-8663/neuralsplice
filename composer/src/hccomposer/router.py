@@ -1455,6 +1455,9 @@ def make_server(router: Router, bind: str, port: int) -> ThreadingHTTPServer:
             except json.JSONDecodeError as error:
                 self._reply(400, {"error": {"code": 400, "message": f"the request body is not JSON: {error}"}})
                 return
+            except RouteError as error:
+                self._reply(error.status, {"error": {"code": error.status, "message": str(error)}})
+                return
             try:
                 if not chat:
                     return self._reply(200, router.complete(body))
