@@ -424,7 +424,20 @@ class Router:
             if not _healthy(endpoint, HEALTH_TIMEOUT_S):
                 raise RouteError(503, f"{engine} not healthy")
             with self._holding(engine):
-                return node.call(forward)
+                try:
+                    answer = node.call(forward)
+                except OSError as error:
+                    # A refused, timed-out or 5xx engine is not the caller's fault.
+                    raise RouteError(502, f"{engine} unreachable: {error}") from error
+                except ValueError as error:
+                    raise RouteError(502, f"{engine} gave an unreadable reply: {error}") from error
+            if (not isinstance(answer, dict) or answer.get("error") is not None
+                    or not isinstance(answer.get("choices"), list) or not answer["choices"]
+                    or not isinstance(answer["choices"][0].get("message"), dict)):
+                # Fail before the SSE headers go out: a 200 without a usable
+                # choice would otherwise die mid-stream.
+                raise RouteError(502, f"{engine} gave a malformed chat reply")
+            return answer
 
         return run()
 
