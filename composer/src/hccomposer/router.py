@@ -1449,6 +1449,10 @@ def make_server(router: Router, bind: str, port: int) -> ThreadingHTTPServer:
                 return
             try:
                 body = self.read_object(RouteError)
+            except json.JSONDecodeError as error:
+                self._reply(400, {"error": {"code": 400, "message": f"the request body is not JSON: {error}"}})
+                return
+            try:
                 if not chat:
                     return self._reply(200, router.complete(body))
                 answer = router.complete_handoff(body) if router.handoff is not None else router.complete_chat(body)
@@ -1461,7 +1465,7 @@ def make_server(router: Router, bind: str, port: int) -> ThreadingHTTPServer:
                 for frame in stream_frames(answer):
                     self.wfile.write(frame.encode())
             except json.JSONDecodeError as error:
-                self._reply(400, {"error": {"code": 400, "message": f"the request body is not JSON: {error}"}})
+                self._reply(502, {"error": {"code": 502, "message": f"an engine returned unparseable JSON: {error}"}})
             except RouteError as error:
                 self._reply(error.status, {"error": {"code": error.status, "message": str(error)}})
 
