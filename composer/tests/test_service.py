@@ -797,6 +797,11 @@ def test_no_engine_guides_install_without_overwriting_routes(native_door, tmp_pa
     from hccomposer.cli import main
 
     monkeypatch.setattr("hccomposer.cli.discovery.discover", _discover_stub([])[0])
+    # The test's premise is "no engine on this host". detect_installed also
+    # checks conventional build directories (~/llama.cpp/build/bin,
+    # /opt/*/llama.cpp/build/bin) beyond PATH, so a host that actually built
+    # llama.cpp would flip the guidance to "installed, start one" without this.
+    monkeypatch.setattr("hccomposer.onboard.detect_installed", lambda *a, **k: ())
     route = tmp_path / "svc/route.json"
     route.parent.mkdir()
     route.write_text("prior")

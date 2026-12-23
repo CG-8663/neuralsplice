@@ -100,7 +100,11 @@ def test_ptq1_without_prismml_worker_fails_without_stock_fallback(tmp_path, work
     assert "ls-worker-prismml" in err and "PTQ1_0" in err and "file_type=143" in err
 
 
-def test_ptq1_with_draft_mtp_builds_the_real_prismml_worker_and_door_argv(tmp_path, workers, capsys):
+def test_ptq1_with_draft_mtp_builds_the_real_prismml_worker_and_door_argv(tmp_path, workers, capsys,
+                                                                          monkeypatch):
+    # The test pins the legacy full offload (99), so budgeting must not apply:
+    # a GPU host's real probe would budget the tiny fixture down to 0 layers.
+    monkeypatch.setattr(splice_cli.gpu_budget, "probe_vram_bytes", lambda: None)
     ptq = _model(tmp_path / "bonsai-ptq1.gguf", file_type=143, nextn=1)
     rc, out, err = _dry_run(capsys, "--model", str(ptq), "--draft-spec", "draft-mtp")
     assert rc == 0, err
