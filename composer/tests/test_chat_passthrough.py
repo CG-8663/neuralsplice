@@ -129,3 +129,25 @@ def test_server_serves_chat_and_stream_frames(tmp_path, stack):
     with urllib.request.urlopen(req, timeout=10) as r:
         text = r.read().decode()
     assert "chat.completion.chunk" in text and "[DONE]" in text
+
+
+def test_server_accepts_chunked_request_bodies(tmp_path, stack):
+    """Modern fetch clients send chunked bodies; the handler must decode them."""
+    import http.client
+
+    route, calls, _ = configure(tmp_path, stack)
+    router = load_router(route)
+    url = stack.enter_context(serving(make_server(router, "127.0.0.1", 0)))
+    port = int(url.rsplit(":", 1)[1])
+    body = json.dumps(CHAT)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.putrequest("POST", "/v1/chat/completions")
+    conn.putheader("Content-Type", "application/json")
+    conn.putheader("Transfer-Encoding", "chunked")
+    conn.endheaders()
+    conn.send(("%x\r\n" % len(body)).encode() + body.encode() + b"\r\n0\r\n\r\n")
+    reply = conn.getresponse()
+    parsed = json.loads(reply.read())
+    assert reply.status == 200
+    assert parsed["choices"][0]["message"]["content"] == "done"
+    assert calls[-1]["messages"][0]["content"] == "implement the change"
