@@ -415,7 +415,10 @@ class Router:
             raise RouteError(404, f"no engine serves model {model!r}")
         endpoint = self.endpoints[engine]
         node = http_node(url=f"{endpoint.url}/v1/chat/completions", model=endpoint.model)
-        forward = {**body, "model": endpoint.model}
+        # Buffer upstream: http_node parses one JSON reply, and the server's SSE
+        # path re-frames it for the caller. A streaming engine reply is SSE text,
+        # which would fail JSON parsing here.
+        forward = {**body, "model": endpoint.model, "stream": False}
 
         def run() -> dict:
             if not _healthy(endpoint, HEALTH_TIMEOUT_S):

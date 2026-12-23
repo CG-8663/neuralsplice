@@ -78,7 +78,7 @@ def test_chat_forwards_to_the_engine_that_serves_the_model(tmp_path, stack):
     router = load_router(route)
     answer = router.complete_chat(CHAT)
     assert answer["choices"][0]["message"]["content"] == "done"
-    assert calls == [{"model": "coder", **CHAT}]
+    assert calls == [{"model": "coder", **CHAT, "stream": False}]
 
 
 def test_chat_resolves_aliases(tmp_path, stack):
@@ -86,7 +86,7 @@ def test_chat_resolves_aliases(tmp_path, stack):
     router = load_router(route)
     answer = router.complete_chat({**CHAT, "model": "alias-coder"})
     assert answer["choices"][0]["message"]["content"] == "done"
-    assert calls == [{"model": "coder", **CHAT}]
+    assert calls == [{"model": "coder", **CHAT, "stream": False}]
 
 
 def test_chat_rejects_unknown_and_missing_models(tmp_path, stack):
@@ -122,6 +122,7 @@ def test_server_serves_chat_and_stream_frames(tmp_path, stack):
         reply = json.load(r)
     assert reply["choices"][0]["message"]["content"] == "done"
     assert calls[-1]["messages"][0]["content"] == "implement the change"
+    assert calls[-1]["stream"] is False  # buffered upstream, re-framed locally
 
     stream = json.dumps({**CHAT, "stream": True}).encode()
     req = urllib.request.Request(f"{url}/v1/chat/completions", stream,
@@ -151,3 +152,4 @@ def test_server_accepts_chunked_request_bodies(tmp_path, stack):
     assert reply.status == 200
     assert parsed["choices"][0]["message"]["content"] == "done"
     assert calls[-1]["messages"][0]["content"] == "implement the change"
+    assert calls[-1]["stream"] is False  # buffered upstream, re-framed locally
